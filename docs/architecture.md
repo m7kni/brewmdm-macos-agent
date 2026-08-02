@@ -16,6 +16,13 @@ the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
 
+While the project remains private, CI authenticates to the protocol repository
+with a repository-scoped read-only deploy key, checks out the exact commit and
+configures a job-local SwiftPM file mirror. The manifest remains the canonical
+HTTPS URL and immutable revision. The credential is never a package input,
+source value or artifact, and this temporary access path disappears when the
+protocol repository reaches its separately approved public-release gate.
+
 ## Inventory slice
 
 The first slice is library-only:

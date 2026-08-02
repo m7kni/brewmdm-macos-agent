@@ -17,7 +17,7 @@ concurrency:
 jobs:
   swift:
     name: Swift inventory collector
-    runs-on: macos-26-arm64
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -25,10 +25,29 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out private protocol dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: brewmdm/protocol
+          ref: 3414134de57eb616a0243371e5d6a9999dc2e11e
+          path: .private-dependencies/protocol
+          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+
+      - name: Configure immutable protocol mirror
+        run: |
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol" rev-parse HEAD)" = \
+            '3414134de57eb616a0243371e5d6a9999dc2e11e'
+          swift package config set-mirror \
+            --original 'https://github.com/brewmdm/protocol.git' \
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
+
       - name: Record toolchain and platform
         run: |
           sw_vers
           uname -m
+          test "$(uname -m)" = arm64
           swift --version
 
       - name: Run complete gate

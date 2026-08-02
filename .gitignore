@@ -1,4 +1,5 @@
 .build/
+.private-dependencies/
 .swiftpm/
 .DS_Store
 docs/superpowers/

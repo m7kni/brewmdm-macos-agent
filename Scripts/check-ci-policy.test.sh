@@ -1,0 +1,74 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+checker="$repo_root/Scripts/check-ci-policy.sh"
+temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-ci-policy.XXXXXX")
+case "$temporary_root" in
+  "${TMPDIR:-/tmp}"/brewmdm-ci-policy.*) ;;
+  *) echo 'unexpected temporary path' >&2; exit 1 ;;
+esac
+trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
+
+expect_failure() {
+  name=$1
+  workflow=$2
+  if "$checker" "$workflow" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
+    echo "policy unexpectedly accepted $name" >&2
+    exit 1
+  fi
+  test ! -s "$temporary_root/$name.stdout"
+  test "$(cat "$temporary_root/$name.stderr")" = 'private dependency CI policy failed'
+}
+
+"$checker" "$repo_root/.github/workflows/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/macos-26/macos-26-intel/' "$temporary_root/ci.yml"
+expect_failure non-arm64-runner "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/3414134de57eb616a0243371e5d6a9999dc2e11e/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+expect_failure changed-protocol-revision "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/BREWMDM_PROTOCOL_DEPLOY_KEY/WRONG_DEPLOY_KEY/' "$temporary_root/ci.yml"
+expect_failure changed-secret-authority "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's#file://\$GITHUB_WORKSPACE/.private-dependencies/protocol#file:///tmp/protocol#' "$temporary_root/ci.yml"
+expect_failure changed-mirror "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/permissions:\n  contents: read/permissions: write-all/' "$temporary_root/ci.yml"
+expect_failure write-all-permissions "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/jobs:\n/jobs:\n  permissions: { contents: write }\n/' "$temporary_root/ci.yml"
+expect_failure job-permission-escalation "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/pull_request:/pull_request_target:/' "$temporary_root/ci.yml"
+expect_failure privileged-pull-request-trigger "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/workflow_dispatch:/workflow_dispatch:\n  workflow_run:/' "$temporary_root/ci.yml"
+expect_failure privileged-workflow-run-trigger "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ssh-strict: true/ssh-strict: false/' "$temporary_root/ci.yml"
+expect_failure disabled-strict-ssh "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ssh-strict: true/ssh-strict: true\n          token: \x24\x7b\x7b secrets.SECOND_SECRET \x7d\x7d/' "$temporary_root/ci.yml"
+expect_failure second-secret "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/persist-credentials: false/persist-credentials: true/' "$temporary_root/ci.yml"
+expect_failure persisted-credentials "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
+expect_failure unpinned-extra-action "$temporary_root/ci.yml"
+
+echo 'private dependency CI policy tests passed'
