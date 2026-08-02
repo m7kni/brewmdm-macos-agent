@@ -58,7 +58,6 @@ func executorTimeoutKillsGroupAndReaps() async throws {
 func executorPropagatesCancellation() async throws {
     let spawner = FixtureHomebrewSpawner(mode: .cancellableWait)
     let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
-    let startedAt = DispatchTime.now().uptimeNanoseconds
     let task = Task {
         try await executor.execute(
             specification: HomebrewProcessSpecification(command: .version),
@@ -66,12 +65,13 @@ func executorPropagatesCancellation() async throws {
         )
     }
     try await Task.sleep(for: .milliseconds(100))
+    let cancellationStartedAt = DispatchTime.now().uptimeNanoseconds
     task.cancel()
 
     await #expect(throws: MacOSHomebrewProcessError.cancelled) {
         try await task.value
     }
-    #expect(DispatchTime.now().uptimeNanoseconds - startedAt < 6_500_000_000)
+    #expect(DispatchTime.now().uptimeNanoseconds - cancellationStartedAt < 6_500_000_000)
     try expectDirectChildReaped(spawner.processIdentifier)
 }
 
