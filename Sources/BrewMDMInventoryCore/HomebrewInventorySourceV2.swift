@@ -1,0 +1,244 @@
+import BrewMDMProtocol
+import Foundation
+
+public enum HomebrewInventorySourceError: String, Error, Equatable, Sendable {
+  case invalidUTF8
+  case invalidJSON
+  case duplicateKey
+  case limitExceeded
+  case invalidSource
+  case invalidProjectedContent
+  case invalidVersionOutput
+}
+
+extension HomebrewInventorySourceError: CustomStringConvertible {
+  public var description: String {
+    switch self {
+    case .invalidUTF8: "Homebrew inventory source is not valid UTF-8"
+    case .invalidJSON: "Homebrew inventory source is not valid JSON"
+    case .duplicateKey: "Homebrew inventory source contains a duplicate object member"
+    case .limitExceeded: "Homebrew inventory source exceeds a fixed limit"
+    case .invalidSource: "Homebrew inventory source has invalid selected fields"
+    case .invalidProjectedContent: "Homebrew inventory source projects invalid protocol content"
+    case .invalidVersionOutput: "Homebrew version output is invalid"
+    }
+  }
+}
+
+public enum HomebrewInventorySourceV2 {
+  public static func decodeAndProject(_ data: Data) throws -> HomebrewInventoryContentV1 {
+    try SourceJSONPreflight.validate(data)
+
+    let source: RawSource
+    do {
+      source = try JSONDecoder().decode(RawSource.self, from: data)
+    } catch {
+      throw HomebrewInventorySourceError.invalidSource
+    }
+    try preflightCounts(source)
+
+    let formulae = source.formulae.map { formula in
+      HomebrewInventoryFormulaV1(
+        identity: .init(kind: .formula, tap: formula.tap, token: formula.name),
+        installed: formula.installed
+          .map {
+            .init(
+              version: $0.version,
+              installedOnRequest: $0.installedOnRequest
+            )
+          }
+          .sorted { compareUTF8($0.version, $1.version) < 0 },
+        linkedVersion: formula.linkedKeg,
+        kegOnly: formula.kegOnly,
+        pinned: formula.pinned,
+        outdated: formula.outdated
+      )
+    }.sorted { compareIdentity($0.identity, $1.identity) < 0 }
+
+    let casks = source.casks.map { cask in
+      HomebrewInventoryCaskV1(
+        identity: .init(kind: .cask, tap: cask.tap, token: cask.token),
+        installedVersion: cask.installed,
+        pinned: cask.pinned,
+        pinnedVersion: cask.pinnedVersion,
+        autoUpdates: cask.autoUpdates,
+        outdated: cask.outdated
+      )
+    }.sorted { compareIdentity($0.identity, $1.identity) < 0 }
+
+    let content = HomebrewInventoryContentV1(
+      hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+      sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+      formulae: formulae,
+      casks: casks
+    )
+    do {
+      try HomebrewInventoryConformance.validate(content)
+    } catch {
+      throw HomebrewInventorySourceError.invalidProjectedContent
+    }
+    return content
+  }
+
+  public static func parseVersions(_ data: Data) throws -> HomebrewInventorySourceVersionsV1 {
+    guard let output = String(data: data, encoding: .utf8) else {
+      throw HomebrewInventorySourceError.invalidUTF8
+    }
+
+    let homebrewPrefix = "Homebrew "
+    let workbrewPrefix = "Workbrew "
+    var homebrewVersions: [String] = []
+    var workbrewVersions: [String] = []
+    for line in output.split(separator: "\n", omittingEmptySubsequences: false) {
+      if line.hasPrefix(homebrewPrefix) {
+        homebrewVersions.append(String(line.dropFirst(homebrewPrefix.count)))
+      }
+      if line.hasPrefix(workbrewPrefix) {
+        workbrewVersions.append(String(line.dropFirst(workbrewPrefix.count)))
+      }
+    }
+    guard homebrewVersions.count == 1, workbrewVersions.count <= 1 else {
+      throw HomebrewInventorySourceError.invalidVersionOutput
+    }
+
+    let sourceVersions = HomebrewInventorySourceVersionsV1(
+      homebrewVersion: homebrewVersions[0],
+      workbrewVersion: workbrewVersions.first
+    )
+    let metadata = HomebrewInventoryMetadataV1(
+      collectedAt: "1970-01-01T00:00:00.000Z",
+      agentVersion: "source-adapter",
+      sourceVersions: sourceVersions
+    )
+    do {
+      try HomebrewInventoryConformance.validate(metadata)
+    } catch {
+      throw HomebrewInventorySourceError.invalidVersionOutput
+    }
+    return sourceVersions
+  }
+
+  private static func compareIdentity(
+    _ left: HomebrewInventoryIdentityV1,
+    _ right: HomebrewInventoryIdentityV1
+  ) -> Int {
+    switch (left.tap, right.tap) {
+    case (nil, .some): return -1
+    case (.some, nil): return 1
+    case (.some(let leftTap), .some(let rightTap)):
+      let tapOrder = compareUTF8(leftTap, rightTap)
+      if tapOrder != 0 { return tapOrder }
+    case (nil, nil): break
+    }
+    return compareUTF8(left.token, right.token)
+  }
+
+  private static func preflightCounts(_ source: RawSource) throws {
+    guard source.formulae.count <= HomebrewInventoryLimits.maximumPackageRecords,
+      source.casks.count <= HomebrewInventoryLimits.maximumPackageRecords
+        - source.formulae.count
+    else {
+      throw HomebrewInventorySourceError.limitExceeded
+    }
+
+    var installedVersionRecords = 0
+    for formula in source.formulae {
+      guard
+        formula.installed.count
+          <= HomebrewInventoryLimits.maximumInstalledVersionsPerFormula
+      else {
+        throw HomebrewInventorySourceError.limitExceeded
+      }
+      installedVersionRecords += formula.installed.count
+      guard
+        installedVersionRecords
+          <= HomebrewInventoryLimits.maximumInstalledVersionRecords
+      else {
+        throw HomebrewInventorySourceError.limitExceeded
+      }
+    }
+  }
+
+  private static func compareUTF8(_ left: String, _ right: String) -> Int {
+    if left.utf8.lexicographicallyPrecedes(right.utf8) { return -1 }
+    if right.utf8.lexicographicallyPrecedes(left.utf8) { return 1 }
+    return 0
+  }
+}
+
+private struct RawSource: Decodable {
+  let formulae: [RawFormula]
+  let casks: [RawCask]
+}
+
+private struct RawInstalledVersion: Decodable {
+  let version: String
+  let installedOnRequest: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case version
+    case installedOnRequest = "installed_on_request"
+  }
+}
+
+private struct RawFormula: Decodable {
+  let name: String
+  let tap: String?
+  let installed: [RawInstalledVersion]
+  let linkedKeg: String?
+  let kegOnly: Bool
+  let pinned: Bool
+  let outdated: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case name
+    case tap
+    case installed
+    case linkedKeg = "linked_keg"
+    case kegOnly = "keg_only"
+    case pinned
+    case outdated
+  }
+
+  init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    name = try values.decode(String.self, forKey: .name)
+    tap = try values.decode(String?.self, forKey: .tap)
+    installed = try values.decode([RawInstalledVersion].self, forKey: .installed)
+    linkedKeg = try values.decode(String?.self, forKey: .linkedKeg)
+    kegOnly = try values.decode(Bool.self, forKey: .kegOnly)
+    pinned = try values.decode(Bool.self, forKey: .pinned)
+    outdated = try values.decode(Bool.self, forKey: .outdated)
+  }
+}
+
+private struct RawCask: Decodable {
+  let token: String
+  let tap: String?
+  let installed: String
+  let pinned: Bool
+  let pinnedVersion: String?
+  let autoUpdates: Bool?
+  let outdated: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case token
+    case tap
+    case installed
+    case pinned
+    case pinnedVersion = "pinned_version"
+    case autoUpdates = "auto_updates"
+    case outdated
+  }
+
+  init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    token = try values.decode(String.self, forKey: .token)
+    tap = try values.decode(String?.self, forKey: .tap)
+    installed = try values.decode(String.self, forKey: .installed)
+    pinned = try values.decode(Bool.self, forKey: .pinned)
+    pinnedVersion = try values.decode(String?.self, forKey: .pinnedVersion)
+    autoUpdates = try values.decode(Bool?.self, forKey: .autoUpdates)
+    outdated = try values.decode(Bool.self, forKey: .outdated)
+  }
+}

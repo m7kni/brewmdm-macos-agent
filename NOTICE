@@ -1,0 +1,8 @@
+BrewMDM macOS Agent
+Copyright 2026 BrewMDM contributors
+
+Licensed under the Apache License, Version 2.0.
+
+This work consumes BrewMDM Protocol from
+https://github.com/brewmdm/protocol at commit
+3414134de57eb616a0243371e5d6a9999dc2e11e, also licensed under Apache-2.0.

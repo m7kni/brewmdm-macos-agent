@@ -1,0 +1,758 @@
+import BrewMDMInventoryCollector
+import Darwin
+import Foundation
+
+public enum MacOSHomebrewProcessError: Error, Equatable, Sendable {
+    case unsupportedPlatform
+    case launchFailed
+    case cancelled
+    case timedOut
+    case stdoutLimitExceeded
+    case stderrLimitExceeded
+    case exitedNonZero
+    case terminatedBySignal
+}
+
+struct HomebrewPipeDescriptors {
+    var stdoutRead: Int32
+    var stdoutWrite: Int32
+    var stderrRead: Int32
+    var stderrWrite: Int32
+
+    static func open() throws -> Self {
+        var descriptors = Self(
+            stdoutRead: -1,
+            stdoutWrite: -1,
+            stderrRead: -1,
+            stderrWrite: -1
+        )
+        do {
+            var stdoutPipe: [Int32] = [0, 0]
+            guard Darwin.pipe(&stdoutPipe) == 0 else {
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+            descriptors.stdoutRead = stdoutPipe[0]
+            descriptors.stdoutWrite = stdoutPipe[1]
+            try normalize(&descriptors.stdoutRead)
+            try normalize(&descriptors.stdoutWrite)
+
+            var stderrPipe: [Int32] = [0, 0]
+            guard Darwin.pipe(&stderrPipe) == 0 else {
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+            descriptors.stderrRead = stderrPipe[0]
+            descriptors.stderrWrite = stderrPipe[1]
+            try normalize(&descriptors.stderrRead)
+            try normalize(&descriptors.stderrWrite)
+            return descriptors
+        } catch {
+            descriptors.closeAll()
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+    }
+
+    mutating func closeAll() {
+        Self.close(&stdoutRead)
+        Self.close(&stdoutWrite)
+        Self.close(&stderrRead)
+        Self.close(&stderrWrite)
+    }
+
+    private static func normalize(_ descriptor: inout Int32) throws {
+        guard descriptor >= 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        if descriptor < 3 {
+            let duplicated = fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
+            guard duplicated >= 3 else {
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+            let original = descriptor
+            descriptor = duplicated
+            _ = Darwin.close(original)
+            return
+        }
+        let flags = fcntl(descriptor, F_GETFD)
+        guard flags >= 0,
+              fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) == 0
+        else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+    }
+
+    private static func close(_ descriptor: inout Int32) {
+        guard descriptor >= 0 else { return }
+        _ = Darwin.close(descriptor)
+        descriptor = -1
+    }
+}
+
+enum MacOSHostSupport {
+    static func validate(
+        effectiveUserID: UInt32,
+        architecture: String,
+        operatingSystemMajor: Int
+    ) throws {
+        guard effectiveUserID != 0,
+              architecture == "arm64",
+              (26...27).contains(operatingSystemMajor)
+        else {
+            throw MacOSHomebrewProcessError.unsupportedPlatform
+        }
+    }
+}
+
+struct HomebrewProcessSpecification: Sendable {
+    static let executablePath = "/opt/homebrew/bin/brew"
+
+    let arguments: [String]
+    let stdoutLimit: Int
+    let stderrLimit: Int
+    let timeout: Duration
+
+    init(command: HomebrewCommand) {
+        stderrLimit = 64 * 1024
+        switch command {
+        case .inventory:
+            arguments = ["info", "--json=v2", "--installed"]
+            stdoutLimit = 64 * 1024 * 1024
+            timeout = .seconds(120)
+        case .version:
+            arguments = ["--version"]
+            stdoutLimit = 64 * 1024
+            timeout = .seconds(15)
+        }
+    }
+}
+
+struct HomebrewProcessDeadline: Sendable {
+    private let deadlineNanoseconds: UInt64
+
+    init(startNanoseconds: UInt64, timeout: Duration) throws {
+        let timeoutNanoseconds = UInt64(timeout.components.seconds)
+            .multipliedReportingOverflow(by: 1_000_000_000)
+        guard !timeoutNanoseconds.overflow else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        let deadline = startNanoseconds.addingReportingOverflow(timeoutNanoseconds.partialValue)
+        guard !deadline.overflow else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        deadlineNanoseconds = deadline.partialValue
+    }
+
+    func hasExpired(nowNanoseconds: UInt64) -> Bool {
+        nowNanoseconds >= deadlineNanoseconds
+    }
+}
+
+enum HomebrewProcessEnvironment {
+    static func make(
+        accountName: String,
+        homeDirectory: String,
+        temporaryDirectory: String
+    ) -> [String: String] {
+        [
+            "HOME": homeDirectory,
+            "HOMEBREW_NO_AUTO_UPDATE": "1",
+            "LANG": "en_US.UTF-8",
+            "LC_ALL": "en_US.UTF-8",
+            "LOGNAME": accountName,
+            "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "TMPDIR": temporaryDirectory,
+            "USER": accountName,
+        ]
+    }
+}
+
+enum HomebrewOutputStream {
+    case stdout
+    case stderr
+}
+
+struct HomebrewDrainBudget {
+    private var remainingReads = 16
+
+    mutating func takeRead() -> Bool {
+        guard remainingReads > 0 else { return false }
+        remainingReads -= 1
+        return true
+    }
+}
+
+struct BoundedOutputCapture {
+    private(set) var data = Data()
+    private let limit: Int
+    private let stream: HomebrewOutputStream
+
+    init(limit: Int, stream: HomebrewOutputStream) {
+        self.limit = limit
+        self.stream = stream
+    }
+
+    mutating func append(_ chunk: Data) throws {
+        guard chunk.count <= limit - data.count else {
+            switch stream {
+            case .stdout:
+                throw MacOSHomebrewProcessError.stdoutLimitExceeded
+            case .stderr:
+                throw MacOSHomebrewProcessError.stderrLimitExceeded
+            }
+        }
+        data.append(chunk)
+    }
+}
+
+enum HomebrewSpawnAttributes {
+    static func withConfigured<Result>(
+        _ body: (inout posix_spawnattr_t?) -> Result
+    ) throws -> Result {
+        var attributes: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attributes) == 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        defer { posix_spawnattr_destroy(&attributes) }
+
+        let flags = Int16(POSIX_SPAWN_SETPGROUP) | Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
+        guard posix_spawnattr_setpgroup(&attributes, 0) == 0,
+              posix_spawnattr_setflags(&attributes, flags) == 0
+        else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        return body(&attributes)
+    }
+}
+
+enum HomebrewWaitStatus {
+    static func result(stdout: Data, status: Int32) throws -> Data {
+        let terminationSignal = status & 0x7f
+        if terminationSignal == 0 {
+            guard ((status >> 8) & 0xff) == 0 else {
+                throw MacOSHomebrewProcessError.exitedNonZero
+            }
+            return stdout
+        }
+        throw MacOSHomebrewProcessError.terminatedBySignal
+    }
+}
+
+enum HomebrewProcessCleanup {
+    static func terminateAndReap(
+        _ processIdentifier: pid_t,
+        stdoutRead: inout Int32,
+        stderrRead: inout Int32,
+        childWasAlreadyReaped: Bool = false
+    ) {
+        _ = kill(-processIdentifier, SIGTERM)
+        let graceDeadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        var childReaped = childWasAlreadyReaped
+        while DispatchTime.now().uptimeNanoseconds < graceDeadline {
+            drain(descriptor: &stdoutRead)
+            drain(descriptor: &stderrRead)
+            if !childReaped, reapIfExited(processIdentifier) {
+                childReaped = true
+            }
+            errno = 0
+            let groupExists = kill(-processIdentifier, 0) == 0 || errno == EPERM
+            if !groupExists, childReaped { break }
+            pollDescriptors(stdoutRead: stdoutRead, stderrRead: stderrRead)
+        }
+
+        errno = 0
+        if kill(-processIdentifier, 0) == 0 || errno == EPERM {
+            _ = kill(-processIdentifier, SIGKILL)
+        }
+        drain(descriptor: &stdoutRead)
+        drain(descriptor: &stderrRead)
+        closeDescriptor(&stdoutRead)
+        closeDescriptor(&stderrRead)
+
+        if !childReaped {
+            var status: Int32 = 0
+            while waitpid(processIdentifier, &status, 0) < 0, errno == EINTR {}
+        }
+    }
+
+    private static func reapIfExited(_ processIdentifier: pid_t) -> Bool {
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(processIdentifier, &status, WNOHANG)
+            if result == processIdentifier { return true }
+            if result == 0 { return false }
+            if result < 0, errno == EINTR { continue }
+            return errno == ECHILD
+        }
+    }
+
+    private static func drain(descriptor: inout Int32) {
+        guard descriptor >= 0 else { return }
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        var budget = HomebrewDrainBudget()
+        while budget.takeRead() {
+            let byteCount = buffer.withUnsafeMutableBytes {
+                Darwin.read(descriptor, $0.baseAddress, $0.count)
+            }
+            if byteCount > 0 { continue }
+            if byteCount == 0 { closeDescriptor(&descriptor) }
+            if byteCount < 0, errno == EINTR { continue }
+            return
+        }
+    }
+
+    private static func pollDescriptors(stdoutRead: Int32, stderrRead: Int32) {
+        var descriptors = [stdoutRead, stderrRead]
+            .filter { $0 >= 0 }
+            .map { pollfd(fd: $0, events: Int16(POLLIN | POLLHUP), revents: 0) }
+        guard !descriptors.isEmpty else {
+            usleep(10_000)
+            return
+        }
+        _ = descriptors.withUnsafeMutableBufferPointer {
+            Darwin.poll($0.baseAddress, nfds_t($0.count), 50)
+        }
+    }
+
+    private static func closeDescriptor(_ descriptor: inout Int32) {
+        guard descriptor >= 0 else { return }
+        while Darwin.close(descriptor) < 0, errno == EINTR {}
+        descriptor = -1
+    }
+}
+
+protocol HomebrewProcessExecuting: Sendable {
+    func execute(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String]
+    ) async throws -> Data
+}
+
+struct HomebrewSpawnedProcess: Sendable {
+    let processIdentifier: pid_t
+    var stdoutRead: Int32
+    var stderrRead: Int32
+}
+
+protocol HomebrewProcessSpawning: Sendable {
+    func spawnHomebrew(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String]
+    ) throws -> HomebrewSpawnedProcess
+}
+
+private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
+    func spawnHomebrew(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String]
+    ) throws -> HomebrewSpawnedProcess {
+        var descriptors = try HomebrewPipeDescriptors.open()
+        defer { descriptors.closeAll() }
+
+        var fileActions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&fileActions) == 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+
+        guard posix_spawn_file_actions_addclose(&fileActions, descriptors.stdoutRead) == 0,
+              posix_spawn_file_actions_addclose(&fileActions, descriptors.stderrRead) == 0,
+              posix_spawn_file_actions_adddup2(
+                  &fileActions,
+                  descriptors.stdoutWrite,
+                  STDOUT_FILENO
+              ) == 0,
+              posix_spawn_file_actions_adddup2(
+                  &fileActions,
+                  descriptors.stderrWrite,
+                  STDERR_FILENO
+              ) == 0,
+              posix_spawn_file_actions_addclose(&fileActions, descriptors.stdoutWrite) == 0,
+              posix_spawn_file_actions_addclose(&fileActions, descriptors.stderrWrite) == 0,
+              posix_spawn_file_actions_addopen(
+                  &fileActions,
+                  STDIN_FILENO,
+                  "/dev/null",
+                  O_RDONLY,
+                  0
+              ) == 0
+        else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+
+        var processIdentifier: pid_t = 0
+        let arguments = [HomebrewProcessSpecification.executablePath] + specification.arguments
+        let environmentVariables = environment
+            .map { "\($0.key)=\($0.value)" }
+            .sorted()
+        let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
+            withMutableCStringArray(arguments) { argumentPointers in
+                withMutableCStringArray(environmentVariables) { environmentPointers in
+                    posix_spawn(
+                        &processIdentifier,
+                        HomebrewProcessSpecification.executablePath,
+                        &fileActions,
+                        &attributes,
+                        argumentPointers,
+                        environmentPointers
+                    )
+                }
+            }
+        }
+        guard spawnResult == 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+
+        closeDescriptor(&descriptors.stdoutWrite)
+        closeDescriptor(&descriptors.stderrWrite)
+        let spawned = HomebrewSpawnedProcess(
+            processIdentifier: processIdentifier,
+            stdoutRead: descriptors.stdoutRead,
+            stderrRead: descriptors.stderrRead
+        )
+        descriptors.stdoutRead = -1
+        descriptors.stderrRead = -1
+        return spawned
+    }
+
+    private func closeDescriptor(_ descriptor: inout Int32) {
+        guard descriptor >= 0 else { return }
+        _ = Darwin.close(descriptor)
+        descriptor = -1
+    }
+
+    private func withMutableCStringArray<Result>(
+        _ strings: [String],
+        body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Result
+    ) -> Result {
+        let pointers = strings.map { strdup($0) }
+        defer { pointers.forEach { free($0) } }
+        var terminated = pointers + [nil]
+        return terminated.withUnsafeMutableBufferPointer { body($0.baseAddress!) }
+    }
+}
+
+public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
+    private let executor: any HomebrewProcessExecuting
+
+    public init() {
+        executor = POSIXHomebrewProcessExecutor()
+    }
+
+    init(executor: any HomebrewProcessExecuting) {
+        self.executor = executor
+    }
+
+    public func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
+        let context = try CurrentMacOSHost.context()
+        try MacOSHostSupport.validate(
+            effectiveUserID: context.effectiveUserID,
+            architecture: context.architecture,
+            operatingSystemMajor: context.operatingSystemMajor
+        )
+        let environment = HomebrewProcessEnvironment.make(
+            accountName: context.accountName,
+            homeDirectory: context.homeDirectory,
+            temporaryDirectory: context.temporaryDirectory
+        )
+        let stdout = try await executor.execute(
+            specification: HomebrewProcessSpecification(command: command),
+            environment: environment
+        )
+        return HomebrewCommandOutput(stdout: stdout)
+    }
+}
+
+struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
+    private let spawner: any HomebrewProcessSpawning
+
+    init() {
+        spawner = FixedHomebrewProcessSpawner()
+    }
+
+    init(spawner: any HomebrewProcessSpawning) {
+        self.spawner = spawner
+    }
+
+    func execute(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String]
+    ) async throws -> Data {
+        guard !Task.isCancelled else {
+            throw MacOSHomebrewProcessError.cancelled
+        }
+        let worker = Task.detached {
+            try Self.executeSynchronously(
+                specification: specification,
+                environment: environment,
+                spawner: spawner
+            )
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func executeSynchronously(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String],
+        spawner: any HomebrewProcessSpawning
+    ) throws -> Data {
+        guard !Task.isCancelled else {
+            throw MacOSHomebrewProcessError.cancelled
+        }
+        var spawned = try spawner.spawnHomebrew(
+            specification: specification,
+            environment: environment
+        )
+        let processIdentifier = spawned.processIdentifier
+        var descriptors = HomebrewPipeDescriptors(
+            stdoutRead: spawned.stdoutRead,
+            stdoutWrite: -1,
+            stderrRead: spawned.stderrRead,
+            stderrWrite: -1
+        )
+        spawned.stdoutRead = -1
+        spawned.stderrRead = -1
+        defer { descriptors.closeAll() }
+        if Task.isCancelled {
+            HomebrewProcessCleanup.terminateAndReap(
+                processIdentifier,
+                stdoutRead: &descriptors.stdoutRead,
+                stderrRead: &descriptors.stderrRead
+            )
+            throw MacOSHomebrewProcessError.cancelled
+        }
+        guard setNonBlocking(descriptors.stdoutRead),
+              setNonBlocking(descriptors.stderrRead)
+        else {
+            HomebrewProcessCleanup.terminateAndReap(
+                processIdentifier,
+                stdoutRead: &descriptors.stdoutRead,
+                stderrRead: &descriptors.stderrRead
+            )
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+
+        var stdoutCapture = BoundedOutputCapture(
+            limit: specification.stdoutLimit,
+            stream: .stdout
+        )
+        var stderrCapture = BoundedOutputCapture(
+            limit: specification.stderrLimit,
+            stream: .stderr
+        )
+        let deadline: HomebrewProcessDeadline
+        do {
+            deadline = try HomebrewProcessDeadline(
+                startNanoseconds: DispatchTime.now().uptimeNanoseconds,
+                timeout: specification.timeout
+            )
+        } catch {
+            HomebrewProcessCleanup.terminateAndReap(
+                processIdentifier,
+                stdoutRead: &descriptors.stdoutRead,
+                stderrRead: &descriptors.stderrRead
+            )
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+
+        var status: Int32?
+        while true {
+            if Task.isCancelled {
+                HomebrewProcessCleanup.terminateAndReap(
+                    processIdentifier,
+                    stdoutRead: &descriptors.stdoutRead,
+                    stderrRead: &descriptors.stderrRead,
+                    childWasAlreadyReaped: status != nil
+                )
+                throw MacOSHomebrewProcessError.cancelled
+            }
+            do {
+                try drain(
+                    descriptor: &descriptors.stdoutRead,
+                    into: &stdoutCapture
+                )
+                try drain(
+                    descriptor: &descriptors.stderrRead,
+                    into: &stderrCapture
+                )
+            } catch let error as MacOSHomebrewProcessError {
+                HomebrewProcessCleanup.terminateAndReap(
+                    processIdentifier,
+                    stdoutRead: &descriptors.stdoutRead,
+                    stderrRead: &descriptors.stderrRead
+                )
+                throw error
+            } catch {
+                HomebrewProcessCleanup.terminateAndReap(
+                    processIdentifier,
+                    stdoutRead: &descriptors.stdoutRead,
+                    stderrRead: &descriptors.stderrRead
+                )
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+
+            if status == nil {
+                status = reapIfExited(processIdentifier)
+            }
+            if let status,
+               descriptors.stdoutRead < 0,
+               descriptors.stderrRead < 0 {
+                return try HomebrewWaitStatus.result(
+                    stdout: stdoutCapture.data,
+                    status: status
+                )
+            }
+            if deadline.hasExpired(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) {
+                HomebrewProcessCleanup.terminateAndReap(
+                    processIdentifier,
+                    stdoutRead: &descriptors.stdoutRead,
+                    stderrRead: &descriptors.stderrRead,
+                    childWasAlreadyReaped: status != nil
+                )
+                throw MacOSHomebrewProcessError.timedOut
+            }
+            pollDescriptors(
+                stdoutRead: descriptors.stdoutRead,
+                stderrRead: descriptors.stderrRead
+            )
+        }
+    }
+
+    private static func drain(
+        descriptor: inout Int32,
+        into capture: inout BoundedOutputCapture
+    ) throws {
+        guard descriptor >= 0 else { return }
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        var budget = HomebrewDrainBudget()
+        while budget.takeRead() {
+            let byteCount = buffer.withUnsafeMutableBytes {
+                Darwin.read(descriptor, $0.baseAddress, $0.count)
+            }
+            if byteCount > 0 {
+                try capture.append(Data(buffer.prefix(byteCount)))
+            } else if byteCount == 0 {
+                closeDescriptor(&descriptor)
+                return
+            } else if errno == EINTR {
+                continue
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                return
+            } else {
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+        }
+    }
+
+    private static func pollDescriptors(stdoutRead: Int32, stderrRead: Int32) {
+        var descriptors = [stdoutRead, stderrRead]
+            .filter { $0 >= 0 }
+            .map { pollfd(fd: $0, events: Int16(POLLIN | POLLHUP), revents: 0) }
+        guard !descriptors.isEmpty else {
+            usleep(10_000)
+            return
+        }
+        _ = descriptors.withUnsafeMutableBufferPointer {
+            Darwin.poll($0.baseAddress, nfds_t($0.count), 50)
+        }
+    }
+
+    private static func reapIfExited(_ processIdentifier: pid_t) -> Int32? {
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(processIdentifier, &status, WNOHANG)
+            if result == processIdentifier { return status }
+            if result == 0 { return nil }
+            if result < 0, errno == EINTR { continue }
+            return nil
+        }
+    }
+
+    private static func setNonBlocking(_ descriptor: Int32) -> Bool {
+        let flags = fcntl(descriptor, F_GETFL)
+        return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
+    }
+
+    private static func closeDescriptor(_ descriptor: inout Int32) {
+        guard descriptor >= 0 else { return }
+        while Darwin.close(descriptor) < 0, errno == EINTR {}
+        descriptor = -1
+    }
+
+}
+
+private enum CurrentMacOSHost {
+    struct Context {
+        let effectiveUserID: UInt32
+        let architecture: String
+        let operatingSystemMajor: Int
+        let accountName: String
+        let homeDirectory: String
+        let temporaryDirectory: String
+    }
+
+    static func context() throws -> Context {
+        var systemInformation = utsname()
+        guard uname(&systemInformation) == 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        var machine = systemInformation.machine
+        let machineSize = MemoryLayout.size(ofValue: machine)
+        let architecture = withUnsafePointer(to: &machine) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: machineSize) {
+                String(cString: $0)
+            }
+        }
+
+        let effectiveUserID = geteuid()
+        let requestedBufferSize = sysconf(_SC_GETPW_R_SIZE_MAX)
+        let bufferSize = requestedBufferSize > 0 ? Int(requestedBufferSize) : 16 * 1024
+        var account = passwd()
+        var accountResult: UnsafeMutablePointer<passwd>?
+        var accountBuffer = [CChar](repeating: 0, count: bufferSize)
+        let accountLookup = accountBuffer.withUnsafeMutableBufferPointer {
+            getpwuid_r(
+                effectiveUserID,
+                &account,
+                $0.baseAddress,
+                $0.count,
+                &accountResult
+            )
+        }
+        guard accountLookup == 0,
+              accountResult != nil,
+              let accountNamePointer = account.pw_name,
+              let homeDirectoryPointer = account.pw_dir
+        else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+
+        let temporaryDirectoryLength = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard temporaryDirectoryLength > 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        var temporaryDirectoryBuffer = [CChar](
+            repeating: 0,
+            count: temporaryDirectoryLength
+        )
+        let copiedTemporaryDirectoryLength = temporaryDirectoryBuffer.withUnsafeMutableBufferPointer {
+            confstr(_CS_DARWIN_USER_TEMP_DIR, $0.baseAddress, $0.count)
+        }
+        guard copiedTemporaryDirectoryLength == temporaryDirectoryLength else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+
+        return Context(
+            effectiveUserID: effectiveUserID,
+            architecture: architecture,
+            operatingSystemMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+            accountName: String(cString: accountNamePointer),
+            homeDirectory: String(cString: homeDirectoryPointer),
+            temporaryDirectory: temporaryDirectoryBuffer.withUnsafeBufferPointer {
+                String(cString: $0.baseAddress!)
+            }
+        )
+    }
+}

@@ -1,0 +1,119 @@
+import Darwin
+import Foundation
+import Testing
+@testable import BrewMDMMacOSProcess
+
+@Test("cleanup terminates the group closes descriptors and reaps the direct child", .timeLimit(.minutes(1)))
+func cleanupTerminatesClosesAndReaps() throws {
+    var child = try TestProcessGroup.spawnIgnoringTermination()
+    defer { child.forceCleanupIfNeeded() }
+
+    let startedAt = DispatchTime.now().uptimeNanoseconds
+    HomebrewProcessCleanup.terminateAndReap(
+        child.processIdentifier,
+        stdoutRead: &child.stdoutRead,
+        stderrRead: &child.stderrRead
+    )
+    let elapsed = DispatchTime.now().uptimeNanoseconds - startedAt
+
+    #expect(child.stdoutRead == -1)
+    #expect(child.stderrRead == -1)
+
+    var status: Int32 = 0
+    errno = 0
+    #expect(waitpid(child.processIdentifier, &status, WNOHANG) == -1)
+    #expect(errno == ECHILD)
+    #expect(elapsed >= 5_000_000_000)
+    #expect(elapsed < 10_000_000_000)
+}
+
+private struct TestProcessGroup {
+    let processIdentifier: pid_t
+    var stdoutRead: Int32
+    var stderrRead: Int32
+
+    static func spawnIgnoringTermination() throws -> Self {
+        var stdoutPipe: [Int32] = [0, 0]
+        var stderrPipe: [Int32] = [0, 0]
+        guard pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
+            throw TestProcessError.setupFailed
+        }
+
+        var actions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else {
+            throw TestProcessError.setupFailed
+        }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawn_file_actions_addclose(&actions, stdoutPipe[0]) == 0,
+              posix_spawn_file_actions_addclose(&actions, stderrPipe[0]) == 0,
+              posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], STDOUT_FILENO) == 0,
+              posix_spawn_file_actions_adddup2(&actions, stderrPipe[1], STDERR_FILENO) == 0,
+              posix_spawn_file_actions_addclose(&actions, stdoutPipe[1]) == 0,
+              posix_spawn_file_actions_addclose(&actions, stderrPipe[1]) == 0
+        else {
+            throw TestProcessError.setupFailed
+        }
+
+        var processIdentifier: pid_t = 0
+        let arguments = [
+            "/bin/sh",
+            "-c",
+            "trap '' TERM; while :; do sleep 1; done",
+        ]
+        let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
+            withMutableCStringArray(arguments) { argumentPointers in
+                withMutableCStringArray(["PATH=/usr/bin:/bin"]) { environmentPointers in
+                    posix_spawn(
+                        &processIdentifier,
+                        "/bin/sh",
+                        &actions,
+                        &attributes,
+                        argumentPointers,
+                        environmentPointers
+                    )
+                }
+            }
+        }
+        guard spawnResult == 0 else {
+            throw TestProcessError.setupFailed
+        }
+        close(stdoutPipe[1])
+        close(stderrPipe[1])
+        guard makeNonBlocking(stdoutPipe[0]), makeNonBlocking(stderrPipe[0]) else {
+            _ = kill(-processIdentifier, SIGKILL)
+            throw TestProcessError.setupFailed
+        }
+        return Self(
+            processIdentifier: processIdentifier,
+            stdoutRead: stdoutPipe[0],
+            stderrRead: stderrPipe[0]
+        )
+    }
+
+    mutating func forceCleanupIfNeeded() {
+        _ = kill(-processIdentifier, SIGKILL)
+        if stdoutRead >= 0 { close(stdoutRead); stdoutRead = -1 }
+        if stderrRead >= 0 { close(stderrRead); stderrRead = -1 }
+        var status: Int32 = 0
+        while waitpid(processIdentifier, &status, 0) < 0, errno == EINTR {}
+    }
+
+    private static func makeNonBlocking(_ descriptor: Int32) -> Bool {
+        let flags = fcntl(descriptor, F_GETFL)
+        return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
+    }
+
+    private static func withMutableCStringArray<Result>(
+        _ strings: [String],
+        body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Result
+    ) -> Result {
+        let pointers = strings.map { strdup($0) }
+        defer { pointers.forEach { free($0) } }
+        var terminated = pointers + [nil]
+        return terminated.withUnsafeMutableBufferPointer { body($0.baseAddress!) }
+    }
+}
+
+private enum TestProcessError: Error {
+    case setupFailed
+}

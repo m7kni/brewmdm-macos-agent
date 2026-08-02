@@ -1,0 +1,44 @@
+import Testing
+@testable import BrewMDMMacOSProcess
+
+@Test("inventory invocation has fixed executable arguments bounds and timeout")
+func inventoryInvocationIsFixed() {
+    let specification = HomebrewProcessSpecification(command: .inventory)
+
+    #expect(HomebrewProcessSpecification.executablePath == "/opt/homebrew/bin/brew")
+    #expect(specification.arguments == ["info", "--json=v2", "--installed"])
+    #expect(specification.stdoutLimit == 64 * 1024 * 1024)
+    #expect(specification.stderrLimit == 64 * 1024)
+    #expect(specification.timeout == .seconds(120))
+}
+
+@Test("version invocation has fixed executable arguments bounds and timeout")
+func versionInvocationIsFixed() {
+    let specification = HomebrewProcessSpecification(command: .version)
+
+    #expect(HomebrewProcessSpecification.executablePath == "/opt/homebrew/bin/brew")
+    #expect(specification.arguments == ["--version"])
+    #expect(specification.stdoutLimit == 64 * 1024)
+    #expect(specification.stderrLimit == 64 * 1024)
+    #expect(specification.timeout == .seconds(15))
+}
+
+@Test("process environment contains only fixed and account-local values")
+func processEnvironmentIsSanitized() {
+    let environment = HomebrewProcessEnvironment.make(
+        accountName: "agent-user",
+        homeDirectory: "/Users/agent-user",
+        temporaryDirectory: "/private/tmp/agent-user/"
+    )
+
+    #expect(environment == [
+        "HOME": "/Users/agent-user",
+        "HOMEBREW_NO_AUTO_UPDATE": "1",
+        "LANG": "en_US.UTF-8",
+        "LC_ALL": "en_US.UTF-8",
+        "LOGNAME": "agent-user",
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "TMPDIR": "/private/tmp/agent-user/",
+        "USER": "agent-user",
+    ])
+}

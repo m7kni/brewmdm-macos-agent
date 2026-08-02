@@ -1,0 +1,345 @@
+import BrewMDMInventoryCore
+import BrewMDMProtocol
+import Foundation
+import XCTest
+
+final class HomebrewInventorySourceV2Tests: XCTestCase {
+  func testDecodeAndProjectMapsOnlySelectedFieldsInUnsignedUTF8Order() throws {
+    let source = #"""
+      {
+        "unknown_root": {"ignored": true},
+        "formulae": [
+          {
+            "name": "é", "tap": "z/tap",
+            "installed": [{"version": "1.0", "installed_on_request": false, "ignored": 1}],
+            "linked_keg": "1.0", "keg_only": false, "pinned": false, "outdated": false,
+            "full_name": "ignored"
+          },
+          {
+            "name": "local", "tap": null,
+            "installed": [
+              {"version": "é", "installed_on_request": false},
+              {"version": "é", "installed_on_request": true}
+            ],
+            "linked_keg": null, "keg_only": true, "pinned": true, "outdated": true
+          },
+          {
+            "name": "é", "tap": "z/tap",
+            "installed": [{"version": "2.0", "installed_on_request": true}],
+            "linked_keg": "2.0", "keg_only": false, "pinned": false, "outdated": false
+          }
+        ],
+        "casks": [{
+          "token": "shared", "tap": null, "installed": "3.0",
+          "pinned": true, "pinned_version": "3.0", "auto_updates": false,
+          "outdated": true, "full_token": "ignored"
+        }]
+      }
+      """#
+
+    let content = try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+
+    XCTAssertEqual(content.hashRevision, HomebrewInventoryProtocolV1.contentHashRevision)
+    XCTAssertEqual(content.sourceFormat, HomebrewInventoryProtocolV1.sourceFormat)
+    XCTAssertEqual(content.formulae.map(\.identity.tap), [nil, "z/tap", "z/tap"])
+    XCTAssertEqual(content.formulae.map(\.identity.token), ["local", "e\u{0301}", "é"])
+    XCTAssertEqual(
+      content.formulae[0].installed,
+      [
+        .init(version: "e\u{0301}", installedOnRequest: true),
+        .init(version: "é", installedOnRequest: false),
+      ]
+    )
+    XCTAssertEqual(
+      content.casks,
+      [
+        .init(
+          identity: .init(kind: .cask, tap: nil, token: "shared"),
+          installedVersion: "3.0",
+          pinned: true,
+          pinnedVersion: "3.0",
+          autoUpdates: false,
+          outdated: true
+        )
+      ]
+    )
+  }
+
+  func testDecodeAndProjectRejectsInvalidUTF8BeforeJSONDecoding() {
+    let source = Data([0x7B, 0x22, 0x78, 0x22, 0x3A, 0x22, 0xFF, 0x22, 0x7D])
+
+    assertSourceError(.invalidUTF8) {
+      try HomebrewInventorySourceV2.decodeAndProject(source)
+    }
+  }
+
+  func testDecodeAndProjectRejectsMalformedJSONBeforeSelectedDecoding() {
+    assertSourceError(.invalidJSON) {
+      try HomebrewInventorySourceV2.decodeAndProject(Data(#"{"formulae":[],"casks":[]"#.utf8))
+    }
+  }
+
+  func testDecodeAndProjectRejectsDuplicateDecodedMemberNames() {
+    let source = #"{"formulae":[],"form\u0075lae":[],"casks":[]}"#
+
+    assertSourceError(.duplicateKey) {
+      try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+    }
+  }
+
+  func testDecodeAndProjectEnforcesSourceNestingDepth64() throws {
+    let atLimit =
+      String(repeating: "[", count: 63) + "0"
+      + String(repeating: "]", count: 63)
+    let overLimit =
+      String(repeating: "[", count: 64) + "0"
+      + String(repeating: "]", count: 64)
+
+    _ = try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(atLimit))
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(overLimit))
+    }
+  }
+
+  func testDecodeAndProjectEnforcesOneMillionSourceNodes() throws {
+    let atLimit = "[" + Array(repeating: "null", count: 999_996).joined(separator: ",") + "]"
+    let overLimit = atLimit.dropLast() + ",null]"
+
+    _ = try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(atLimit))
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(String(overLimit)))
+    }
+  }
+
+  func testDecodeAndProjectEnforcesOneMiBDecodedSourceStrings() throws {
+    let atLimit = "\"" + String(repeating: "a", count: 1_048_576) + "\""
+    let overLimit = "\"" + String(repeating: "a", count: 1_048_577) + "\""
+    let escapedOverLimit = "\"" + String(repeating: "\\u0061", count: 1_048_577) + "\""
+
+    _ = try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(atLimit))
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(overLimit))
+    }
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(sourceWithUnknownValue(escapedOverLimit))
+    }
+  }
+
+  func testDecodeAndProjectPreflightsReleasedProtocolRecordCounts() throws {
+    let casksAtLimit = (0..<HomebrewInventoryLimits.maximumPackageRecords)
+      .map { minimalCaskJSON(token: "cask-\($0)") }
+      .joined(separator: ",")
+    let contentAtPackageLimit = try HomebrewInventorySourceV2.decodeAndProject(
+      Data(#"{"formulae":[],"casks":[\#(casksAtLimit)]}"#.utf8)
+    )
+    XCTAssertEqual(
+      contentAtPackageLimit.casks.count,
+      HomebrewInventoryLimits.maximumPackageRecords
+    )
+
+    let casksOverLimit = casksAtLimit + "," + minimalCaskJSON(token: "one-too-many")
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(
+        Data(#"{"formulae":[],"casks":[\#(casksOverLimit)]}"#.utf8)
+      )
+    }
+
+    let tooManyVersions = (0...HomebrewInventoryLimits.maximumInstalledVersionsPerFormula)
+      .map { #"{"version":"v\#($0)","installed_on_request":false}"# }
+      .joined(separator: ",")
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(
+        Data(
+          sourceWithFormulae([minimalFormulaJSON(name: "formula", installed: tooManyVersions)]).utf8
+        )
+      )
+    }
+
+    let installed = (0..<HomebrewInventoryLimits.maximumInstalledVersionsPerFormula)
+      .map { #"{"version":"v\#($0)","installed_on_request":false}"# }
+      .joined(separator: ",")
+    let fullFormulaCount =
+      HomebrewInventoryLimits.maximumInstalledVersionRecords
+      / HomebrewInventoryLimits.maximumInstalledVersionsPerFormula + 1
+    let exactFullFormulaCount =
+      HomebrewInventoryLimits.maximumInstalledVersionRecords
+      / HomebrewInventoryLimits.maximumInstalledVersionsPerFormula
+    let exactRemainder =
+      HomebrewInventoryLimits.maximumInstalledVersionRecords
+      % HomebrewInventoryLimits.maximumInstalledVersionsPerFormula
+    var exactFormulae = (0..<exactFullFormulaCount).map {
+      minimalFormulaJSON(name: "formula-\($0)", installed: installed)
+    }
+    if exactRemainder > 0 {
+      let remainder = (0..<exactRemainder)
+        .map { #"{"version":"v\#($0)","installed_on_request":false}"# }
+        .joined(separator: ",")
+      exactFormulae.append(
+        minimalFormulaJSON(name: "formula-remainder", installed: remainder)
+      )
+    }
+    XCTAssertEqual(
+      try HomebrewInventorySourceV2.decodeAndProject(Data(sourceWithFormulae(exactFormulae).utf8))
+        .formulae.reduce(0) { $0 + $1.installed.count },
+      HomebrewInventoryLimits.maximumInstalledVersionRecords
+    )
+
+    let formulae = (0..<fullFormulaCount).map {
+      minimalFormulaJSON(name: "formula-\($0)", installed: installed)
+    }
+    assertSourceError(.limitExceeded) {
+      try HomebrewInventorySourceV2.decodeAndProject(Data(sourceWithFormulae(formulae).utf8))
+    }
+  }
+
+  func testDecodeAndProjectRequiresEverySelectedFieldIncludingNullableFields() {
+    let sources = [
+      #"""
+      {"formulae":[],"casks":[{
+        "token":"missing-tap","installed":"1.0","pinned":false,
+        "pinned_version":null,"auto_updates":null,"outdated":false
+      }]}
+      """#,
+      #"""
+      {"formulae":[{
+        "name":"missing-linked-keg","tap":null,
+        "installed":[{"version":"1.0","installed_on_request":true}],
+        "keg_only":false,"pinned":false,"outdated":false
+      }],"casks":[]}
+      """#,
+    ]
+
+    for source in sources {
+      assertSourceError(.invalidSource) {
+        try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+      }
+    }
+  }
+
+  func testDecodeAndProjectUsesReleasedProtocolValidationAsFinalAuthority() {
+    let invalidSources = [
+      #"{"formulae":[],"casks":[{"token":"cask","tap":"three/part/tap","installed":"1.0","pinned":false,"pinned_version":null,"auto_updates":null,"outdated":false}]}"#,
+      #"{"formulae":[{"name":"formula","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"missing","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#,
+      #"{"formulae":[],"casks":[{"token":"cask","tap":null,"installed":"1.0","pinned":false,"pinned_version":"1.0","auto_updates":null,"outdated":false}]}"#,
+      #"{"formulae":[{"name":"duplicate","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false},{"name":"duplicate","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#,
+    ]
+
+    for source in invalidSources {
+      assertSourceError(.invalidProjectedContent) {
+        try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+      }
+    }
+  }
+
+  func testDecodeAndProjectMatchesReleasedGoldenContentHash() throws {
+    let source = #"""
+      {
+        "formulae": [
+          {"name":"shared","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false},
+          {"name":"vector","tap":"homebrew/core","installed":[
+            {"version":"é","installed_on_request":false},
+            {"version":"𐀀","installed_on_request":false},
+            {"version":"quote\"backslash\\slash/","installed_on_request":true},
+            {"version":"é","installed_on_request":false},
+            {"version":"","installed_on_request":true}
+          ],"linked_keg":"é","keg_only":false,"pinned":true,"outdated":false}
+        ],
+        "casks": [
+          {"token":"é","tap":"z/tap","installed":"3.0","pinned":false,"pinned_version":null,"auto_updates":true,"outdated":true},
+          {"token":"shared","tap":null,"installed":"1.0,build","pinned":false,"pinned_version":null,"auto_updates":null,"outdated":true},
+          {"token":"é","tap":"z/tap","installed":"2.0","pinned":true,"pinned_version":"2.0","auto_updates":false,"outdated":false}
+        ]
+      }
+      """#
+
+    let content = try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+
+    XCTAssertNoThrow(try HomebrewInventoryConformance.validate(content))
+    XCTAssertEqual(
+      try HomebrewInventoryConformance.contentHash(for: content),
+      "T7GXRl-kEUrxZxyPTFrYnbHe2T4MOKhPkpVbD77go5M"
+    )
+  }
+
+  func testSourceErrorsDoNotLeakInput() {
+    let sentinel = "private-installed-package-sentinel"
+    let source = #"{"formulae":[],"casks":[{"token":"\#(sentinel)"}]}"#
+
+    XCTAssertThrowsError(
+      try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+    ) { error in
+      XCTAssertEqual(error as? HomebrewInventorySourceError, .invalidSource)
+      XCTAssertFalse(String(describing: error).contains(sentinel))
+      XCTAssertFalse(String(reflecting: error).contains(sentinel))
+    }
+  }
+
+  func testParseVersionsExtractsExactHomebrewAndOptionalWorkbrewLines() throws {
+    let withWorkbrew = Data(
+      "Homebrew 6.0.14-38-g1f3abf4\nHomebrew/homebrew-core (git revision abc)\nWorkbrew 1.10.4\n"
+        .utf8
+    )
+
+    XCTAssertEqual(
+      try HomebrewInventorySourceV2.parseVersions(withWorkbrew),
+      .init(homebrewVersion: "6.0.14-38-g1f3abf4", workbrewVersion: "1.10.4")
+    )
+    XCTAssertEqual(
+      try HomebrewInventorySourceV2.parseVersions(Data("Homebrew 6.0.14\n".utf8)),
+      .init(homebrewVersion: "6.0.14", workbrewVersion: nil)
+    )
+  }
+
+  func testParseVersionsRejectsInvalidLineCardinalityAndProtocolTokens() {
+    let invalidOutputs = [
+      "Workbrew 1.0",
+      "homebrew 1.0",
+      "Homebrew 1.0\nHomebrew 2.0",
+      "Homebrew 1.0\nWorkbrew 1.0\nWorkbrew 2.0",
+      "Homebrew ",
+      "Homebrew 1.0 beta",
+      "Homebrew private-version-sentinel\u{7F}",
+    ]
+
+    for output in invalidOutputs {
+      assertSourceError(.invalidVersionOutput) {
+        try HomebrewInventorySourceV2.parseVersions(Data(output.utf8))
+      }
+    }
+  }
+
+  func testParseVersionsRejectsInvalidUTF8WithoutLeakingBytes() {
+    assertSourceError(.invalidUTF8) {
+      try HomebrewInventorySourceV2.parseVersions(Data([0x48, 0xFF]))
+    }
+  }
+}
+
+extension XCTestCase {
+  fileprivate func assertSourceError(
+    _ expected: HomebrewInventorySourceError,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ action: () throws -> some Any
+  ) {
+    XCTAssertThrowsError(try action(), file: file, line: line) { error in
+      XCTAssertEqual(error as? HomebrewInventorySourceError, expected, file: file, line: line)
+    }
+  }
+
+  fileprivate func sourceWithUnknownValue(_ value: String) -> Data {
+    Data(#"{"formulae":[],"casks":[],"unknown":\#(value)}"#.utf8)
+  }
+
+  fileprivate func minimalCaskJSON(token: String) -> String {
+    #"{"token":"\#(token)","tap":null,"installed":"1.0","pinned":false,"pinned_version":null,"auto_updates":null,"outdated":false}"#
+  }
+
+  fileprivate func minimalFormulaJSON(name: String, installed: String) -> String {
+    #"{"name":"\#(name)","tap":null,"installed":[\#(installed)],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false}"#
+  }
+
+  fileprivate func sourceWithFormulae(_ formulae: [String]) -> String {
+    #"{"formulae":[\#(formulae.joined(separator: ","))],"casks":[]}"#
+  }
+}
