@@ -4,18 +4,22 @@ This private repository contains unreleased Apache-2.0-licensed development
 code for the native BrewMDM endpoint on Apple Silicon Macs. It is not yet a
 usable agent or a distributed product.
 
-The first slice contains three Swift library targets:
+The current foundation contains four Swift library targets:
 
 - `BrewMDMInventoryCore` validates and projects hostile
   `brew info --json=v2 --installed` output;
 - `BrewMDMInventoryCollector` constructs and verifies deterministic protocol
   snapshots;
 - `BrewMDMMacOSProcess` runs the two fixed read-only Homebrew commands through
-  a bounded native process adapter.
+  a bounded native process adapter;
+- `BrewMDMDeviceIdentity` owns Secure Enclave-preferred P-256 key custody,
+  protocol proof construction and redacted process-memory credentials.
 
 There is no CLI, daemon, installer, enrollment, network transport, device
-identity, persistence, XPC helper, privileged operation, package mutation,
-signing, notarisation, update channel or release artifact.
+identity HTTP flow, generic credential persistence, XPC helper, privileged
+operation, package mutation, signing, notarisation, update channel or release
+artifact. The local identity boundary is documented in
+[Device identity custody](docs/device-identity.md).
 
 ## Supported development matrix
 
@@ -43,7 +47,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`3414134de57eb616a0243371e5d6a9999dc2e11e`. Tags, branches and semantic
+`77c80e3f92452102a10d113a2506862fc10cff5f`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.
