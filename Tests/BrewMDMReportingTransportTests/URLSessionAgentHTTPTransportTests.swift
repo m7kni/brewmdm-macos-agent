@@ -209,26 +209,29 @@ struct URLSessionAgentHTTPTransportTests {
 
   @Test("cancellation cancels the in-flight URLSession task and returns a fixed error")
   func cancellation() async throws {
-    AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
     defer { AgentHTTPStubURLProtocol.reset() }
     let transport = try makeTransport()
 
-    let task = Task {
-      try await transport.challenge(body: Data("wait".utf8))
-    }
-    while AgentHTTPStubURLProtocol.capturedRequests().isEmpty {
-      await Task.yield()
-    }
-    task.cancel()
+    for _ in 0..<25 {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
+      let task = Task {
+        try await transport.challenge(body: Data("wait".utf8))
+      }
+      while AgentHTTPStubURLProtocol.capturedRequests().isEmpty {
+        await Task.yield()
+      }
+      task.cancel()
 
-    do {
-      _ = try await task.value
-      Issue.record("expected cancellation")
-    } catch {
-      #expect(error as? AgentHTTPTransportError == .cancelled)
-      #expect(String(describing: error) == "cancelled")
+      do {
+        _ = try await task.value
+        Issue.record("expected cancellation")
+      } catch {
+        #expect(error as? AgentHTTPTransportError == .cancelled)
+        #expect(String(describing: error) == "cancelled")
+      }
+      await AgentHTTPStubURLProtocol.waitForStop()
+      #expect(AgentHTTPStubURLProtocol.stopCount() == 1)
     }
-    #expect(AgentHTTPStubURLProtocol.stopCount() == 1)
   }
 
   @Test("pre-cancellation returns the same fixed cancellation error without a request")
@@ -366,6 +369,7 @@ private struct AgentHTTPStubState: Sendable {
   var plansByRequestBody: [Data: AgentHTTPStubPlan] = [:]
   var capturedRequests: [CapturedAgentHTTPRequest] = []
   var stopCount = 0
+  var stopWaiters: [CheckedContinuation<Void, Never>] = []
 }
 
 private final class AgentHTTPStubURLProtocol: URLProtocol {
@@ -389,6 +393,21 @@ private final class AgentHTTPStubURLProtocol: URLProtocol {
 
   static func stopCount() -> Int {
     state.withLock { $0.stopCount }
+  }
+
+  static func waitForStop() async {
+    await withCheckedContinuation { continuation in
+      let alreadyStopped = state.withLock { state in
+        if state.stopCount > 0 {
+          return true
+        }
+        state.stopWaiters.append(continuation)
+        return false
+      }
+      if alreadyStopped {
+        continuation.resume()
+      }
+    }
   }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
@@ -435,6 +454,13 @@ private final class AgentHTTPStubURLProtocol: URLProtocol {
   }
 
   override func stopLoading() {
-    Self.state.withLock { $0.stopCount += 1 }
+    let waiters = Self.state.withLock { state in
+      state.stopCount += 1
+      defer { state.stopWaiters.removeAll() }
+      return state.stopWaiters
+    }
+    for waiter in waiters {
+      waiter.resume()
+    }
   }
 }
