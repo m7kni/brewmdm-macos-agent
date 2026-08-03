@@ -1,0 +1,475 @@
+import BrewMDMDeviceIdentity
+import BrewMDMProtocol
+import CryptoKit
+import Foundation
+
+public struct InteractiveDeviceEnrollmentClient: Sendable {
+  private let origin: EnrollmentOrigin
+  private let signingKey: any DeviceIdentitySigningKey
+  private let transport: any EnrollmentHTTPTransport
+  private let unixSeconds: @Sendable () -> UInt64
+  private let idempotencyKey: @Sendable () throws -> String
+
+  public init(
+    origin: EnrollmentOrigin,
+    signingKey: any DeviceIdentitySigningKey,
+    unixSeconds: @escaping @Sendable () -> UInt64,
+    idempotencyKey: @escaping @Sendable () throws -> String
+  ) {
+    self.init(
+      origin: origin,
+      signingKey: signingKey,
+      transport: URLSessionEnrollmentHTTPTransport(origin: origin),
+      unixSeconds: unixSeconds,
+      idempotencyKey: idempotencyKey
+    )
+  }
+
+  init(
+    origin: EnrollmentOrigin,
+    signingKey: any DeviceIdentitySigningKey,
+    transport: any EnrollmentHTTPTransport,
+    unixSeconds: @escaping @Sendable () -> UInt64,
+    idempotencyKey: @escaping @Sendable () throws -> String
+  ) {
+    self.origin = origin
+    self.signingKey = signingKey
+    self.transport = transport
+    self.unixSeconds = unixSeconds
+    self.idempotencyKey = idempotencyKey
+  }
+
+  public func begin(
+    proposedDeviceName: String,
+    proposedPlacement: String?
+  ) async throws -> PendingEnrollmentCapability {
+    do {
+      try Task.checkCancellation()
+      try EnrollmentApplicationModels.validateHumanInput(
+        deviceName: proposedDeviceName,
+        placement: proposedPlacement
+      )
+      let publicKey = try signerPublicKey()
+      let placementValue: Any =
+        if let proposedPlacement {
+          proposedPlacement
+        } else {
+          NSNull()
+        }
+      let body = try Self.encodeJSON([
+        "messageType": "interactive-claim-initiation",
+        "protocolVersion": 1,
+        "proposedDeviceName": proposedDeviceName,
+        "proposedPlacement": placementValue,
+        "publicKey": publicKey,
+      ])
+      _ = try DeviceAuthenticationProtocolV1.decodeEnrollmentTransport(body)
+
+      let response = try await transport.createClaim(body: body)
+      if [429, 503].contains(response.statusCode) {
+        throw EnrollmentTransportError.retryable(.preapproval)
+      }
+      guard response.statusCode == 201 else {
+        throw EnrollmentTransportError.terminal
+      }
+      let created = try EnrollmentApplicationModels.decodeCreatedClaim(
+        response.body,
+        trustedOrigin: origin
+      )
+      let now = unixSeconds()
+      guard created.preapprovalEnvelope.bodyDigest == Self.digest(body),
+        try DeviceAuthenticationProtocolV1.isFresh(
+          created.preapprovalEnvelope,
+          serverUnixSeconds: now
+        ),
+        created.presentation.expiresAt > now
+      else {
+        throw EnrollmentTransportError.terminal
+      }
+
+      let state = EnrollmentCapabilityState(
+        claim: EnrollmentTrustedClaim(
+          claimId: created.claimId,
+          claimSecret: created.claimSecret,
+          deviceId: created.deviceId,
+          keyId: created.keyId,
+          publicKey: publicKey,
+          deviceName: proposedDeviceName,
+          placement: proposedPlacement,
+          preapprovalEnvelope: created.preapprovalEnvelope
+        ),
+        proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
+        transport: transport,
+        unixSeconds: unixSeconds,
+        idempotencyKey: idempotencyKey
+      )
+      return PendingEnrollmentCapability(
+        presentation: created.presentation,
+        backing: state
+      )
+    } catch let error as EnrollmentTransportError {
+      throw error
+    } catch let error as EnrollmentHTTPTransportError {
+      switch error {
+      case .cancelledPreDispatch:
+        throw EnrollmentTransportError.cancelled
+      case .responseTooLarge, .invalidResponse, .transportFailedPostDispatch,
+        .cancelledPostDispatch:
+        throw EnrollmentTransportError.retryable(.preapproval)
+      default:
+        throw EnrollmentTransportError.terminal
+      }
+    } catch is CancellationError {
+      throw EnrollmentTransportError.cancelled
+    } catch {
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
+  private func signerPublicKey() throws -> String {
+    let bytes = try signingKey.publicKeyX963()
+    let value = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(bytes)
+    _ = try DeviceAuthenticationProtocolV1.validateP256PublicKey(value)
+    return value
+  }
+
+  private static func encodeJSON(_ value: Any) throws -> Data {
+    try JSONSerialization.data(
+      withJSONObject: value,
+      options: [.sortedKeys, .withoutEscapingSlashes]
+    )
+  }
+
+  private static func digest(_ data: Data) -> String {
+    DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+  }
+}
+
+private struct EnrollmentTrustedClaim: Sendable {
+  let claimId: String
+  let claimSecret: DeviceClaimSecret
+  let deviceId: String
+  let keyId: String
+  let publicKey: String
+  let deviceName: String
+  let placement: String?
+  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV1
+}
+
+private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
+  private struct CompletionReplay: Sendable {
+    let body: Data
+    let idempotencyKey: String
+  }
+
+  private enum Phase: Sendable {
+    case awaitingPreapproval(EnrollmentTrustedClaim)
+    case preapprovalInFlight
+    case awaitingCompletion(EnrollmentTrustedClaim)
+    case completionInFlight
+    case completionRetryable(EnrollmentTrustedClaim, CompletionReplay)
+    case terminal
+    case completed(EnrollmentResult)
+  }
+
+  private static let challengeBody = Data("{}".utf8)
+
+  private var phase: Phase
+  private let proofBuilder: DeviceIdentityProofBuilder
+  private let transport: any EnrollmentHTTPTransport
+  private let unixSeconds: @Sendable () -> UInt64
+  private let idempotencyKey: @Sendable () throws -> String
+
+  init(
+    claim: EnrollmentTrustedClaim,
+    proofBuilder: DeviceIdentityProofBuilder,
+    transport: any EnrollmentHTTPTransport,
+    unixSeconds: @escaping @Sendable () -> UInt64,
+    idempotencyKey: @escaping @Sendable () throws -> String
+  ) {
+    phase = .awaitingPreapproval(claim)
+    self.proofBuilder = proofBuilder
+    self.transport = transport
+    self.unixSeconds = unixSeconds
+    self.idempotencyKey = idempotencyKey
+  }
+
+  func provePreapproval() async throws {
+    let claim: EnrollmentTrustedClaim
+    switch phase {
+    case .awaitingPreapproval(let pending):
+      claim = pending
+      phase = .preapprovalInFlight
+    case .preapprovalInFlight, .completionInFlight:
+      throw EnrollmentTransportError.concurrentAction
+    default:
+      throw EnrollmentTransportError.terminal
+    }
+
+    do {
+      let submission = try makeProofSubmission(
+        envelope: claim.preapprovalEnvelope,
+        publicKey: claim.publicKey
+      )
+      let response = try await transport.provePreapproval(
+        body: submission,
+        claimID: claim.claimId,
+        claimSecret: claim.claimSecret
+      )
+      if [429, 503].contains(response.statusCode) {
+        phase = .awaitingPreapproval(claim)
+        throw EnrollmentTransportError.retryable(.preapproval)
+      }
+      guard response.statusCode == 204, response.body.isEmpty else {
+        phase = .terminal
+        throw EnrollmentTransportError.terminal
+      }
+      phase = .awaitingCompletion(claim)
+    } catch let error as EnrollmentTransportError {
+      throw error
+    } catch let error as EnrollmentHTTPTransportError {
+      switch error {
+      case .cancelledPreDispatch:
+        phase = .awaitingPreapproval(claim)
+        throw EnrollmentTransportError.cancelled
+      case .responseTooLarge, .invalidResponse, .transportFailedPostDispatch,
+        .cancelledPostDispatch:
+        phase = .awaitingCompletion(claim)
+        throw EnrollmentTransportError.preapprovalOutcomeUnknown
+      default:
+        phase = .terminal
+        throw EnrollmentTransportError.terminal
+      }
+    } catch is CancellationError {
+      phase = .awaitingCompletion(claim)
+      throw EnrollmentTransportError.preapprovalOutcomeUnknown
+    } catch {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
+  func complete() async throws -> EnrollmentResult {
+    switch phase {
+    case .completed(let result):
+      return result
+    case .awaitingCompletion(let claim):
+      phase = .completionInFlight
+      return try await startCompletion(claim: claim)
+    case .completionRetryable(let claim, let replay):
+      phase = .completionInFlight
+      return try await submitCompletion(claim: claim, replay: replay)
+    case .preapprovalInFlight, .completionInFlight:
+      throw EnrollmentTransportError.concurrentAction
+    default:
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
+  private func startCompletion(claim: EnrollmentTrustedClaim) async throws -> EnrollmentResult {
+    let challengeResponse: EnrollmentHTTPResponse
+    do {
+      challengeResponse = try await transport.claimChallenge(
+        body: Self.challengeBody,
+        claimID: claim.claimId,
+        claimSecret: claim.claimSecret
+      )
+    } catch let error as EnrollmentHTTPTransportError {
+      switch error {
+      case .cancelledPreDispatch:
+        phase = .awaitingCompletion(claim)
+        throw EnrollmentTransportError.cancelled
+      case .responseTooLarge, .invalidResponse, .transportFailedPostDispatch,
+        .cancelledPostDispatch:
+        phase = .awaitingCompletion(claim)
+        throw EnrollmentTransportError.retryable(.completion)
+      default:
+        phase = .terminal
+        throw EnrollmentTransportError.terminal
+      }
+    } catch is CancellationError {
+      phase = .awaitingCompletion(claim)
+      throw EnrollmentTransportError.retryable(.completion)
+    } catch {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+
+    if [429, 503].contains(challengeResponse.statusCode) {
+      phase = .awaitingCompletion(claim)
+      throw EnrollmentTransportError.retryable(.completion)
+    }
+    guard challengeResponse.statusCode == 200 else {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+
+    do {
+      let envelope = try completionEnvelope(
+        challengeResponse.body,
+        claim: claim
+      )
+      let submission = try makeProofSubmission(
+        envelope: envelope,
+        publicKey: claim.publicKey
+      )
+      let key = try idempotencyKey()
+      guard Self.isCanonicalIdempotencyKey(key) else {
+        throw EnrollmentTransportError.terminal
+      }
+      return try await submitCompletion(
+        claim: claim,
+        replay: CompletionReplay(body: submission, idempotencyKey: key)
+      )
+    } catch let error as EnrollmentTransportError {
+      if case .completionInFlight = phase { phase = .terminal }
+      throw error
+    } catch {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
+  private func submitCompletion(
+    claim: EnrollmentTrustedClaim,
+    replay: CompletionReplay
+  ) async throws -> EnrollmentResult {
+    let response: EnrollmentHTTPResponse
+    do {
+      response = try await transport.completeEnrollment(
+        body: replay.body,
+        claimID: claim.claimId,
+        claimSecret: claim.claimSecret,
+        idempotencyKey: replay.idempotencyKey
+      )
+    } catch let error as EnrollmentHTTPTransportError {
+      switch error {
+      case .cancelledPreDispatch:
+        phase = .completionRetryable(claim, replay)
+        throw EnrollmentTransportError.cancelled
+      case .responseTooLarge, .invalidResponse, .transportFailedPostDispatch,
+        .cancelledPostDispatch:
+        phase = .completionRetryable(claim, replay)
+        throw EnrollmentTransportError.retryable(.completion)
+      default:
+        phase = .terminal
+        throw EnrollmentTransportError.terminal
+      }
+    } catch is CancellationError {
+      phase = .completionRetryable(claim, replay)
+      throw EnrollmentTransportError.retryable(.completion)
+    } catch {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+
+    if [429, 503].contains(response.statusCode) {
+      phase = .completionRetryable(claim, replay)
+      throw EnrollmentTransportError.retryable(.completion)
+    }
+    guard response.statusCode == 200 else {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+    do {
+      let result = try EnrollmentApplicationModels.decodeCompletion(
+        response.body,
+        expected: ExpectedEnrollmentReceipt(
+          claimId: claim.claimId,
+          deviceId: claim.deviceId,
+          keyId: claim.keyId,
+          deviceName: claim.deviceName,
+          placement: claim.placement
+        )
+      )
+      phase = .completed(result)
+      return result
+    } catch {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
+  private func completionEnvelope(
+    _ data: Data,
+    claim: EnrollmentTrustedClaim
+  ) throws -> DeviceAuthenticationSignedEnvelopeV1 {
+    let value = try DeviceAuthenticationProtocolV1.decodeAuthenticationTransport(data)
+    guard value["messageType"] as? String == "proof-challenge",
+      value["protocolVersion"] as? NSNumber == 1,
+      value["proofKind"] as? String
+        == DeviceAuthenticationProofKindV1.enrollmentKeyPossession.rawValue,
+      let challenge = value["challenge"] as? String,
+      let challengeId = value["challengeId"] as? String,
+      value["deviceId"] as? String == claim.deviceId,
+      value["keyId"] as? String == claim.keyId,
+      value["method"] as? String == "POST",
+      value["registeredRoute"] as? String == "/agent/v1/enrollment/complete",
+      let issuedAt = (value["issuedAt"] as? NSNumber)?.uint64Value,
+      let expiresAt = (value["expiresAt"] as? NSNumber)?.uint64Value,
+      let bodyDigest = value["bodyDigest"] as? String,
+      bodyDigest == Self.digest(Self.challengeBody)
+    else {
+      throw EnrollmentTransportError.terminal
+    }
+    let envelope = DeviceAuthenticationSignedEnvelopeV1(
+      proofKind: .enrollmentKeyPossession,
+      challenge: challenge,
+      challengeId: challengeId,
+      deviceId: claim.deviceId,
+      keyId: claim.keyId,
+      method: "POST",
+      registeredRoute: "/agent/v1/enrollment/complete",
+      issuedAt: issuedAt,
+      expiresAt: expiresAt,
+      bodyDigest: bodyDigest
+    )
+    guard
+      try DeviceAuthenticationProtocolV1.isFresh(
+        envelope,
+        serverUnixSeconds: unixSeconds()
+      )
+    else {
+      throw EnrollmentTransportError.terminal
+    }
+    return envelope
+  }
+
+  private func makeProofSubmission(
+    envelope: DeviceAuthenticationSignedEnvelopeV1,
+    publicKey: String
+  ) throws -> Data {
+    let proof = try proofBuilder.makeProof(envelope: envelope)
+    guard proof.publicKey == publicKey else {
+      throw EnrollmentTransportError.terminal
+    }
+    let data = try JSONSerialization.data(
+      withJSONObject: [
+        "messageType": "proof-submission",
+        "protocolVersion": 1,
+        "proofKind": envelope.proofKind.rawValue,
+        "challenge": envelope.challenge,
+        "challengeId": envelope.challengeId,
+        "deviceId": envelope.deviceId,
+        "keyId": envelope.keyId,
+        "method": envelope.method,
+        "registeredRoute": envelope.registeredRoute,
+        "issuedAt": envelope.issuedAt,
+        "expiresAt": envelope.expiresAt,
+        "bodyDigest": envelope.bodyDigest,
+        "signature": proof.signature,
+      ], options: [.sortedKeys, .withoutEscapingSlashes])
+    try EnrollmentApplicationModels.validateProofSubmission(data)
+    return data
+  }
+
+  private static func digest(_ data: Data) -> String {
+    DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+  }
+
+  private static func isCanonicalIdempotencyKey(_ value: String) -> Bool {
+    let bytes = value.utf8
+    return (16...128).contains(bytes.count)
+      && bytes.allSatisfy { (0x21...0x7e).contains($0) }
+  }
+}

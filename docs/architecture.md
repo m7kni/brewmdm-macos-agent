@@ -59,6 +59,23 @@ remain process-memory values supplied by `BrewMDMDeviceIdentity`; they are not
 persisted or exposed in diagnostics. The detailed request, receipt and retry
 contract is [Reporting transport](reporting-transport.md).
 
+## Interactive enrollment transport
+
+`BrewMDMEnrollmentTransport` consumes the existing interactive claim and
+device-proof protocol as a library-only, caller-driven state machine. It binds
+one signer-derived public key to the exact initiation bytes, retains the
+server-minted claim/device/key identities, and exposes only a redacted pending
+capability plus presentation material. Verification URIs and locator codes are
+never authority.
+
+Preapproval proof is not replay-idempotent: a post-dispatch lost response is an
+explicit outcome-unknown state. Completion is one retained logical operation;
+ambiguous responses replay the same signed bytes and idempotency key so an
+immutable `not-reissued` response is safe success. Any first-response session
+bearer is validated and discarded. Capability copies share linearizable state,
+and secret/proof material is dropped at terminal boundaries. The exact
+transport and state contract is [Enrollment transport](enrollment-transport.md).
+
 ## Platform support
 
 The official matrix is Apple Silicon (`arm64`) macOS 26 and 27. The package
@@ -72,6 +89,6 @@ install anything.
 ## Explicitly absent
 
 There is no CLI, daemon, launchd item, installer, durable report queue,
-reporting cadence, enrollment, tenant authority, XPC/helper, package mutation,
+reporting cadence, enrollment UI or persistence, tenant authority, XPC/helper, package mutation,
 signing, notarisation, update channel, release tag or binary distribution.
 Apple MDM/DDM remains a separate future bounded context and protocol namespace.

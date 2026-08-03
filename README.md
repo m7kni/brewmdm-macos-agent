@@ -4,7 +4,7 @@ This private repository contains unreleased Apache-2.0-licensed development
 code for the native BrewMDM endpoint on Apple Silicon Macs. It is not yet a
 usable agent or a distributed product.
 
-The current foundation contains five Swift library targets:
+The current foundation contains six Swift library targets:
 
 - `BrewMDMInventoryCore` validates and projects hostile
   `brew info --json=v2 --installed` output;
@@ -17,11 +17,14 @@ The current foundation contains five Swift library targets:
   process-memory credentials.
 - `BrewMDMReportingTransport` acquires an ephemeral device session and reports
   a verified Homebrew snapshot through a bounded HTTPS transport.
+- `BrewMDMEnrollmentTransport` drives the existing owner-approved interactive
+  device claim flow through a redacted in-memory capability.
 
 The reporting transport has no daemon, installer, launchd item, durable queue,
-reporting cadence, enrollment, generic credential persistence, XPC helper,
+reporting cadence, enrollment persistence or UI, generic credential persistence, XPC helper,
 privileged operation, package mutation, signing, notarisation, update channel
-or release artifact. See [reporting transport](docs/reporting-transport.md) and
+or release artifact. See [reporting transport](docs/reporting-transport.md),
+[enrollment transport](docs/enrollment-transport.md), and
 [device identity custody](docs/device-identity.md).
 
 ## Supported development matrix

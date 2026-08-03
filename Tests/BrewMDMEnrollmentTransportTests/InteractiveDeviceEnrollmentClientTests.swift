@@ -1,0 +1,602 @@
+import BrewMDMDeviceIdentity
+import BrewMDMProtocol
+import CryptoKit
+import Foundation
+import Synchronization
+import Testing
+
+@testable import BrewMDMEnrollmentTransport
+
+@Suite("Interactive device enrollment client")
+struct InteractiveDeviceEnrollmentClientTests {
+  @Test("one cycle binds exact initiation preapproval challenge completion and receipt bytes")
+  func completesOneExactlyBoundCycle() async throws {
+    let signingKey = EnrollmentTestSigningKey()
+    let publicKey = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+      try signingKey.publicKeyX963()
+    )
+    let initiation = Data(
+      #"{"messageType":"interactive-claim-initiation","proposedDeviceName":"Build Mac","proposedPlacement":"engineering/macos","protocolVersion":1,"publicKey":"\#(publicKey)"}"#
+        .utf8
+    )
+    let claimSecretBytes = Data(0..<32)
+    let created = try createdResponse(
+      bodyDigest: digest(initiation),
+      claimSecret: claimSecretBytes
+    )
+    let challengeBody = Data("{}".utf8)
+    let completionChallenge = try challengeResponse(bodyDigest: digest(challengeBody))
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        #expect(body == initiation)
+        return EnrollmentHTTPResponse(statusCode: 201, retryAfter: nil, body: created)
+      },
+      provePreapproval: { body, claimID, claimSecret in
+        #expect(claimID == testClaimId)
+        #expect(claimSecret.withUnsafeBytes { Data($0) } == claimSecretBytes)
+        try assertProof(
+          body,
+          publicKey: publicKey,
+          expectedEnvelope: preapprovalEnvelope(bodyDigest: digest(initiation))
+        )
+        return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { body, claimID, claimSecret in
+        #expect(body == challengeBody)
+        #expect(claimID == testClaimId)
+        #expect(claimSecret.withUnsafeBytes { Data($0) } == claimSecretBytes)
+        return EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: completionChallenge
+        )
+      },
+      completeEnrollment: { body, claimID, claimSecret, idempotencyKey in
+        #expect(claimID == testClaimId)
+        #expect(claimSecret.withUnsafeBytes { Data($0) } == claimSecretBytes)
+        #expect(idempotencyKey == "enrollment-operation-0001")
+        try assertProof(
+          body,
+          publicKey: publicKey,
+          expectedEnvelope: completionEnvelope(bodyDigest: digest(challengeBody))
+        )
+        return EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: completionResponse(credentialState: "issued")
+        )
+      }
+    )
+    let idempotencyCount = Mutex(0)
+    let client = InteractiveDeviceEnrollmentClient(
+      origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+      signingKey: signingKey,
+      transport: transport,
+      unixSeconds: { 1_785_751_200 },
+      idempotencyKey: {
+        idempotencyCount.withLock { $0 += 1 }
+        return "enrollment-operation-0001"
+      }
+    )
+
+    let pending = try await client.begin(
+      proposedDeviceName: "Build Mac",
+      proposedPlacement: "engineering/macos"
+    )
+    let verificationURI = try #require(
+      URL(string: "https://brewmdm.uk/activate-device?code=01HJKMNP")
+    )
+    #expect(
+      pending.presentation
+        == EnrollmentPresentation(
+          verificationURI: verificationURI,
+          locatorCode: "01HJKMNP",
+          expiresAt: 1_785_751_800
+        ))
+
+    try await pending.provePreapproval()
+    let result = try await pending.complete()
+
+    #expect(
+      result.receipt
+        == EnrollmentReceipt(
+          organizationId: testOrganizationId,
+          deviceId: testDeviceId,
+          keyId: testKeyId,
+          deviceName: "Build Mac",
+          placement: "engineering/macos",
+          enrolledAt: "2026-08-03T10:00:00.000Z"
+        ))
+    #expect(await transport.requestCounts() == [1, 1, 1, 1])
+    #expect(idempotencyCount.withLock { $0 } == 1)
+  }
+
+  @Test("preapproval retries only definitive non-mutating outcomes")
+  func retriesDefinitivePreapprovalOutcome() async throws {
+    let attempt = Mutex(0)
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        let current = attempt.withLock { value in
+          value += 1
+          return value
+        }
+        return EnrollmentHTTPResponse(
+          statusCode: current == 1 ? 503 : 204,
+          retryAfter: current == 1 ? "30" : nil,
+          body: Data()
+        )
+      },
+      claimChallenge: unexpectedClaimAction,
+      completeEnrollment: unexpectedCompletion
+    )
+    let pending = try await makePending(transport: transport)
+
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      try await pending.provePreapproval()
+    }
+    try await pending.provePreapproval()
+
+    #expect(await transport.requestCounts() == [1, 2, 0, 0])
+  }
+
+  @Test("post-dispatch preapproval ambiguity is outcome-unknown but may progress after approval")
+  func preservesCapabilityAfterAmbiguousPreapproval() async throws {
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        throw EnrollmentHTTPTransportError.cancelledPostDispatch
+      },
+      claimChallenge: { body, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try challengeResponse(bodyDigest: digest(body))
+        )
+      },
+      completeEnrollment: { _, _, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: completionResponse(credentialState: "issued")
+        )
+      }
+    )
+    let pending = try await makePending(transport: transport)
+
+    await #expect(throws: EnrollmentTransportError.preapprovalOutcomeUnknown) {
+      try await pending.provePreapproval()
+    }
+    let result = try await pending.complete()
+
+    #expect(result.receipt.deviceId == testDeviceId)
+    #expect(await transport.requestCounts() == [1, 1, 1, 1])
+  }
+
+  @Test("completion ambiguity replays the exact proof bytes and idempotency key")
+  func replaysExactCompletionOperation() async throws {
+    let attempts = Mutex([(Data, String)]())
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { body, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try challengeResponse(bodyDigest: digest(body))
+        )
+      },
+      completeEnrollment: { body, _, _, key in
+        let count = attempts.withLock { values in
+          values.append((body, key))
+          return values.count
+        }
+        if count == 1 {
+          throw EnrollmentHTTPTransportError.cancelledPostDispatch
+        }
+        return EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: completionResponse(credentialState: "not-reissued")
+        )
+      }
+    )
+    let idempotencyCount = Mutex(0)
+    let pending = try await makePending(
+      transport: transport,
+      idempotencyKey: {
+        idempotencyCount.withLock { $0 += 1 }
+        return "enrollment-operation-0001"
+      }
+    )
+    try await pending.provePreapproval()
+
+    await #expect(throws: EnrollmentTransportError.retryable(.completion)) {
+      _ = try await pending.complete()
+    }
+    let result = try await pending.complete()
+
+    let captured = attempts.withLock { $0 }
+    #expect(captured.count == 2)
+    #expect(captured[0].0 == captured[1].0)
+    #expect(captured[0].1 == captured[1].1)
+    #expect(result.receipt.deviceId == testDeviceId)
+    #expect(await transport.requestCounts() == [1, 1, 1, 2])
+    #expect(idempotencyCount.withLock { $0 } == 1)
+  }
+
+  @Test("Sendable capability copies permit only one in-flight action")
+  func linearizesConcurrentCapabilityActions() async throws {
+    let started = Mutex(false)
+    let released = Mutex(false)
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        started.withLock { $0 = true }
+        while !released.withLock({ $0 }) { await Task.yield() }
+        return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: unexpectedClaimAction,
+      completeEnrollment: unexpectedCompletion
+    )
+    let pending = try await makePending(transport: transport)
+    let first = Task { try await pending.provePreapproval() }
+    while !started.withLock({ $0 }) { await Task.yield() }
+
+    await #expect(throws: EnrollmentTransportError.concurrentAction) {
+      try await pending.provePreapproval()
+    }
+    released.withLock { $0 = true }
+    try await first.value
+
+    #expect(await transport.requestCounts() == [1, 1, 0, 0])
+  }
+
+  @Test("begin distinguishes pre-dispatch cancellation from retryable post-dispatch ambiguity")
+  func classifiesBeginCancellationAndAmbiguity() async throws {
+    let retryableStatus = EnrollmentTestTransport(
+      createClaim: { _ in
+        EnrollmentHTTPResponse(statusCode: 503, retryAfter: "30", body: Data())
+      },
+      provePreapproval: unexpectedClaimAction,
+      claimChallenge: unexpectedClaimAction,
+      completeEnrollment: unexpectedCompletion
+    )
+    await expectBeginFailure(
+      transport: retryableStatus,
+      error: .retryable(.preapproval)
+    )
+
+    let cancelledBeforeDispatch = EnrollmentTestTransport(
+      createClaim: { _ in throw EnrollmentHTTPTransportError.cancelledPreDispatch },
+      provePreapproval: unexpectedClaimAction,
+      claimChallenge: unexpectedClaimAction,
+      completeEnrollment: unexpectedCompletion
+    )
+    await expectBeginFailure(transport: cancelledBeforeDispatch, error: .cancelled)
+
+    let ambiguousAfterDispatch = EnrollmentTestTransport(
+      createClaim: { _ in throw EnrollmentHTTPTransportError.cancelledPostDispatch },
+      provePreapproval: unexpectedClaimAction,
+      claimChallenge: unexpectedClaimAction,
+      completeEnrollment: unexpectedCompletion
+    )
+    await expectBeginFailure(
+      transport: ambiguousAfterDispatch,
+      error: .retryable(.preapproval)
+    )
+
+    #expect(await retryableStatus.requestCounts() == [1, 0, 0, 0])
+    #expect(await cancelledBeforeDispatch.requestCounts() == [1, 0, 0, 0])
+    #expect(await ambiguousAfterDispatch.requestCounts() == [1, 0, 0, 0])
+  }
+}
+
+private actor EnrollmentTestTransport: EnrollmentHTTPTransport {
+  typealias CreateClaim = @Sendable (Data) async throws -> EnrollmentHTTPResponse
+  typealias ClaimAction =
+    @Sendable (
+      Data, String, DeviceClaimSecret
+    ) async throws -> EnrollmentHTTPResponse
+  typealias Completion =
+    @Sendable (
+      Data, String, DeviceClaimSecret, String
+    ) async throws -> EnrollmentHTTPResponse
+
+  private let createClaimHandler: CreateClaim
+  private let provePreapprovalHandler: ClaimAction
+  private let claimChallengeHandler: ClaimAction
+  private let completeEnrollmentHandler: Completion
+  private var counts = [0, 0, 0, 0]
+
+  init(
+    createClaim: @escaping CreateClaim,
+    provePreapproval: @escaping ClaimAction,
+    claimChallenge: @escaping ClaimAction,
+    completeEnrollment: @escaping Completion
+  ) {
+    createClaimHandler = createClaim
+    provePreapprovalHandler = provePreapproval
+    claimChallengeHandler = claimChallenge
+    completeEnrollmentHandler = completeEnrollment
+  }
+
+  func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
+    counts[0] += 1
+    return try await createClaimHandler(body)
+  }
+
+  func provePreapproval(
+    body: Data,
+    claimID: String,
+    claimSecret: DeviceClaimSecret
+  ) async throws -> EnrollmentHTTPResponse {
+    counts[1] += 1
+    return try await provePreapprovalHandler(body, claimID, claimSecret)
+  }
+
+  func claimChallenge(
+    body: Data,
+    claimID: String,
+    claimSecret: DeviceClaimSecret
+  ) async throws -> EnrollmentHTTPResponse {
+    counts[2] += 1
+    return try await claimChallengeHandler(body, claimID, claimSecret)
+  }
+
+  func completeEnrollment(
+    body: Data,
+    claimID: String,
+    claimSecret: DeviceClaimSecret,
+    idempotencyKey: String
+  ) async throws -> EnrollmentHTTPResponse {
+    counts[3] += 1
+    return try await completeEnrollmentHandler(body, claimID, claimSecret, idempotencyKey)
+  }
+
+  func requestCounts() -> [Int] { counts }
+}
+
+private final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
+  let backing = DeviceIdentityKeyBacking.softwareKeychain
+  private let key = P256.Signing.PrivateKey()
+
+  func publicKeyX963() throws -> Data { key.publicKey.x963Representation }
+
+  func sign(_ message: Data) throws -> Data {
+    try key.signature(for: message).rawRepresentation
+  }
+}
+
+private let testOrganizationId = "123e4567-e89b-42d3-a456-426614174000"
+private let testClaimId = "123e4567-e89b-42d3-a456-426614174001"
+private let testDeviceId = "123e4567-e89b-42d3-a456-426614174002"
+private let testKeyId = "123e4567-e89b-42d3-a456-426614174003"
+private let preapprovalChallengeId = "123e4567-e89b-42d3-a456-426614174004"
+private let completionChallengeId = "123e4567-e89b-42d3-a456-426614174005"
+private let sessionId = "123e4567-e89b-42d3-a456-426614174006"
+private let preapprovalChallenge = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+  Data(32..<64)
+)
+private let completionChallenge = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+  Data(64..<96)
+)
+
+private func makePending(
+  transport: EnrollmentTestTransport,
+  idempotencyKey: @escaping @Sendable () throws -> String = {
+    "enrollment-operation-0001"
+  }
+) async throws -> PendingEnrollmentCapability {
+  let client = InteractiveDeviceEnrollmentClient(
+    origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+    signingKey: EnrollmentTestSigningKey(),
+    transport: transport,
+    unixSeconds: { 1_785_751_200 },
+    idempotencyKey: idempotencyKey
+  )
+  return try await client.begin(
+    proposedDeviceName: "Build Mac",
+    proposedPlacement: "engineering/macos"
+  )
+}
+
+private func expectBeginFailure(
+  transport: EnrollmentTestTransport,
+  error: EnrollmentTransportError
+) async {
+  do {
+    let client = try InteractiveDeviceEnrollmentClient(
+      origin: EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+      signingKey: EnrollmentTestSigningKey(),
+      transport: transport,
+      unixSeconds: { 1_785_751_200 },
+      idempotencyKey: { "enrollment-operation-0001" }
+    )
+    _ = try await client.begin(
+      proposedDeviceName: "Build Mac",
+      proposedPlacement: "engineering/macos"
+    )
+    Issue.record("expected begin to fail")
+  } catch let caught as EnrollmentTransportError {
+    #expect(caught == error)
+  } catch {
+    Issue.record("unexpected error: \(error)")
+  }
+}
+
+private let unexpectedClaimAction: EnrollmentTestTransport.ClaimAction = { _, _, _ in
+  Issue.record("unexpected claim action")
+  return EnrollmentHTTPResponse(statusCode: 500, retryAfter: nil, body: Data())
+}
+
+private let unexpectedCompletion: EnrollmentTestTransport.Completion = { _, _, _, _ in
+  Issue.record("unexpected completion")
+  return EnrollmentHTTPResponse(statusCode: 500, retryAfter: nil, body: Data())
+}
+
+private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
+  try JSONSerialization.data(
+    withJSONObject: [
+      "messageType": "interactive-claim-created",
+      "protocolVersion": 1,
+      "claimId": testClaimId,
+      "claimSecret": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(claimSecret),
+      "locatorCode": "01HJKMNP",
+      "verificationUri": "https://brewmdm.uk/activate-device?code=01HJKMNP",
+      "expiresAt": 1_785_751_800,
+      "challenge": preapprovalChallenge,
+      "challengeId": preapprovalChallengeId,
+      "deviceId": testDeviceId,
+      "keyId": testKeyId,
+      "method": "POST",
+      "registeredRoute": "/agent/v1/enrollment/complete",
+      "issuedAt": 1_785_751_200,
+      "challengeExpiresAt": 1_785_751_500,
+      "bodyDigest": bodyDigest,
+    ], options: [.sortedKeys])
+}
+
+private func challengeResponse(bodyDigest: String) throws -> Data {
+  try JSONSerialization.data(
+    withJSONObject: [
+      "messageType": "proof-challenge",
+      "protocolVersion": 1,
+      "proofKind": "enrollment-key-possession",
+      "challenge": completionChallenge,
+      "challengeId": completionChallengeId,
+      "deviceId": testDeviceId,
+      "keyId": testKeyId,
+      "method": "POST",
+      "registeredRoute": "/agent/v1/enrollment/complete",
+      "issuedAt": 1_785_751_200,
+      "expiresAt": 1_785_751_500,
+      "bodyDigest": bodyDigest,
+    ], options: [.sortedKeys])
+}
+
+private func completionResponse(credentialState: String) -> Data {
+  let receipt: [String: Any] = [
+    "organizationId": testOrganizationId,
+    "claimId": testClaimId,
+    "deviceId": testDeviceId,
+    "keyId": testKeyId,
+    "sessionId": sessionId,
+    "deviceName": "Build Mac",
+    "placement": "engineering/macos",
+    "enrolledAt": "2026-08-03T10:00:00.000Z",
+    "sessionIdleExpiresAt": "2026-08-03T10:05:00.000Z",
+    "sessionAbsoluteExpiresAt": "2026-08-03T10:15:00.000Z",
+  ]
+  var object: [String: Any] = [
+    "credentialState": credentialState,
+    "receipt": receipt,
+  ]
+  if credentialState == "issued" {
+    object["session"] = [
+      "messageType": "device-session",
+      "protocolVersion": 1,
+      "authorizationScheme": "Bearer",
+      "sessionToken": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(96..<128)),
+      "issuedAt": 1_785_751_200,
+      "idleExpiresAt": 1_785_751_500,
+      "expiresAt": 1_785_752_100,
+    ]
+  }
+  return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+}
+
+private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV1 {
+  DeviceAuthenticationSignedEnvelopeV1(
+    proofKind: .enrollmentKeyPossession,
+    challenge: preapprovalChallenge,
+    challengeId: preapprovalChallengeId,
+    deviceId: testDeviceId,
+    keyId: testKeyId,
+    method: "POST",
+    registeredRoute: "/agent/v1/enrollment/complete",
+    issuedAt: 1_785_751_200,
+    expiresAt: 1_785_751_500,
+    bodyDigest: bodyDigest
+  )
+}
+
+private func completionEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV1 {
+  DeviceAuthenticationSignedEnvelopeV1(
+    proofKind: .enrollmentKeyPossession,
+    challenge: completionChallenge,
+    challengeId: completionChallengeId,
+    deviceId: testDeviceId,
+    keyId: testKeyId,
+    method: "POST",
+    registeredRoute: "/agent/v1/enrollment/complete",
+    issuedAt: 1_785_751_200,
+    expiresAt: 1_785_751_500,
+    bodyDigest: bodyDigest
+  )
+}
+
+private func assertProof(
+  _ body: Data,
+  publicKey: String,
+  expectedEnvelope: DeviceAuthenticationSignedEnvelopeV1
+) throws {
+  let value = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+  #expect(
+    Set(value.keys) == [
+      "messageType", "protocolVersion", "proofKind", "challenge", "challengeId", "deviceId",
+      "keyId", "method", "registeredRoute", "issuedAt", "expiresAt", "bodyDigest",
+      "signature",
+    ])
+  #expect(value["messageType"] as? String == "proof-submission")
+  #expect(value["proofKind"] as? String == "enrollment-key-possession")
+  let envelope = DeviceAuthenticationSignedEnvelopeV1(
+    proofKind: .enrollmentKeyPossession,
+    challenge: try #require(value["challenge"] as? String),
+    challengeId: try #require(value["challengeId"] as? String),
+    deviceId: try #require(value["deviceId"] as? String),
+    keyId: try #require(value["keyId"] as? String),
+    method: try #require(value["method"] as? String),
+    registeredRoute: try #require(value["registeredRoute"] as? String),
+    issuedAt: try #require((value["issuedAt"] as? NSNumber)?.uint64Value),
+    expiresAt: try #require((value["expiresAt"] as? NSNumber)?.uint64Value),
+    bodyDigest: try #require(value["bodyDigest"] as? String)
+  )
+  #expect(envelope == expectedEnvelope)
+  #expect(
+    try DeviceAuthenticationProtocolV1.verifySignature(
+      publicKey: publicKey,
+      signature: #require(value["signature"] as? String),
+      envelope: envelope
+    ))
+}
+
+private func digest(_ data: Data) -> String {
+  DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+}
