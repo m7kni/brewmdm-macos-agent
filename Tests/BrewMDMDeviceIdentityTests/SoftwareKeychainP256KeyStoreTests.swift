@@ -7,6 +7,8 @@ import Testing
 
 @Test("software fallback persists one signing key in an isolated Keychain item")
 func softwareFallbackPersistsAndSigns() throws {
+    deviceIdentityKeychainTestLock.lock()
+    defer { deviceIdentityKeychainTestLock.unlock() }
     let applicationTag = Data("com.brewmdm.tests.device-identity.\(UUID().uuidString)".utf8)
     defer { deleteTestKey(applicationTag: applicationTag) }
     let store = SoftwareKeychainP256KeyStore(
@@ -40,6 +42,29 @@ func softwareFallbackPersistsAndSigns() throws {
     #expect(Mirror(reflecting: first).children.first?.value as? String == "software-keychain")
 }
 
+@Test("software Keychain staged locator reloads and deletes only its isolated key")
+func softwareKeychainStagedLocatorReloadsAndDeletes() throws {
+    deviceIdentityKeychainTestLock.lock()
+    defer { deviceIdentityKeychainTestLock.unlock() }
+    let namespace = "com.brewmdm.tests.device-identity.\(UUID().uuidString)"
+    let locator = "lifecycle.rotation.\(UUID().uuidString.lowercased()).software-keychain"
+    let store = NativeDeviceIdentityLocatedKeyStore(namespace: namespace)
+    defer { deleteLocatedSoftwareTestKey(namespace: namespace, locator: locator) }
+
+    let created = try store.createSigningKey(
+        backing: .softwareKeychain,
+        locator: locator
+    )
+    let reloaded = try #require(
+        try store.loadSigningKey(backing: .softwareKeychain, locator: locator)
+    )
+
+    #expect(try created.publicKeyX963() == reloaded.publicKeyX963())
+    #expect(try store.deleteSigningKey(backing: .softwareKeychain, locator: locator))
+    #expect(try store.loadSigningKey(backing: .softwareKeychain, locator: locator) == nil)
+    #expect(try !store.deleteSigningKey(backing: .softwareKeychain, locator: locator))
+}
+
 private func deleteTestKey(applicationTag: Data) {
     let query: [CFString: Any] = [
         kSecClass: kSecClassKey,
@@ -49,4 +74,8 @@ private func deleteTestKey(applicationTag: Data) {
     ]
     let status = SecItemDelete(query as CFDictionary)
     #expect(status == errSecSuccess || status == errSecItemNotFound)
+}
+
+private func deleteLocatedSoftwareTestKey(namespace: String, locator: String) {
+    deleteTestKey(applicationTag: Data((namespace + ".software-key." + locator).utf8))
 }

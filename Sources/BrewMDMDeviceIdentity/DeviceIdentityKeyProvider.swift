@@ -1,9 +1,9 @@
 import CryptoKit
 import Foundation
 
-public enum DeviceIdentityKeyBacking: Equatable, Sendable {
-    case secureEnclave
-    case softwareKeychain
+public enum DeviceIdentityKeyBacking: String, Codable, Equatable, Sendable {
+    case secureEnclave = "secure-enclave"
+    case softwareKeychain = "software-keychain"
 }
 
 public protocol DeviceIdentitySigningKey: Sendable {
@@ -23,26 +23,19 @@ public protocol DeviceIdentityKeyProvider: Sendable {
 }
 
 public struct ProductionDeviceIdentityKeyProvider: DeviceIdentityKeyProvider {
-    private let secureEnclaveIsAvailable: @Sendable () -> Bool
-    private let secureEnclaveStore: any DeviceIdentityKeyStore
-    private let softwareKeychainStore: any DeviceIdentityKeyStore
+    private let loader: @Sendable () throws -> any DeviceIdentitySigningKey
 
     public init() {
         self.init(keychainNamespace: "com.brewmdm.agent.device-identity.v1")
     }
 
     init(keychainNamespace: String) {
-        self.init(
-            secureEnclaveIsAvailable: { SecureEnclave.isAvailable },
-            secureEnclaveStore: SecureEnclaveP256KeyStore(
-                service: keychainNamespace + ".secure-enclave",
-                account: "signing-key"
-            ),
-            softwareKeychainStore: SoftwareKeychainP256KeyStore(
-                applicationTag: Data((keychainNamespace + ".software-key").utf8),
-                label: "BrewMDM agent device identity signing key"
-            )
+        let lifecycleProvider = DeviceIdentityLifecycleKeyProvider(
+            keychainNamespace: keychainNamespace
         )
+        self.loader = {
+            try lifecycleProvider.loadOrCreateActiveSigningKey()
+        }
     }
 
     init(
@@ -50,13 +43,7 @@ public struct ProductionDeviceIdentityKeyProvider: DeviceIdentityKeyProvider {
         secureEnclaveStore: any DeviceIdentityKeyStore,
         softwareKeychainStore: any DeviceIdentityKeyStore
     ) {
-        self.secureEnclaveIsAvailable = secureEnclaveIsAvailable
-        self.secureEnclaveStore = secureEnclaveStore
-        self.softwareKeychainStore = softwareKeychainStore
-    }
-
-    public func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey {
-        do {
+        self.loader = {
             let existingSecureEnclaveKey = try secureEnclaveStore.loadSigningKey()
             let existingSoftwareKey = try softwareKeychainStore.loadSigningKey()
             switch (existingSecureEnclaveKey, existingSoftwareKey) {
@@ -71,6 +58,12 @@ public struct ProductionDeviceIdentityKeyProvider: DeviceIdentityKeyProvider {
                 return try secureEnclaveStore.createSigningKey()
             }
             return try softwareKeychainStore.createSigningKey()
+        }
+    }
+
+    public func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey {
+        do {
+            return try loader()
         } catch {
             throw DeviceIdentityError.keyCreationFailed
         }

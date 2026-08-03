@@ -30,8 +30,36 @@ key, the provider treats the conflicting authority as an error instead of
 guessing. Neither production signer
 has a private-key export API. The only exported key material is the validated
 65-byte uncompressed X9.63 public key (`0x04 || X[32] || Y[32]`). Key loss is
-recovered by owner-authorized re-enrollment. Key rotation is outside this
-slice.
+recovered by owner-authorized re-enrollment.
+
+## Lifecycle key custody
+
+Rotation stages a fresh key in the active key's existing backing. Re-enrollment
+without a usable active key prefers Secure Enclave and falls back to the
+software Keychain; it never silently migrates an existing usable software key.
+Every generated key has a distinct immutable locator, and an active/staged
+locator collision fails closed.
+
+One secret-free Keychain record tracks operation ID and kind, phase, backing,
+active/staged locators and public-key fingerprints. The durable phases are
+`preparing`, `staged`, `discarding`, `server-committed`, `promoting`, and
+`cleanup-required`. `discarding` is restricted to pre-commit staged cleanup
+while the old active pointer remains authoritative. Server-commit evidence is
+monotonic: a staged-key authentication can advance custody, while old-key
+authentication can establish non-commit only before any commit evidence.
+
+Lifecycle transitions hold a Darwin advisory file lock across record, key and
+active-pointer operations. Record replacement is compare-and-replace and the
+phase graph cannot regress, so a stale process cannot recreate or overwrite a
+removed or advanced marker. Promotion first persists server commitment, then
+atomically changes the active pointer and reloads/sign-tests the staged key.
+Only then may old material be deleted. Every phase resumes idempotently after
+restart; missing, duplicate or mismatched records, locators, backings or
+fingerprints fail closed without deleting authoritative material.
+
+Lifecycle state never contains a private key, session token, claim credential
+or server secret. The provider exposes no recovery guess: `staged` requires
+server reconciliation, and cleanup retries remain explicit.
 
 The access policy deliberately requires no biometric or interactive prompt.
 This library is intended for the future unattended, dedicated agent account;
@@ -40,8 +68,9 @@ work.
 
 ## Proof boundary
 
-`DeviceIdentityProofBuilder` signs only the protocol-owned twelve-frame bytes
-from `BrewMDMProtocol`. CryptoKit raw signatures and Security-framework DER
+`DeviceIdentityProofBuilder` signs only protocol-owned framed bytes from
+`BrewMDMProtocol`, including the v0.2 authentication and v0.3 lifecycle
+domains. CryptoKit raw signatures and Security-framework DER
 signatures are converted to exact 64-byte IEEE-P1363, normalized to low-S by
 the protocol implementation, encoded as canonical unpadded base64url and
 verified against the exported public key before they leave the builder.

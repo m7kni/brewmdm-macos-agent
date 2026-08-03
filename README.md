@@ -13,7 +13,8 @@ The current foundation contains four Swift library targets:
 - `BrewMDMMacOSProcess` runs the two fixed read-only Homebrew commands through
   a bounded native process adapter;
 - `BrewMDMDeviceIdentity` owns Secure Enclave-preferred P-256 key custody,
-  protocol proof construction and redacted process-memory credentials.
+  protocol proof construction, crash-safe staged lifecycle keys and redacted
+  process-memory credentials.
 
 There is no CLI, daemon, installer, enrollment, network transport, device
 identity HTTP flow, generic credential persistence, XPC helper, privileged
@@ -47,7 +48,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`77c80e3f92452102a10d113a2506862fc10cff5f`. Tags, branches and semantic
+`c4671993c99d75dbce4402a9beb8ce479d5a5f9c`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.

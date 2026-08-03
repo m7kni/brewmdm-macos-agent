@@ -55,6 +55,8 @@ func availableSecureEnclaveFailureIsFixedAndDoesNotDowngrade() {
 
 @Test("production composition chooses the strongest available key backing")
 func productionCompositionChoosesStrongestAvailableBacking() throws {
+    deviceIdentityKeychainTestLock.lock()
+    defer { deviceIdentityKeychainTestLock.unlock() }
     let namespace = "com.brewmdm.tests.device-identity.\(UUID().uuidString)"
     defer { deleteProductionCompositionTestKeys(namespace: namespace) }
     let provider = ProductionDeviceIdentityKeyProvider(keychainNamespace: namespace)
@@ -62,6 +64,29 @@ func productionCompositionChoosesStrongestAvailableBacking() throws {
     let key = try provider.loadOrCreateSigningKey()
 
     #expect(key.backing == (SecureEnclave.isAvailable ? .secureEnclave : .softwareKeychain))
+}
+
+@Test("production composition follows the promoted lifecycle active pointer")
+func productionCompositionFollowsPromotedLifecyclePointer() throws {
+    deviceIdentityKeychainTestLock.lock()
+    defer { deviceIdentityKeychainTestLock.unlock() }
+    let namespace = "com.brewmdm.tests.device-identity.\(UUID().uuidString)"
+    let operationID = UUID()
+    defer { deletePromotedLifecycleTestKeys(namespace: namespace, operationID: operationID) }
+    let lifecycle = DeviceIdentityLifecycleKeyProvider(keychainNamespace: namespace)
+    _ = try lifecycle.loadOrCreateActiveSigningKey()
+    let staged = try lifecycle.stage(operationID: operationID, kind: .rotation)
+    let stagedPublicKey = try #require(staged.stagedSigningKey).publicKeyX963()
+    _ = try lifecycle.record(
+        evidence: .serverCommitted,
+        operationID: operationID,
+        kind: .rotation
+    )
+
+    let production = ProductionDeviceIdentityKeyProvider(keychainNamespace: namespace)
+    let loaded = try production.loadOrCreateSigningKey()
+
+    #expect(try loaded.publicKeyX963() == stagedPublicKey)
 }
 
 @Test("an existing software identity is not rotated when Secure Enclave becomes available")
@@ -212,4 +237,35 @@ private func deleteProductionCompositionTestKeys(namespace: String) {
         let status = SecItemDelete(query as CFDictionary)
         #expect(status == errSecSuccess || status == errSecItemNotFound)
     }
+    let lifecycleQuery: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: namespace + ".lifecycle-state",
+    ]
+    let lifecycleStatus = SecItemDelete(lifecycleQuery as CFDictionary)
+    #expect(lifecycleStatus == errSecSuccess || lifecycleStatus == errSecItemNotFound)
+    DeviceIdentityLifecycleFileLock.removeFileIfPresent(
+        identifier: namespace + ".lifecycle-state"
+    )
+}
+
+private func deletePromotedLifecycleTestKeys(namespace: String, operationID: UUID) {
+    deleteProductionCompositionTestKeys(namespace: namespace)
+    let store = NativeDeviceIdentityLocatedKeyStore(namespace: namespace)
+    for backing in [
+        DeviceIdentityKeyBacking.secureEnclave,
+        .softwareKeychain,
+    ] {
+        for locator in [
+            "lifecycle.rotation.\(operationID.uuidString.lowercased()).secure-enclave",
+            "lifecycle.rotation.\(operationID.uuidString.lowercased()).software-keychain",
+        ] {
+            _ = try? store.deleteSigningKey(backing: backing, locator: locator)
+        }
+    }
+    let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: namespace + ".lifecycle-state",
+    ]
+    let status = SecItemDelete(query as CFDictionary)
+    #expect(status == errSecSuccess || status == errSecItemNotFound)
 }

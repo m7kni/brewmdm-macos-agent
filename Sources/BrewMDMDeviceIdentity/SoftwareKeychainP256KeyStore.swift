@@ -10,6 +10,7 @@ public enum DeviceIdentityError: String, Error, Equatable, Sendable {
     case invalidSignature = "invalid-signature"
     case invalidProof = "invalid-proof"
     case invalidCredential = "invalid-credential"
+    case lifecycleConflict = "lifecycle-conflict"
 }
 
 extension DeviceIdentityError: CustomStringConvertible, CustomDebugStringConvertible {
@@ -54,6 +55,24 @@ struct SoftwareKeychainP256KeyStore: DeviceIdentityKeyStore {
             return winner
         }
         throw DeviceIdentityError.keyCreationFailed
+    }
+
+    @discardableResult
+    func deleteSigningKey() throws -> Bool {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassKey,
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            kSecAttrApplicationTag: applicationTag,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecSuccess {
+            return true
+        }
+        if status == errSecItemNotFound {
+            return false
+        }
+        throw DeviceIdentityError.keychainFailure
     }
 
     private func loadKey() throws -> SecKey? {

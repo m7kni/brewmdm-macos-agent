@@ -55,6 +55,24 @@ struct SecureEnclaveP256KeyStore: DeviceIdentityKeyStore {
         throw DeviceIdentityError.keychainFailure
     }
 
+    @discardableResult
+    func deleteSigningKey() throws -> Bool {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecAttrSynchronizable: false,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecSuccess {
+            return true
+        }
+        if status == errSecItemNotFound {
+            return false
+        }
+        throw DeviceIdentityError.keychainFailure
+    }
+
     private func loadRepresentation() throws -> Data? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
