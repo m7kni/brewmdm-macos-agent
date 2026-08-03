@@ -35,12 +35,12 @@ struct DeviceSessionClientTests {
             "issuedAt", "expiresAt", "bodyDigest", "signature",
           ])
         #expect(proof["messageType"] as? String == "proof-submission")
-        let envelope = try #require(envelope(from: proof))
+        let signedEnvelope = try #require(signedEnvelope(from: proof))
         #expect(
           try DeviceAuthenticationProtocolV1.verifySignature(
             publicKey: signingKey.publicKey,
             signature: try #require(proof["signature"] as? String),
-            envelope: envelope
+            envelope: signedEnvelope
           )
         )
         return AgentHTTPResponse(
@@ -524,7 +524,9 @@ private func makeClient(
   )
 }
 
-private func envelope(from proof: [String: Any]) -> DeviceAuthenticationSignedEnvelopeV1? {
+private func signedEnvelope(
+  from proof: [String: Any]
+) -> DeviceAuthenticationSignedEnvelopeV1? {
   guard let proofKindText = proof["proofKind"] as? String,
     let proofKind = DeviceAuthenticationProofKindV1(rawValue: proofKindText),
     let challenge = proof["challenge"] as? String,
