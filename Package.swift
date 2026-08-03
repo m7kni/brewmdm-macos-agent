@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "c4671993c99d75dbce4402a9beb8ce479d5a5f9c"
+let protocolRevision = "2de877d63d181319781532299f51084d3b33323e"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "BrewMDMDeviceIdentity", targets: ["BrewMDMDeviceIdentity"]),
         .library(name: "BrewMDMReportingTransport", targets: ["BrewMDMReportingTransport"]),
         .library(name: "BrewMDMEnrollmentTransport", targets: ["BrewMDMEnrollmentTransport"]),
+        .library(name: "BrewMDMPolicy", targets: ["BrewMDMPolicy"]),
     ],
     dependencies: [
         .package(
@@ -62,6 +63,12 @@ let package = Package(
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),
+        .target(
+            name: "BrewMDMPolicy",
+            dependencies: [
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
         .testTarget(
             name: "BrewMDMInventoryCoreTests",
             dependencies: [
@@ -102,6 +109,13 @@ let package = Package(
             dependencies: [
                 "BrewMDMEnrollmentTransport",
                 "BrewMDMDeviceIdentity",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .testTarget(
+            name: "BrewMDMPolicyTests",
+            dependencies: [
+                "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),

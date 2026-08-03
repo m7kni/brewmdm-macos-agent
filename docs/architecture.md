@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`c4671993c99d75dbce4402a9beb8ce479d5a5f9c`. Dependency direction is one way:
+`2de877d63d181319781532299f51084d3b33323e`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -75,6 +75,31 @@ immutable `not-reissued` response is safe success. Any first-response session
 bearer is validated and discarded. Capability copies share linearizable state,
 and secret/proof material is dropped at terminal boundaries. The exact
 transport and state contract is [Enrollment transport](enrollment-transport.md).
+
+## Signed policy trust and offline evaluation
+
+`BrewMDMPolicy` consumes immutable protocol v0.4 and owns a library-only
+verified-state boundary. Bootstrap requires package-scoped enrollment authority
+that current runtime targets cannot construct. The sole atomic record is either
+trust-only or a last-known-good policy; corrupt state is never equivalent to
+absence and never permits repinning.
+
+A root transition can pin epoch N+1 while retaining an N-signed policy only for
+offline evaluation. From that transition onward an N-only bundle cannot update
+state. The record retains the N root only as verification identity for decoding
+that cached policy; it can never authorize a new bundle. Without a verified
+root chain, another transition is rejected until an N+1-signed bundle replaces
+the cached policy and its verification identity. Baseline and effective
+revisions are independent monotonic namespaces; same-coordinate retry requires
+the exact authenticated envelope bytes, including its canonical signature set,
+and exact canonical payload bytes.
+
+The included store is an in-memory concurrency/conformance implementation. A
+production file store is deferred until a daemon/install child can establish a
+fixed administrator-owned directory, service identity, traversal and symlink
+denial, atomic replacement and durability rules. This library has no fetch,
+clock, Homebrew execution, package removal, UI, XPC, private-key or session
+authority. Its evaluator receives already-resolved canonical identities only.
 
 ## Platform support
 
