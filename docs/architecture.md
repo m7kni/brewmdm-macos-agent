@@ -23,7 +23,7 @@ HTTPS URL and immutable revision. The credential is never a package input,
 source value or artifact, and this temporary access path disappears when the
 protocol repository reaches its separately approved public-release gate.
 
-## Inventory slice
+## Inventory collection
 
 The first slice is library-only:
 
@@ -43,6 +43,22 @@ codes rather than command output or inventory data.
 Workbrew is a secondary compatibility observation only. Its wrapper path and
 environment never become production authority in this slice.
 
+## Inventory reporting transport
+
+`BrewMDMReportingTransport` is a library-only, one-shot reporting boundary.
+It receives a freshly collected Homebrew inventory snapshot, revalidates its
+protocol encoding, obtains an ephemeral device session, and sends that same
+bounded snapshot to the fixed inventory route. It does not schedule collection
+or retain a report after the call returns.
+
+The transport accepts only an exact HTTPS origin and posts only to fixed agent
+routes. It uses an ephemeral `URLSession` with cache, cookies and URL credential
+storage disabled; redirects are denied. Request and response bodies, request
+and resource timeouts, retry delays, and cancellation are bounded. Credentials
+remain process-memory values supplied by `BrewMDMDeviceIdentity`; they are not
+persisted or exposed in diagnostics. The detailed request, receipt and retry
+contract is [Reporting transport](reporting-transport.md).
+
 ## Platform support
 
 The official matrix is Apple Silicon (`arm64`) macOS 26 and 27. The package
@@ -55,8 +71,7 @@ install anything.
 
 ## Explicitly absent
 
-There is no CLI, daemon, launchd item, installer, persistence, network
-transport, enrollment, device identity, tenant authority, Keychain/Secure
-Enclave work, XPC/helper, package mutation, signing, notarisation, update
-channel, release tag or binary distribution. Apple MDM/DDM remains a separate
-future bounded context and protocol namespace.
+There is no CLI, daemon, launchd item, installer, durable report queue,
+reporting cadence, enrollment, tenant authority, XPC/helper, package mutation,
+signing, notarisation, update channel, release tag or binary distribution.
+Apple MDM/DDM remains a separate future bounded context and protocol namespace.

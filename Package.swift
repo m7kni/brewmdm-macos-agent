@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "BrewMDMInventoryCollector", targets: ["BrewMDMInventoryCollector"]),
         .library(name: "BrewMDMMacOSProcess", targets: ["BrewMDMMacOSProcess"]),
         .library(name: "BrewMDMDeviceIdentity", targets: ["BrewMDMDeviceIdentity"]),
+        .library(name: "BrewMDMReportingTransport", targets: ["BrewMDMReportingTransport"]),
     ],
     dependencies: [
         .package(
@@ -45,6 +46,14 @@ let package = Package(
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),
+        .target(
+            name: "BrewMDMReportingTransport",
+            dependencies: [
+                "BrewMDMDeviceIdentity",
+                "BrewMDMInventoryCollector",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
         .testTarget(
             name: "BrewMDMInventoryCoreTests",
             dependencies: [
@@ -69,6 +78,22 @@ let package = Package(
             dependencies: [
                 "BrewMDMDeviceIdentity",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .testTarget(
+            name: "BrewMDMReportingTransportTests",
+            dependencies: [
+                "BrewMDMReportingTransport",
+                "BrewMDMDeviceIdentity",
+                "BrewMDMInventoryCollector",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .testTarget(
+            name: "BrewMDMReportingTransportPublicAPITests",
+            dependencies: [
+                "BrewMDMReportingTransport",
+                "BrewMDMDeviceIdentity",
             ]
         ),
     ]

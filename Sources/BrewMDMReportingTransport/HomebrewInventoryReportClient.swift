@@ -1,0 +1,353 @@
+import BrewMDMDeviceIdentity
+import BrewMDMProtocol
+import Foundation
+
+public struct HomebrewInventoryReportReceipt: Equatable, Sendable {
+    public let id: String
+    public let collectedAt: String
+    public let acceptedAt: String
+    public let becameCurrent: Bool
+}
+
+public enum HomebrewInventoryReportStatus: Equatable, Sendable {
+    case committed
+    case replayed
+}
+
+public struct HomebrewInventoryReportResult: Equatable, Sendable {
+    public let status: HomebrewInventoryReportStatus
+    public let receipt: HomebrewInventoryReportReceipt
+}
+
+public enum HomebrewInventoryReportError: Error, Equatable, Sendable,
+    CustomStringConvertible, CustomDebugStringConvertible
+{
+    case invalidReport
+    case requestTooLarge
+    case terminal
+    case unavailable
+    case cancelled
+    public var description: String {
+        switch self {
+        case .invalidReport: "invalid-report"
+        case .requestTooLarge: "request-too-large"
+        case .terminal: "terminal"
+        case .unavailable: "unavailable"
+        case .cancelled: "cancelled"
+        }
+    }
+    public var debugDescription: String { description }
+}
+
+public struct HomebrewInventoryReportClient: Sendable {
+    private let collect: @Sendable () async throws -> HomebrewInventorySnapshotV1
+    private let sessionAcquirer: any DeviceSessionAcquiring
+    private let transport: any AgentHTTPTransport
+    private let retryPolicy: ReportingRetryPolicy
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+
+    public init(
+        collect: @escaping @Sendable () async throws -> HomebrewInventorySnapshotV1,
+        sessionAcquirer: any DeviceSessionAcquiring,
+        transport: any AgentHTTPTransport,
+        retryPolicy: ReportingRetryPolicy = .init(),
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { delay in
+            try await Task.sleep(for: .seconds(delay))
+        }
+    ) {
+        self.collect = collect
+        self.sessionAcquirer = sessionAcquirer
+        self.transport = transport
+        self.retryPolicy = retryPolicy
+        self.sleep = sleep
+    }
+
+    public func report() async throws -> HomebrewInventoryReportResult {
+        let bytes = try await retainedReportBytes()
+        var uploadAttempts = 0
+        var sawUnauthorized = false
+        for acquisitionCycle in 1 ... 3 {
+            if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
+            let credential: DeviceSessionCredential
+            do {
+                credential = try await sessionAcquirer.acquireSession()
+            } catch let error as DeviceSessionAcquisitionError {
+                switch error {
+                case .retryable(let retryAfter):
+                    guard acquisitionCycle < 3 else {
+                        throw HomebrewInventoryReportError.unavailable
+                    }
+                    try await sleepBeforeRetry(ordinal: acquisitionCycle, retryAfter: retryAfter)
+                    continue
+                case .terminal:
+                    throw HomebrewInventoryReportError.terminal
+                case .cancelled:
+                    throw HomebrewInventoryReportError.cancelled
+                }
+            } catch is CancellationError {
+                throw HomebrewInventoryReportError.cancelled
+            } catch {
+                if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
+                throw HomebrewInventoryReportError.terminal
+            }
+            while uploadAttempts < 5 {
+                if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
+                uploadAttempts += 1
+                do {
+                    let response = try await transport.inventory(body: bytes, credential: credential)
+                    switch response.statusCode {
+                    case 201:
+                        return try Self.decodeResult(response.body, status: .committed)
+                    case 200:
+                        return try Self.decodeResult(response.body, status: .replayed)
+                    case 401 where !sawUnauthorized && acquisitionCycle < 3:
+                        sawUnauthorized = true
+                        break
+                    case 429 where uploadAttempts < 5, 503 where uploadAttempts < 5:
+                        try await sleepBeforeRetry(
+                            ordinal: uploadAttempts,
+                            retryAfter: response.retryAfter
+                        )
+                        continue
+                    case 429, 503:
+                        throw HomebrewInventoryReportError.unavailable
+                    default:
+                        throw HomebrewInventoryReportError.terminal
+                    }
+                } catch let error as AgentHTTPTransportError
+                    where error == .transportFailed && uploadAttempts < 5
+                {
+                    try await sleepBeforeRetry(ordinal: uploadAttempts, retryAfter: nil)
+                    continue
+                } catch let error as AgentHTTPTransportError {
+                    if error == .cancelled {
+                        throw HomebrewInventoryReportError.cancelled
+                    }
+                    if error == .transportFailed {
+                        throw HomebrewInventoryReportError.unavailable
+                    }
+                    throw HomebrewInventoryReportError.terminal
+                } catch is CancellationError {
+                    throw HomebrewInventoryReportError.cancelled
+                } catch let error as HomebrewInventoryReportError {
+                    throw error
+                } catch {
+                    if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
+                    throw HomebrewInventoryReportError.unavailable
+                }
+                break
+            }
+            if uploadAttempts == 5 { throw HomebrewInventoryReportError.unavailable }
+        }
+        throw HomebrewInventoryReportError.terminal
+    }
+
+    private func retainedReportBytes() async throws -> Data {
+        let snapshot: HomebrewInventorySnapshotV1
+        do {
+            snapshot = try await collect()
+            let bytes = try JSONEncoder().encode(snapshot)
+            guard bytes.count <= 4_194_304 else { throw HomebrewInventoryReportError.requestTooLarge }
+            let decoded = try HomebrewInventoryConformance.decodeSnapshot(from: bytes)
+            try HomebrewInventoryConformance.verify(decoded)
+            return bytes
+        } catch let error as HomebrewInventoryReportError {
+            throw error
+        } catch {
+            throw HomebrewInventoryReportError.invalidReport
+        }
+    }
+
+    private func sleepBeforeRetry(ordinal: Int, retryAfter: String?) async throws {
+        do {
+            try await sleep(retryPolicy.delay(forRetryOrdinal: ordinal, retryAfter: retryAfter))
+        } catch is CancellationError {
+            throw HomebrewInventoryReportError.cancelled
+        } catch {
+            if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
+            throw HomebrewInventoryReportError.unavailable
+        }
+    }
+
+    private static func decodeResult(
+        _ data: Data,
+        status: HomebrewInventoryReportStatus
+    ) throws -> HomebrewInventoryReportResult {
+        do {
+            guard data.count <= 8_192 else {
+                throw HomebrewInventoryReportError.terminal
+            }
+            try JSONDuplicateKeyPreflight.validate(data)
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                Set(object.keys) == ["status", "receipt"],
+                object["status"] as? String == (status == .committed ? "committed" : "replayed"),
+                let receipt = object["receipt"] as? [String: Any],
+                Set(receipt.keys) == ["id", "collectedAt", "acceptedAt", "becameCurrent"],
+                let id = receipt["id"] as? String,
+                isCanonicalUUIDv4(id),
+                let collectedAt = receipt["collectedAt"] as? String,
+                isCanonicalTimestamp(collectedAt),
+                let acceptedAt = receipt["acceptedAt"] as? String,
+                isCanonicalTimestamp(acceptedAt),
+                let becameCurrent = receipt["becameCurrent"] as? Bool
+            else {
+                throw HomebrewInventoryReportError.terminal
+            }
+            return HomebrewInventoryReportResult(
+                status: status,
+                receipt: HomebrewInventoryReportReceipt(
+                    id: id,
+                    collectedAt: collectedAt,
+                    acceptedAt: acceptedAt,
+                    becameCurrent: becameCurrent
+                )
+            )
+        } catch let error as HomebrewInventoryReportError {
+            throw error
+        } catch {
+            throw HomebrewInventoryReportError.terminal
+        }
+    }
+
+    private static func isCanonicalUUIDv4(_ value: String) -> Bool {
+        guard let uuid = UUID(uuidString: value), uuid.uuidString.lowercased() == value else {
+            return false
+        }
+        return value.utf8.dropFirst(14).first == 0x34
+    }
+
+    private static func isCanonicalTimestamp(_ value: String) -> Bool {
+        guard value.range(
+            of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"#,
+            options: .regularExpression
+        ) != nil
+        else {
+            return false
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+        return formatter.date(from: value).map { formatter.string(from: $0) == value } ?? false
+    }
+}
+
+private struct JSONDuplicateKeyPreflight {
+    private let source: String
+    private var index: String.Index
+
+    private init(source: String) {
+        self.source = source
+        index = source.startIndex
+    }
+
+    static func validate(_ data: Data) throws {
+        guard let source = String(data: data, encoding: .utf8), !source.hasPrefix("\u{feff}") else {
+            throw HomebrewInventoryReportError.terminal
+        }
+        var parser = Self(source: source)
+        try parser.skipWhitespace()
+        try parser.parseValue()
+        try parser.skipWhitespace()
+        guard parser.index == source.endIndex else { throw HomebrewInventoryReportError.terminal }
+    }
+
+    private mutating func skipWhitespace() throws {
+        while index < source.endIndex, source[index].isWhitespace {
+            index = source.index(after: index)
+        }
+    }
+
+    private mutating func parseValue() throws {
+        guard index < source.endIndex else { throw HomebrewInventoryReportError.terminal }
+        switch source[index] {
+        case "{": try parseObject()
+        case "[": try parseArray()
+        case "\"": _ = try parseString()
+        default:
+            while index < source.endIndex,
+                !source[index].isWhitespace,
+                ![",", "]", "}"].contains(source[index])
+            {
+                index = source.index(after: index)
+            }
+        }
+    }
+
+    private mutating func parseObject() throws {
+        index = source.index(after: index)
+        try skipWhitespace()
+        var keys = Set<String>()
+        if index < source.endIndex, source[index] == "}" {
+            index = source.index(after: index)
+            return
+        }
+        while true {
+            let key = try parseString()
+            guard keys.insert(key).inserted else { throw HomebrewInventoryReportError.terminal }
+            try skipWhitespace()
+            guard index < source.endIndex, source[index] == ":" else {
+                throw HomebrewInventoryReportError.terminal
+            }
+            index = source.index(after: index)
+            try skipWhitespace()
+            try parseValue()
+            try skipWhitespace()
+            guard index < source.endIndex else { throw HomebrewInventoryReportError.terminal }
+            if source[index] == "}" {
+                index = source.index(after: index)
+                return
+            }
+            guard source[index] == "," else { throw HomebrewInventoryReportError.terminal }
+            index = source.index(after: index)
+            try skipWhitespace()
+        }
+    }
+
+    private mutating func parseArray() throws {
+        index = source.index(after: index)
+        try skipWhitespace()
+        if index < source.endIndex, source[index] == "]" {
+            index = source.index(after: index)
+            return
+        }
+        while true {
+            try parseValue()
+            try skipWhitespace()
+            guard index < source.endIndex else { throw HomebrewInventoryReportError.terminal }
+            if source[index] == "]" {
+                index = source.index(after: index)
+                return
+            }
+            guard source[index] == "," else { throw HomebrewInventoryReportError.terminal }
+            index = source.index(after: index)
+            try skipWhitespace()
+        }
+    }
+
+    private mutating func parseString() throws -> String {
+        guard index < source.endIndex, source[index] == "\"" else {
+            throw HomebrewInventoryReportError.terminal
+        }
+        let start = index
+        index = source.index(after: index)
+        var escaped = false
+        while index < source.endIndex {
+            let character = source[index]
+            index = source.index(after: index)
+            if escaped {
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "\"" {
+                let literal = String(source[start ..< index])
+                guard let decoded = try? JSONDecoder().decode(String.self, from: Data(literal.utf8)) else {
+                    throw HomebrewInventoryReportError.terminal
+                }
+                return decoded
+            }
+        }
+        throw HomebrewInventoryReportError.terminal
+    }
+}
