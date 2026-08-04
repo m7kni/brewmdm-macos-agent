@@ -223,6 +223,7 @@ struct URLSessionEnrollmentHTTPTransportTests {
     await #expect(throws: EnrollmentHTTPTransportError.cancelledPostDispatch) {
       _ = try await task.value
     }
+    #expect(EnrollmentHTTPStubURLProtocol.waitForStop())
     #expect(EnrollmentHTTPStubURLProtocol.stopCount() == 1)
   }
 
@@ -310,6 +311,7 @@ private struct EnrollmentHTTPStubState: Sendable {
 
 private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
   private static let state = Mutex(EnrollmentHTTPStubState())
+  private static let stopped = DispatchSemaphore(value: 0)
 
   static func reset(
     defaultPlan: EnrollmentHTTPStubPlan? = nil,
@@ -320,6 +322,7 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
         defaultPlan: defaultPlan,
         plansByRequestBody: plansByRequestBody)
     }
+    while stopped.wait(timeout: .now()) == .success {}
   }
 
   static func capturedRequests() -> [CapturedEnrollmentHTTPRequest] {
@@ -327,6 +330,10 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
   }
 
   static func stopCount() -> Int { state.withLock { $0.stopCount } }
+
+  static func waitForStop() -> Bool {
+    stopped.wait(timeout: .now() + 5) == .success
+  }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -359,5 +366,8 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
     }
   }
 
-  override func stopLoading() { Self.state.withLock { $0.stopCount += 1 } }
+  override func stopLoading() {
+    Self.state.withLock { $0.stopCount += 1 }
+    Self.stopped.signal()
+  }
 }
