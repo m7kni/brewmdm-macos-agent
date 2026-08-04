@@ -27,6 +27,8 @@ public enum BrewMDMSelfSigningInfoError: Error, Equatable, Sendable {
 }
 
 public struct BrewMDMSecuritySelfSigningInfoProvider: BrewMDMSelfSigningInfoProviding {
+    static let signingInformationFlags = SecCSFlags(rawValue: kSecCSSigningInformation)
+
     public init() {}
 
     public func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
@@ -42,7 +44,11 @@ public struct BrewMDMSecuritySelfSigningInfoProvider: BrewMDMSelfSigningInfoProv
         var information: CFDictionary?
         guard SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess,
               let staticCode,
-              SecCodeCopySigningInformation(staticCode, SecCSFlags(), &information) == errSecSuccess,
+              SecCodeCopySigningInformation(
+                staticCode,
+                Self.signingInformationFlags,
+                &information
+              ) == errSecSuccess,
               let information = information as? [CFString: Any],
               let flags = information[kSecCodeInfoFlags] as? NSNumber,
               flags.uint32Value & SecCodeSignatureFlags.adhoc.rawValue == 0,

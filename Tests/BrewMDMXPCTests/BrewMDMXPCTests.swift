@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import BrewMDMXPC
 
@@ -69,6 +70,14 @@ struct BrewMDMXPCTests {
         #expect(throws: BrewMDMRootHelperConfigurationError.invalidBundleIdentifier) {
             try BrewMDMCodeSigningIdentity(teamIdentifier: "ABCDE12345", bundleIdentifier: "../helper")
         }
+    }
+
+    @Test("self-signing inspection requests the certificate-backed team identifier")
+    func selfSigningInspectionRequestsSigningInformation() {
+        #expect(
+            BrewMDMSecuritySelfSigningInfoProvider.signingInformationFlags.rawValue
+                == kSecCSSigningInformation
+        )
     }
 
     @Test("the Mach service name cannot be a path or launch argument")
