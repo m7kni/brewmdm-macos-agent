@@ -5,7 +5,7 @@
     <key>Label</key>
     <string>uk.brewmdm.daemon</string>
     <key>Program</key>
-    <string>/Library/Application Support/BrewMDM/brewmdmd</string>
+    <string>/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd</string>
     <key>ProcessType</key>
     <string>Background</string>
     <key>UserName</key>

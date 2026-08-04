@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+
+: "${BREWMDM_APPLICATION_SIGNING_IDENTITY:?set BREWMDM_APPLICATION_SIGNING_IDENTITY}"
+: "${BREWMDM_DAEMON_BUNDLE:?set BREWMDM_DAEMON_BUNDLE}"
+: "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
+
+expected_identity='5FEA66BE5C6A2C256757C0DA60161B1AC6192B5E'
+expected_certificate_sha256='15FFCF041CC63DA8C0C1D4BB1131FA7240DC3DEB4CB9407CC1B2A47A4196C99F'
+expected_application_identifier='D3CJ67Z95V.uk.brewmdm.daemon'
+expected_team_identifier='D3CJ67Z95V'
+profile_keychain_access_group="$expected_team_identifier.*"
+expected_keychain_access_group="$expected_application_identifier"
+
+test "$BREWMDM_APPLICATION_SIGNING_IDENTITY" = "$expected_identity"
+test -d "$BREWMDM_DAEMON_BUNDLE"
+test -f "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdmd"
+test -f "$BREWMDM_DAEMON_PROVISIONING_PROFILE"
+
+temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-daemon-signing.XXXXXX")
+trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
+profile_plist="$temporary_directory/profile.plist"
+entitlements="$temporary_directory/entitlements.plist"
+signed_entitlements="$temporary_directory/signed-entitlements.plist"
+certificate_prefix="$temporary_directory/certificate"
+
+/usr/bin/security cms -D -i "$BREWMDM_DAEMON_PROVISIONING_PROFILE" > "$profile_plist"
+test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")" = "$expected_application_identifier"
+test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$profile_plist")" = "$expected_team_identifier"
+test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:keychain-access-groups:0' "$profile_plist")" = "$profile_keychain_access_group"
+if /usr/libexec/PlistBuddy -c 'Print :Entitlements:keychain-access-groups:1' "$profile_plist" >/dev/null 2>&1; then
+    exit 1
+fi
+
+/usr/libexec/PlistBuddy -c 'Print :DeveloperCertificates:0' "$profile_plist" > "$temporary_directory/profile-certificate.der"
+profile_certificate_sha256=$(
+    /usr/bin/openssl x509 -inform der -in "$temporary_directory/profile-certificate.der" -noout -fingerprint -sha256 \
+        | /usr/bin/awk -F= '{ print $2 }' | /usr/bin/tr -d ':'
+)
+test "$profile_certificate_sha256" = "$expected_certificate_sha256"
+
+/usr/bin/plutil -create xml1 "$entitlements"
+/usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $expected_application_identifier" "$entitlements"
+/usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $expected_team_identifier" "$entitlements"
+/usr/libexec/PlistBuddy -c 'Add :keychain-access-groups array' "$entitlements"
+/usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $expected_keychain_access_group" "$entitlements"
+
+/usr/bin/install -m 644 "$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
+    "$BREWMDM_DAEMON_BUNDLE/Contents/embedded.provisionprofile"
+/usr/bin/codesign --force --options runtime --timestamp \
+    --identifier uk.brewmdm.daemon \
+    --entitlements "$entitlements" \
+    --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
+    "$BREWMDM_DAEMON_BUNDLE"
+/usr/bin/codesign --verify --deep --strict --verbose=4 "$BREWMDM_DAEMON_BUNDLE"
+test "$(/usr/bin/codesign -d --verbose=4 "$BREWMDM_DAEMON_BUNDLE" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = uk.brewmdm.daemon
+/usr/bin/codesign -d --xml --entitlements "$signed_entitlements" "$BREWMDM_DAEMON_BUNDLE"
+test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$signed_entitlements")" = "$expected_application_identifier"
+test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$signed_entitlements")" = "$expected_team_identifier"
+test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$signed_entitlements")" = "$expected_keychain_access_group"
+if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$signed_entitlements" >/dev/null 2>&1; then
+    exit 1
+fi
+/usr/bin/codesign -d --extract-certificates="$certificate_prefix" "$BREWMDM_DAEMON_BUNDLE"
+signed_certificate_sha256=$(
+    /usr/bin/openssl x509 -inform der -in "${certificate_prefix}0" -noout -fingerprint -sha256 \
+        | /usr/bin/awk -F= '{ print $2 }' | /usr/bin/tr -d ':'
+)
+test "$signed_certificate_sha256" = "$expected_certificate_sha256"

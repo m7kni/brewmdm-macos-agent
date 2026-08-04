@@ -4,6 +4,7 @@ set -eu
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
 : "${BREWMDM_SIGNING_IDENTITY:?set BREWMDM_SIGNING_IDENTITY}"
 : "${BREWMDM_APPLICATION_SIGNING_IDENTITY:?set BREWMDM_APPLICATION_SIGNING_IDENTITY}"
+: "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
 : "${BREWMDM_NOTARY_PROFILE:?set BREWMDM_NOTARY_PROFILE}"
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
@@ -32,7 +33,10 @@ sign_payload() {
     test "$(/usr/bin/codesign -d --verbose=4 "$executable" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = "$identifier"
 }
 
-sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdmd" uk.brewmdm.daemon
+BREWMDM_APPLICATION_SIGNING_IDENTITY="$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
+BREWMDM_DAEMON_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
+BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
+    "$repo_root/Packaging/sign-daemon-bundle.sh"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/uk.brewmdm.root-helper" uk.brewmdm.root-helper
