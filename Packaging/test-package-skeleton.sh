@@ -29,6 +29,18 @@ check_mode() {
     test "$(/usr/bin/stat -f '%Lp' "$1")" = "$2"
 }
 
+check_installer_script_mode() {
+    script=$1
+    mode=$(/usr/bin/stat -f '%Lp' "$script")
+    if [ "$mode" != 755 ]; then
+        echo "installer script must be executable: $script has mode $mode" >&2
+        exit 1
+    fi
+}
+
+check_installer_script_mode "$repo_root/Installer/preinstall"
+check_installer_script_mode "$repo_root/Installer/postinstall"
+
 check_code_identifier() {
     /usr/bin/codesign -d --verbose=4 "$1" 2>&1 | /usr/bin/grep -Fx "Identifier=$2" >/dev/null
 }
@@ -109,6 +121,8 @@ check_payload_file ./Library/LaunchAgents/uk.brewmdm.user-agent.plist
 /usr/sbin/pkgutil --expand-full "$component" "$expanded"
 test -f "$expanded/Scripts/preinstall"
 test -f "$expanded/Scripts/postinstall"
+check_mode "$expanded/Scripts/preinstall" 755
+check_mode "$expanded/Scripts/postinstall" 755
 /bin/sh -n "$expanded/Scripts/preinstall" "$expanded/Scripts/postinstall"
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdmd uk.brewmdm.daemon
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-user-agent uk.brewmdm.user-agent
