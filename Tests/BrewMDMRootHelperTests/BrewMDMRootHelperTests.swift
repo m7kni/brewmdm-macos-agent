@@ -52,8 +52,9 @@ struct BrewMDMRootHelperTests {
 
     @Test("the exported service accepts one request per signed connection")
     func exportedServiceDeniesSameConnectionReplay() {
+        let authorizer = RecordingAuthorizer(result: true)
         let service = BrewMDMRootHelperXPCService(
-            service: BrewMDMRootHelperService(authorizer: RecordingAuthorizer(result: true)),
+            service: BrewMDMRootHelperService(authorizer: authorizer),
             peer: fixturePeer
         )
         var replies: [BrewMDMRootHelperOutcome] = []
@@ -62,6 +63,7 @@ struct BrewMDMRootHelperTests {
         service.status(BrewMDMRootHelperXPCRequest(requestIdentifier: UUID())) { replies.append($0.outcome) }
 
         #expect(replies == [.available, .denied])
+        #expect(authorizer.callCount == 1)
     }
 
     @Test("concurrent calls admit only one request per exported service")

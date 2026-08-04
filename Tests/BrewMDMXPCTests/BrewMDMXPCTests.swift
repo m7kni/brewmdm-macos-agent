@@ -31,6 +31,21 @@ struct BrewMDMXPCTests {
         }
     }
 
+    @Test("a reply accepted for one request is rejected as replay for the next request")
+    func rejectsReplayedResponse() throws {
+        let originalRequest = UUID()
+        let laterRequest = UUID()
+        let reply = BrewMDMRootHelperReply(
+            requestIdentifier: originalRequest,
+            outcome: .available
+        )
+
+        #expect(try BrewMDMRootHelperReplyValidator.validate(reply, for: originalRequest) == .available)
+        #expect(throws: BrewMDMRootHelperClientError.replyMismatch) {
+            try BrewMDMRootHelperReplyValidator.validate(reply, for: laterRequest)
+        }
+    }
+
     @Test("a denied reply never discloses whether validation or authority failed")
     func deniedReplyIsNonEnumerating() throws {
         let identifier = UUID()
