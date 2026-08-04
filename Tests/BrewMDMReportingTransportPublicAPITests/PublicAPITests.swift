@@ -25,6 +25,7 @@ struct PublicAPITests {
             sleep: { _ in }
         )
         _ = DeviceSessionClient(
+            instanceId: "123e4567-e89b-42d3-a456-426614174000",
             deviceId: "123e4567-e89b-42d3-a456-426614174001",
             keyId: "123e4567-e89b-42d3-a456-426614174002",
             proofBuilder: DeviceIdentityProofBuilder(signingKey: PublicSigningKey()),

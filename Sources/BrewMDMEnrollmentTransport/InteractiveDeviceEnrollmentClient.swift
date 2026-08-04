@@ -58,12 +58,12 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
         }
       let body = try Self.encodeJSON([
         "messageType": "interactive-claim-initiation",
-        "protocolVersion": 1,
+        "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
         "proposedDeviceName": proposedDeviceName,
         "proposedPlacement": placementValue,
         "publicKey": publicKey,
       ])
-      _ = try DeviceAuthenticationProtocolV1.decodeEnrollmentTransport(body)
+      _ = try DeviceAuthenticationProtocolV2.decodeEnrollmentTransport(body)
 
       let response = try await transport.createClaim(body: body)
       if [429, 503].contains(response.statusCode) {
@@ -78,7 +78,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       )
       let now = unixSeconds()
       guard created.preapprovalEnvelope.bodyDigest == Self.digest(body),
-        try DeviceAuthenticationProtocolV1.isFresh(
+        try DeviceAuthenticationProtocolV2.isFresh(
           created.preapprovalEnvelope,
           serverUnixSeconds: now
         ),
@@ -90,6 +90,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       let state = EnrollmentCapabilityState(
         claim: EnrollmentTrustedClaim(
           claimId: created.claimId,
+          instanceId: created.instanceId,
           claimSecret: created.claimSecret,
           deviceId: created.deviceId,
           keyId: created.keyId,
@@ -128,8 +129,8 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
 
   private func signerPublicKey() throws -> String {
     let bytes = try signingKey.publicKeyX963()
-    let value = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(bytes)
-    _ = try DeviceAuthenticationProtocolV1.validateP256PublicKey(value)
+    let value = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
+    _ = try DeviceAuthenticationProtocolV2.validateP256PublicKey(value)
     return value
   }
 
@@ -141,19 +142,20 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
   }
 
   private static func digest(_ data: Data) -> String {
-    DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+    DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
   }
 }
 
 private struct EnrollmentTrustedClaim: Sendable {
   let claimId: String
+  let instanceId: String
   let claimSecret: DeviceClaimSecret
   let deviceId: String
   let keyId: String
   let publicKey: String
   let deviceName: String
   let placement: String?
-  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV1
+  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV2
 }
 
 private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
@@ -375,6 +377,7 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       let result = try EnrollmentApplicationModels.decodeCompletion(
         response.body,
         expected: ExpectedEnrollmentReceipt(
+          instanceId: claim.instanceId,
           claimId: claim.claimId,
           deviceId: claim.deviceId,
           keyId: claim.keyId,
@@ -393,12 +396,14 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private func completionEnvelope(
     _ data: Data,
     claim: EnrollmentTrustedClaim
-  ) throws -> DeviceAuthenticationSignedEnvelopeV1 {
-    let value = try DeviceAuthenticationProtocolV1.decodeAuthenticationTransport(data)
+  ) throws -> DeviceAuthenticationSignedEnvelopeV2 {
+    let value = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(data)
     guard value["messageType"] as? String == "proof-challenge",
-      value["protocolVersion"] as? NSNumber == 1,
+      value["protocolVersion"] as? NSNumber
+        == NSNumber(value: DeviceAuthenticationV2Limits.protocolVersion),
+      value["instanceId"] as? String == claim.instanceId,
       value["proofKind"] as? String
-        == DeviceAuthenticationProofKindV1.enrollmentKeyPossession.rawValue,
+        == DeviceAuthenticationProofKindV2.enrollmentKeyPossession.rawValue,
       let challenge = value["challenge"] as? String,
       let challengeId = value["challengeId"] as? String,
       value["deviceId"] as? String == claim.deviceId,
@@ -412,7 +417,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     else {
       throw EnrollmentTransportError.terminal
     }
-    let envelope = DeviceAuthenticationSignedEnvelopeV1(
+    let envelope = DeviceAuthenticationSignedEnvelopeV2(
+      instanceId: claim.instanceId,
       proofKind: .enrollmentKeyPossession,
       challenge: challenge,
       challengeId: challengeId,
@@ -425,7 +431,7 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       bodyDigest: bodyDigest
     )
     guard
-      try DeviceAuthenticationProtocolV1.isFresh(
+      try DeviceAuthenticationProtocolV2.isFresh(
         envelope,
         serverUnixSeconds: unixSeconds()
       )
@@ -436,7 +442,7 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   }
 
   private func makeProofSubmission(
-    envelope: DeviceAuthenticationSignedEnvelopeV1,
+    envelope: DeviceAuthenticationSignedEnvelopeV2,
     publicKey: String
   ) throws -> Data {
     let proof = try proofBuilder.makeProof(envelope: envelope)
@@ -446,16 +452,10 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     let data = try JSONSerialization.data(
       withJSONObject: [
         "messageType": "proof-submission",
-        "protocolVersion": 1,
-        "proofKind": envelope.proofKind.rawValue,
-        "challenge": envelope.challenge,
+        "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
         "challengeId": envelope.challengeId,
         "deviceId": envelope.deviceId,
         "keyId": envelope.keyId,
-        "method": envelope.method,
-        "registeredRoute": envelope.registeredRoute,
-        "issuedAt": envelope.issuedAt,
-        "expiresAt": envelope.expiresAt,
         "bodyDigest": envelope.bodyDigest,
         "signature": proof.signature,
       ], options: [.sortedKeys, .withoutEscapingSlashes])
@@ -464,7 +464,7 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   }
 
   private static func digest(_ data: Data) -> String {
-    DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+    DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
   }
 
   private static func isCanonicalIdempotencyKey(_ value: String) -> Bool {

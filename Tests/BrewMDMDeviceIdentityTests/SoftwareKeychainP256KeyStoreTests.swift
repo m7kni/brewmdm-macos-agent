@@ -26,8 +26,8 @@ func softwareFallbackPersistsAndSigns() throws {
     #expect(publicKey.count == 65)
     #expect(publicKey.first == 0x04)
     #expect(
-        try DeviceAuthenticationProtocolV1.validateP256PublicKey(
-            DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(publicKey)
+        try DeviceAuthenticationProtocolV2.validateP256PublicKey(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKey)
         ) == publicKey
     )
 

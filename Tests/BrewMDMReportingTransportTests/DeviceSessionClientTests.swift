@@ -30,14 +30,17 @@ struct DeviceSessionClientTests {
         )
         #expect(
           Set(proof.keys) == [
-            "messageType", "protocolVersion", "proofKind", "challenge",
-            "challengeId", "deviceId", "keyId", "method", "registeredRoute",
-            "issuedAt", "expiresAt", "bodyDigest", "signature",
+            "messageType", "protocolVersion", "challengeId", "deviceId", "keyId",
+            "bodyDigest", "signature",
           ])
         #expect(proof["messageType"] as? String == "proof-submission")
-        let envelopeForVerification = try #require(extractSignedEnvelope(from: proof))
+        let envelopeForVerification = sessionEnvelope(bodyDigest: digest(candidate))
+        #expect(proof["challengeId"] as? String == envelopeForVerification.challengeId)
+        #expect(proof["deviceId"] as? String == envelopeForVerification.deviceId)
+        #expect(proof["keyId"] as? String == envelopeForVerification.keyId)
+        #expect(proof["bodyDigest"] as? String == envelopeForVerification.bodyDigest)
         #expect(
-          try DeviceAuthenticationProtocolV1.verifySignature(
+          try DeviceAuthenticationProtocolV2.verifySignature(
             publicKey: signingKey.publicKey,
             signature: try #require(proof["signature"] as? String),
             envelope: envelopeForVerification
@@ -51,6 +54,7 @@ struct DeviceSessionClientTests {
       }
     )
     let client = DeviceSessionClient(
+      instanceId: trustedInstanceId,
       deviceId: trustedDeviceId,
       keyId: trustedKeyId,
       proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
@@ -86,7 +90,7 @@ struct DeviceSessionClientTests {
           #""deviceId":"123e4567-e89b-42d3-a456-426614174099","deviceId":"123e4567-e89b-42d3-a456-426614174002""#
       )
     case .sessionToken:
-      let validToken = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(32...63))
+      let validToken = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(32...63))
       duplicated = response.replacingOccurrences(
         of: #""sessionToken":"\#(validToken)""#,
         with:
@@ -285,6 +289,7 @@ enum CompletionDuplicate: CaseIterable, CustomTestStringConvertible, Sendable {
 }
 
 enum ChallengeSubstitution: CaseIterable, CustomTestStringConvertible, Sendable {
+  case instanceId
   case deviceId
   case keyId
   case bodyDigest
@@ -297,6 +302,7 @@ enum ChallengeSubstitution: CaseIterable, CustomTestStringConvertible, Sendable 
 
 enum CompletionViolation: CaseIterable, CustomTestStringConvertible, Sendable {
   case notReissued
+  case receiptInstanceId
   case receiptDeviceId
   case receiptKeyId
   case receiptChallengeId
@@ -380,6 +386,7 @@ enum TransportFailure: CaseIterable, CustomTestStringConvertible, Sendable {
   var testDescription: String { String(describing: self) }
 }
 
+private let trustedInstanceId = "123e4567-e89b-42d3-a456-426614174000"
 private let trustedDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let trustedKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
@@ -397,9 +404,10 @@ private func challengeResponse(
 ) throws -> Data {
   var response: [String: Any] = [
     "messageType": "proof-challenge",
-    "protocolVersion": 1,
+    "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+    "instanceId": trustedInstanceId,
     "proofKind": "device-session",
-    "challenge": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(0...31)),
+    "challenge": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(0...31)),
     "challengeId": challengeId,
     "deviceId": trustedDeviceId,
     "keyId": trustedKeyId,
@@ -410,6 +418,8 @@ private func challengeResponse(
     "bodyDigest": bodyDigest,
   ]
   switch substitution {
+  case .instanceId:
+    response["instanceId"] = "123e4567-e89b-42d3-a456-426614174099"
   case .deviceId:
     response["deviceId"] = "123e4567-e89b-42d3-a456-426614174099"
   case .keyId:
@@ -432,7 +442,7 @@ private func issuedResponse(credentialBytes: Data) throws -> Data {
   try jsonData([
     "credentialState": "issued",
     "receipt": [
-      "organizationId": "123e4567-e89b-42d3-a456-426614174004",
+      "instanceId": trustedInstanceId,
       "deviceId": trustedDeviceId,
       "keyId": trustedKeyId,
       "challengeId": challengeId,
@@ -443,9 +453,9 @@ private func issuedResponse(credentialBytes: Data) throws -> Data {
     ],
     "session": [
       "messageType": "device-session",
-      "protocolVersion": 1,
+      "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
       "authorizationScheme": "Bearer",
-      "sessionToken": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(credentialBytes),
+      "sessionToken": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(credentialBytes),
       "issuedAt": 1_786_000_000,
       "idleExpiresAt": 1_786_000_300,
       "expiresAt": 1_786_000_900,
@@ -463,6 +473,9 @@ private func completionResponse(violation: CompletionViolation) throws -> Data {
   switch violation {
   case .notReissued:
     response = ["credentialState": "not-reissued", "receipt": receipt]
+  case .receiptInstanceId:
+    receipt["instanceId"] = "123e4567-e89b-42d3-a456-426614174099"
+    response["receipt"] = receipt
   case .receiptDeviceId:
     receipt["deviceId"] = "123e4567-e89b-42d3-a456-426614174099"
     response["receipt"] = receipt
@@ -516,6 +529,7 @@ private func makeClient(
   }
 ) -> DeviceSessionClient {
   DeviceSessionClient(
+    instanceId: trustedInstanceId,
     deviceId: trustedDeviceId,
     keyId: trustedKeyId,
     proofBuilder: DeviceIdentityProofBuilder(signingKey: SessionTestSigningKey()),
@@ -524,39 +538,24 @@ private func makeClient(
   )
 }
 
-private func extractSignedEnvelope(
-  from proof: [String: Any]
-) -> DeviceAuthenticationSignedEnvelopeV1? {
-  guard let proofKindText = proof["proofKind"] as? String,
-    let proofKind = DeviceAuthenticationProofKindV1(rawValue: proofKindText),
-    let challenge = proof["challenge"] as? String,
-    let challengeId = proof["challengeId"] as? String,
-    let deviceId = proof["deviceId"] as? String,
-    let keyId = proof["keyId"] as? String,
-    let method = proof["method"] as? String,
-    let registeredRoute = proof["registeredRoute"] as? String,
-    let issuedAt = (proof["issuedAt"] as? NSNumber)?.uint64Value,
-    let expiresAt = (proof["expiresAt"] as? NSNumber)?.uint64Value,
-    let bodyDigest = proof["bodyDigest"] as? String
-  else {
-    return nil
-  }
-  return DeviceAuthenticationSignedEnvelopeV1(
-    proofKind: proofKind,
-    challenge: challenge,
+private func sessionEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV2 {
+  DeviceAuthenticationSignedEnvelopeV2(
+    instanceId: trustedInstanceId,
+    proofKind: .deviceSession,
+    challenge: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(0...31)),
     challengeId: challengeId,
-    deviceId: deviceId,
-    keyId: keyId,
-    method: method,
-    registeredRoute: registeredRoute,
-    issuedAt: issuedAt,
-    expiresAt: expiresAt,
+    deviceId: trustedDeviceId,
+    keyId: trustedKeyId,
+    method: "POST",
+    registeredRoute: "/agent/v1/authentication/session",
+    issuedAt: 1_786_000_000,
+    expiresAt: 1_786_000_300,
     bodyDigest: bodyDigest
   )
 }
 
 private func digest(_ data: Data) -> String {
-  DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+  DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
 }
 
 private func jsonData(_ object: Any) throws -> Data {
@@ -568,7 +567,7 @@ private struct SessionTestSigningKey: DeviceIdentitySigningKey {
   private let key = P256.Signing.PrivateKey()
 
   var publicKey: String {
-    DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
   }
 
   func publicKeyX963() throws -> Data {

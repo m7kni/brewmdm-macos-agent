@@ -17,9 +17,12 @@ func proofBuilderConsumesBothSharedProtocolVectorEnvelopes() throws {
         #expect(proof.signature.utf8.count == 86)
         #expect(!proof.publicKey.contains("="))
         #expect(!proof.signature.contains("="))
-        #expect(try DeviceAuthenticationProtocolV1.validateP1363Signature(proof.signature).count == 64)
         #expect(
-            try DeviceAuthenticationProtocolV1.verifySignature(
+            try DeviceAuthenticationProtocolV2.validateP1363Signature(proof.signature).count
+                == DeviceAuthenticationV2Limits.signatureBytes
+        )
+        #expect(
+            try DeviceAuthenticationProtocolV2.verifySignature(
                 publicKey: proof.publicKey,
                 signature: proof.signature,
                 envelope: vector.envelope
@@ -45,7 +48,10 @@ func proofBuilderConsumesAllLifecycleProtocolVectorEnvelopes() throws {
         #expect(proof.signature.utf8.count == 86)
         #expect(!proof.publicKey.contains("="))
         #expect(!proof.signature.contains("="))
-        #expect(try DeviceAuthenticationProtocolV1.validateP1363Signature(proof.signature).count == 64)
+        #expect(
+            try DeviceAuthenticationProtocolV2.validateP1363Signature(proof.signature).count
+                == DeviceAuthenticationV2Limits.signatureBytes
+        )
         #expect(
             try DeviceLifecycleProtocolV1.verifySignature(
                 publicKey: proof.publicKey,
@@ -58,11 +64,16 @@ func proofBuilderConsumesAllLifecycleProtocolVectorEnvelopes() throws {
 
 @Test("proof builder normalizes a genuine high-S signature before transmission")
 func proofBuilderNormalizesGenuineHighSSignature() throws {
-    let vector = DeviceAuthenticationVector.all[1]
+    let vector = DeviceAuthenticationVector.all[0]
     let highSignature =
-        "VR2mUo8IYDKk4TMEHvIgxEqI-CQukXsIrftWftQMQe_"
-        + "FSV-yoMD3Yw5xQUpIHbQg8dxs0AI0vAsUD3PSiyXgfQ"
+        "kxG4oPi4phkLPPVGB5HN1d1YIlkqPn72m8EWuS274YO"
+        + "5svbzXl-vwdG88cmZRCYoIrP5hOtW7zgz1F9gHMJBqA"
     let key = FixedVectorSigningKey(signature: highSignature)
+
+    #expect(
+        try DeviceAuthenticationProtocolV2.normalizeP1363Signature(highSignature)
+            == vector.signature
+    )
 
     let proof = try DeviceIdentityProofBuilder(signingKey: key).makeProof(
         envelope: vector.envelope
@@ -70,10 +81,28 @@ func proofBuilderNormalizesGenuineHighSSignature() throws {
 
     #expect(proof.signature == vector.signature)
     #expect(
-        try DeviceAuthenticationProtocolV1.verifySignature(
+        try DeviceAuthenticationProtocolV2.verifySignature(
             publicKey: proof.publicKey,
             signature: proof.signature,
             envelope: vector.envelope
+        )
+    )
+}
+
+@Test("proof signature cannot be substituted across instances")
+func proofSignatureCannotBeSubstitutedAcrossInstances() throws {
+    let vector = DeviceAuthenticationVector.all[0]
+    let proof = try DeviceIdentityProofBuilder(signingKey: VectorSigningKey()).makeProof(
+        envelope: vector.envelope
+    )
+    var substituted = vector.envelope
+    substituted.instanceId = "10213243-5465-7687-98a9-bacbdcedfe0f"
+
+    #expect(
+        try !DeviceAuthenticationProtocolV2.verifySignature(
+            publicKey: proof.publicKey,
+            signature: proof.signature,
+            envelope: substituted
         )
     )
 }
@@ -173,16 +202,17 @@ private struct DeviceAuthenticationVector {
         "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKW"
         + "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
 
-    let envelope: DeviceAuthenticationSignedEnvelopeV1
+    let envelope: DeviceAuthenticationSignedEnvelopeV2
     let signedBytesHex: String
     let signature: String
 
     static let all = [
         DeviceAuthenticationVector(
             envelope: .init(
+                instanceId: "00112233-4455-6677-8899-aabbccddeeff",
                 proofKind: .enrollmentKeyPossession,
                 challenge: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-                challengeId: "00112233-4455-6677-8899-aabbccddeeff",
+                challengeId: "11223344-5566-7788-99aa-bbccddeeff00",
                 deviceId: "10213243-5465-7687-98a9-bacbdcedfe0f",
                 keyId: "ffeeddcc-bbaa-9988-7766-554433221100",
                 method: "POST",
@@ -193,23 +223,25 @@ private struct DeviceAuthenticationVector {
             ),
             signedBytesHex:
                 "001d627265776d646d2e6465766963652d61757468656e7469636174696f6e"
-                + "0001010019656e726f6c6c6d656e742d6b65792d706f7373657373696f6e"
+                + "000102001000112233445566778899aabbccddeeff"
+                + "0019656e726f6c6c6d656e742d6b65792d706f7373657373696f6e"
                 + "0020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-                + "001000112233445566778899aabbccddeeff"
+                + "0010112233445566778899aabbccddeeff00"
                 + "0010102132435465768798a9bacbdcedfe0f"
                 + "0010ffeeddccbbaa998877665544332211000004504f5354"
                 + "001d2f6167656e742f76312f656e726f6c6c6d656e742f636f6d706c657465"
                 + "0008000000006a7070000008000000006a70712c"
                 + "0020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
             signature:
-                "HheLzEh965EYXdMvz9YPjw2CJLPOpry9yPrdIMamoLJ"
-                + "B5aoo4i7CfYw28_U5OqEzr1qfzD-lezluUiZX9bmNRQ"
+                "kxG4oPi4phkLPPVGB5HN1d1YIlkqPn72m8EWuS274YN"
+                + "GTQkLoaBQPy5DDjZmu9nXmjMBKLvAr0y_5Wti36DjqQ"
         ),
         DeviceAuthenticationVector(
             envelope: .init(
+                instanceId: "00112233-4455-6677-8899-aabbccddeeff",
                 proofKind: .deviceSession,
                 challenge: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-                challengeId: "00112233-4455-6677-8899-aabbccddeeff",
+                challengeId: "11223344-5566-7788-99aa-bbccddeeff00",
                 deviceId: "10213243-5465-7687-98a9-bacbdcedfe0f",
                 keyId: "ffeeddcc-bbaa-9988-7766-554433221100",
                 method: "POST",
@@ -220,17 +252,18 @@ private struct DeviceAuthenticationVector {
             ),
             signedBytesHex:
                 "001d627265776d646d2e6465766963652d61757468656e7469636174696f6e"
-                + "000101000e6465766963652d73657373696f6e"
+                + "000102001000112233445566778899aabbccddeeff"
+                + "000e6465766963652d73657373696f6e"
                 + "0020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-                + "001000112233445566778899aabbccddeeff"
+                + "0010112233445566778899aabbccddeeff00"
                 + "0010102132435465768798a9bacbdcedfe0f"
                 + "0010ffeeddccbbaa998877665544332211000004504f5354"
                 + "00202f6167656e742f76312f61757468656e7469636174696f6e2f73657373696f6e"
                 + "0008000000006a7070000008000000006a70712c"
                 + "0020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
             signature:
-                "VR2mUo8IYDKk4TMEHvIgxEqI-CQukXsIrftWftQMQe8"
-                + "6tqBMXz8InfGOvrW34kveywqN3aTi4nnfqlbwcT1E1A"
+                "qkqiruTxhneNJDglYNHqam-1tiy6zlwFaYqlLM5M7VE"
+                + "QKLa8bh3JHq1WcmOQO9tT5K3dQiRcm8JqToB3jFOC7g"
         ),
     ]
 }

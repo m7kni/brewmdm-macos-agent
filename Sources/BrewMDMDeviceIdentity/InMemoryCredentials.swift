@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Darwin
 import Foundation
 
@@ -7,7 +8,7 @@ public final class DeviceClaimSecret: CustomStringConvertible,
     private let storage: SecretBytes
 
     public init(bytes: Data) throws {
-        guard bytes.count == 32 else {
+        guard bytes.count == DeviceAuthenticationV2Limits.credentialBytes else {
             throw DeviceIdentityError.invalidCredential
         }
         storage = SecretBytes(bytes: bytes)
@@ -32,7 +33,7 @@ public final class DeviceSessionCredential: CustomStringConvertible,
     private let storage: SecretBytes
 
     public init(bytes: Data) throws {
-        guard bytes.count == 32 else {
+        guard bytes.count == DeviceAuthenticationV2Limits.credentialBytes else {
             throw DeviceIdentityError.invalidCredential
         }
         storage = SecretBytes(bytes: bytes)

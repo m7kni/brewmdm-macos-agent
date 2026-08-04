@@ -43,7 +43,7 @@ public struct EnrollmentPresentation: Equatable, Sendable {
 }
 
 public struct EnrollmentReceipt: Equatable, Sendable {
-  public let organizationId: String
+  public let instanceId: String
   public let deviceId: String
   public let keyId: String
   public let deviceName: String
@@ -51,14 +51,14 @@ public struct EnrollmentReceipt: Equatable, Sendable {
   public let enrolledAt: String
 
   public init(
-    organizationId: String,
+    instanceId: String,
     deviceId: String,
     keyId: String,
     deviceName: String,
     placement: String?,
     enrolledAt: String
   ) {
-    self.organizationId = organizationId
+    self.instanceId = instanceId
     self.deviceId = deviceId
     self.keyId = keyId
     self.deviceName = deviceName
@@ -147,15 +147,17 @@ public final class PendingEnrollmentCapability: CustomStringConvertible,
 }
 
 struct CreatedClaim: Sendable {
+  let instanceId: String
   let claimId: String
   let claimSecret: DeviceClaimSecret
   let deviceId: String
   let keyId: String
   let presentation: EnrollmentPresentation
-  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV1
+  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV2
 }
 
 struct ExpectedEnrollmentReceipt: Equatable, Sendable {
+  let instanceId: String
   let claimId: String
   let deviceId: String
   let keyId: String
@@ -163,12 +165,14 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
   let placement: String?
 
   init(
+    instanceId: String,
     claimId: String,
     deviceId: String,
     keyId: String,
     deviceName: String,
     placement: String?
   ) {
+    self.instanceId = instanceId
     self.claimId = claimId
     self.deviceId = deviceId
     self.keyId = keyId
@@ -178,15 +182,21 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
 }
 
 enum EnrollmentApplicationModels {
-  private static let maximumBodyBytes = 8_192
-  private static let maximumUnixSeconds: UInt64 = 253_402_300_799
   private static let completionRoute = "/agent/v1/enrollment/complete"
 
   static func validateHumanInput(deviceName: String, placement: String?) throws {
-    guard isHumanText(deviceName, maximumBytes: 128) else {
+    guard isHumanText(
+      deviceName,
+      maximumBytes: DeviceAuthenticationV2Limits.deviceNameUtf8Bytes
+    ) else {
       throw EnrollmentTransportError.invalidInput
     }
-    if let placement, !isHumanText(placement, maximumBytes: 256) {
+    if let placement,
+      !isHumanText(
+        placement,
+        maximumBytes: DeviceAuthenticationV2Limits.placementUtf8Bytes
+      )
+    {
       throw EnrollmentTransportError.invalidInput
     }
   }
@@ -196,48 +206,72 @@ enum EnrollmentApplicationModels {
     trustedOrigin: EnrollmentOrigin
   ) throws -> CreatedClaim {
     do {
-      let value = try object(data)
-      try exactKeys(value, [
-        "messageType", "protocolVersion", "claimId", "claimSecret", "locatorCode",
-        "verificationUri", "expiresAt", "challenge", "challengeId", "deviceId", "keyId",
-        "method", "registeredRoute", "issuedAt", "challengeExpiresAt", "bodyDigest",
-      ])
-      guard try text(value, "messageType", maximumBytes: 64) == "interactive-claim-created",
-        try integer(value, "protocolVersion") == 1
-      else {
+      let value = try DeviceAuthenticationProtocolV2.decodeEnrollmentTransport(data)
+      guard value["messageType"] as? String == "interactive-claim-created" else {
         throw EnrollmentTransportError.terminal
       }
+      let instanceId = try uuid(value, "instanceId")
       let claimId = try uuid(value, "claimId")
       let deviceId = try uuid(value, "deviceId")
       let keyId = try uuid(value, "keyId")
-      let locatorCode = try text(value, "locatorCode", maximumBytes: 8)
+      let locatorCode = try text(
+        value,
+        "locatorCode",
+        maximumBytes: DeviceAuthenticationV2Limits.locatorCodeCharacters
+      )
       guard isLocatorCode(locatorCode) else { throw EnrollmentTransportError.terminal }
-      let verificationText = try text(value, "verificationUri", maximumBytes: 2_048)
+      let verificationText = try text(
+        value,
+        "verificationUri",
+        maximumBytes: DeviceAuthenticationV2Limits.verificationUriUtf8Bytes
+      )
       guard let verificationURI = URL(string: verificationText),
         verificationURI.absoluteString == verificationText,
         isTrustedVerificationURI(verificationURI, origin: trustedOrigin, locatorCode: locatorCode)
       else {
         throw EnrollmentTransportError.terminal
       }
-      let claimSecretBytes = try DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
-        text(value, "claimSecret", maximumBytes: 43),
-        expectedByteCount: 32
+      let claimSecretBytes = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+        try text(
+          value,
+          "claimSecret",
+          maximumBytes: DeviceAuthenticationV2Limits.registeredRouteUtf8Bytes
+        ),
+        expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
       )
       let claimSecret = try DeviceClaimSecret(bytes: claimSecretBytes)
-      let envelope = DeviceAuthenticationSignedEnvelopeV1(
+      let envelope = DeviceAuthenticationSignedEnvelopeV2(
+        instanceId: instanceId,
         proofKind: .enrollmentKeyPossession,
-        challenge: try text(value, "challenge", maximumBytes: 43),
+        challenge: try text(
+          value,
+          "challenge",
+          maximumBytes: DeviceAuthenticationV2Limits.registeredRouteUtf8Bytes
+        ),
         challengeId: try uuid(value, "challengeId"),
         deviceId: deviceId,
         keyId: keyId,
-        method: try text(value, "method", maximumBytes: 16),
-        registeredRoute: try text(value, "registeredRoute", maximumBytes: 128),
+        method: try text(
+          value,
+          "method",
+          maximumBytes: DeviceAuthenticationV2Limits.methodAsciiBytes
+        ),
+        registeredRoute: try text(
+          value,
+          "registeredRoute",
+          maximumBytes: DeviceAuthenticationV2Limits.registeredRouteUtf8Bytes
+        ),
         issuedAt: try integer(value, "issuedAt"),
         expiresAt: try integer(value, "challengeExpiresAt"),
-        bodyDigest: try text(value, "bodyDigest", maximumBytes: 43)
+        bodyDigest: try text(
+          value,
+          "bodyDigest",
+          maximumBytes: DeviceAuthenticationV2Limits.registeredRouteUtf8Bytes
+        )
       )
-      _ = try DeviceAuthenticationProtocolV1.buildSignedBytes(envelope)
+      _ = try DeviceAuthenticationProtocolV2.buildSignedBytes(envelope)
       return CreatedClaim(
+        instanceId: instanceId,
         claimId: claimId,
         claimSecret: claimSecret,
         deviceId: deviceId,
@@ -258,34 +292,10 @@ enum EnrollmentApplicationModels {
 
   static func validateProofSubmission(_ data: Data) throws {
     do {
-      let value = try object(data)
-      try exactKeys(value, [
-        "messageType", "protocolVersion", "proofKind", "challenge", "challengeId", "deviceId",
-        "keyId", "method", "registeredRoute", "issuedAt", "expiresAt", "bodyDigest",
-        "signature",
-      ])
-      guard try text(value, "messageType", maximumBytes: 64) == "proof-submission",
-        try integer(value, "protocolVersion") == 1,
-        try text(value, "proofKind", maximumBytes: 25) == "enrollment-key-possession"
-      else {
+      let value = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(data)
+      guard value["messageType"] as? String == "proof-submission" else {
         throw EnrollmentTransportError.terminal
       }
-      let envelope = DeviceAuthenticationSignedEnvelopeV1(
-        proofKind: .enrollmentKeyPossession,
-        challenge: try text(value, "challenge", maximumBytes: 43),
-        challengeId: try uuid(value, "challengeId"),
-        deviceId: try uuid(value, "deviceId"),
-        keyId: try uuid(value, "keyId"),
-        method: try text(value, "method", maximumBytes: 16),
-        registeredRoute: try text(value, "registeredRoute", maximumBytes: 128),
-        issuedAt: try integer(value, "issuedAt"),
-        expiresAt: try integer(value, "expiresAt"),
-        bodyDigest: try text(value, "bodyDigest", maximumBytes: 43)
-      )
-      _ = try DeviceAuthenticationProtocolV1.buildSignedBytes(envelope)
-      _ = try DeviceAuthenticationProtocolV1.validateP1363Signature(
-        text(value, "signature", maximumBytes: 86)
-      )
     } catch let error as EnrollmentTransportError {
       throw error
     } catch {
@@ -311,17 +321,26 @@ enum EnrollmentApplicationModels {
 
       let receiptValue = try nestedObject(value, "receipt")
       try exactKeys(receiptValue, [
-        "organizationId", "claimId", "deviceId", "keyId", "sessionId", "deviceName",
+        "instanceId", "claimId", "deviceId", "keyId", "sessionId", "deviceName",
         "placement", "enrolledAt", "sessionIdleExpiresAt", "sessionAbsoluteExpiresAt",
       ])
-      let organizationId = try uuid(receiptValue, "organizationId")
+      let instanceId = try uuid(receiptValue, "instanceId")
       let claimId = try uuid(receiptValue, "claimId")
       let deviceId = try uuid(receiptValue, "deviceId")
       let keyId = try uuid(receiptValue, "keyId")
       _ = try uuid(receiptValue, "sessionId")
-      let deviceName = try humanText(receiptValue, "deviceName", maximumBytes: 128)
-      let placement = try nullableHumanText(receiptValue, "placement", maximumBytes: 256)
-      guard claimId == expected.claimId,
+      let deviceName = try humanText(
+        receiptValue,
+        "deviceName",
+        maximumBytes: DeviceAuthenticationV2Limits.deviceNameUtf8Bytes
+      )
+      let placement = try nullableHumanText(
+        receiptValue,
+        "placement",
+        maximumBytes: DeviceAuthenticationV2Limits.placementUtf8Bytes
+      )
+      guard instanceId == expected.instanceId,
+        claimId == expected.claimId,
         deviceId == expected.deviceId,
         keyId == expected.keyId,
         deviceName == expected.deviceName,
@@ -333,8 +352,12 @@ enum EnrollmentApplicationModels {
       let enrolledAt = try timestamp(receiptValue, "enrolledAt")
       let idleExpiresAt = try timestamp(receiptValue, "sessionIdleExpiresAt")
       let absoluteExpiresAt = try timestamp(receiptValue, "sessionAbsoluteExpiresAt")
-      guard idleExpiresAt.milliseconds == enrolledAt.milliseconds + 300_000,
-        absoluteExpiresAt.milliseconds == enrolledAt.milliseconds + 900_000
+      guard idleExpiresAt.milliseconds
+        == enrolledAt.milliseconds
+          + Int64(DeviceAuthenticationV2Limits.deviceSessionIdleLifetimeSeconds) * 1_000,
+        absoluteExpiresAt.milliseconds
+          == enrolledAt.milliseconds
+            + Int64(DeviceAuthenticationV2Limits.deviceSessionAbsoluteLifetimeSeconds) * 1_000
       else {
         throw EnrollmentTransportError.terminal
       }
@@ -350,7 +373,7 @@ enum EnrollmentApplicationModels {
       }
 
       return EnrollmentResult(receipt: EnrollmentReceipt(
-        organizationId: organizationId,
+        instanceId: instanceId,
         deviceId: deviceId,
         keyId: keyId,
         deviceName: deviceName,
@@ -374,16 +397,11 @@ enum EnrollmentApplicationModels {
       "messageType", "protocolVersion", "authorizationScheme", "sessionToken", "issuedAt",
       "idleExpiresAt", "expiresAt",
     ])
-    guard try text(value, "messageType", maximumBytes: 64) == "device-session",
-      try integer(value, "protocolVersion") == 1,
-      try text(value, "authorizationScheme", maximumBytes: 16) == "Bearer"
-    else {
+    let encoded = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    let validated = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(encoded)
+    guard validated["messageType"] as? String == "device-session" else {
       throw EnrollmentTransportError.terminal
     }
-    _ = try DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
-      text(value, "sessionToken", maximumBytes: 43),
-      expectedByteCount: 32
-    )
     guard try integer(value, "issuedAt") * 1_000 == enrolledAt,
       try integer(value, "idleExpiresAt") * 1_000 == idleExpiresAt,
       try integer(value, "expiresAt") * 1_000 == absoluteExpiresAt
@@ -393,7 +411,9 @@ enum EnrollmentApplicationModels {
   }
 
   private static func object(_ data: Data) throws -> [String: Any] {
-    guard data.count <= maximumBodyBytes else { throw EnrollmentTransportError.terminal }
+    guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes else {
+      throw EnrollmentTransportError.terminal
+    }
     try EnrollmentJSONPreflight.validate(data)
     guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
       throw EnrollmentTransportError.terminal
@@ -453,7 +473,7 @@ enum EnrollmentApplicationModels {
       CFGetTypeID(number) != CFBooleanGetTypeID(),
       number.doubleValue >= 0,
       number.doubleValue.rounded(.towardZero) == number.doubleValue,
-      number.doubleValue <= Double(maximumUnixSeconds)
+      number.doubleValue <= Double(DeviceAuthenticationV2Limits.maximumUnixSeconds)
     else {
       throw EnrollmentTransportError.terminal
     }
@@ -528,9 +548,6 @@ enum EnrollmentApplicationModels {
 }
 
 struct EnrollmentJSONPreflight {
-  private static let maximumNestingDepth = 8
-  private static let maximumNodes = 4_096
-
   private let source: String
   private var index: String.Index
   private var nodeCount = 0
@@ -558,17 +575,23 @@ struct EnrollmentJSONPreflight {
   }
 
   private mutating func parseValue(containerDepth: Int) throws {
-    guard nodeCount < Self.maximumNodes else { throw EnrollmentTransportError.terminal }
+    guard nodeCount < DeviceAuthenticationV2Limits.aggregateJsonNodes else {
+      throw EnrollmentTransportError.terminal
+    }
     nodeCount += 1
     guard index < source.endIndex else { throw EnrollmentTransportError.terminal }
     switch source[index] {
     case "{":
       let nextDepth = containerDepth + 1
-      guard nextDepth <= Self.maximumNestingDepth else { throw EnrollmentTransportError.terminal }
+      guard nextDepth <= DeviceAuthenticationV2Limits.nestingDepth else {
+        throw EnrollmentTransportError.terminal
+      }
       try parseObject(containerDepth: nextDepth)
     case "[":
       let nextDepth = containerDepth + 1
-      guard nextDepth <= Self.maximumNestingDepth else { throw EnrollmentTransportError.terminal }
+      guard nextDepth <= DeviceAuthenticationV2Limits.nestingDepth else {
+        throw EnrollmentTransportError.terminal
+      }
       try parseArray(containerDepth: nextDepth)
     case "\"": _ = try parseString()
     default:

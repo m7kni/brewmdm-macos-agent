@@ -31,6 +31,7 @@ public enum DeviceSessionAcquisitionError: Error, Equatable, Sendable,
 public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   private static let sessionRoute = "/agent/v1/authentication/session"
 
+  private let instanceId: String
   private let deviceId: String
   private let keyId: String
   private let proofBuilder: DeviceIdentityProofBuilder
@@ -38,12 +39,14 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   private let idempotencyKey: @Sendable () throws -> String
 
   public init(
+    instanceId: String,
     deviceId: String,
     keyId: String,
     proofBuilder: DeviceIdentityProofBuilder,
     transport: any AgentHTTPTransport,
     idempotencyKey: @escaping @Sendable () throws -> String
   ) {
+    self.instanceId = instanceId
     self.deviceId = deviceId
     self.keyId = keyId
     self.proofBuilder = proofBuilder
@@ -54,7 +57,10 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   public func acquireSession() async throws -> DeviceSessionCredential {
     do {
       try Task.checkCancellation()
-      guard Self.isCanonicalUUID(deviceId), Self.isCanonicalUUID(keyId) else {
+      guard Self.isCanonicalUUID(instanceId),
+        Self.isCanonicalUUID(deviceId),
+        Self.isCanonicalUUID(keyId)
+      else {
         throw DeviceSessionAcquisitionError.terminal
       }
 
@@ -74,16 +80,10 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
       let proof = try proofBuilder.makeProof(envelope: envelope)
       let submission = try Self.encodeJSON([
         "messageType": "proof-submission",
-        "protocolVersion": 1,
-        "proofKind": envelope.proofKind.rawValue,
-        "challenge": envelope.challenge,
+        "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
         "challengeId": envelope.challengeId,
         "deviceId": envelope.deviceId,
         "keyId": envelope.keyId,
-        "method": envelope.method,
-        "registeredRoute": envelope.registeredRoute,
-        "issuedAt": envelope.issuedAt,
-        "expiresAt": envelope.expiresAt,
         "bodyDigest": envelope.bodyDigest,
         "signature": proof.signature,
       ])
@@ -127,11 +127,13 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   private func challengeEnvelope(
     responseBody: Data,
     candidateBytes: Data
-  ) throws -> DeviceAuthenticationSignedEnvelopeV1 {
-    let value = try DeviceAuthenticationProtocolV1.decodeAuthenticationTransport(responseBody)
+  ) throws -> DeviceAuthenticationSignedEnvelopeV2 {
+    let value = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(responseBody)
     guard value["messageType"] as? String == "proof-challenge",
-      value["protocolVersion"] as? NSNumber == 1,
-      value["proofKind"] as? String == DeviceAuthenticationProofKindV1.deviceSession.rawValue,
+      (value["protocolVersion"] as? NSNumber)?.intValue
+        == DeviceAuthenticationV2Limits.protocolVersion,
+      value["instanceId"] as? String == instanceId,
+      value["proofKind"] as? String == DeviceAuthenticationProofKindV2.deviceSession.rawValue,
       let challenge = value["challenge"] as? String,
       let challengeId = value["challengeId"] as? String,
       value["deviceId"] as? String == deviceId,
@@ -145,7 +147,8 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
     else {
       throw DeviceSessionAcquisitionError.terminal
     }
-    return DeviceAuthenticationSignedEnvelopeV1(
+    return DeviceAuthenticationSignedEnvelopeV2(
+      instanceId: instanceId,
       proofKind: .deviceSession,
       challenge: challenge,
       challengeId: challengeId,
@@ -169,27 +172,30 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
       let receipt = decoded["receipt"] as? [String: Any],
       let session = decoded["session"] as? [String: Any],
       Set(receipt.keys) == [
-        "organizationId", "deviceId", "keyId", "challengeId", "sessionId",
+        "instanceId", "deviceId", "keyId", "challengeId", "sessionId",
         "issuedAt", "idleExpiresAt", "absoluteExpiresAt",
       ],
       receipt["deviceId"] as? String == deviceId,
       receipt["keyId"] as? String == keyId,
       receipt["challengeId"] as? String == challengeId,
-      let organizationId = receipt["organizationId"] as? String,
+      receipt["instanceId"] as? String == instanceId,
       let sessionId = receipt["sessionId"] as? String,
-      Self.isCanonicalUUID(organizationId),
       Self.isCanonicalUUID(sessionId),
       let receiptIssuedAt = Self.canonicalUnixSeconds(receipt["issuedAt"]),
       let receiptIdleExpiresAt = Self.canonicalUnixSeconds(receipt["idleExpiresAt"]),
       let receiptAbsoluteExpiresAt = Self.canonicalUnixSeconds(receipt["absoluteExpiresAt"]),
-      receiptIdleExpiresAt == receiptIssuedAt + 300,
-      receiptAbsoluteExpiresAt == receiptIssuedAt + 900
+      receiptIdleExpiresAt
+        == receiptIssuedAt
+          + UInt64(DeviceAuthenticationV2Limits.deviceSessionIdleLifetimeSeconds),
+      receiptAbsoluteExpiresAt
+        == receiptIssuedAt
+          + UInt64(DeviceAuthenticationV2Limits.deviceSessionAbsoluteLifetimeSeconds)
     else {
       throw DeviceSessionAcquisitionError.terminal
     }
 
     let sessionBytes = try Self.encodeJSON(session)
-    let validated = try DeviceAuthenticationProtocolV1.decodeAuthenticationTransport(sessionBytes)
+    let validated = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(sessionBytes)
     guard validated["messageType"] as? String == "device-session",
       let token = validated["sessionToken"] as? String,
       let issuedAt = (validated["issuedAt"] as? NSNumber)?.uint64Value,
@@ -202,9 +208,9 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
       throw DeviceSessionAcquisitionError.terminal
     }
     return try DeviceSessionCredential(
-      bytes: DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
+      bytes: DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
         token,
-        expectedByteCount: 32
+        expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
       )
     )
   }
@@ -221,7 +227,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   }
 
   private static func digest(_ data: Data) -> String {
-    DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+    DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
   }
 
   private static func encodeJSON(_ object: Any) throws -> Data {
@@ -272,7 +278,9 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
 
 private enum StrictCompletionJSON {
   static func validate(_ data: Data) throws {
-    guard data.count <= 8_192, String(data: data, encoding: .utf8) != nil else {
+    guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes,
+      String(data: data, encoding: .utf8) != nil
+    else {
       throw DeviceSessionAcquisitionError.terminal
     }
     var parser = CompletionJSONParser(bytes: Array(data))
@@ -298,7 +306,9 @@ private struct CompletionJSONParser {
 
   private mutating func parseValue(containerDepth: Int) throws {
     nodeCount += 1
-    guard nodeCount <= 1_024, let byte = currentByte else { throw invalidJSON() }
+    guard nodeCount <= DeviceAuthenticationV2Limits.aggregateJsonNodes,
+      let byte = currentByte
+    else { throw invalidJSON() }
     switch byte {
     case 0x7B:
       try parseObject(parentDepth: containerDepth)
@@ -321,7 +331,7 @@ private struct CompletionJSONParser {
 
   private mutating func parseObject(parentDepth: Int) throws {
     let depth = parentDepth + 1
-    guard depth <= 32 else { throw invalidJSON() }
+    guard depth <= DeviceAuthenticationV2Limits.nestingDepth else { throw invalidJSON() }
     position += 1
     skipWhitespace()
     if consume(0x7D) { return }
@@ -344,7 +354,7 @@ private struct CompletionJSONParser {
 
   private mutating func parseArray(parentDepth: Int) throws {
     let depth = parentDepth + 1
-    guard depth <= 32 else { throw invalidJSON() }
+    guard depth <= DeviceAuthenticationV2Limits.nestingDepth else { throw invalidJSON() }
     position += 1
     skipWhitespace()
     if consume(0x5D) { return }

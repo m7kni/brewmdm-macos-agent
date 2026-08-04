@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import CryptoKit
 import Foundation
 import Security
@@ -106,7 +107,9 @@ private final class SecureEnclaveSigningKey: DeviceIdentitySigningKey,
 
     func publicKeyX963() throws -> Data {
         let bytes = key.publicKey.x963Representation
-        guard bytes.count == 65, bytes.first == 0x04 else {
+        guard bytes.count == DeviceAuthenticationV2Limits.publicKeyBytes,
+              bytes.first == 0x04
+        else {
             throw DeviceIdentityError.publicKeyUnavailable
         }
         return bytes

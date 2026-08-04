@@ -12,11 +12,11 @@ struct InteractiveDeviceEnrollmentClientTests {
   @Test("one cycle binds exact initiation preapproval challenge completion and receipt bytes")
   func completesOneExactlyBoundCycle() async throws {
     let signingKey = EnrollmentTestSigningKey()
-    let publicKey = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+    let publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
       try signingKey.publicKeyX963()
     )
     let initiation = Data(
-      #"{"messageType":"interactive-claim-initiation","proposedDeviceName":"Build Mac","proposedPlacement":"engineering/macos","protocolVersion":1,"publicKey":"\#(publicKey)"}"#
+      #"{"messageType":"interactive-claim-initiation","proposedDeviceName":"Build Mac","proposedPlacement":"engineering/macos","protocolVersion":2,"publicKey":"\#(publicKey)"}"#
         .utf8
     )
     let claimSecretBytes = Data(0..<32)
@@ -100,7 +100,7 @@ struct InteractiveDeviceEnrollmentClientTests {
     #expect(
       result.receipt
         == EnrollmentReceipt(
-          organizationId: testOrganizationId,
+          instanceId: testInstanceId,
           deviceId: testDeviceId,
           keyId: testKeyId,
           deviceName: "Build Mac",
@@ -394,17 +394,17 @@ private final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @uncheck
   }
 }
 
-private let testOrganizationId = "123e4567-e89b-42d3-a456-426614174000"
+private let testInstanceId = "123e4567-e89b-42d3-a456-426614174000"
 private let testClaimId = "123e4567-e89b-42d3-a456-426614174001"
 private let testDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let testKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let preapprovalChallengeId = "123e4567-e89b-42d3-a456-426614174004"
 private let completionChallengeId = "123e4567-e89b-42d3-a456-426614174005"
 private let sessionId = "123e4567-e89b-42d3-a456-426614174006"
-private let preapprovalChallenge = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+private let preapprovalChallenge = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
   Data(32..<64)
 )
-private let completionChallenge = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+private let completionChallenge = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
   Data(64..<96)
 )
 
@@ -465,12 +465,14 @@ private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Da
   try JSONSerialization.data(
     withJSONObject: [
       "messageType": "interactive-claim-created",
-      "protocolVersion": 1,
+      "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+      "instanceId": testInstanceId,
       "claimId": testClaimId,
-      "claimSecret": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(claimSecret),
+      "claimSecret": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(claimSecret),
       "locatorCode": "01HJKMNP",
       "verificationUri": "https://brewmdm.uk/activate-device?code=01HJKMNP",
       "expiresAt": 1_785_751_800,
+      "proofKind": "enrollment-key-possession",
       "challenge": preapprovalChallenge,
       "challengeId": preapprovalChallengeId,
       "deviceId": testDeviceId,
@@ -487,7 +489,8 @@ private func challengeResponse(bodyDigest: String) throws -> Data {
   try JSONSerialization.data(
     withJSONObject: [
       "messageType": "proof-challenge",
-      "protocolVersion": 1,
+      "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+      "instanceId": testInstanceId,
       "proofKind": "enrollment-key-possession",
       "challenge": completionChallenge,
       "challengeId": completionChallengeId,
@@ -503,7 +506,7 @@ private func challengeResponse(bodyDigest: String) throws -> Data {
 
 private func completionResponse(credentialState: String) -> Data {
   let receipt: [String: Any] = [
-    "organizationId": testOrganizationId,
+    "instanceId": testInstanceId,
     "claimId": testClaimId,
     "deviceId": testDeviceId,
     "keyId": testKeyId,
@@ -521,9 +524,9 @@ private func completionResponse(credentialState: String) -> Data {
   if credentialState == "issued" {
     object["session"] = [
       "messageType": "device-session",
-      "protocolVersion": 1,
+      "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
       "authorizationScheme": "Bearer",
-      "sessionToken": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(96..<128)),
+      "sessionToken": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(96..<128)),
       "issuedAt": 1_785_751_200,
       "idleExpiresAt": 1_785_751_500,
       "expiresAt": 1_785_752_100,
@@ -532,8 +535,9 @@ private func completionResponse(credentialState: String) -> Data {
   return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
 
-private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV1 {
-  DeviceAuthenticationSignedEnvelopeV1(
+private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV2 {
+  DeviceAuthenticationSignedEnvelopeV2(
+    instanceId: testInstanceId,
     proofKind: .enrollmentKeyPossession,
     challenge: preapprovalChallenge,
     challengeId: preapprovalChallengeId,
@@ -547,8 +551,9 @@ private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSign
   )
 }
 
-private func completionEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV1 {
-  DeviceAuthenticationSignedEnvelopeV1(
+private func completionEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV2 {
+  DeviceAuthenticationSignedEnvelopeV2(
+    instanceId: testInstanceId,
     proofKind: .enrollmentKeyPossession,
     challenge: completionChallenge,
     challengeId: completionChallengeId,
@@ -565,38 +570,28 @@ private func completionEnvelope(bodyDigest: String) -> DeviceAuthenticationSigne
 private func assertProof(
   _ body: Data,
   publicKey: String,
-  expectedEnvelope: DeviceAuthenticationSignedEnvelopeV1
+  expectedEnvelope: DeviceAuthenticationSignedEnvelopeV2
 ) throws {
   let value = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
   #expect(
     Set(value.keys) == [
-      "messageType", "protocolVersion", "proofKind", "challenge", "challengeId", "deviceId",
-      "keyId", "method", "registeredRoute", "issuedAt", "expiresAt", "bodyDigest",
+      "messageType", "protocolVersion", "challengeId", "deviceId", "keyId", "bodyDigest",
       "signature",
     ])
   #expect(value["messageType"] as? String == "proof-submission")
-  #expect(value["proofKind"] as? String == "enrollment-key-possession")
-  let envelope = DeviceAuthenticationSignedEnvelopeV1(
-    proofKind: .enrollmentKeyPossession,
-    challenge: try #require(value["challenge"] as? String),
-    challengeId: try #require(value["challengeId"] as? String),
-    deviceId: try #require(value["deviceId"] as? String),
-    keyId: try #require(value["keyId"] as? String),
-    method: try #require(value["method"] as? String),
-    registeredRoute: try #require(value["registeredRoute"] as? String),
-    issuedAt: try #require((value["issuedAt"] as? NSNumber)?.uint64Value),
-    expiresAt: try #require((value["expiresAt"] as? NSNumber)?.uint64Value),
-    bodyDigest: try #require(value["bodyDigest"] as? String)
-  )
-  #expect(envelope == expectedEnvelope)
+  #expect((value["protocolVersion"] as? NSNumber)?.intValue == DeviceAuthenticationV2Limits.protocolVersion)
+  #expect(value["challengeId"] as? String == expectedEnvelope.challengeId)
+  #expect(value["deviceId"] as? String == expectedEnvelope.deviceId)
+  #expect(value["keyId"] as? String == expectedEnvelope.keyId)
+  #expect(value["bodyDigest"] as? String == expectedEnvelope.bodyDigest)
   #expect(
-    try DeviceAuthenticationProtocolV1.verifySignature(
+    try DeviceAuthenticationProtocolV2.verifySignature(
       publicKey: publicKey,
       signature: #require(value["signature"] as? String),
-      envelope: envelope
+      envelope: expectedEnvelope
     ))
 }
 
 private func digest(_ data: Data) -> String {
-  DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+  DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
 }

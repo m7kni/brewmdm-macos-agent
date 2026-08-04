@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "97556aededb47c6b23fde0baba23461afb82ed95"
+let protocolRevision = "0adf91c458576ca7e5b7235ca375145636ba839f"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",

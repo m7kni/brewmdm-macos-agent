@@ -56,6 +56,7 @@ struct EnrollmentTransportModelsTests {
     )
 
     #expect(created.claimId == claimId)
+    #expect(created.instanceId == instanceId)
     #expect(created.deviceId == deviceId)
     #expect(created.keyId == keyId)
     let expectedVerificationURI = try #require(
@@ -88,18 +89,21 @@ struct EnrollmentTransportModelsTests {
     }
   }
 
-  @Test("full proof submission accepts every signed field and rejects narrower or extra wrappers")
-  func validatesFullProofSubmission() throws {
+  @Test("compact proof submission rejects missing duplicate or full-envelope fields")
+  func validatesCompactProofSubmission() throws {
     try EnrollmentApplicationModels.validateProofSubmission(proofSubmissionData())
 
     for invalid in [
-      proofSubmissionJSON().replacing(#""challenge":"\#(challenge)","#, with: ""),
+      proofSubmissionJSON().replacing(#""challengeId":"\#(challengeId)","#, with: ""),
       proofSubmissionJSON().replacing(#""signature":"\#(signature)""#, with: #""signature":"\#(signature)","extra":true"#),
       proofSubmissionJSON().replacing(
         #""bodyDigest":"\#(digest)""#,
         with: #""bodyDigest":"\#(digest)","bodyDigest":"\#(digest)""#
       ),
-      proofSubmissionJSON().replacing(#""registeredRoute":"/agent/v1/enrollment/complete""#, with: #""registeredRoute":"/agent/v1/authentication/session""#),
+      proofSubmissionJSON().replacing(
+        #""challengeId":"\#(challengeId)""#,
+        with: #""challengeId":"\#(challengeId)","challenge":"\#(challenge)""#
+      ),
     ] {
       #expect(throws: EnrollmentTransportError.terminal) {
         try EnrollmentApplicationModels.validateProofSubmission(Data(invalid.utf8))
@@ -120,7 +124,7 @@ struct EnrollmentTransportModelsTests {
 
     #expect(issued == replayed)
     #expect(issued.receipt == EnrollmentReceipt(
-      organizationId: organizationId,
+      instanceId: instanceId,
       deviceId: deviceId,
       keyId: keyId,
       deviceName: "Build Mac",
@@ -155,7 +159,7 @@ struct EnrollmentTransportModelsTests {
       expiresAt: 1_785_751_800
     )
     let receipt = EnrollmentReceipt(
-      organizationId: "123e4567-e89b-42d3-a456-426614174000",
+      instanceId: "123e4567-e89b-42d3-a456-426614174000",
       deviceId: "123e4567-e89b-42d3-a456-426614174002",
       keyId: "123e4567-e89b-42d3-a456-426614174003",
       deviceName: "Build Mac",
@@ -216,32 +220,37 @@ struct EnrollmentTransportModelsTests {
   @Test("JSON preflight rejects excessive nesting and aggregate nodes before decoding")
   func limitsJSONPreflightComplexity() {
     #expect(throws: EnrollmentTransportError.terminal) {
-      try EnrollmentJSONPreflight.validate(Data(deeplyNestedJSON(depth: 9).utf8))
+      try EnrollmentJSONPreflight.validate(
+        Data(deeplyNestedJSON(depth: DeviceAuthenticationV2Limits.nestingDepth + 1).utf8)
+      )
     }
     #expect(throws: EnrollmentTransportError.terminal) {
-      try EnrollmentJSONPreflight.validate(Data(wideJSON(nodeCount: 4_097).utf8))
+      try EnrollmentJSONPreflight.validate(
+        Data(wideJSON(nodeCount: DeviceAuthenticationV2Limits.aggregateJsonNodes + 1).utf8)
+      )
     }
   }
 }
 
-private let organizationId = "123e4567-e89b-42d3-a456-426614174000"
+private let instanceId = "123e4567-e89b-42d3-a456-426614174000"
 private let claimId = "123e4567-e89b-42d3-a456-426614174001"
 private let deviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let keyId = "123e4567-e89b-42d3-a456-426614174003"
 private let challengeId = "123e4567-e89b-42d3-a456-426614174004"
 private let sessionId = "123e4567-e89b-42d3-a456-426614174005"
 private let secretBytes = Data((0..<32).map(UInt8.init))
-private let challenge = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data((32..<64).map(UInt8.init)))
-private let digest = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data((64..<96).map(UInt8.init)))
+private let challenge = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data((32..<64).map(UInt8.init)))
+private let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data((64..<96).map(UInt8.init)))
 private let signature: String = {
   var bytes = Data(repeating: 0, count: 64)
   bytes[31] = 1
   bytes[63] = 1
-  return DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(bytes)
+  return DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
 }()
-private let sessionToken = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data((160..<192).map(UInt8.init)))
+private let sessionToken = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data((160..<192).map(UInt8.init)))
 
 private let expectedReceipt = ExpectedEnrollmentReceipt(
+  instanceId: instanceId,
   claimId: claimId,
   deviceId: deviceId,
   keyId: keyId,
@@ -282,7 +291,7 @@ enum CompletionViolation: CaseIterable, CustomTestStringConvertible, Sendable {
   case missingOuter
   case missingReceipt
   case missingSession
-  case noncanonicalOrganizationId
+  case noncanonicalInstanceId
   case substitutedClaimId
   case substitutedDeviceId
   case substitutedKeyId
@@ -329,7 +338,7 @@ private func createdResponse(violation: CreatedViolation? = nil) throws -> Data 
 
 private func validCreatedResponse() -> Data {
   Data(
-    #"{"messageType":"interactive-claim-created","protocolVersion":1,"claimId":"\#(claimId)","claimSecret":"\#(DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(secretBytes))","locatorCode":"01HJKMNP","verificationUri":"https://brewmdm.uk/activate-device?code=01HJKMNP","expiresAt":1785751800,"challenge":"\#(challenge)","challengeId":"\#(challengeId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","method":"POST","registeredRoute":"/agent/v1/enrollment/complete","issuedAt":1785751200,"challengeExpiresAt":1785751500,"bodyDigest":"\#(digest)"}"#.utf8
+    #"{"messageType":"interactive-claim-created","protocolVersion":2,"instanceId":"\#(instanceId)","claimId":"\#(claimId)","claimSecret":"\#(DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(secretBytes))","locatorCode":"01HJKMNP","verificationUri":"https://brewmdm.uk/activate-device?code=01HJKMNP","expiresAt":1785751800,"proofKind":"enrollment-key-possession","challenge":"\#(challenge)","challengeId":"\#(challengeId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","method":"POST","registeredRoute":"/agent/v1/enrollment/complete","issuedAt":1785751200,"challengeExpiresAt":1785751500,"bodyDigest":"\#(digest)"}"#.utf8
   )
 }
 
@@ -338,15 +347,15 @@ private func proofSubmissionData() -> Data {
 }
 
 private func proofSubmissionJSON() -> String {
-  #"{"messageType":"proof-submission","protocolVersion":1,"proofKind":"enrollment-key-possession","challenge":"\#(challenge)","challengeId":"\#(challengeId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","method":"POST","registeredRoute":"/agent/v1/enrollment/complete","issuedAt":1785751200,"expiresAt":1785751500,"bodyDigest":"\#(digest)","signature":"\#(signature)"}"#
+  #"{"messageType":"proof-submission","protocolVersion":2,"challengeId":"\#(challengeId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","bodyDigest":"\#(digest)","signature":"\#(signature)"}"#
 }
 
 private func completionResponse(
   credentialState: String = "issued",
   violation: CompletionViolation? = nil
 ) -> Data {
-  let session = #""session":{"messageType":"device-session","protocolVersion":1,"authorizationScheme":"Bearer","sessionToken":"\#(sessionToken)","issuedAt":1785751200,"idleExpiresAt":1785751500,"expiresAt":1785752100}"#
-  var json = #"{"credentialState":"\#(credentialState)","receipt":{"organizationId":"\#(organizationId)","claimId":"\#(claimId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","sessionId":"\#(sessionId)","deviceName":"Build Mac","placement":"engineering/macos","enrolledAt":"2026-08-03T10:00:00.000Z","sessionIdleExpiresAt":"2026-08-03T10:05:00.000Z","sessionAbsoluteExpiresAt":"2026-08-03T10:15:00.000Z"}\#(credentialState == "issued" ? ",\(session)" : "")}"#
+  let session = #""session":{"messageType":"device-session","protocolVersion":2,"authorizationScheme":"Bearer","sessionToken":"\#(sessionToken)","issuedAt":1785751200,"idleExpiresAt":1785751500,"expiresAt":1785752100}"#
+  var json = #"{"credentialState":"\#(credentialState)","receipt":{"instanceId":"\#(instanceId)","claimId":"\#(claimId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","sessionId":"\#(sessionId)","deviceName":"Build Mac","placement":"engineering/macos","enrolledAt":"2026-08-03T10:00:00.000Z","sessionIdleExpiresAt":"2026-08-03T10:05:00.000Z","sessionAbsoluteExpiresAt":"2026-08-03T10:15:00.000Z"}\#(credentialState == "issued" ? ",\(session)" : "")}"#
   switch violation {
   case nil:
     break
@@ -359,7 +368,7 @@ private func completionResponse(
   case .unknownOuter:
     json = json.replacing(#""credentialState":"issued""#, with: #""credentialState":"issued","extra":true"#)
   case .unknownReceipt:
-    json = json.replacing(#""organizationId":"\#(organizationId)""#, with: #""organizationId":"\#(organizationId)","extra":true"#)
+    json = json.replacing(#""instanceId":"\#(instanceId)""#, with: #""instanceId":"\#(instanceId)","extra":true"#)
   case .unknownSession:
     json = json.replacing(#""authorizationScheme":"Bearer""#, with: #""authorizationScheme":"Bearer","extra":true"#)
   case .missingOuter:
@@ -368,8 +377,8 @@ private func completionResponse(
     json = json.replacing(#""sessionId":"\#(sessionId)","#, with: "")
   case .missingSession:
     json = json.replacing(",\(session)", with: "")
-  case .noncanonicalOrganizationId:
-    json = json.replacing(organizationId, with: organizationId.uppercased())
+  case .noncanonicalInstanceId:
+    json = json.replacing(instanceId, with: instanceId.uppercased())
   case .substitutedClaimId:
     json = json.replacing(claimId, with: "123e4567-e89b-42d3-a456-426614174099")
   case .substitutedDeviceId:

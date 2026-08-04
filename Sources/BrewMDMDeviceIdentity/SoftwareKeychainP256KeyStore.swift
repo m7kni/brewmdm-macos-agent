@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import CryptoKit
 import Foundation
 import Security
@@ -115,7 +116,7 @@ private final class SoftwareKeychainSigningKey: DeviceIdentitySigningKey,
         }
         var exportError: Unmanaged<CFError>?
         guard let bytes = SecKeyCopyExternalRepresentation(publicKey, &exportError) as Data?,
-              bytes.count == 65,
+              bytes.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               bytes.first == 0x04,
               (try? P256.Signing.PublicKey(x963Representation: bytes)) != nil
         else {

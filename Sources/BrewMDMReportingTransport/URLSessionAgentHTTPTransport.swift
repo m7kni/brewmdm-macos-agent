@@ -1,13 +1,14 @@
 import BrewMDMDeviceIdentity
+import BrewMDMProtocol
 import Foundation
 
 public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
-  private static let controlBodyLimit = 8_192
+  private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = 4_194_304
-  private static let responseBodyLimit = 8_192
+  private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
 
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?

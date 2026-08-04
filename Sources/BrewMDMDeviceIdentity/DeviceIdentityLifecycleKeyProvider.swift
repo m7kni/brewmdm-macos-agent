@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
@@ -66,7 +67,7 @@ struct DeviceIdentityKeyPointer: Codable, Equatable, Sendable {
 
     static func fingerprint(_ signingKey: any DeviceIdentitySigningKey) throws -> Data {
         let publicKey = try signingKey.publicKeyX963()
-        guard publicKey.count == 65,
+        guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               publicKey.first == 0x04,
               let verifier = try? P256.Signing.PublicKey(x963Representation: publicKey)
         else {

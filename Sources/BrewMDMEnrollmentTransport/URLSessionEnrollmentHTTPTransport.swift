@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMProtocol
 import Foundation
 import Synchronization
 
@@ -6,7 +7,7 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
   private static let claimsPath = "/agent/v1/enrollment/claims"
   private static let challengesPath = "/agent/v1/enrollment/challenges"
   private static let completionPath = "/agent/v1/enrollment/complete"
-  private static let bodyLimit = 8_192
+  private static let bodyLimit = DeviceAuthenticationV2Limits.enrollmentIngressBytes
 
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?

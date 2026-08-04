@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMProtocol
 import Foundation
 import Synchronization
 import Testing
@@ -95,15 +96,22 @@ struct URLSessionEnrollmentHTTPTransportTests {
     ])
   }
 
-  @Test("request bounds reject byte 8193 before dispatch")
+  @Test("request bounds reject one byte over the generated limit before dispatch")
   func requestBounds() async throws {
     EnrollmentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
     defer { EnrollmentHTTPStubURLProtocol.reset() }
     let transport = try makeTransport()
 
-    _ = try await transport.createClaim(body: Data(repeating: 0, count: 8_192))
+    _ = try await transport.createClaim(
+      body: Data(repeating: 0, count: DeviceAuthenticationV2Limits.enrollmentIngressBytes)
+    )
     await #expect(throws: EnrollmentHTTPTransportError.requestTooLarge) {
-      _ = try await transport.createClaim(body: Data(repeating: 0, count: 8_193))
+      _ = try await transport.createClaim(
+        body: Data(
+          repeating: 0,
+          count: DeviceAuthenticationV2Limits.enrollmentIngressBytes + 1
+        )
+      )
     }
     #expect(EnrollmentHTTPStubURLProtocol.capturedRequests().count == 1)
   }
@@ -137,9 +145,12 @@ struct URLSessionEnrollmentHTTPTransportTests {
     #expect(EnrollmentHTTPStubURLProtocol.capturedRequests().isEmpty)
   }
 
-  @Test("response capture accepts byte 8192 and rejects byte 8193 incrementally")
+  @Test("response capture accepts the generated limit and rejects one byte over it")
   func responseBounds() async throws {
-    let bodyAtLimit = Data(repeating: 1, count: 8_192)
+    let bodyAtLimit = Data(
+      repeating: 1,
+      count: DeviceAuthenticationV2Limits.enrollmentIngressBytes
+    )
     EnrollmentHTTPStubURLProtocol.reset(plansByRequestBody: [
       Data("at-limit".utf8): .http(statusCode: 200, bodyChunks: [bodyAtLimit]),
       Data("over-limit".utf8): .http(statusCode: 200, bodyChunks: [bodyAtLimit, Data([2])]),

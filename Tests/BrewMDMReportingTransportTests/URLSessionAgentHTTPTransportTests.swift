@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMProtocol
 import Foundation
 import Synchronization
 import Testing
@@ -89,7 +90,7 @@ struct URLSessionAgentHTTPTransportTests {
       ])
   }
 
-  @Test("request bounds reject byte 8193 and inventory byte 4194305 locally")
+  @Test("request bounds reject one byte over the generated control limit locally")
   func requestBounds() async throws {
     AgentHTTPStubURLProtocol.reset(
       defaultPlan: .http(statusCode: 200, bodyChunks: [])
@@ -98,9 +99,16 @@ struct URLSessionAgentHTTPTransportTests {
     let transport = try makeTransport()
     let credential = try DeviceSessionCredential(bytes: Data(repeating: 7, count: 32))
 
-    _ = try await transport.challenge(body: Data(repeating: 0, count: 8_192))
+    _ = try await transport.challenge(
+      body: Data(repeating: 0, count: DeviceAuthenticationV2Limits.authenticationIngressBytes)
+    )
     await #expect(throws: AgentHTTPTransportError.requestTooLarge) {
-      _ = try await transport.challenge(body: Data(repeating: 0, count: 8_193))
+      _ = try await transport.challenge(
+        body: Data(
+          repeating: 0,
+          count: DeviceAuthenticationV2Limits.authenticationIngressBytes + 1
+        )
+      )
     }
     _ = try await transport.inventory(
       body: Data(repeating: 0, count: 4_194_304), credential: credential)
@@ -136,9 +144,12 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(AgentHTTPStubURLProtocol.capturedRequests().isEmpty)
   }
 
-  @Test("response capture accepts byte 8192 and rejects byte 8193")
+  @Test("response capture accepts the generated limit and rejects one byte over it")
   func responseBounds() async throws {
-    let bodyAtLimit = Data(repeating: 1, count: 8_192)
+    let bodyAtLimit = Data(
+      repeating: 1,
+      count: DeviceAuthenticationV2Limits.authenticationIngressBytes
+    )
     AgentHTTPStubURLProtocol.reset(
       plansByRequestBody: [
         Data("at-limit".utf8): .http(statusCode: 200, bodyChunks: [bodyAtLimit]),
