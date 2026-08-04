@@ -73,6 +73,237 @@ package enum BrewMDMServiceHomeDirectory {
             && status.st_gid == expectedGroupID
             && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
     }
+
+    package static func removeIfExact(
+        parentDescriptor: Int32,
+        expectedUserID: uid_t,
+        expectedGroupID: gid_t
+    ) throws {
+        let descriptor = openat(
+            parentDescriptor,
+            name,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+        defer { _ = close(descriptor) }
+
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              isOwnedDirectory(status, userID: expectedUserID, groupID: expectedGroupID),
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+
+        try removeOwnedContents(
+            directoryDescriptor: descriptor,
+            expectedDevice: status.st_dev,
+            userID: expectedUserID,
+            groupID: expectedGroupID
+        )
+        try removeOpenedEntry(
+            parentDescriptor: parentDescriptor,
+            name: name,
+            openedDescriptor: descriptor,
+            expectedStatus: status,
+            directory: true,
+            userID: expectedUserID,
+            groupID: expectedGroupID
+        )
+    }
+
+    private static func removeOwnedContents(
+        directoryDescriptor: Int32,
+        expectedDevice: dev_t,
+        userID: uid_t,
+        groupID: gid_t
+    ) throws {
+        for childName in try directoryEntryNames(directoryDescriptor) {
+            var childStatus = stat()
+            guard childName.withCString({
+                fstatat(directoryDescriptor, $0, &childStatus, AT_SYMLINK_NOFOLLOW)
+            }) == 0,
+                childStatus.st_dev == expectedDevice,
+                childStatus.st_uid == userID,
+                childStatus.st_gid == groupID
+            else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+
+            let kind = childStatus.st_mode & S_IFMT
+            let isDirectory = kind == S_IFDIR
+            guard isDirectory || kind == S_IFREG else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            let childDescriptor = childName.withCString {
+                openat(
+                    directoryDescriptor,
+                    $0,
+                    O_RDONLY | (isDirectory ? O_DIRECTORY : O_NONBLOCK)
+                        | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+                )
+            }
+            guard childDescriptor >= 0 else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            defer { _ = close(childDescriptor) }
+
+            var openedStatus = stat()
+            guard fstat(childDescriptor, &openedStatus) == 0,
+                  stableIdentity(openedStatus) == stableIdentity(childStatus),
+                  openedStatus.st_dev == expectedDevice,
+                  openedStatus.st_uid == userID,
+                  openedStatus.st_gid == groupID,
+                  (openedStatus.st_mode & S_IFMT) == kind
+            else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            if isDirectory {
+                try removeOwnedContents(
+                    directoryDescriptor: childDescriptor,
+                    expectedDevice: expectedDevice,
+                    userID: userID,
+                    groupID: groupID
+                )
+            }
+            try removeOpenedEntry(
+                parentDescriptor: directoryDescriptor,
+                name: childName,
+                openedDescriptor: childDescriptor,
+                expectedStatus: openedStatus,
+                directory: isDirectory,
+                userID: userID,
+                groupID: groupID
+            )
+        }
+    }
+
+    private static func removeOpenedEntry(
+        parentDescriptor: Int32,
+        name: String,
+        openedDescriptor: Int32,
+        expectedStatus: stat,
+        directory: Bool,
+        userID: uid_t,
+        groupID: gid_t
+    ) throws {
+        let quarantineName = ".brewmdm-removing-\(UUID().uuidString)"
+        let renameFlags = UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY | RENAME_RESOLVE_BENEATH)
+        guard name.withCString({ source in
+            quarantineName.withCString { destination in
+                renameatx_np(parentDescriptor, source, parentDescriptor, destination, renameFlags)
+            }
+        }) == 0 else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+
+        var quarantinedStatus = stat()
+        let quarantineIsExact = quarantineName.withCString {
+            fstatat(parentDescriptor, $0, &quarantinedStatus, AT_SYMLINK_NOFOLLOW)
+        } == 0
+            && stableIdentity(quarantinedStatus) == stableIdentity(expectedStatus)
+            && quarantinedStatus.st_uid == userID
+            && quarantinedStatus.st_gid == groupID
+            && (quarantinedStatus.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG)
+        guard quarantineIsExact else {
+            try? restoreQuarantinedEntry(
+                parentDescriptor: parentDescriptor,
+                originalName: name,
+                quarantineName: quarantineName,
+                renameFlags: renameFlags
+            )
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+
+        let removed = quarantineName.withCString {
+            unlinkat(parentDescriptor, $0, directory ? AT_REMOVEDIR : 0)
+        } == 0
+        var openedReadback = stat()
+        guard removed,
+              fstat(openedDescriptor, &openedReadback) == 0,
+              stableIdentity(openedReadback) == stableIdentity(expectedStatus),
+              entryIsAbsent(parentDescriptor: parentDescriptor, name: quarantineName),
+              entryIsAbsent(parentDescriptor: parentDescriptor, name: name)
+        else {
+            if !removed {
+                try? restoreQuarantinedEntry(
+                    parentDescriptor: parentDescriptor,
+                    originalName: name,
+                    quarantineName: quarantineName,
+                    renameFlags: renameFlags
+                )
+            }
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+    }
+
+    private static func restoreQuarantinedEntry(
+        parentDescriptor: Int32,
+        originalName: String,
+        quarantineName: String,
+        renameFlags: UInt32
+    ) throws {
+        guard quarantineName.withCString({ source in
+            originalName.withCString { destination in
+                renameatx_np(parentDescriptor, source, parentDescriptor, destination, renameFlags)
+            }
+        }) == 0 else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+    }
+
+    private static func directoryEntryNames(_ descriptor: Int32) throws -> [String] {
+        let duplicate = fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
+        guard duplicate >= 0, let directory = fdopendir(duplicate) else {
+            if duplicate >= 0 { _ = close(duplicate) }
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        defer { _ = closedir(directory) }
+
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(directory) else {
+                guard errno == 0 else {
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                }
+                return names
+            }
+            guard let entryName = directoryEntryName(entry) else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            if entryName == "." || entryName == ".." { continue }
+            guard !entryName.isEmpty, !entryName.contains("/") else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            names.append(entryName)
+        }
+    }
+
+    private static func directoryEntryName(_ entry: UnsafeMutablePointer<dirent>) -> String? {
+        withUnsafePointer(to: entry.pointee.d_name) { name in
+            name.withMemoryRebound(
+                to: CChar.self,
+                capacity: Int(entry.pointee.d_namlen) + 1
+            ) { String(validatingCString: $0) }
+        }
+    }
+
+    private static func entryIsAbsent(parentDescriptor: Int32, name: String) -> Bool {
+        var status = stat()
+        if name.withCString({ fstatat(parentDescriptor, $0, &status, AT_SYMLINK_NOFOLLOW) }) == 0 {
+            return false
+        }
+        return errno == ENOENT
+    }
+
+    private static func isOwnedDirectory(_ status: stat, userID: uid_t, groupID: gid_t) -> Bool {
+        (status.st_mode & S_IFMT) == S_IFDIR && status.st_uid == userID && status.st_gid == groupID
+    }
+
+    private static func stableIdentity(_ status: stat) -> (device: dev_t, inode: ino_t) {
+        (status.st_dev, status.st_ino)
+    }
 }
 
 /// macOS implementation of the closed fixed-account boundary.
@@ -271,18 +502,10 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         let parent = open("/private/var/db", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard parent >= 0 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
         defer { _ = close(parent) }
-        let home = openat(parent, "brewmdm", O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH)
-        guard home >= 0 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
-        defer { _ = close(home) }
-        var status = stat()
-        guard fstat(home, &status) == 0,
-              (status.st_mode & S_IFMT) == S_IFDIR,
-              status.st_uid == userID,
-              status.st_gid == groupID,
-              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU,
-              unlinkat(parent, "brewmdm", AT_REMOVEDIR) == 0
-        else {
-            throw BrewMDMServiceAccountLifecycleError.readbackFailed
-        }
+        try BrewMDMServiceHomeDirectory.removeIfExact(
+            parentDescriptor: parent,
+            expectedUserID: userID,
+            expectedGroupID: groupID
+        )
     }
 }
