@@ -185,6 +185,89 @@ struct InteractiveDeviceEnrollmentClientTests {
     #expect(await transport.requestCounts() == [1, 1, 1, 1])
   }
 
+  @Test("credentialed pending-approval replies retry the same unexpired claim")
+  func retriesPendingApprovalWithoutRotatingClaim() async throws {
+    let challengeAttempts = Mutex(0)
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { body, _, _ in
+        let attempt = challengeAttempts.withLock { value in
+          value += 1
+          return value
+        }
+        if attempt == 1 {
+          return EnrollmentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+        }
+        return EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try challengeResponse(bodyDigest: digest(body))
+        )
+      },
+      completeEnrollment: { _, _, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: completionResponse(credentialState: "issued")
+        )
+      }
+    )
+    let pending = try await makePending(transport: transport)
+    try await pending.provePreapproval()
+
+    await #expect(throws: EnrollmentTransportError.retryable(.completion)) {
+      _ = try await pending.complete()
+    }
+    let result = try await pending.complete()
+
+    #expect(result.receipt.deviceId == testDeviceId)
+    #expect(await transport.requestCounts() == [1, 1, 2, 1])
+  }
+
+  @Test("credentialed pending-approval replies become terminal at claim expiry")
+  func expiresPendingApprovalCapability() async throws {
+    let now = Mutex<UInt64>(1_785_751_200)
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+      },
+      completeEnrollment: unexpectedCompletion
+    )
+    let pending = try await makePending(
+      transport: transport,
+      unixSeconds: { now.withLock { $0 } }
+    )
+    try await pending.provePreapproval()
+    now.withLock { $0 = 1_785_751_800 }
+
+    await #expect(throws: EnrollmentTransportError.terminal) {
+      _ = try await pending.complete()
+    }
+    await #expect(throws: EnrollmentTransportError.terminal) {
+      _ = try await pending.complete()
+    }
+    #expect(await transport.requestCounts() == [1, 1, 1, 0])
+  }
+
   @Test("completion ambiguity replays the exact proof bytes and idempotency key")
   func replaysExactCompletionOperation() async throws {
     let attempts = Mutex([(Data, String)]())
@@ -410,6 +493,7 @@ private let completionChallenge = DeviceAuthenticationProtocolV2.encodeCanonical
 
 private func makePending(
   transport: EnrollmentTestTransport,
+  unixSeconds: @escaping @Sendable () -> UInt64 = { 1_785_751_200 },
   idempotencyKey: @escaping @Sendable () throws -> String = {
     "enrollment-operation-0001"
   }
@@ -418,7 +502,7 @@ private func makePending(
     origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
     signingKey: EnrollmentTestSigningKey(),
     transport: transport,
-    unixSeconds: { 1_785_751_200 },
+    unixSeconds: unixSeconds,
     idempotencyKey: idempotencyKey
   )
   return try await client.begin(

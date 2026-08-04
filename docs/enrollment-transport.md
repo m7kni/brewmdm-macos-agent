@@ -24,9 +24,9 @@ store, installer, daemon, polling loop or crash-resume promise.
    requests the exact `{}` completion challenge, signs it, and submits one
    retained proof body with one retained idempotency key.
 6. `issued` and a matching immutable `not-reissued` replay both return the same
-   non-secret enrollment receipt. Any issued device-session bearer is strictly
-   validated and immediately discarded; later reporting obtains a fresh
-   device session through its own proof.
+   non-secret enrollment receipt. A bearer is returned only for `issued`, as a
+   validated process-memory credential. The daemon retains it in memory; a
+   `not-reissued` replay mints a fresh device session from the enrolled key.
 
 All signed values use the pinned public protocol codec. The application-owned
 created/completion wrappers reject duplicate, unknown, missing, malformed or
@@ -64,9 +64,9 @@ or diagnostics.
 
 ## Explicitly deferred
 
-Enrollment state is intentionally abandoned on process exit. Persistent
-identity/configuration custody, installer-owned directories, service account,
-launchd lifecycle, CLI/browser presentation, automatic approval observation,
-daemon cadence, durable reporting queue, package operations, signing,
-notarisation and release distribution require later separately reviewed
-contracts.
+Pending claim state is intentionally abandoned on process exit. The Wave 1
+daemon now supplies persistent identity/configuration custody, one immutable
+binding, automatic approval observation, and a closed CLI status presentation.
+Crash-resuming claim secrets remains deliberately absent. Durable sessions,
+reporting cadence and queueing, package-operation authority, release signing,
+notarisation and distribution remain separate contracts.

@@ -5,6 +5,7 @@ import Testing
 @testable import BrewMDMDaemon
 @testable import BrewMDMHomebrewOwnership
 @testable import BrewMDMServiceLifecycle
+@testable import BrewMDMXPC
 
 @Suite("BrewMDM daemon launch gate")
 struct DaemonLaunchGateTests {
@@ -22,6 +23,27 @@ struct DaemonLaunchGateTests {
             BrewMDMDaemonLaunchGate.validate(effectiveUserID: 501, accountName: "admin")
                 == .identityRejected
         )
+    }
+
+    @Test("daemon status derives only the fixed CLI identity from its own Team ID")
+    func daemonStatusLaunchConfigurationIsFixed() throws {
+        let configuration = try BrewMDMDaemonStatusLaunchConfiguration.make(
+            signingInfo: DaemonSigningInfoFixture(.init(
+                teamIdentifier: "ABCDE12345",
+                bundleIdentifier: BrewMDMExecutableContract.daemonBundleIdentifier
+            ))
+        )
+
+        #expect(configuration.machServiceName.rawValue == BrewMDMDaemonStatusContract.machServiceName)
+        #expect(configuration.clientIdentity.bundleIdentifier == BrewMDMExecutableContract.cliBundleIdentifier)
+        #expect(throws: BrewMDMDaemonStatusLaunchError.unexpectedSelfIdentifier) {
+            try BrewMDMDaemonStatusLaunchConfiguration.make(
+                signingInfo: DaemonSigningInfoFixture(.init(
+                    teamIdentifier: "ABCDE12345",
+                    bundleIdentifier: "uk.brewmdm.other"
+                ))
+            )
+        }
     }
 
     @Test("the installation lifecycle has only fixed subcommands")
@@ -184,6 +206,12 @@ struct DaemonLaunchGateTests {
         #expect(gate.completed.wait(timeout: .now() + 1) == .success)
         #expect(events.values == ["create-account", "migrate-homebrew"])
     }
+}
+
+private struct DaemonSigningInfoFixture: BrewMDMSelfSigningInfoProviding {
+    let value: BrewMDMSelfSigningInfo
+    init(_ value: BrewMDMSelfSigningInfo) { self.value = value }
+    func selfSigningInfo() throws -> BrewMDMSelfSigningInfo { value }
 }
 
 private final class LifecycleEvents: @unchecked Sendable {

@@ -1,4 +1,6 @@
 import BrewMDMDaemon
+import BrewMDMDeviceIdentity
+import BrewMDMXPC
 import Darwin
 import Dispatch
 
@@ -16,7 +18,34 @@ guard launchResult == .allowed else {
     exit(EX_NOPERM)
 }
 
-// The daemon deliberately has no work loop yet. Its purpose in this wave is
-// to establish the fixed non-root launch boundary without creating a command,
-// policy, or durable-journal surface ahead of the later owned lanes.
-dispatchMain()
+let statusConfiguration: BrewMDMDaemonStatusLaunchConfiguration
+do {
+    statusConfiguration = try BrewMDMDaemonStatusLaunchConfiguration.make(
+        signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
+    )
+} catch {
+    exit(EX_CONFIG)
+}
+
+let statusStore = BrewMDMDaemonStatusStore()
+let statusListener = BrewMDMDaemonStatusListener(
+    machServiceName: statusConfiguration.machServiceName,
+    clientIdentity: statusConfiguration.clientIdentity,
+    exportedObject: { _ in BrewMDMDaemonStatusService(provider: statusStore) }
+)
+let custodian = BrewMDMEnrollmentCustodian(
+    configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(),
+    keyProvider: ProductionDeviceIdentityKeyProvider(),
+    enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
+    bindingStore: DarwinBrewMDMEnrollmentBindingStore(),
+    sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
+    statusUpdater: statusStore
+)
+
+statusListener.activate()
+Task {
+    try? await custodian.establishSession()
+}
+withExtendedLifetime((statusListener, statusStore, custodian)) {
+    dispatchMain()
+}

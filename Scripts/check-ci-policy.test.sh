@@ -28,7 +28,7 @@ perl -0pi -e 's/macos-26/macos-26-intel/' "$temporary_root/ci.yml"
 expect_failure non-arm64-runner "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/0adf91c458576ca7e5b7235ca375145636ba839f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/b77f7f88592b965de1f93eb2ed475676f92ddf41/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"

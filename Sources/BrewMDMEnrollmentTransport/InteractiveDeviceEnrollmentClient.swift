@@ -97,6 +97,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
           publicKey: publicKey,
           deviceName: proposedDeviceName,
           placement: proposedPlacement,
+          expiresAt: created.presentation.expiresAt,
           preapprovalEnvelope: created.preapprovalEnvelope
         ),
         proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
@@ -155,6 +156,7 @@ private struct EnrollmentTrustedClaim: Sendable {
   let publicKey: String
   let deviceName: String
   let placement: String?
+  let expiresAt: UInt64
   let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV2
 }
 
@@ -298,6 +300,10 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
 
     if [429, 503].contains(challengeResponse.statusCode) {
+      phase = .awaitingCompletion(claim)
+      throw EnrollmentTransportError.retryable(.completion)
+    }
+    if challengeResponse.statusCode == 401, unixSeconds() < claim.expiresAt {
       phase = .awaitingCompletion(claim)
       throw EnrollmentTransportError.retryable(.completion)
     }

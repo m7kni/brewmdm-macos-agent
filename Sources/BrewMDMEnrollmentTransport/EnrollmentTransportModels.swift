@@ -67,11 +67,43 @@ public struct EnrollmentReceipt: Equatable, Sendable {
   }
 }
 
+public enum EnrollmentCredentialState: Equatable, Sendable {
+  case issued
+  case notReissued
+}
+
 public struct EnrollmentResult: Equatable, Sendable {
   public let receipt: EnrollmentReceipt
+  public let credentialState: EnrollmentCredentialState
+  public let sessionCredential: DeviceSessionCredential?
 
   public init(receipt: EnrollmentReceipt) {
     self.receipt = receipt
+    credentialState = .notReissued
+    sessionCredential = nil
+  }
+
+  public init(
+    receipt: EnrollmentReceipt,
+    sessionCredential: DeviceSessionCredential
+  ) {
+    self.receipt = receipt
+    credentialState = .issued
+    self.sessionCredential = sessionCredential
+  }
+
+  init(
+    receipt: EnrollmentReceipt,
+    credentialState: EnrollmentCredentialState,
+    sessionCredential: DeviceSessionCredential?
+  ) {
+    self.receipt = receipt
+    self.credentialState = credentialState
+    self.sessionCredential = sessionCredential
+  }
+
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.receipt == rhs.receipt && lhs.credentialState == rhs.credentialState
   }
 }
 
@@ -362,14 +394,17 @@ enum EnrollmentApplicationModels {
         throw EnrollmentTransportError.terminal
       }
 
+      let sessionCredential: DeviceSessionCredential?
       if state == "issued" {
         let session = try nestedObject(value, "session")
-        try validateSession(
+        sessionCredential = try validateSession(
           session,
           enrolledAt: enrolledAt.milliseconds,
           idleExpiresAt: idleExpiresAt.milliseconds,
           absoluteExpiresAt: absoluteExpiresAt.milliseconds
         )
+      } else {
+        sessionCredential = nil
       }
 
       return EnrollmentResult(receipt: EnrollmentReceipt(
@@ -379,7 +414,8 @@ enum EnrollmentApplicationModels {
         deviceName: deviceName,
         placement: placement,
         enrolledAt: enrolledAt.text
-      ))
+      ), credentialState: state == "issued" ? .issued : .notReissued,
+        sessionCredential: sessionCredential)
     } catch let error as EnrollmentTransportError {
       throw error
     } catch {
@@ -392,14 +428,16 @@ enum EnrollmentApplicationModels {
     enrolledAt: Int64,
     idleExpiresAt: Int64,
     absoluteExpiresAt: Int64
-  ) throws {
+  ) throws -> DeviceSessionCredential {
     try exactKeys(value, [
       "messageType", "protocolVersion", "authorizationScheme", "sessionToken", "issuedAt",
       "idleExpiresAt", "expiresAt",
     ])
     let encoded = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
     let validated = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(encoded)
-    guard validated["messageType"] as? String == "device-session" else {
+    guard validated["messageType"] as? String == "device-session",
+      let token = validated["sessionToken"] as? String
+    else {
       throw EnrollmentTransportError.terminal
     }
     guard try integer(value, "issuedAt") * 1_000 == enrolledAt,
@@ -408,6 +446,12 @@ enum EnrollmentApplicationModels {
     else {
       throw EnrollmentTransportError.terminal
     }
+    return try DeviceSessionCredential(
+      bytes: DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+        token,
+        expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+      )
+    )
   }
 
   private static func object(_ data: Data) throws -> [String: Any] {

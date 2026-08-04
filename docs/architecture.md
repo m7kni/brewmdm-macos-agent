@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`0adf91c458576ca7e5b7235ca375145636ba839f`. Dependency direction is one way:
+`b77f7f88592b965de1f93eb2ed475676f92ddf41`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -72,9 +72,12 @@ Preapproval proof is not replay-idempotent: a post-dispatch lost response is an
 explicit outcome-unknown state. Completion is one retained logical operation;
 ambiguous responses replay the same signed bytes and idempotency key so an
 immutable `not-reissued` response is safe success. Any first-response session
-bearer is validated and discarded. Capability copies share linearizable state,
-and secret/proof material is dropped at terminal boundaries. The exact
-transport and state contract is [Enrollment transport](enrollment-transport.md).
+bearer is validated and returned only as a process-memory credential. The
+daemon retains it in memory; if completion is replayed without a bearer, the
+daemon mints a fresh session from the enrolled key. Capability copies share
+linearizable state, and claim/proof material is dropped at terminal boundaries.
+The exact transport and state contract is
+[Enrollment transport](enrollment-transport.md).
 
 ## Signed policy trust and offline evaluation
 
@@ -110,10 +113,13 @@ outside 26-27 fail before Homebrew launches.
 
 Wave 1 supplies fixed launchd definitions, a dedicated non-root `brewmdm`
 service account, root-only installer provenance, and descriptor-relative
-ownership migration for the standard `/opt/homebrew` prefix. The daemon has no
-work loop, the user agent has no user-facing behavior, and the root helper
-exposes only an authenticated status operation. A fixed uninstaller stops
-fixed launchd services before invoking the recorded ownership restore.
+ownership migration for the standard `/opt/homebrew` prefix. The daemon owns
+interactive enrollment, its P-256 key, one integrity-checked binding, and the
+memory-only device session. A separate signed-peer XPC endpoint exposes only
+bounded enrollment status to the CLI. The user agent has no user-facing
+behavior, and the root helper remains an independent authenticated status-only
+service. A fixed uninstaller stops fixed launchd services before invoking the
+recorded ownership restore.
 
 The package skeleton validates a package made from the actual local release
 products with ad-hoc signatures. It is structural evidence only: Developer ID
@@ -124,10 +130,10 @@ unverified until the external gate runs.
 ## Explicitly absent
 
 There is no reporting daemon work loop, durable report queue, reporting
-cadence, enrollment UI or persistence, tenant authority, policy file store,
-package mutation endpoint, policy-delivery enforcement, update channel,
-release tag, distributed binary, Developer ID signing, notarisation, or
-verified installed-host behavior. The current CLI is status-only; the root
-helper is typed-XPC status-only; package installation and removal are fixed
-installer operations rather than a general command surface.
+cadence, graphical enrollment UI, claim/session persistence, tenant authority,
+policy file store, package mutation endpoint, policy-delivery enforcement,
+update channel, release tag, distributed binary, Developer ID signing,
+notarisation, or verified installed-host behavior. The current CLI is
+status-only; the root helper is typed-XPC status-only; package installation and
+removal are fixed installer operations rather than a general command surface.
 Apple MDM/DDM remains a separate future bounded context and protocol namespace.

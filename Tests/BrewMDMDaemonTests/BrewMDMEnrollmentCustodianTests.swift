@@ -1,0 +1,519 @@
+import BrewMDMDeviceIdentity
+import BrewMDMEnrollmentTransport
+import BrewMDMProtocol
+import BrewMDMXPC
+import CryptoKit
+import Foundation
+import Synchronization
+import Testing
+
+@testable import BrewMDMDaemon
+
+@Suite("daemon enrollment custody")
+struct BrewMDMEnrollmentCustodianTests {
+    @Test("retains one claim across approval polling then persists only the success binding")
+    func enrollsWithoutRotatingDuringApprovalPolling() async throws {
+        let signingKey = SigningKeyFixture()
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [
+                .failure(EnrollmentTransportError.retryable(.completion)),
+                .success(try issuedResult()),
+            ]
+        )
+        let starter = EnrollmentStarterFixture([pending])
+        let bindings = BindingStoreFixture()
+        let statuses = StatusUpdaterFixture()
+        let sleeps = Mutex<[UInt64]>([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: bindings,
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: statuses,
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 1)
+        #expect(pending.preapprovalCount == 1)
+        #expect(pending.completionCount == 2)
+        #expect(sleeps.withLock { $0 } == [
+            UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds)
+        ])
+        let binding = try #require(bindings.binding)
+        #expect(binding.origin == "https://brewmdm.uk")
+        #expect(binding.instanceID == instanceID)
+        #expect(binding.deviceID == deviceID)
+        #expect(binding.keyID == keyID)
+        #expect(
+            binding.keyFingerprint
+                == Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+        )
+        #expect(await custodian.hasActiveSession())
+        #expect(statuses.snapshots.last?.state == .enrolled)
+        #expect(statuses.snapshots.first?.locatorCode == "01HJKMNP")
+        #expect(statuses.snapshots.first?.locatorRotated == false)
+    }
+
+    @Test("a recreated claim explicitly marks the previous locator invalid")
+    func marksRecreatedLocatorAsRotated() async throws {
+        let first = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.failure(EnrollmentTransportError.terminal)]
+        )
+        let second = try PendingEnrollmentFixture(
+            locatorCode: "02HJKMNP",
+            completionResults: [.success(try issuedResult())]
+        )
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([first, second]),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: statuses,
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        let pending = statuses.snapshots.filter { $0.state == .awaitingApproval }
+        #expect(pending.map(\.locatorCode) == ["01HJKMNP", "02HJKMNP"])
+        #expect(pending.map(\.locatorRotated) == [false, true])
+    }
+
+    @Test("restart with no binding creates a fresh memory-only claim")
+    func restartAbandonsPendingClaim() async throws {
+        let firstStatus = StatusUpdaterFixture()
+        let firstCapability = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.failure(CancellationError())]
+        )
+        let first = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([firstCapability]),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: firstStatus,
+            sleep: { _ in }
+        )
+        await #expect(throws: CancellationError.self) {
+            try await first.establishSession()
+        }
+
+        let secondStatus = StatusUpdaterFixture()
+        let secondCapability = try PendingEnrollmentFixture(
+            locatorCode: "02HJKMNP",
+            completionResults: [.failure(CancellationError())]
+        )
+        let second = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([secondCapability]),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: secondStatus,
+            sleep: { _ in }
+        )
+        await #expect(throws: CancellationError.self) {
+            try await second.establishSession()
+        }
+
+        #expect(firstStatus.snapshots.last?.locatorCode == "01HJKMNP")
+        #expect(secondStatus.snapshots.last?.locatorCode == "02HJKMNP")
+    }
+
+    @Test("an existing exact binding remints a session without creating a claim")
+    func remintsSessionAfterRestart() async throws {
+        let signingKey = SigningKeyFixture()
+        let stored = try binding(signingKey: signingKey)
+        let bindings = BindingStoreFixture(stored)
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: bindings,
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("an existing binding retries session remint without creating a claim")
+    func retriesSessionRemintAfterRestart() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(results: [
+            .failure(SessionMinterFixtureError.unavailable),
+            .success(try credential(0x55)),
+        ])
+        let sleeps = Mutex<[UInt64]>([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 2)
+        #expect(sleeps.withLock { $0 } == [
+            UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds)
+        ])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("cancellation escapes an existing-binding session retry without enrollment")
+    func cancelsSessionRemintAfterRestart() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(results: [
+            .failure(SessionMinterFixtureError.unavailable),
+        ])
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw CancellationError() }
+        )
+
+        await #expect(throws: CancellationError.self) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 1)
+        #expect(!(await custodian.hasActiveSession()))
+        #expect(statuses.snapshots.isEmpty)
+    }
+
+    @Test("a post-enrollment session dependency failure never creates another claim")
+    func retriesSessionMintAfterPersistedEnrollment() async throws {
+        let first = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult(sessionCredential: nil))]
+        )
+        let second = try PendingEnrollmentFixture(
+            locatorCode: "02HJKMNP",
+            completionResults: [.success(try issuedResult())]
+        )
+        let starter = EnrollmentStarterFixture([first, second])
+        let minter = SessionMinterFixture(results: [
+            .failure(SessionMinterFixtureError.unavailable),
+            .success(try credential(0x55)),
+        ])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 1)
+        #expect(first.completionCount == 1)
+        #expect(second.completionCount == 0)
+        #expect(minter.callCount == 2)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("an ambiguously reported binding publication never creates another claim")
+    func resolvesAmbiguousBindingPersistenceBeforeClaimCreation() async throws {
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult(sessionCredential: nil))]
+        )
+        let starter = EnrollmentStarterFixture([pending])
+        let bindings = AmbiguousBindingStoreFixture()
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: bindings,
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 1)
+        #expect(bindings.persistCount == 1)
+        #expect(minter.callCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("origin or key-binding changes fail closed before any network authority")
+    func bindingChangeFailsClosed() async throws {
+        let signingKey = SigningKeyFixture()
+        let conflicting = try BrewMDMEnrollmentBinding(
+            origin: "https://other.example",
+            instanceID: instanceID,
+            deviceID: deviceID,
+            keyID: keyID,
+            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+        )
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(conflicting),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in }
+        )
+
+        await #expect(throws: BrewMDMEnrollmentCustodyError.bindingConflict) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 0)
+        #expect(statuses.snapshots.last?.state == .failedClosed)
+    }
+}
+
+private let instanceID = "123e4567-e89b-42d3-a456-426614174000"
+private let deviceID = "123e4567-e89b-42d3-a456-426614174002"
+private let keyID = "123e4567-e89b-42d3-a456-426614174003"
+
+private func configuration() throws -> BrewMDMEnrollmentConfiguration {
+    BrewMDMEnrollmentConfiguration(
+        origin: try EnrollmentOrigin(URL(string: "https://brewmdm.uk")!),
+        proposedDeviceName: "Build Mac",
+        proposedPlacement: "engineering/macos"
+    )
+}
+
+private func binding(signingKey: SigningKeyFixture) throws -> BrewMDMEnrollmentBinding {
+    try BrewMDMEnrollmentBinding(
+        origin: "https://brewmdm.uk",
+        instanceID: instanceID,
+        deviceID: deviceID,
+        keyID: keyID,
+        keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+    )
+}
+
+private func issuedResult() throws -> EnrollmentResult {
+    try issuedResult(sessionCredential: credential(0x33))
+}
+
+private func issuedResult(
+    sessionCredential: DeviceSessionCredential?
+) throws -> EnrollmentResult {
+    let receipt = EnrollmentReceipt(
+        instanceId: instanceID,
+        deviceId: deviceID,
+        keyId: keyID,
+        deviceName: "Build Mac",
+        placement: "engineering/macos",
+        enrolledAt: "2026-08-03T10:00:00.000Z"
+    )
+    if let sessionCredential {
+        return EnrollmentResult(receipt: receipt, sessionCredential: sessionCredential)
+    }
+    return EnrollmentResult(receipt: receipt)
+}
+
+private func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
+    try DeviceSessionCredential(
+        bytes: Data(
+            repeating: byte,
+            count: DeviceAuthenticationV2Limits.credentialBytes
+        )
+    )
+}
+
+private final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Sendable {
+    let backing = DeviceIdentityKeyBacking.softwareKeychain
+    private let key = P256.Signing.PrivateKey()
+
+    func publicKeyX963() throws -> Data { key.publicKey.x963Representation }
+    func sign(_ message: Data) throws -> Data {
+        try key.signature(for: message).rawRepresentation
+    }
+}
+
+private struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
+    let configuration: BrewMDMEnrollmentConfiguration
+    init(_ configuration: BrewMDMEnrollmentConfiguration) { self.configuration = configuration }
+    func read() throws -> BrewMDMEnrollmentConfiguration { configuration }
+}
+
+private struct KeyProviderFixture: DeviceIdentityKeyProvider {
+    let key: any DeviceIdentitySigningKey
+    init(_ key: any DeviceIdentitySigningKey) { self.key = key }
+    func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey { key }
+}
+
+private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: BrewMDMEnrollmentBinding?
+
+    init(_ binding: BrewMDMEnrollmentBinding? = nil) { stored = binding }
+
+    var binding: BrewMDMEnrollmentBinding? {
+        lock.withLock { stored }
+    }
+
+    func read() throws -> BrewMDMEnrollmentBinding {
+        try lock.withLock {
+            guard let stored else { throw BrewMDMEnrollmentBindingError.absent }
+            return stored
+        }
+    }
+
+    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+        try lock.withLock {
+            if let stored, stored != binding { throw BrewMDMEnrollmentBindingError.conflict }
+            stored = binding
+        }
+    }
+}
+
+private final class AmbiguousBindingStoreFixture: BrewMDMEnrollmentBindingStoring,
+    @unchecked Sendable
+{
+    private let lock = NSLock()
+    private var stored: BrewMDMEnrollmentBinding?
+    private var persists = 0
+
+    var persistCount: Int { lock.withLock { persists } }
+
+    func read() throws -> BrewMDMEnrollmentBinding {
+        try lock.withLock {
+            guard let stored else { throw BrewMDMEnrollmentBindingError.absent }
+            return stored
+        }
+    }
+
+    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+        lock.withLock {
+            persists += 1
+            stored = binding
+        }
+        throw BrewMDMEnrollmentBindingError.persistence
+    }
+}
+
+private struct UnexpectedRetryError: Error {}
+
+private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var capabilities: [any BrewMDMPendingEnrollment]
+    private var count = 0
+
+    init(_ capabilities: [any BrewMDMPendingEnrollment]) { self.capabilities = capabilities }
+    var beginCount: Int { lock.withLock { count } }
+
+    func begin(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        try lock.withLock {
+            count += 1
+            guard !capabilities.isEmpty else { throw EnrollmentTransportError.terminal }
+            return capabilities.removeFirst()
+        }
+    }
+}
+
+private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @unchecked Sendable {
+    let presentation: EnrollmentPresentation
+    private let lock = NSLock()
+    private var completions: [Result<EnrollmentResult, Error>]
+    private var preapprovals = 0
+    private var completionAttempts = 0
+
+    init(locatorCode: String, completionResults: [Result<EnrollmentResult, Error>]) throws {
+        presentation = EnrollmentPresentation(
+            verificationURI: URL(
+                string: "https://brewmdm.uk/activate-device?code=\(locatorCode)"
+            )!,
+            locatorCode: locatorCode,
+            expiresAt: 1_785_751_800
+        )
+        completions = completionResults
+    }
+
+    var preapprovalCount: Int { lock.withLock { preapprovals } }
+    var completionCount: Int { lock.withLock { completionAttempts } }
+
+    func provePreapproval() async throws {
+        lock.withLock { preapprovals += 1 }
+    }
+
+    func complete() async throws -> EnrollmentResult {
+        try lock.withLock {
+            completionAttempts += 1
+            guard !completions.isEmpty else { throw EnrollmentTransportError.terminal }
+            return try completions.removeFirst().get()
+        }
+    }
+}
+
+private final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [Result<DeviceSessionCredential, Error>]
+    private var count = 0
+
+    init(credential: DeviceSessionCredential) { results = [.success(credential)] }
+    init(results: [Result<DeviceSessionCredential, Error>]) { self.results = results }
+    var callCount: Int { lock.withLock { count } }
+
+    func mint(
+        binding: BrewMDMEnrollmentBinding,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> DeviceSessionCredential {
+        try lock.withLock {
+            count += 1
+            guard !results.isEmpty else { throw EnrollmentTransportError.terminal }
+            return try results.removeFirst().get()
+        }
+    }
+}
+
+private enum SessionMinterFixtureError: Error {
+    case unavailable
+}
+
+private final class StatusUpdaterFixture: BrewMDMDaemonStatusUpdating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [BrewMDMDaemonStatusSnapshot] = []
+
+    var snapshots: [BrewMDMDaemonStatusSnapshot] { lock.withLock { values } }
+    func update(_ snapshot: BrewMDMDaemonStatusSnapshot) {
+        lock.withLock { values.append(snapshot) }
+    }
+}

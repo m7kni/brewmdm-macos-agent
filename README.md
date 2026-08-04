@@ -22,13 +22,14 @@ The current foundation contains eight Swift library targets:
 - `BrewMDMPolicy` verifies enrollment-bound policy trust, atomically retains
   one trust/last-known-good record, rejects rollback or equivocation, and
   evaluates already-resolved package identities offline.
-- `BrewMDMXPC` defines the closed, typed, signing-bound root-helper status
-  protocol used by the CLI and privileged helper executables.
+- `BrewMDMXPC` defines the closed, typed, signing-bound status protocols for
+  the daemon/CLI and the separate root helper.
 
 Wave 1 now adds fixed installation scaffolding: a dedicated non-root service
 account, descriptor-relative migration of the one Homebrew prefix, root-only
-installer provenance, launchd definitions, a typed-XPC root-helper status
-boundary, and a fixed `brewmdm status` CLI shim. Its staged package includes a
+installer provenance, launchd definitions, a non-root daemon that owns
+interactive enrollment and its memory-only session, a separate typed-XPC CLI
+status boundary, and the status-only root helper. Its staged package includes a
 fixed uninstaller which stops those services before restoring the recorded
 ownership state. The package skeleton builds the five real release products,
 uses ad-hoc signatures only for structural verification, and inspects the
@@ -37,7 +38,8 @@ expanded component payload.
 This is not Developer ID signing, notarisation, installer-host, launchd,
 service-account, Homebrew-migration, root-helper, or physical-Mac acceptance
 evidence. Reporting still has no cadence or durable queue; enrollment has no
-UI or persistence; policy persistence remains an in-memory conformance store;
+graphical UI or crash-resumable claim state; policy persistence remains an
+in-memory conformance store;
 and there is no update channel or released artifact. See [reporting transport](docs/reporting-transport.md),
 [enrollment transport](docs/enrollment-transport.md), and
 [device identity custody](docs/device-identity.md).
@@ -68,7 +70,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`0adf91c458576ca7e5b7235ca375145636ba839f`. Tags, branches and semantic
+`b77f7f88592b965de1f93eb2ed475676f92ddf41`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.

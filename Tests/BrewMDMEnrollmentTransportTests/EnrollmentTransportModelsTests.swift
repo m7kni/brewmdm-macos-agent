@@ -111,7 +111,7 @@ struct EnrollmentTransportModelsTests {
     }
   }
 
-  @Test("issued and immutable not-reissued responses return the same non-secret result")
+  @Test("issued completion returns its bearer only as a redacted in-memory credential")
   func decodesCompletionStates() throws {
     let issued = try EnrollmentApplicationModels.decodeCompletion(
       completionResponse(credentialState: "issued"),
@@ -122,7 +122,18 @@ struct EnrollmentTransportModelsTests {
       expected: expectedReceipt
     )
 
-    #expect(issued == replayed)
+    let expectedCredential = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+      sessionToken,
+      expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+    )
+    #expect(issued.credentialState == .issued)
+    #expect(
+      issued.sessionCredential?.withUnsafeBytes { Data($0) }
+        == expectedCredential
+    )
+    #expect(replayed.credentialState == .notReissued)
+    #expect(replayed.sessionCredential == nil)
+    #expect(issued != replayed)
     #expect(issued.receipt == EnrollmentReceipt(
       instanceId: instanceId,
       deviceId: deviceId,

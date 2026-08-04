@@ -4,6 +4,7 @@ import Security
 public enum BrewMDMExecutableContract {
     public static let machServiceName = "uk.brewmdm.root-helper"
     public static let rootHelperBundleIdentifier = "uk.brewmdm.root-helper"
+    public static let daemonBundleIdentifier = "uk.brewmdm.daemon"
     public static let cliBundleIdentifier = "uk.brewmdm.cli"
 }
 

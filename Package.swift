@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "0adf91c458576ca7e5b7235ca375145636ba839f"
+let protocolRevision = "b77f7f88592b965de1f93eb2ed475676f92ddf41"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -83,7 +83,15 @@ let package = Package(
         .target(name: "BrewMDMHomebrewOwnership"),
         .target(
             name: "BrewMDMDaemon",
-            dependencies: ["BrewMDMServiceLifecycle", "BrewMDMHomebrewOwnership"],
+            dependencies: [
+                "BrewMDMServiceLifecycle",
+                "BrewMDMHomebrewOwnership",
+                "BrewMDMDeviceIdentity",
+                "BrewMDMEnrollmentTransport",
+                "BrewMDMReportingTransport",
+                "BrewMDMXPC",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ],
             path: "Sources/BrewMDMDaemon",
             exclude: [
                 "BrewMDMInstallLifecycleMain.swift",
@@ -91,6 +99,9 @@ let package = Package(
             ],
             sources: [
                 "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMEnrollmentBindingStore.swift",
+                "BrewMDMEnrollmentConfiguration.swift",
+                "BrewMDMEnrollmentCustodian.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
@@ -106,6 +117,9 @@ let package = Package(
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallLifecycleMain.swift",
                 "BrewMDMInstallStateStore.swift",
+                "BrewMDMEnrollmentBindingStore.swift",
+                "BrewMDMEnrollmentConfiguration.swift",
+                "BrewMDMEnrollmentCustodian.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -118,6 +132,9 @@ let package = Package(
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
+                "BrewMDMEnrollmentBindingStore.swift",
+                "BrewMDMEnrollmentConfiguration.swift",
+                "BrewMDMEnrollmentCustodian.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
@@ -131,7 +148,12 @@ let package = Package(
             ],
             sources: ["BrewMDMUserAgentMain.swift"]
         ),
-        .target(name: "BrewMDMXPC"),
+        .target(
+            name: "BrewMDMXPC",
+            dependencies: [
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
         .executableTarget(name: "BrewMDMRootHelper", dependencies: ["BrewMDMXPC"]),
         .executableTarget(name: "BrewMDMCLI", dependencies: ["BrewMDMXPC"]),
         .testTarget(
@@ -200,11 +222,25 @@ let package = Package(
         ),
         .testTarget(
             name: "BrewMDMDaemonTests",
-            dependencies: ["BrewMDMDaemon", "BrewMDMServiceLifecycle", "BrewMDMHomebrewOwnership"]
+            dependencies: [
+                "BrewMDMDaemon",
+                "BrewMDMServiceLifecycle",
+                "BrewMDMHomebrewOwnership",
+                "BrewMDMDeviceIdentity",
+                "BrewMDMEnrollmentTransport",
+                "BrewMDMXPC",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
         ),
         .testTarget(name: "BrewMDMServiceLifecycleTests", dependencies: ["BrewMDMServiceLifecycle"]),
         .testTarget(name: "BrewMDMHomebrewOwnershipTests", dependencies: ["BrewMDMHomebrewOwnership"]),
-        .testTarget(name: "BrewMDMXPCTests", dependencies: ["BrewMDMXPC"]),
+        .testTarget(
+            name: "BrewMDMXPCTests",
+            dependencies: [
+                "BrewMDMXPC",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
         .testTarget(name: "BrewMDMRootHelperTests", dependencies: ["BrewMDMRootHelper", "BrewMDMXPC"]),
         .testTarget(name: "BrewMDMCLITests", dependencies: ["BrewMDMCLI", "BrewMDMXPC"]),
     ]

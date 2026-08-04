@@ -4,14 +4,14 @@ import Testing
 
 @Suite("user CLI shim")
 struct BrewMDMCLITests {
-    @Test("CLI launch derives only the fixed root-helper identity from its own Team ID")
+    @Test("CLI launch derives only the fixed daemon-status identity from its own Team ID")
     func launchConfigurationIsFixed() throws {
         let configuration = try BrewMDMCLILaunchConfiguration.make(
             signingInfo: CLISigningInfoFixture(.init(teamIdentifier: "ABCDE12345", bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier))
         )
 
-        #expect(configuration.machServiceName.rawValue == BrewMDMExecutableContract.machServiceName)
-        #expect(configuration.rootHelperIdentity.bundleIdentifier == BrewMDMExecutableContract.rootHelperBundleIdentifier)
+        #expect(configuration.machServiceName.rawValue == BrewMDMDaemonStatusContract.machServiceName)
+        #expect(configuration.daemonIdentity.bundleIdentifier == BrewMDMExecutableContract.daemonBundleIdentifier)
         #expect(throws: BrewMDMCLILaunchError.unexpectedSelfIdentifier) {
             try BrewMDMCLILaunchConfiguration.make(
                 signingInfo: CLISigningInfoFixture(.init(teamIdentifier: "ABCDE12345", bundleIdentifier: "uk.brewmdm.other"))
@@ -22,16 +22,7 @@ struct BrewMDMCLITests {
         }
     }
 
-    @Test("CLI emits fixed non-secret results with fixed exit statuses")
-    func fixedResults() {
-        #expect(BrewMDMCLIProcessResult.available.standardOutput == "available\n")
-        #expect(BrewMDMCLIProcessResult.available.exitStatus == 0)
-        #expect(BrewMDMCLIProcessResult.denied.standardOutput == "denied\n")
-        #expect(BrewMDMCLIProcessResult.unavailable.standardOutput == "unavailable\n")
-        #expect(BrewMDMCLIProcessResult.invalidInvocation.standardOutput == "invalid invocation\n")
-    }
-
-    @Test("CLI checks its fixed argv before attempting the signed helper connection")
+    @Test("CLI checks its fixed argv before attempting the signed daemon connection")
     func executableUsesFixedArguments() async {
         let unavailable = await BrewMDMCLIExecutable.run(
             arguments: ["status"],
@@ -42,8 +33,27 @@ struct BrewMDMCLITests {
             signingInfo: CLISigningInfoFixture(error: CLISigningInfoFixtureError.failed)
         )
 
-        #expect(unavailable == .unavailable)
-        #expect(invalid == .invalidInvocation)
+        #expect(unavailable.standardOutput == "unavailable\n")
+        #expect(unavailable.exitStatus == 1)
+        #expect(invalid.standardOutput == "invalid invocation\n")
+        #expect(invalid.exitStatus == 1)
+    }
+
+    @Test("CLI executable presents the signed daemon status reply")
+    func executablePresentsDaemonStatus() async {
+        let result = await BrewMDMCLIExecutable.run(
+            arguments: ["status"],
+            signingInfo: CLISigningInfoFixture(.init(
+                teamIdentifier: "ABCDE12345",
+                bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier
+            )),
+            clientFactory: { _ in
+                DaemonStatusClientFixture(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+            }
+        )
+
+        #expect(result.standardOutput == "enrolled\n")
+        #expect(result.exitStatus == 0)
     }
     @Test("only the status subcommand is accepted; path and argv tricks are rejected")
     func parsesOnlyStatus() throws {
@@ -65,6 +75,64 @@ struct BrewMDMCLITests {
 
         #expect(result == .denied)
         #expect(client.callCount == 1)
+    }
+
+    @Test("enrollment status presents the current locator and warns that restart replaces it")
+    func presentsCurrentEnrollmentLocator() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+            locatorCode: "01HJKMNP",
+            expiresAt: 1_785_751_800,
+            locatorRotated: false
+        )
+        let result = await BrewMDMEnrollmentStatusCLI(
+            client: DaemonStatusClientFixture(snapshot)
+        ).run()
+
+        #expect(result.exitStatus == 0)
+        #expect(result.standardOutput.contains("Current enrollment code: 01HJKMNP"))
+        #expect(result.standardOutput.contains("https://brewmdm.uk/activate-device?code=01HJKMNP"))
+        #expect(result.standardOutput.contains("A daemon restart replaces this code."))
+        #expect(result.standardOutput.contains("Do not approve a code shown by an earlier status check."))
+    }
+
+    @Test("enrollment status explicitly invalidates the previous locator after rotation")
+    func presentsLocatorRotation() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+            locatorCode: "01HJKMNP",
+            expiresAt: 1_785_751_800,
+            locatorRotated: true
+        )
+        let result = await BrewMDMEnrollmentStatusCLI(
+            client: DaemonStatusClientFixture(snapshot)
+        ).run()
+
+        #expect(result.standardOutput.contains("Enrollment code rotated."))
+        #expect(result.standardOutput.contains("The previous code is invalid."))
+        #expect(result.standardOutput.contains("Current enrollment code: 01HJKMNP"))
+    }
+
+    @Test("enrollment status exposes only closed non-secret states")
+    func presentsClosedStates() async {
+        let states: [(BrewMDMDaemonStatusState, String, Int32)] = [
+            (.starting, "enrollment starting\n", 0),
+            (.enrolled, "enrolled\n", 0),
+            (.failedClosed, "enrollment blocked\n", 1),
+        ]
+        for (state, output, exitStatus) in states {
+            let result = await BrewMDMEnrollmentStatusCLI(
+                client: DaemonStatusClientFixture(BrewMDMDaemonStatusSnapshot(state: state))
+            ).run()
+            #expect(result.standardOutput == output)
+            #expect(result.exitStatus == exitStatus)
+        }
+
+        let unavailable = await BrewMDMEnrollmentStatusCLI(
+            client: DaemonStatusClientFixture(error: DaemonStatusFixtureError.unavailable)
+        ).run()
+        #expect(unavailable.standardOutput == "unavailable\n")
+        #expect(unavailable.exitStatus == 1)
     }
 }
 
@@ -99,5 +167,25 @@ private final class CLIClientFixture: BrewMDMRootHelperStatusRequesting, @unchec
     func status() async throws -> BrewMDMRootHelperOutcome {
         callCount += 1
         return reply
+    }
+}
+
+private enum DaemonStatusFixtureError: Error {
+    case unavailable
+}
+
+private struct DaemonStatusClientFixture: BrewMDMDaemonStatusRequesting {
+    private let result: Result<BrewMDMDaemonStatusSnapshot, Error>
+
+    init(_ snapshot: BrewMDMDaemonStatusSnapshot) {
+        result = .success(snapshot)
+    }
+
+    init(error: Error) {
+        result = .failure(error)
+    }
+
+    func status() async throws -> BrewMDMDaemonStatusSnapshot {
+        try result.get()
     }
 }

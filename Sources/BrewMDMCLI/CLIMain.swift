@@ -6,8 +6,8 @@ public enum BrewMDMCLILaunchError: Error, Equatable, Sendable {
 }
 
 public struct BrewMDMCLILaunchConfiguration: Sendable {
-    public let machServiceName: BrewMDMRootHelperMachServiceName
-    public let rootHelperIdentity: BrewMDMCodeSigningIdentity
+    public let machServiceName: BrewMDMDaemonStatusMachServiceName
+    public let daemonIdentity: BrewMDMCodeSigningIdentity
 
     public static func make(signingInfo: any BrewMDMSelfSigningInfoProviding) throws -> Self {
         let selfIdentity = try signingInfo.selfSigningInfo()
@@ -15,59 +15,45 @@ public struct BrewMDMCLILaunchConfiguration: Sendable {
             throw BrewMDMCLILaunchError.unexpectedSelfIdentifier
         }
         return try Self(
-            machServiceName: BrewMDMRootHelperMachServiceName(BrewMDMExecutableContract.machServiceName),
-            rootHelperIdentity: BrewMDMCodeSigningIdentity(
+            machServiceName: BrewMDMDaemonStatusMachServiceName(
+                BrewMDMDaemonStatusContract.machServiceName
+            ),
+            daemonIdentity: BrewMDMCodeSigningIdentity(
                 teamIdentifier: selfIdentity.teamIdentifier,
-                bundleIdentifier: BrewMDMExecutableContract.rootHelperBundleIdentifier
+                bundleIdentifier: BrewMDMExecutableContract.daemonBundleIdentifier
             )
         )
-    }
-}
-
-public enum BrewMDMCLIProcessResult: Equatable, Sendable {
-    case available
-    case denied
-    case unavailable
-    case invalidInvocation
-
-    public var standardOutput: String {
-        switch self {
-        case .available: "available\n"
-        case .denied: "denied\n"
-        case .unavailable: "unavailable\n"
-        case .invalidInvocation: "invalid invocation\n"
-        }
-    }
-
-    public var exitStatus: Int32 {
-        switch self {
-        case .available: EXIT_SUCCESS
-        case .denied, .unavailable, .invalidInvocation: EXIT_FAILURE
-        }
     }
 }
 
 enum BrewMDMCLIExecutable {
     static func run(
         arguments: [String],
-        signingInfo: any BrewMDMSelfSigningInfoProviding
-    ) async -> BrewMDMCLIProcessResult {
+        signingInfo: any BrewMDMSelfSigningInfoProviding,
+        clientFactory: @Sendable (BrewMDMCLILaunchConfiguration) ->
+            any BrewMDMDaemonStatusRequesting = { configuration in
+                BrewMDMDaemonStatusClient(
+                    machServiceName: configuration.machServiceName,
+                    daemonIdentity: configuration.daemonIdentity
+                )
+            }
+    ) async -> BrewMDMEnrollmentStatusCLIResult {
         guard (try? BrewMDMCLICommand.parse(arguments: arguments)) == .status else {
-            return .invalidInvocation
+            return BrewMDMEnrollmentStatusCLIResult(
+                standardOutput: "invalid invocation\n",
+                exitStatus: EXIT_FAILURE
+            )
         }
         do {
             let configuration = try BrewMDMCLILaunchConfiguration.make(signingInfo: signingInfo)
-            let client = BrewMDMRootHelperClient(
-                machServiceName: configuration.machServiceName,
-                rootHelperIdentity: configuration.rootHelperIdentity
-            )
-            switch await BrewMDMCLI(client: client).run(arguments: arguments) {
-            case .available: return .available
-            case .denied: return .denied
-            case .unavailable, .invalidInvocation: return .unavailable
-            }
+            return await BrewMDMEnrollmentStatusCLI(
+                client: clientFactory(configuration)
+            ).run()
         } catch {
-            return .unavailable
+            return BrewMDMEnrollmentStatusCLIResult(
+                standardOutput: "unavailable\n",
+                exitStatus: EXIT_FAILURE
+            )
         }
     }
 }
