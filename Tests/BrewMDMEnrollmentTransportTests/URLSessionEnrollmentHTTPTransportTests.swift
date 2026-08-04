@@ -96,6 +96,22 @@ struct URLSessionEnrollmentHTTPTransportTests {
     ])
   }
 
+  @Test("one transport retains its isolated URLSession across sequential requests")
+  func reusesSessionForSequentialRequests() async throws {
+    EnrollmentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: []))
+    defer { EnrollmentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+
+    _ = try await transport.createClaim(body: Data("first".utf8))
+    _ = try await transport.createClaim(body: Data("second".utf8))
+
+    let taskIdentifiers = EnrollmentHTTPStubURLProtocol.capturedRequests()
+      .compactMap(\.taskIdentifier)
+    #expect(taskIdentifiers.count == 2)
+    #expect(Set(taskIdentifiers).count == 2)
+  }
+
   @Test("request bounds reject one byte over the generated limit before dispatch")
   func requestBounds() async throws {
     EnrollmentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
@@ -266,6 +282,7 @@ extension String {
 }
 
 private struct CapturedEnrollmentHTTPRequest: Sendable {
+  let taskIdentifier: Int?
   let method: String?
   let path: String
   let contentType: String?
@@ -275,7 +292,8 @@ private struct CapturedEnrollmentHTTPRequest: Sendable {
   let timeout: TimeInterval
   let body: Data
 
-  init(_ request: URLRequest) {
+  init(_ request: URLRequest, taskIdentifier: Int?) {
+    self.taskIdentifier = taskIdentifier
     method = request.httpMethod
     path = request.url?.path ?? ""
     contentType = request.value(forHTTPHeaderField: "Content-Type")
@@ -350,7 +368,10 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
-    let captured = CapturedEnrollmentHTTPRequest(request)
+    let captured = CapturedEnrollmentHTTPRequest(
+      request,
+      taskIdentifier: task?.taskIdentifier
+    )
     let plan = Self.state.withLock { state -> EnrollmentHTTPStubPlan? in
       state.capturedRequests.append(captured)
       return state.plansByRequestBody[captured.body] ?? state.defaultPlan

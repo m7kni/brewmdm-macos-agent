@@ -10,15 +10,15 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
   private static let bodyLimit = DeviceAuthenticationV2Limits.enrollmentIngressBytes
 
   private let baseOrigin: URL
-  private let protocolClasses: [AnyClass]?
+  private let redirectDelegate: EnrollmentHTTPRedirectDenyingDelegate
+  private let session: URLSession
 
   init(baseOrigin: URL) throws {
     try self.init(baseOrigin: baseOrigin, protocolClasses: nil)
   }
 
   init(origin: EnrollmentOrigin) {
-    baseOrigin = origin.url
-    protocolClasses = nil
+    self.init(validatedBaseOrigin: origin.url, protocolClasses: nil)
   }
 
   init(baseOrigin: URL, protocolClasses: [AnyClass]) throws {
@@ -29,8 +29,18 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
     guard Self.isExactHTTPSOrigin(baseOrigin) else {
       throw EnrollmentHTTPTransportError.invalidOrigin
     }
-    self.baseOrigin = baseOrigin
-    self.protocolClasses = protocolClasses
+    self.init(validatedBaseOrigin: baseOrigin, protocolClasses: protocolClasses)
+  }
+
+  private init(validatedBaseOrigin: URL, protocolClasses: [AnyClass]?) {
+    baseOrigin = validatedBaseOrigin
+    let delegate = EnrollmentHTTPRedirectDenyingDelegate()
+    redirectDelegate = delegate
+    session = URLSession(
+      configuration: Self.makeConfiguration(protocolClasses: protocolClasses),
+      delegate: delegate,
+      delegateQueue: nil
+    )
   }
 
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
@@ -122,13 +132,6 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
       request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
     }
 
-    let delegate = EnrollmentHTTPRedirectDenyingDelegate()
-    let session = URLSession(
-      configuration: Self.makeConfiguration(protocolClasses: protocolClasses),
-      delegate: delegate,
-      delegateQueue: nil
-    )
-    defer { session.invalidateAndCancel() }
     let dispatch = EnrollmentHTTPDispatchState()
 
     return try await withTaskCancellationHandler {
@@ -179,7 +182,6 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
       }
     } onCancel: {
       dispatch.cancel()
-      session.invalidateAndCancel()
     }
   }
 
