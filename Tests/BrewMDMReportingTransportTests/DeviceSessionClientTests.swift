@@ -30,11 +30,12 @@ struct DeviceSessionClientTests {
         )
         #expect(
           Set(proof.keys) == [
-            "messageType", "protocolVersion", "challengeId", "deviceId", "keyId",
-            "bodyDigest", "signature",
+            "messageType", "protocolVersion", "challenge", "challengeId", "deviceId",
+            "keyId", "bodyDigest", "signature",
           ])
         #expect(proof["messageType"] as? String == "proof-submission")
         let envelopeForVerification = sessionEnvelope(bodyDigest: digest(candidate))
+        #expect(proof["challenge"] as? String == envelopeForVerification.challenge)
         #expect(proof["challengeId"] as? String == envelopeForVerification.challengeId)
         #expect(proof["deviceId"] as? String == envelopeForVerification.deviceId)
         #expect(proof["keyId"] as? String == envelopeForVerification.keyId)
