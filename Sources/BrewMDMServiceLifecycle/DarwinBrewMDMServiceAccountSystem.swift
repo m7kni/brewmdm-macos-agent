@@ -2,6 +2,50 @@ import Darwin
 import Foundation
 import OpenDirectory
 
+/// Allocates local account identifiers while excluding the unsigned views of
+/// OpenDirectory's negative sentinel identities (for example `nobody`).
+package enum BrewMDMServiceIdentifierAllocator {
+    package static func allocate(
+        userIDs: [uid_t],
+        groupIDs: [gid_t]
+    ) throws -> (userID: uid_t, groupID: gid_t) {
+        guard let maximumUserID = largestLocalIdentifier(userIDs),
+              let maximumGroupID = largestLocalIdentifier(groupIDs),
+              maximumUserID < UInt32(Int32.max),
+              maximumGroupID < UInt32(Int32.max)
+        else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+        return (maximumUserID + 1, maximumGroupID + 1)
+    }
+
+    private static func largestLocalIdentifier(_ values: [UInt32]) -> UInt32? {
+        values.lazy.filter { Int32(bitPattern: $0) >= 0 }.max()
+    }
+}
+
+/// Builds the fixed record attributes using the array-valued contract required
+/// by OpenDirectory's dynamically typed record-creation API.
+package enum BrewMDMServiceDirectoryRecordAttributes {
+    package static func group(groupID: gid_t) -> [AnyHashable: Any] {
+        [
+            kODAttributeTypeFullName: ["BrewMDM Service"],
+            kODAttributeTypePrimaryGroupID: [String(groupID)],
+        ]
+    }
+
+    package static func user(userID: uid_t, groupID: gid_t) -> [AnyHashable: Any] {
+        [
+            kODAttributeTypeFullName: ["BrewMDM Service"],
+            kODAttributeTypeNFSHomeDirectory: ["/var/db/brewmdm"],
+            kODAttributeTypePrimaryGroupID: [String(groupID)],
+            kODAttributeTypeUniqueID: [String(userID)],
+            kODAttributeTypeUserShell: ["/usr/bin/false"],
+            kODAttributeTypeAuthenticationAuthority: [";DisabledUser;"],
+        ]
+    }
+}
+
 /// Descriptor-relative verifier for the one fixed service home directory.
 ///
 /// The caller supplies only an already-open parent descriptor; the child name
@@ -38,7 +82,6 @@ package enum BrewMDMServiceHomeDirectory {
 /// created if a later fixed-contract step fails.
 package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSystem, @unchecked Sendable {
     private static let accountName = "brewmdm"
-    private static let fullName = "BrewMDM Service"
     private static let homeDirectory = "/var/db/brewmdm"
     private static let shell = "/usr/bin/false"
 
@@ -71,33 +114,24 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         let group = try node.createRecord(
             withRecordType: kODRecordTypeGroups,
             name: Self.accountName,
-            attributes: [
-                kODAttributeTypeFullName: Self.fullName,
-                kODAttributeTypePrimaryGroupID: String(identifiers.groupID),
-            ]
+            attributes: BrewMDMServiceDirectoryRecordAttributes.group(groupID: identifiers.groupID)
         )
         var createdUser: ODRecord?
         var createdHomeDirectory = false
         do {
-            guard let groupEntry = getgrnam(Self.accountName),
-                  groupEntry.pointee.gr_gid == identifiers.groupID
-            else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
-            }
             createdUser = try node.createRecord(
                 withRecordType: kODRecordTypeUsers,
                 name: Self.accountName,
-                attributes: [
-                    kODAttributeTypeFullName: Self.fullName,
-                    kODAttributeTypeNFSHomeDirectory: Self.homeDirectory,
-                    kODAttributeTypePrimaryGroupID: String(identifiers.groupID),
-                    kODAttributeTypeUniqueID: String(identifiers.userID),
-                    kODAttributeTypeUserShell: Self.shell,
-                    kODAttributeTypeAuthenticationAuthority: [";DisabledUser;"],
-                ]
+                attributes: BrewMDMServiceDirectoryRecordAttributes.user(
+                    userID: identifiers.userID,
+                    groupID: identifiers.groupID
+                )
             )
             try createdUser?.setValue("1", forAttribute: "dsAttrTypeNative:IsHidden")
-            guard let userEntry = getpwnam(Self.accountName) else {
+            guard let groupEntry = getgrnam(Self.accountName),
+                  groupEntry.pointee.gr_gid == identifiers.groupID,
+                  let userEntry = getpwnam(Self.accountName)
+            else {
                 throw BrewMDMServiceAccountLifecycleError.readbackFailed
             }
             createdHomeDirectory = try createHomeDirectory(
@@ -118,8 +152,18 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     package func removeBrewMDMServiceAccountIfExact() throws {
-        guard try inspectBrewMDMServiceAccount() == .exact,
-              let user = getpwnam(Self.accountName),
+        switch try inspectBrewMDMServiceAccount() {
+        case .absent:
+            guard try serviceDirectoryRecordsAreAbsent(), homeDirectoryIsAbsent() else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            return
+        case .conflicting:
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        case .exact:
+            break
+        }
+        guard let user = getpwnam(Self.accountName),
               let group = getgrnam(Self.accountName)
         else {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
@@ -130,9 +174,33 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         let groupRecord = try node.record(withRecordType: kODRecordTypeGroups, name: Self.accountName, attributes: nil)
         try userRecord.delete()
         try groupRecord.delete()
-        guard getpwnam(Self.accountName) == nil, getgrnam(Self.accountName) == nil else {
+        guard try serviceDirectoryRecordsAreAbsent(), homeDirectoryIsAbsent() else {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
+    }
+
+    private func serviceDirectoryRecordsAreAbsent() throws -> Bool {
+        try directoryRecordIsAbsent(recordType: kODRecordTypeUsers)
+            && directoryRecordIsAbsent(recordType: kODRecordTypeGroups)
+    }
+
+    private func directoryRecordIsAbsent(recordType: String) throws -> Bool {
+        let query = try ODQuery(
+            node: node,
+            forRecordTypes: recordType,
+            attribute: kODAttributeTypeRecordName,
+            matchType: ODMatchType(kODMatchEqualTo),
+            queryValues: Self.accountName,
+            returnAttributes: kODAttributeTypeRecordName,
+            maximumResults: 0
+        )
+        return try query.resultsAllowingPartial(false).isEmpty
+    }
+
+    private func homeDirectoryIsAbsent() -> Bool {
+        var status = stat()
+        if lstat(Self.homeDirectory, &status) == 0 { return false }
+        return errno == ENOENT
     }
 
     private func isExact(group: UnsafeMutablePointer<group>, user: UnsafeMutablePointer<passwd>) -> Bool {
@@ -158,16 +226,13 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     private func allocateIdentifiers() throws -> (userID: uid_t, groupID: gid_t) {
         setpwent()
         defer { endpwent() }
-        var maximumUserID: uid_t = 0
-        while let entry = getpwent() { maximumUserID = max(maximumUserID, entry.pointee.pw_uid) }
+        var userIDs: [uid_t] = []
+        while let entry = getpwent() { userIDs.append(entry.pointee.pw_uid) }
         setgrent()
         defer { endgrent() }
-        var maximumGroupID: gid_t = 0
-        while let entry = getgrent() { maximumGroupID = max(maximumGroupID, entry.pointee.gr_gid) }
-        guard maximumUserID < .max, maximumGroupID < .max else {
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
-        }
-        return (maximumUserID + 1, maximumGroupID + 1)
+        var groupIDs: [gid_t] = []
+        while let entry = getgrent() { groupIDs.append(entry.pointee.gr_gid) }
+        return try BrewMDMServiceIdentifierAllocator.allocate(userIDs: userIDs, groupIDs: groupIDs)
     }
 
     private func createHomeDirectory(userID: uid_t, groupID: gid_t) throws -> Bool {
