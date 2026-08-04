@@ -98,14 +98,14 @@ private func insertIfAbsent(
 
 private func trustOnlyState(epoch: UInt64) throws -> VerifiedPolicyState {
     let key = P256.Signing.PrivateKey()
-    let root = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    let root = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
     return try VerifiedPolicyStateCodec.makeTrustOnly(
-        pinnedTrust: PolicyPinnedTrustV1(
-            organizationId: "11111111-1111-4111-8111-111111111111",
+        pinnedTrust: PolicyPinnedTrustV2(
+            instanceId: "11111111-1111-4111-8111-111111111111",
             deviceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             policyKeyEpoch: epoch,
             policyRootPublicKey: root,
-            policyRootFingerprint: try EffectivePolicyProtocolV1.keyFingerprint(root)
+            policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(root)
         )
     )
 }

@@ -10,7 +10,7 @@ test "$#" -eq 1 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-revision='2de877d63d181319781532299f51084d3b33323e'
+revision='97556aededb47c6b23fde0baba23461afb82ed95'
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>BrewMDM</title>
+    <options customize="never" require-scripts="true"/>
+    <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+    <installation-check script="installationCheck()"/>
+    <script>
+        function installationCheck() {
+            if (system.runOnce("/usr/bin/arch") != "arm64\n") {
+                return false;
+            }
+            return true;
+        }
+    </script>
+    <choices-outline>
+        <line choice="uk.brewmdm.agent"/>
+    </choices-outline>
+    <choice id="uk.brewmdm.agent" visible="false">
+        <pkg-ref id="uk.brewmdm.agent"/>
+    </choice>
+    <pkg-ref id="uk.brewmdm.agent" version="__BREWMDM_VERSION__">BrewMDMAgent.pkg</pkg-ref>
+</installer-gui-script>

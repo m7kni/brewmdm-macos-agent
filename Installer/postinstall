@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+install_location="${3:-}"
+if [ "$install_location" != "/" ]; then
+    exit 64
+fi
+
+if [ "$(/usr/bin/id -u)" != "0" ]; then
+    exit 77
+fi
+
+lifecycle="/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
+if [ ! -x "$lifecycle" ]; then
+    exit 69
+fi
+
+# The lifecycle executable exposes no command, path, owner, group, or argv
+# input. It owns creation/read-back of the fixed service account and the
+# transactional fixed-prefix ownership migration.
+exec "$lifecycle" install

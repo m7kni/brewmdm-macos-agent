@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+install_location="${3:-}"
+if [ "$install_location" != "/" ]; then
+    exit 64
+fi
+
+if [ "$(/usr/bin/id -u)" != "0" ]; then
+    exit 77
+fi
+
+# The package must never repurpose a Workbrew-managed prefix. The dedicated
+# migration executable performs its own complete snapshot/read-back contract
+# after this fixed, non-mutating preflight succeeds.
+if [ ! -d /opt/homebrew ] || [ -L /opt/homebrew ]; then
+    exit 65
+fi
+if [ ! -f /opt/homebrew/bin/brew ] || [ -L /opt/homebrew/bin/brew ]; then
+    exit 65
+fi
+
+# This fixed root-only location is deliberately distinct from the service
+# account's /var/db/brewmdm home. It retains installer provenance without
+# granting the daemon access to rollback metadata.
+installer_state_directory="/private/var/db/brewmdm-installer"
+/usr/bin/install -d -o 0 -g 0 -m 700 "$installer_state_directory"
+if [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$installer_state_directory")" != "0:0:700" ]; then
+    exit 65
+fi

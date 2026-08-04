@@ -2,20 +2,20 @@ import BrewMDMProtocol
 
 /// A fixed, non-diagnostic outcome for offline presence and admission checks.
 public enum OfflinePolicyEvaluationOutcome: Equatable, Sendable {
-    case evaluated(PolicyEvaluationResultV1)
+    case evaluated(PolicyEvaluationResultV2)
     case denied
 }
 
 /// Pure offline evaluation of a previously verified last-known-good policy.
 public struct OfflinePolicyEvaluator: Sendable {
-    private static let identityValidationPayload = EffectivePolicyPayloadV1(
-        formulae: EffectivePolicyRulesV1(
+    private static let identityValidationPayload = EffectivePolicyPayloadV2(
+        formulae: EffectivePolicyRulesV2(
             admission: .open,
             allowed: [],
             required: [],
             prohibited: []
         ),
-        casks: EffectivePolicyRulesV1(
+        casks: EffectivePolicyRulesV2(
             admission: .open,
             allowed: [],
             required: [],
@@ -23,13 +23,13 @@ public struct OfflinePolicyEvaluator: Sendable {
         )
     )
 
-    private let payload: EffectivePolicyPayloadV1
+    private let payload: EffectivePolicyPayloadV2
 
     package init(lastKnownGood: VerifiedPolicyLastKnownGood) {
         self.payload = lastKnownGood.payload
     }
 
-    public func evaluate(_ input: PolicyEvaluationInputV1) -> OfflinePolicyEvaluationOutcome {
+    public func evaluate(_ input: PolicyEvaluationInputV2) -> OfflinePolicyEvaluationOutcome {
         guard !input.containsLocalPathInstall,
               Self.areCanonicalIdentities(input.formulae, kind: .formula),
               Self.areCanonicalIdentities(input.casks, kind: .cask),
@@ -38,17 +38,17 @@ public struct OfflinePolicyEvaluator: Sendable {
         else { return .denied }
 
         do {
-            return .evaluated(try EffectivePolicyProtocolV1.evaluate(payload, input: input))
+            return .evaluated(try EffectivePolicyProtocolV2.evaluate(payload, input: input))
         } catch {
             return .denied
         }
     }
 
     public func admission(
-        for input: PolicyPackageEvaluationInputV1
-    ) -> PolicyPackageAdmissionV1 {
+        for input: PolicyPackageEvaluationInputV2
+    ) -> PolicyPackageAdmissionV2 {
         do {
-            return try EffectivePolicyProtocolV1.evaluateEffectivePolicyPackage(
+            return try EffectivePolicyProtocolV2.evaluateEffectivePolicyPackage(
                 payload,
                 input: input
             )
@@ -58,10 +58,10 @@ public struct OfflinePolicyEvaluator: Sendable {
     }
 
     public func admissions(
-        for inputs: [PolicyPackageEvaluationInputV1]
-    ) -> [PolicyPackageAdmissionV1] {
+        for inputs: [PolicyPackageEvaluationInputV2]
+    ) -> [PolicyPackageAdmissionV2] {
         do {
-            return try EffectivePolicyProtocolV1.evaluateResolvedCollection(
+            return try EffectivePolicyProtocolV2.evaluateResolvedCollection(
                 payload,
                 inputs: inputs
             )
@@ -72,15 +72,15 @@ public struct OfflinePolicyEvaluator: Sendable {
 
     private static func areCanonicalIdentities(
         _ identities: [String],
-        kind: PolicyPackageKindV1
+        kind: PolicyPackageKindV2
     ) -> Bool {
         identities.allSatisfy { identity in
-            let input = PolicyPackageEvaluationInputV1(
+            let input = PolicyPackageEvaluationInputV2(
                 kind: kind,
                 identity: identity,
                 isLocalPath: false
             )
-            return (try? EffectivePolicyProtocolV1.evaluateEffectivePolicyPackage(
+            return (try? EffectivePolicyProtocolV2.evaluateEffectivePolicyPackage(
                 identityValidationPayload,
                 input: input
             )) == .admitted

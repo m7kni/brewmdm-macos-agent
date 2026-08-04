@@ -1,0 +1,123 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-package-skeleton.XXXXXX")
+case "$temporary_root" in
+  "${TMPDIR:-/tmp}"/brewmdm-package-skeleton.*) ;;
+  *) echo 'unexpected temporary path' >&2; exit 1 ;;
+esac
+trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
+
+package_root="$temporary_root/root"
+expanded="$temporary_root/expanded"
+component="$temporary_root/BrewMDMAgent.pkg"
+mkdir -p "$package_root"
+
+/usr/bin/swift build -c release
+release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
+for executable in brewmdmd brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm
+do
+    test -f "$release_artifacts/$executable"
+done
+
+BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
+BREWMDM_PACKAGE_ROOT="$package_root" \
+    "$repo_root/Packaging/stage-package-root.sh"
+
+check_mode() {
+    test "$(/usr/bin/stat -f '%Lp' "$1")" = "$2"
+}
+
+check_code_identifier() {
+    /usr/bin/codesign -d --verbose=4 "$1" 2>&1 | /usr/bin/grep -Fx "Identifier=$2" >/dev/null
+}
+
+sign_payload() {
+    path=$1
+    identifier=$2
+    /usr/bin/codesign --force --sign - --identifier "$identifier" "$path"
+    /usr/bin/codesign --verify --strict --verbose=4 "$path"
+    check_code_identifier "$path" "$identifier"
+}
+
+check_payload_file() {
+    /usr/sbin/pkgutil --payload-files "$component" | /usr/bin/grep -Fx "$1" >/dev/null
+}
+
+check_extracted_executable() {
+    path="$expanded/Payload$1"
+    test -f "$path"
+    check_mode "$path" 755
+    check_code_identifier "$path" "$2"
+}
+
+check_extracted_plist() {
+    path="$expanded/Payload$1"
+    test -f "$path"
+    check_mode "$path" 644
+    /usr/bin/plutil -lint "$path" >/dev/null
+}
+
+check_extracted_uninstaller() {
+    path="$expanded/Payload/Library/Application Support/BrewMDM/brewmdm-uninstall"
+    test -f "$path"
+    check_mode "$path" 755
+    /bin/sh -n "$path"
+    /usr/bin/grep -Fx '    /bin/launchctl bootout system/uk.brewmdm.root-helper' "$path" >/dev/null
+    /usr/bin/grep -Fx '    /bin/launchctl bootout system/uk.brewmdm.daemon' "$path" >/dev/null
+    /usr/bin/grep -Fx '    /bin/launchctl bootout "gui/$console_uid/uk.brewmdm.user-agent"' "$path" >/dev/null
+    /usr/bin/grep -Fx '"$lifecycle" uninstall' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent() {' "$path" >/dev/null
+    /usr/bin/grep -Fx '    if [ -e "$asset" ] || [ -L "$asset" ]; then' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.daemon.plist"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdmd"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/usr/local/bin/brewmdm"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"' "$path" >/dev/null
+}
+
+sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdmd" uk.brewmdm.daemon
+sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
+sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
+sign_payload "$package_root/Library/PrivilegedHelperTools/uk.brewmdm.root-helper" uk.brewmdm.root-helper
+sign_payload "$package_root/usr/local/bin/brewmdm" uk.brewmdm.cli
+
+/usr/bin/pkgbuild \
+    --root "$package_root" \
+    --scripts "$repo_root/Installer" \
+    --identifier uk.brewmdm.agent \
+    --version 0.0.0 \
+    --install-location / \
+    --ownership recommended \
+    "$component"
+
+check_payload_file ./Library/Application\ Support/BrewMDM/brewmdmd
+check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-user-agent
+check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle
+check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-uninstall
+check_payload_file ./Library/PrivilegedHelperTools/uk.brewmdm.root-helper
+check_payload_file ./usr/local/bin/brewmdm
+check_payload_file ./Library/LaunchDaemons/uk.brewmdm.daemon.plist
+check_payload_file ./Library/LaunchDaemons/uk.brewmdm.root-helper.plist
+check_payload_file ./Library/LaunchAgents/uk.brewmdm.user-agent.plist
+
+/usr/sbin/pkgutil --expand-full "$component" "$expanded"
+test -f "$expanded/Scripts/preinstall"
+test -f "$expanded/Scripts/postinstall"
+/bin/sh -n "$expanded/Scripts/preinstall" "$expanded/Scripts/postinstall"
+check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdmd uk.brewmdm.daemon
+check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-user-agent uk.brewmdm.user-agent
+check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle uk.brewmdm.install-lifecycle
+check_extracted_executable /Library/PrivilegedHelperTools/uk.brewmdm.root-helper uk.brewmdm.root-helper
+check_extracted_executable /usr/local/bin/brewmdm uk.brewmdm.cli
+check_extracted_uninstaller
+check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.daemon.plist
+check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.root-helper.plist
+check_extracted_plist /Library/LaunchAgents/uk.brewmdm.user-agent.plist
+
+echo 'package skeleton passed'

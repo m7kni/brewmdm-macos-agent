@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 0 ]; then
+    exit 64
+fi
+if [ "$(/usr/bin/id -u)" != "0" ]; then
+    exit 77
+fi
+
+# All launchd targets are fixed. A loaded root service must stop successfully
+# before ownership is restored; an absent service is already safely stopped.
+if /bin/launchctl print system/uk.brewmdm.root-helper >/dev/null 2>&1; then
+    /bin/launchctl bootout system/uk.brewmdm.root-helper
+fi
+if /bin/launchctl print system/uk.brewmdm.daemon >/dev/null 2>&1; then
+    /bin/launchctl bootout system/uk.brewmdm.daemon
+fi
+
+# The user agent is non-privileged and only has a GUI-domain instance for the
+# authenticated console user. Its domain and label remain fixed; console UID
+# output is accepted only as a decimal OS identity.
+console_uid=$(/usr/bin/stat -f '%u' /dev/console)
+case "$console_uid" in
+    ''|*[!0-9]*) exit 70 ;;
+esac
+if [ "$console_uid" -ne 0 ] && /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
+    /bin/launchctl bootout "gui/$console_uid/uk.brewmdm.user-agent"
+fi
+
+lifecycle="/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
+if [ ! -x "$lifecycle" ]; then
+    exit 69
+fi
+"$lifecycle" uninstall
+
+remove_and_prove_absent() {
+    asset=$1
+    /bin/rm -f -- "$asset"
+    if [ -e "$asset" ] || [ -L "$asset" ]; then
+        exit 74
+    fi
+}
+
+remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"
+remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.daemon.plist"
+remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"
+remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdmd"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
+remove_and_prove_absent "/usr/local/bin/brewmdm"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"

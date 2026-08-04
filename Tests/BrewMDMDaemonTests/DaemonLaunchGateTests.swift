@@ -1,0 +1,332 @@
+import Darwin
+import Dispatch
+import Foundation
+import Testing
+@testable import BrewMDMDaemon
+@testable import BrewMDMHomebrewOwnership
+@testable import BrewMDMServiceLifecycle
+
+@Suite("BrewMDM daemon launch gate")
+struct DaemonLaunchGateTests {
+    @Test("only the fixed non-root service identity can host the daemon")
+    func allowsOnlyServiceIdentity() {
+        #expect(
+            BrewMDMDaemonLaunchGate.validate(effectiveUserID: 501, accountName: "brewmdm")
+                == .allowed
+        )
+        #expect(
+            BrewMDMDaemonLaunchGate.validate(effectiveUserID: 0, accountName: "brewmdm")
+                == .rootRejected
+        )
+        #expect(
+            BrewMDMDaemonLaunchGate.validate(effectiveUserID: 501, accountName: "admin")
+                == .identityRejected
+        )
+    }
+
+    @Test("the installation lifecycle has only fixed subcommands")
+    func lifecycleCommandIsClosed() {
+        #expect(BrewMDMInstallLifecycleCommand.parse(["install"]) == .install)
+        #expect(BrewMDMInstallLifecycleCommand.parse(["uninstall"]) == .uninstall)
+        #expect(BrewMDMInstallLifecycleCommand.parse([]) == nil)
+        #expect(BrewMDMInstallLifecycleCommand.parse(["install", "--path", "/tmp"]) == nil)
+    }
+
+    @Test("installation creates the fixed account before the fixed-prefix migration")
+    func installationComposesClosedLifecyclesInOrder() throws {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events)
+        let ownership = OwnershipSystemFixture(events: events)
+        let state = InstallStateFixture(events: events)
+
+        try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+
+        #expect(events.values == ["read-state", "create-account", "migrate-homebrew", "write-state"])
+    }
+
+    @Test("an account lifecycle failure prevents any ownership operation")
+    func accountFailurePreventsOwnershipMigration() {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events, state: .conflicting)
+        let ownership = OwnershipSystemFixture(events: events)
+        let state = InstallStateFixture(events: events)
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+        }
+        #expect(events.values == ["read-state"])
+    }
+
+    @Test("a migration failure removes only the newly created exact account")
+    func migrationFailureRollsBackNewAccount() {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events)
+        let ownership = OwnershipSystemFixture(events: events, applyFails: true)
+        let state = InstallStateFixture(events: events)
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+        }
+        #expect(events.values == ["read-state", "create-account", "migrate-homebrew", "restore-homebrew", "restore-homebrew", "remove-account"])
+    }
+
+    @Test("a failed migration restore retains the created account and propagates the restore failure")
+    func failedInstallRestoreStopsBeforeAccountRemoval() {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events)
+        let ownership = OwnershipSystemFixture(events: events, applyFails: true, restoreFails: true)
+        let state = InstallStateFixture(events: events)
+
+        #expect(throws: FixtureError.restore) {
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state
+            ).install()
+        }
+
+        #expect(service.removalCount == 0)
+        #expect(events.values == [
+            "read-state", "create-account", "migrate-homebrew", "restore-homebrew", "restore-homebrew",
+        ])
+    }
+
+    @Test("a recorded install is idempotent and uninstall restores before removing its account")
+    func installUninstallProvenance() throws {
+        let events = LifecycleEvents(); let service = ServiceSystemFixture(events: events)
+        let ownership = OwnershipSystemFixture(events: events); let state = InstallStateFixture(events: events)
+        let lifecycle = BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state)
+        try lifecycle.install(); try lifecycle.install(); try lifecycle.uninstall()
+        #expect(events.values == [
+            "read-state",
+            "create-account",
+            "migrate-homebrew",
+            "write-state",
+            "read-state",
+            "read-state",
+            "restore-homebrew",
+            "remove-account",
+            "remove-state",
+        ])
+        #expect(state.isAbsent)
+    }
+
+    @Test("a failed ownership restore leaves installer provenance and its created account intact")
+    func failedRestoreStopsUninstallBeforeAccountOrStateRemoval() throws {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events)
+        let ownership = OwnershipSystemFixture(events: events, restoreFails: true)
+        let state = InstallStateFixture(events: events)
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state
+        )
+
+        try lifecycle.install()
+        #expect(throws: FixtureError.restore) { try lifecycle.uninstall() }
+
+        #expect(service.removalCount == 0)
+        #expect(!state.isAbsent)
+        #expect(events.values == [
+            "read-state", "create-account", "migrate-homebrew", "write-state",
+            "read-state", "restore-homebrew",
+        ])
+    }
+
+    @Test("the complete lifecycle is held under one exclusive installer operation")
+    func lifecycleUsesOneExclusiveOperation() throws {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events)
+        let ownership = OwnershipSystemFixture(events: events)
+        let state = InstallStateFixture(events: events, recordLocks: true)
+
+        try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+
+        #expect(events.values == [
+            "lock-state",
+            "read-state",
+            "create-account",
+            "migrate-homebrew",
+            "write-state",
+            "unlock-state",
+        ])
+    }
+
+    @Test("a lifecycle waits for the fixed installer lock before inspecting or mutating")
+    func lifecycleSerializesAcrossStoreInstances() throws {
+        let directory = try LockedStateDirectoryFixture()
+        let holderStore = directory.store()
+        let lifecycleStore = directory.store()
+        let events = LifecycleEvents()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: ServiceSystemFixture(events: events),
+            ownershipSystem: OwnershipSystemFixture(events: events),
+            stateStore: lifecycleStore
+        )
+        let gate = LifecycleOperationGate()
+
+        DispatchQueue.global().async {
+            try? holderStore.withExclusiveOperation {
+                gate.lockHeld.signal()
+                _ = gate.releaseLock.wait(timeout: .distantFuture)
+            }
+        }
+        #expect(gate.lockHeld.wait(timeout: .now() + 1) == .success)
+        DispatchQueue.global().async {
+            try? lifecycle.install()
+            gate.completed.signal()
+        }
+        #expect(gate.completed.wait(timeout: .now()) == .timedOut)
+        #expect(events.values.isEmpty)
+
+        gate.releaseLock.signal()
+        #expect(gate.completed.wait(timeout: .now() + 1) == .success)
+        #expect(events.values == ["create-account", "migrate-homebrew"])
+    }
+}
+
+private final class LifecycleEvents: @unchecked Sendable {
+    var values: [String] = []
+}
+
+private final class ServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
+    private let events: LifecycleEvents
+    private var state: BrewMDMServiceAccountState
+    private(set) var removalCount = 0
+
+    init(events: LifecycleEvents, state: BrewMDMServiceAccountState = .absent) {
+        self.events = events
+        self.state = state
+    }
+
+    func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState {
+        state
+    }
+
+    func createBrewMDMServiceAccount() throws {
+        events.values.append("create-account")
+        state = .exact
+    }
+
+    func removeBrewMDMServiceAccountIfExact() throws {
+        events.values.append("remove-account")
+        removalCount += 1
+        state = .absent
+    }
+}
+
+private final class OwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
+    private let events: LifecycleEvents
+    private var migrated = false
+    private let applyFails: Bool
+    private let restoreFails: Bool
+
+    init(events: LifecycleEvents, applyFails: Bool = false, restoreFails: Bool = false) {
+        self.events = events
+        self.applyFails = applyFails
+        self.restoreFails = restoreFails
+    }
+
+    func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
+        let owner = migrated ? "brewmdm" : "installer"
+        let group = migrated ? "brewmdm" : "staff"
+        return HomebrewOwnershipSnapshot(entries: [
+            .init(
+                path: "/opt/homebrew",
+                kind: .directory,
+                owner: owner,
+                group: group,
+                ownerID: UInt32(geteuid()),
+                groupID: UInt32(getegid()),
+                stableIdentity: .init(deviceID: 1, inode: 1)
+            ),
+            .init(
+                path: "/opt/homebrew/bin/brew",
+                kind: .regularFile,
+                owner: owner,
+                group: group,
+                ownerID: UInt32(geteuid()),
+                groupID: UInt32(getegid()),
+                stableIdentity: .init(deviceID: 1, inode: 2)
+            ),
+        ])
+    }
+
+    func applyBrewMDMHomebrewOwnership(from snapshot: HomebrewOwnershipSnapshot) throws {
+        events.values.append("migrate-homebrew")
+        if applyFails { throw FixtureError.apply }
+        migrated = true
+    }
+
+    func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws {
+        events.values.append("restore-homebrew")
+        if restoreFails { throw FixtureError.restore }
+    }
+}
+
+private enum FixtureError: Error {
+    case apply
+    case restore
+}
+
+private final class InstallStateFixture: BrewMDMInstallStateStoring, @unchecked Sendable {
+    private let events: LifecycleEvents
+    private let recordLocks: Bool
+    private var state: BrewMDMInstallState?
+
+    init(events: LifecycleEvents, recordLocks: Bool = false) {
+        self.events = events
+        self.recordLocks = recordLocks
+    }
+
+    func read() throws -> BrewMDMInstallState {
+        events.values.append("read-state")
+        guard let state else { throw BrewMDMInstallStateError.absent }
+        return state
+    }
+
+    func write(_ state: BrewMDMInstallState) throws {
+        events.values.append("write-state")
+        self.state = state
+    }
+
+    func remove() throws {
+        events.values.append("remove-state")
+        state = nil
+    }
+
+    func withExclusiveOperation<Result>(_ body: () throws -> Result) throws -> Result {
+        if recordLocks { events.values.append("lock-state") }
+        defer {
+            if recordLocks { events.values.append("unlock-state") }
+        }
+        return try body()
+    }
+    var isAbsent: Bool { state == nil }
+}
+
+private final class LifecycleOperationGate: @unchecked Sendable {
+    let lockHeld = DispatchSemaphore(value: 0)
+    let releaseLock = DispatchSemaphore(value: 0)
+    let completed = DispatchSemaphore(value: 0)
+}
+
+private final class LockedStateDirectoryFixture {
+    private let directory: URL
+
+    init() throws {
+        directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-lifecycle-lock-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        guard chown(directory.path, geteuid(), getegid()) == 0,
+              chmod(directory.path, S_IRWXU) == 0
+        else { throw POSIXError(.EPERM) }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    func store() -> DarwinBrewMDMInstallStateStore {
+        DarwinBrewMDMInstallStateStore(testDirectory: directory.path)
+    }
+}

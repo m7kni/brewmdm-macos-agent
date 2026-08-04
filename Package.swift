@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "2de877d63d181319781532299f51084d3b33323e"
+let protocolRevision = "97556aededb47c6b23fde0baba23461afb82ed95"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -17,6 +17,12 @@ let package = Package(
         .library(name: "BrewMDMReportingTransport", targets: ["BrewMDMReportingTransport"]),
         .library(name: "BrewMDMEnrollmentTransport", targets: ["BrewMDMEnrollmentTransport"]),
         .library(name: "BrewMDMPolicy", targets: ["BrewMDMPolicy"]),
+        .library(name: "BrewMDMXPC", targets: ["BrewMDMXPC"]),
+        .executable(name: "brewmdmd", targets: ["BrewMDMDaemonExecutable"]),
+        .executable(name: "brewmdm-user-agent", targets: ["BrewMDMUserAgent"]),
+        .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
+        .executable(name: "uk.brewmdm.root-helper", targets: ["BrewMDMRootHelper"]),
+        .executable(name: "brewmdm", targets: ["BrewMDMCLI"]),
     ],
     dependencies: [
         .package(
@@ -69,6 +75,65 @@ let package = Package(
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),
+        .target(
+            name: "BrewMDMServiceLifecycle",
+            path: "Sources/BrewMDMServiceLifecycle",
+            exclude: ["BrewMDMUserAgentMain.swift"]
+        ),
+        .target(name: "BrewMDMHomebrewOwnership"),
+        .target(
+            name: "BrewMDMDaemon",
+            dependencies: ["BrewMDMServiceLifecycle", "BrewMDMHomebrewOwnership"],
+            path: "Sources/BrewMDMDaemon",
+            exclude: [
+                "BrewMDMInstallLifecycleMain.swift",
+                "main.swift",
+            ],
+            sources: [
+                "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMInstallLifecycle.swift",
+                "BrewMDMInstallLifecycleCommand.swift",
+                "BrewMDMInstallStateStore.swift",
+            ]
+        ),
+        .executableTarget(
+            name: "BrewMDMDaemonExecutable",
+            dependencies: ["BrewMDMDaemon"],
+            path: "Sources/BrewMDMDaemon",
+            exclude: [
+                "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMInstallLifecycle.swift",
+                "BrewMDMInstallLifecycleCommand.swift",
+                "BrewMDMInstallLifecycleMain.swift",
+                "BrewMDMInstallStateStore.swift",
+            ],
+            sources: ["main.swift"]
+        ),
+        .executableTarget(
+            name: "BrewMDMInstallLifecycleExecutable",
+            dependencies: ["BrewMDMDaemon", "BrewMDMServiceLifecycle", "BrewMDMHomebrewOwnership"],
+            path: "Sources/BrewMDMDaemon",
+            exclude: [
+                "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMInstallLifecycle.swift",
+                "BrewMDMInstallLifecycleCommand.swift",
+                "BrewMDMInstallStateStore.swift",
+                "main.swift",
+            ],
+            sources: ["BrewMDMInstallLifecycleMain.swift"]
+        ),
+        .executableTarget(
+            name: "BrewMDMUserAgent",
+            path: "Sources/BrewMDMServiceLifecycle",
+            exclude: [
+                "BrewMDMServiceAccountLifecycle.swift",
+                "DarwinBrewMDMServiceAccountSystem.swift",
+            ],
+            sources: ["BrewMDMUserAgentMain.swift"]
+        ),
+        .target(name: "BrewMDMXPC"),
+        .executableTarget(name: "BrewMDMRootHelper", dependencies: ["BrewMDMXPC"]),
+        .executableTarget(name: "BrewMDMCLI", dependencies: ["BrewMDMXPC"]),
         .testTarget(
             name: "BrewMDMInventoryCoreTests",
             dependencies: [
@@ -133,5 +198,14 @@ let package = Package(
                 "BrewMDMDeviceIdentity",
             ]
         ),
+        .testTarget(
+            name: "BrewMDMDaemonTests",
+            dependencies: ["BrewMDMDaemon", "BrewMDMServiceLifecycle", "BrewMDMHomebrewOwnership"]
+        ),
+        .testTarget(name: "BrewMDMServiceLifecycleTests", dependencies: ["BrewMDMServiceLifecycle"]),
+        .testTarget(name: "BrewMDMHomebrewOwnershipTests", dependencies: ["BrewMDMHomebrewOwnership"]),
+        .testTarget(name: "BrewMDMXPCTests", dependencies: ["BrewMDMXPC"]),
+        .testTarget(name: "BrewMDMRootHelperTests", dependencies: ["BrewMDMRootHelper", "BrewMDMXPC"]),
+        .testTarget(name: "BrewMDMCLITests", dependencies: ["BrewMDMCLI", "BrewMDMXPC"]),
     ]
 )

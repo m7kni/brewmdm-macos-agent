@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+: "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
+: "${BREWMDM_SIGNING_IDENTITY:?set BREWMDM_SIGNING_IDENTITY}"
+: "${BREWMDM_APPLICATION_SIGNING_IDENTITY:?set BREWMDM_APPLICATION_SIGNING_IDENTITY}"
+: "${BREWMDM_NOTARY_PROFILE:?set BREWMDM_NOTARY_PROFILE}"
+: "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
+: "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
+: "${BREWMDM_PACKAGE_OUTPUT:?set BREWMDM_PACKAGE_OUTPUT}"
+
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+component_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDMAgent.pkg"
+distribution="$BREWMDM_PACKAGE_OUTPUT/Distribution.xml"
+product_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-$BREWMDM_VERSION.pkg"
+
+/bin/mkdir -p "$BREWMDM_PACKAGE_OUTPUT"
+BREWMDM_RELEASE_ARTIFACTS="$BREWMDM_RELEASE_ARTIFACTS" \
+BREWMDM_PACKAGE_ROOT="$BREWMDM_PACKAGE_ROOT" \
+    "$repo_root/Packaging/stage-package-root.sh"
+/usr/bin/sed "s/__BREWMDM_VERSION__/$BREWMDM_VERSION/g" \
+    "$repo_root/Packaging/Distribution.xml" > "$distribution"
+
+sign_payload() {
+    executable=$1
+    identifier=$2
+    test -f "$executable"
+    /usr/bin/codesign --force --options runtime --timestamp \
+        --identifier "$identifier" \
+        --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$executable"
+    /usr/bin/codesign --verify --strict --verbose=4 "$executable"
+    test "$(/usr/bin/codesign -d --verbose=4 "$executable" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = "$identifier"
+}
+
+sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdmd" uk.brewmdm.daemon
+sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
+sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
+sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/uk.brewmdm.root-helper" uk.brewmdm.root-helper
+sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
+
+/usr/bin/pkgbuild \
+    --root "$BREWMDM_PACKAGE_ROOT" \
+    --scripts "$repo_root/Installer" \
+    --identifier uk.brewmdm.agent \
+    --version "$BREWMDM_VERSION" \
+    --install-location / \
+    --ownership recommended \
+    --sign "$BREWMDM_SIGNING_IDENTITY" \
+    "$component_pkg"
+
+/usr/bin/productbuild \
+    --distribution "$distribution" \
+    --package-path "$BREWMDM_PACKAGE_OUTPUT" \
+    --sign "$BREWMDM_SIGNING_IDENTITY" \
+    "$product_pkg"
+
+/usr/bin/xcrun notarytool submit "$product_pkg" \
+    --keychain-profile "$BREWMDM_NOTARY_PROFILE" \
+    --wait
+/usr/bin/xcrun stapler staple "$product_pkg"
+/usr/sbin/spctl --assess --type install --verbose=4 "$product_pkg"

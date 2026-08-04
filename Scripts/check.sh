@@ -9,6 +9,7 @@ Scripts/check-ci-policy.test.sh
 Scripts/check-license.sh
 swift test --no-parallel
 swift build -c release
+Packaging/test-package-skeleton.sh
 git diff --check
 
 echo 'complete repository gate passed'

@@ -16,7 +16,7 @@ struct OfflinePolicyEvaluatorTests {
 
         #expect(
             evaluator.admission(
-                for: PolicyPackageEvaluationInputV1(
+                for: PolicyPackageEvaluationInputV2(
                     kind: .formula,
                     identity: "homebrew/core/git",
                     isLocalPath: false
@@ -35,7 +35,7 @@ struct OfflinePolicyEvaluatorTests {
 
         #expect(
             evaluator.admission(
-                for: PolicyPackageEvaluationInputV1(
+                for: PolicyPackageEvaluationInputV2(
                     kind: .formula,
                     identity: identity,
                     isLocalPath: false
@@ -44,7 +44,7 @@ struct OfflinePolicyEvaluatorTests {
         )
         #expect(
             evaluator.admission(
-                for: PolicyPackageEvaluationInputV1(
+                for: PolicyPackageEvaluationInputV2(
                     kind: .cask,
                     identity: identity,
                     isLocalPath: false
@@ -62,7 +62,7 @@ struct OfflinePolicyEvaluatorTests {
 
         #expect(
             evaluator.admission(
-                for: PolicyPackageEvaluationInputV1(
+                for: PolicyPackageEvaluationInputV2(
                     kind: .formula,
                     identity: "homebrew/core/git",
                     isLocalPath: false
@@ -81,7 +81,7 @@ struct OfflinePolicyEvaluatorTests {
             ),
             casks: rules(admission: .open)
         )
-        let input = PolicyEvaluationInputV1(
+        let input = PolicyEvaluationInputV2(
             formulae: ["homebrew/core/git", "homebrew/core/wget"],
             casks: [],
             requestedFormulae: ["homebrew/core/wget"],
@@ -91,7 +91,7 @@ struct OfflinePolicyEvaluatorTests {
 
         #expect(
             evaluator.evaluate(input) == .evaluated(
-                PolicyEvaluationResultV1(
+                PolicyEvaluationResultV2(
                     prohibitedFormulae: ["homebrew/core/wget"],
                     prohibitedCasks: [],
                     missingRequiredFormulae: ["homebrew/core/curl"],
@@ -118,12 +118,12 @@ struct OfflinePolicyEvaluatorTests {
         #expect(
             evaluator.admissions(
                 for: [
-                    PolicyPackageEvaluationInputV1(
+                    PolicyPackageEvaluationInputV2(
                         kind: .formula,
                         identity: "homebrew/core/app",
                         isLocalPath: false
                     ),
-                    PolicyPackageEvaluationInputV1(
+                    PolicyPackageEvaluationInputV2(
                         kind: .formula,
                         identity: "homebrew/core/wget",
                         isLocalPath: false
@@ -141,17 +141,17 @@ struct OfflinePolicyEvaluatorTests {
         )
 
         for input in [
-            PolicyPackageEvaluationInputV1(
+            PolicyPackageEvaluationInputV2(
                 kind: .formula,
                 identity: "homebrew/core/git",
                 isLocalPath: true
             ),
-            PolicyPackageEvaluationInputV1(
+            PolicyPackageEvaluationInputV2(
                 kind: .formula,
                 identity: nil,
                 isLocalPath: false
             ),
-            PolicyPackageEvaluationInputV1(
+            PolicyPackageEvaluationInputV2(
                 kind: .formula,
                 identity: "../local.rb",
                 isLocalPath: false
@@ -162,7 +162,7 @@ struct OfflinePolicyEvaluatorTests {
 
         #expect(
             evaluator.evaluate(
-                PolicyEvaluationInputV1(
+                PolicyEvaluationInputV2(
                     formulae: [],
                     casks: [],
                     requestedFormulae: ["/private/secret/local.rb"],
@@ -173,7 +173,7 @@ struct OfflinePolicyEvaluatorTests {
         )
         #expect(
             evaluator.evaluate(
-                PolicyEvaluationInputV1(
+                PolicyEvaluationInputV2(
                     formulae: ["not-a-canonical-identity"],
                     casks: [],
                     requestedFormulae: [],
@@ -185,40 +185,40 @@ struct OfflinePolicyEvaluatorTests {
     }
 
     private func makeEvaluator(
-        formulae: EffectivePolicyRulesV1,
-        casks: EffectivePolicyRulesV1
+        formulae: EffectivePolicyRulesV2,
+        casks: EffectivePolicyRulesV2
     ) throws -> OfflinePolicyEvaluator {
-        let payload = EffectivePolicyPayloadV1(formulae: formulae, casks: casks)
-        let payloadBytes = try EffectivePolicyProtocolV1.canonicalPayloadBytes(payload)
+        let payload = EffectivePolicyPayloadV2(formulae: formulae, casks: casks)
+        let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
         let privateKey = P256.Signing.PrivateKey()
-        let publicKey = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+        let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
             privateKey.publicKey.x963Representation
         )
-        let fingerprint = try EffectivePolicyProtocolV1.keyFingerprint(publicKey)
-        let pinnedTrust = PolicyPinnedTrustV1(
-            organizationId: "10000000-0000-4000-8000-000000000001",
+        let fingerprint = try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+        let pinnedTrust = PolicyPinnedTrustV2(
+            instanceId: "10000000-0000-4000-8000-000000000001",
             deviceId: "20000000-0000-4000-8000-000000000002",
             policyKeyEpoch: 7,
             policyRootPublicKey: publicKey,
             policyRootFingerprint: fingerprint
         )
-        var envelope = EffectivePolicyEnvelopeV1(
-            organizationId: pinnedTrust.organizationId,
+        var envelope = EffectivePolicyEnvelopeV2(
+            instanceId: pinnedTrust.instanceId,
             deviceId: pinnedTrust.deviceId,
             baselineRevision: 11,
             effectiveRevision: 13,
             signingKeyEpoch: pinnedTrust.policyKeyEpoch,
             issuedAt: 1_800_000_000,
             payload: payload,
-            canonicalPayloadSha256: EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+            canonicalPayloadSha256: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
                 Data(SHA256.hash(data: payloadBytes))
             ),
             canonicalPayloadLength: UInt64(payloadBytes.count),
             signatures: [
-                EffectivePolicySignatureV1(
+                EffectivePolicySignatureV2(
                     epoch: pinnedTrust.policyKeyEpoch,
                     signature: try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-                        EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+                        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
                             try privateKey.signature(for: Data()).rawRepresentation
                         )
                     )
@@ -226,8 +226,8 @@ struct OfflinePolicyEvaluatorTests {
             ]
         )
         envelope.signatures[0].signature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-            EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
-                try privateKey.signature(for: EffectivePolicyProtocolV1.buildSignedBytes(envelope))
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                try privateKey.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(envelope))
                     .rawRepresentation
             )
         )
@@ -240,12 +240,12 @@ struct OfflinePolicyEvaluatorTests {
     }
 
     private func rules(
-        admission: PolicyAdmissionV1,
+        admission: PolicyAdmissionV2,
         allowed: [String] = [],
         required: [String] = [],
         prohibited: [String] = []
-    ) -> EffectivePolicyRulesV1 {
-        EffectivePolicyRulesV1(
+    ) -> EffectivePolicyRulesV2 {
+        EffectivePolicyRulesV2(
             admission: admission,
             allowed: allowed,
             required: required,

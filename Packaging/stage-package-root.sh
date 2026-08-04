@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+
+: "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
+: "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
+
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+test -d "$BREWMDM_RELEASE_ARTIFACTS"
+if [ -e "$BREWMDM_PACKAGE_ROOT" ]; then
+    test -d "$BREWMDM_PACKAGE_ROOT"
+    test -z "$(/usr/bin/find "$BREWMDM_PACKAGE_ROOT" -mindepth 1 -maxdepth 1 -print -quit)"
+else
+    /bin/mkdir -p "$BREWMDM_PACKAGE_ROOT"
+fi
+
+stage_executable() {
+    source=$1
+    destination=$2
+    test -f "$source"
+    /usr/bin/install -m 755 "$source" "$destination"
+}
+
+stage_plist() {
+    source=$1
+    destination=$2
+    test -f "$source"
+    /usr/bin/plutil -lint "$source" >/dev/null
+    /usr/bin/install -m 644 "$source" "$destination"
+}
+
+application_support="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM"
+privileged_helpers="$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools"
+launch_daemons="$BREWMDM_PACKAGE_ROOT/Library/LaunchDaemons"
+launch_agents="$BREWMDM_PACKAGE_ROOT/Library/LaunchAgents"
+cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
+
+/bin/mkdir -p "$application_support" "$privileged_helpers" "$launch_daemons" "$launch_agents" "$cli_directory"
+
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdmd" "$application_support/brewmdmd"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
+stage_executable "$repo_root/Installer/brewmdm-uninstall" "$application_support/brewmdm-uninstall"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/uk.brewmdm.root-helper" "$privileged_helpers/uk.brewmdm.root-helper"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm" "$cli_directory/brewmdm"
+
+stage_plist "$repo_root/Launchd/uk.brewmdm.daemon.plist" "$launch_daemons/uk.brewmdm.daemon.plist"
+stage_plist "$repo_root/Launchd/uk.brewmdm.root-helper.plist" "$launch_daemons/uk.brewmdm.root-helper.plist"
+stage_plist "$repo_root/Launchd/uk.brewmdm.user-agent.plist" "$launch_agents/uk.brewmdm.user-agent.plist"

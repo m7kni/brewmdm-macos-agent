@@ -6,6 +6,19 @@ import Testing
 
 @Suite("Verified policy state codec")
 struct VerifiedPolicyStateTests {
+    @Test("state bounds are sourced from the pinned generated v2 constants")
+    func consumesGeneratedProtocolBounds() {
+        #expect(VerifiedPolicyStateCodec.maximumSafeInteger == EffectivePolicyV2Generated.maximumSafeInteger)
+        #expect(VerifiedPolicyStateCodec.maximumAuthenticatedEnvelopeBytes == EffectivePolicyV2Generated.outerIngressBytes)
+        #expect(VerifiedPolicyStateCodec.maximumRecordBytes == EffectivePolicyV2Generated.outerIngressBytes + EffectivePolicyV2Generated.canonicalPayloadBytes)
+        #expect(VerifiedPolicyStateCodec.payloadDigestBytes == EffectivePolicyV2Generated.payloadDigestBytes)
+        #expect(VerifiedPolicyStateCodec.signatureTextBytes == EffectivePolicyV2Generated.p1363SignatureTextBytes)
+        #expect(VerifiedPolicyStateCodec.maximumSignatures == EffectivePolicyV2Generated.maximumSignatures)
+        #expect(VerifiedPolicyStateCodec.signedFrameCount == EffectivePolicyV2Generated.effectivePolicySignedFrames)
+        #expect(VerifiedPolicyStateCodec.uuidBytes == EffectivePolicyV2Generated.uuidBytes)
+        #expect(VerifiedPolicyStateCodec.uuidTextBytes == EffectivePolicyV2Generated.uuidTextBytes)
+    }
+
     @Test("trust-only records round trip deterministically with exact pinned trust")
     func trustOnlyRoundTrip() throws {
         let fixture = try signedFixture()
@@ -35,17 +48,17 @@ struct VerifiedPolicyStateTests {
 
         #expect(decoded == state)
         #expect(lastKnownGood.cachedPolicySigningEpoch == fixture.envelope.signingKeyEpoch)
-        #expect(lastKnownGood.verificationIdentity.organizationId == fixture.pinnedTrust.organizationId)
+        #expect(lastKnownGood.verificationIdentity.instanceId == fixture.pinnedTrust.instanceId)
         #expect(lastKnownGood.verificationIdentity.deviceId == fixture.pinnedTrust.deviceId)
         #expect(lastKnownGood.verificationIdentity.signingKeyEpoch == fixture.pinnedTrust.policyKeyEpoch)
         #expect(lastKnownGood.verificationIdentity.rootPublicKey == fixture.pinnedTrust.policyRootPublicKey)
         #expect(lastKnownGood.verificationIdentity.rootFingerprint == fixture.pinnedTrust.policyRootFingerprint)
         #expect(lastKnownGood.baselineRevision == 41)
         #expect(lastKnownGood.effectiveRevision == 7)
-        let signedBytes = try EffectivePolicyProtocolV1.buildSignedBytes(fixture.envelope)
+        let signedBytes = try EffectivePolicyProtocolV2.buildSignedBytes(fixture.envelope)
         #expect(lastKnownGood.authenticatedEnvelopeBytes.starts(with: signedBytes))
         #expect(lastKnownGood.authenticatedEnvelopeBytes.count > signedBytes.count)
-        #expect(lastKnownGood.canonicalPayloadBytes == (try EffectivePolicyProtocolV1.canonicalPayloadBytes(fixture.envelope.payload)))
+        #expect(lastKnownGood.canonicalPayloadBytes == (try EffectivePolicyProtocolV2.canonicalPayloadBytes(fixture.envelope.payload)))
         #expect(lastKnownGood.payload == fixture.envelope.payload)
     }
 
@@ -57,11 +70,11 @@ struct VerifiedPolicyStateTests {
             envelope: fixture.envelope
         )
         var alternateEnvelope = fixture.envelope
-        let signedBytes = try EffectivePolicyProtocolV1.buildSignedBytes(alternateEnvelope)
+        let signedBytes = try EffectivePolicyProtocolV2.buildSignedBytes(alternateEnvelope)
         var alternateSignature = alternateEnvelope.signatures[0].signature
         for _ in 0..<16 where alternateSignature == alternateEnvelope.signatures[0].signature {
             alternateSignature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-                EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+                EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
                     try fixture.privateKey.signature(for: signedBytes).rawRepresentation
                 )
             )
@@ -86,15 +99,15 @@ struct VerifiedPolicyStateTests {
             envelope: fixture.envelope
         )
         let successorKey = P256.Signing.PrivateKey()
-        let successorRoot = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+        let successorRoot = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
             successorKey.publicKey.x963Representation
         )
-        let successor = PolicyPinnedTrustV1(
-            organizationId: fixture.pinnedTrust.organizationId,
+        let successor = PolicyPinnedTrustV2(
+            instanceId: fixture.pinnedTrust.instanceId,
             deviceId: fixture.pinnedTrust.deviceId,
             policyKeyEpoch: 9,
             policyRootPublicKey: successorRoot,
-            policyRootFingerprint: try EffectivePolicyProtocolV1.keyFingerprint(successorRoot)
+            policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(successorRoot)
         )
 
         let transitioned = try VerifiedPolicyStateCodec.transition(accepted, to: successor)
@@ -189,7 +202,7 @@ struct VerifiedPolicyStateTests {
         var authenticatedBytes = Data(candidate[authenticatedField.value])
         authenticatedBytes.insert(0x20, at: authenticatedBytes.index(before: authenticatedBytes.endIndex))
         candidate = try replacingField(9, in: candidate, with: authenticatedBytes)
-        let digest = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+        let digest = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
             Data(SHA256.hash(data: authenticatedBytes))
         )
         candidate = try replacingField(10, in: candidate, with: Data(digest.utf8))
@@ -207,10 +220,10 @@ struct VerifiedPolicyStateTests {
             envelope: fixture.envelope
         )
         var candidate = try VerifiedPolicyStateCodec.encode(state)
-        let signedBytes = try EffectivePolicyProtocolV1.buildSignedBytes(fixture.envelope)
+        let signedBytes = try EffectivePolicyProtocolV2.buildSignedBytes(fixture.envelope)
         let rogueKey = P256.Signing.PrivateKey()
         let rogueSignature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-            EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
                 try rogueKey.signature(for: signedBytes).rawRepresentation
             )
         )
@@ -219,7 +232,7 @@ struct VerifiedPolicyStateTests {
             Data("[{\"epoch\":\(fixture.envelope.signingKeyEpoch),\"signature\":\"\(rogueSignature)\"}]".utf8)
         )
         candidate = try replacingField(9, in: candidate, with: authenticatedBytes)
-        let forgedDigest = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+        let forgedDigest = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
             Data(SHA256.hash(data: authenticatedBytes))
         )
         candidate = try replacingField(10, in: candidate, with: Data(forgedDigest.utf8))
@@ -253,15 +266,15 @@ struct VerifiedPolicyStateTests {
             envelope: fixture.envelope
         )
         let successorKey = P256.Signing.PrivateKey()
-        let successorRoot = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+        let successorRoot = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
             successorKey.publicKey.x963Representation
         )
-        let successor = PolicyPinnedTrustV1(
-            organizationId: fixture.pinnedTrust.organizationId,
+        let successor = PolicyPinnedTrustV2(
+            instanceId: fixture.pinnedTrust.instanceId,
             deviceId: fixture.pinnedTrust.deviceId,
             policyKeyEpoch: 9,
             policyRootPublicKey: successorRoot,
-            policyRootFingerprint: try EffectivePolicyProtocolV1.keyFingerprint(successorRoot)
+            policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(successorRoot)
         )
         _ = try VerifiedPolicyStateCodec.transition(accepted, to: successor)
         let refreshedFixture = try signedFixture(
@@ -269,7 +282,7 @@ struct VerifiedPolicyStateTests {
             baselineRevision: 4,
             effectiveRevision: 10,
             privateKey: successorKey,
-            organizationId: successor.organizationId,
+            instanceId: successor.instanceId,
             deviceId: successor.deviceId
         )
         let refreshed = try VerifiedPolicyStateCodec.makeLastKnownGood(
@@ -316,8 +329,8 @@ struct VerifiedPolicyStateTests {
 
 private struct SignedPolicyFixture {
     let privateKey: P256.Signing.PrivateKey
-    let pinnedTrust: PolicyPinnedTrustV1
-    let envelope: EffectivePolicyEnvelopeV1
+    let pinnedTrust: PolicyPinnedTrustV2
+    let envelope: EffectivePolicyEnvelopeV2
 }
 
 private func signedFixture(
@@ -325,36 +338,36 @@ private func signedFixture(
     baselineRevision: UInt64 = 3,
     effectiveRevision: UInt64 = 9,
     privateKey: P256.Signing.PrivateKey? = nil,
-    organizationId: String = "11111111-1111-4111-8111-111111111111",
+    instanceId: String = "11111111-1111-4111-8111-111111111111",
     deviceId: String = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 ) throws -> SignedPolicyFixture {
     let key = privateKey ?? P256.Signing.PrivateKey()
-    let root = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(key.publicKey.x963Representation)
-    let fingerprint = try EffectivePolicyProtocolV1.keyFingerprint(root)
-    let payload = EffectivePolicyPayloadV1(
-        formulae: EffectivePolicyRulesV1(
+    let root = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    let fingerprint = try EffectivePolicyProtocolV2.keyFingerprint(root)
+    let payload = EffectivePolicyPayloadV2(
+        formulae: EffectivePolicyRulesV2(
             admission: .open,
             allowed: [],
             required: ["homebrew/core/git"],
             prohibited: []
         ),
-        casks: EffectivePolicyRulesV1(
+        casks: EffectivePolicyRulesV2(
             admission: .allowlist,
             allowed: ["homebrew/cask/firefox"],
             required: [],
             prohibited: []
         )
     )
-    let payloadBytes = try EffectivePolicyProtocolV1.canonicalPayloadBytes(payload)
-    let payloadDigest = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(
+    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
+    let payloadDigest = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
         Data(SHA256.hash(data: payloadBytes))
     )
     let placeholder = try key.signature(for: Data()).rawRepresentation
     let normalizedPlaceholder = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-        EffectivePolicyProtocolV1.encodeCanonicalBase64URL(placeholder)
+        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(placeholder)
     )
-    var envelope = EffectivePolicyEnvelopeV1(
-        organizationId: organizationId,
+    var envelope = EffectivePolicyEnvelopeV2(
+        instanceId: instanceId,
         deviceId: deviceId,
         baselineRevision: baselineRevision,
         effectiveRevision: effectiveRevision,
@@ -364,26 +377,26 @@ private func signedFixture(
         canonicalPayloadSha256: payloadDigest,
         canonicalPayloadLength: UInt64(payloadBytes.count),
         signatures: [
-            EffectivePolicySignatureV1(
+            EffectivePolicySignatureV2(
                 epoch: epoch,
                 signature: normalizedPlaceholder
             )
         ]
     )
-    let signature = try key.signature(for: EffectivePolicyProtocolV1.buildSignedBytes(envelope))
+    let signature = try key.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(envelope))
     let normalizedSignature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-        EffectivePolicyProtocolV1.encodeCanonicalBase64URL(signature.rawRepresentation)
+        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(signature.rawRepresentation)
     )
     envelope.signatures = [
-        EffectivePolicySignatureV1(
+        EffectivePolicySignatureV2(
             epoch: epoch,
             signature: normalizedSignature
         )
     ]
     return SignedPolicyFixture(
         privateKey: key,
-        pinnedTrust: PolicyPinnedTrustV1(
-            organizationId: envelope.organizationId,
+        pinnedTrust: PolicyPinnedTrustV2(
+            instanceId: envelope.instanceId,
             deviceId: envelope.deviceId,
             policyKeyEpoch: epoch,
             policyRootPublicKey: root,
@@ -439,14 +452,14 @@ private enum FixtureError: Error {
     case invalidEncoding
 }
 
-private func successorTrust(after previous: PolicyPinnedTrustV1) throws -> PolicyPinnedTrustV1 {
+private func successorTrust(after previous: PolicyPinnedTrustV2) throws -> PolicyPinnedTrustV2 {
     let key = P256.Signing.PrivateKey()
-    let root = EffectivePolicyProtocolV1.encodeCanonicalBase64URL(key.publicKey.x963Representation)
-    return PolicyPinnedTrustV1(
-        organizationId: previous.organizationId,
+    let root = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    return PolicyPinnedTrustV2(
+        instanceId: previous.instanceId,
         deviceId: previous.deviceId,
         policyKeyEpoch: previous.policyKeyEpoch + 1,
         policyRootPublicKey: root,
-        policyRootFingerprint: try EffectivePolicyProtocolV1.keyFingerprint(root)
+        policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(root)
     )
 }

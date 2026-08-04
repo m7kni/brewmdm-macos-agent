@@ -3,15 +3,15 @@ import CryptoKit
 import Foundation
 
 package struct VerifiedPinnedPolicyTrust: Equatable, Sendable {
-    package let organizationId: String
+    package let instanceId: String
     package let deviceId: String
     package let pinnedRootEpoch: UInt64
     package let pinnedRootPublicKey: String
     package let pinnedRootFingerprint: String
 
-    package var protocolValue: PolicyPinnedTrustV1 {
-        PolicyPinnedTrustV1(
-            organizationId: organizationId,
+    package var protocolValue: PolicyPinnedTrustV2 {
+        PolicyPinnedTrustV2(
+            instanceId: instanceId,
             deviceId: deviceId,
             policyKeyEpoch: pinnedRootEpoch,
             policyRootPublicKey: pinnedRootPublicKey,
@@ -19,8 +19,8 @@ package struct VerifiedPinnedPolicyTrust: Equatable, Sendable {
         )
     }
 
-    fileprivate init(_ value: PolicyPinnedTrustV1) {
-        organizationId = value.organizationId
+    fileprivate init(_ value: PolicyPinnedTrustV2) {
+        instanceId = value.instanceId
         deviceId = value.deviceId
         pinnedRootEpoch = value.policyKeyEpoch
         pinnedRootPublicKey = value.policyRootPublicKey
@@ -29,14 +29,14 @@ package struct VerifiedPinnedPolicyTrust: Equatable, Sendable {
 }
 
 package struct VerifiedCachedPolicyVerificationIdentity: Equatable, Sendable {
-    package let organizationId: String
+    package let instanceId: String
     package let deviceId: String
     package let signingKeyEpoch: UInt64
     package let rootPublicKey: String
     package let rootFingerprint: String
 
-    fileprivate init(_ value: PolicyPinnedTrustV1) {
-        organizationId = value.organizationId
+    fileprivate init(_ value: PolicyPinnedTrustV2) {
+        instanceId = value.instanceId
         deviceId = value.deviceId
         signingKeyEpoch = value.policyKeyEpoch
         rootPublicKey = value.policyRootPublicKey
@@ -44,13 +44,13 @@ package struct VerifiedCachedPolicyVerificationIdentity: Equatable, Sendable {
     }
 
     fileprivate init(
-        organizationId: String,
+        instanceId: String,
         deviceId: String,
         signingKeyEpoch: UInt64,
         rootPublicKey: String,
         rootFingerprint: String
     ) {
-        self.organizationId = organizationId
+        self.instanceId = instanceId
         self.deviceId = deviceId
         self.signingKeyEpoch = signingKeyEpoch
         self.rootPublicKey = rootPublicKey
@@ -67,7 +67,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
     package let authenticatedEnvelopeDigest: String
     package let canonicalPayloadBytes: Data
     package let canonicalPayloadDigest: String
-    package let payload: EffectivePolicyPayloadV1
+    package let payload: EffectivePolicyPayloadV2
 
     fileprivate init(
         verificationIdentity: VerifiedCachedPolicyVerificationIdentity,
@@ -78,7 +78,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         authenticatedEnvelopeDigest: String,
         canonicalPayloadBytes: Data,
         canonicalPayloadDigest: String,
-        payload: EffectivePolicyPayloadV1
+        payload: EffectivePolicyPayloadV2
     ) {
         self.verificationIdentity = verificationIdentity
         self.cachedPolicySigningEpoch = cachedPolicySigningEpoch
@@ -96,7 +96,7 @@ package enum VerifiedPolicyState: Equatable, Sendable {
     case trustOnly(VerifiedPinnedPolicyTrust)
     case lastKnownGood(VerifiedPinnedPolicyTrust, VerifiedPolicyLastKnownGood)
 
-    package var pinnedTrust: PolicyPinnedTrustV1 {
+    package var pinnedTrust: PolicyPinnedTrustV2 {
         switch self {
         case .trustOnly(let trust), .lastKnownGood(let trust, _):
             trust.protocolValue
@@ -120,30 +120,37 @@ package enum VerifiedPolicyStateCodecError: String, Error, Equatable, Sendable {
 }
 
 package enum VerifiedPolicyStateCodec {
-    private static let magic = Data("BMDMPS01".utf8)
-    private static let maximumSafeInteger: UInt64 = 9_007_199_254_740_991
-    private static let maximumAuthenticatedEnvelopeBytes = 4_096
-    private static let maximumRecordBytes = EffectivePolicyProtocolV1.maximumBytes + 8_192
+    private static let magic = Data("BMDMPS02".utf8)
+    package static let maximumSafeInteger = EffectivePolicyV2Generated.maximumSafeInteger
+    package static let maximumAuthenticatedEnvelopeBytes = EffectivePolicyV2Generated.outerIngressBytes
+    package static let maximumRecordBytes = EffectivePolicyV2Generated.outerIngressBytes
+        + EffectivePolicyV2Generated.canonicalPayloadBytes
+    package static let payloadDigestBytes = EffectivePolicyV2Generated.payloadDigestBytes
+    package static let signatureTextBytes = EffectivePolicyV2Generated.p1363SignatureTextBytes
+    package static let maximumSignatures = EffectivePolicyV2Generated.maximumSignatures
+    package static let signedFrameCount = EffectivePolicyV2Generated.effectivePolicySignedFrames
+    package static let uuidBytes = EffectivePolicyV2Generated.uuidBytes
+    package static let uuidTextBytes = EffectivePolicyV2Generated.uuidTextBytes
     private static let trustOnlyTags: [UInt8] = [1, 2, 3, 4, 5]
     private static let lastKnownGoodTags: [UInt8] = Array(1...14)
 
     package static func makeTrustOnly(
-        pinnedTrust: PolicyPinnedTrustV1
+        pinnedTrust: PolicyPinnedTrustV2
     ) throws -> VerifiedPolicyState {
         try validatePinnedTrust(pinnedTrust)
         return .trustOnly(VerifiedPinnedPolicyTrust(pinnedTrust))
     }
 
     package static func makeLastKnownGood(
-        pinnedTrust: PolicyPinnedTrustV1,
-        envelope: EffectivePolicyEnvelopeV1
+        pinnedTrust: PolicyPinnedTrustV2,
+        envelope: EffectivePolicyEnvelopeV2
     ) throws -> VerifiedPolicyState {
         try validatePinnedTrust(pinnedTrust)
-        guard try EffectivePolicyProtocolV1.verifyEffectivePolicy(envelope, pinned: pinnedTrust) else {
+        guard try EffectivePolicyProtocolV2.verifyEffectivePolicy(envelope, pinned: pinnedTrust) else {
             throw VerifiedPolicyStateCodecError.invalidState
         }
         let authenticatedEnvelopeBytes = try authenticatedEnvelopeBytes(envelope)
-        let canonicalPayloadBytes = try EffectivePolicyProtocolV1.canonicalPayloadBytes(envelope.payload)
+        let canonicalPayloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(envelope.payload)
         let lastKnownGood = VerifiedPolicyLastKnownGood(
             verificationIdentity: VerifiedCachedPolicyVerificationIdentity(pinnedTrust),
             cachedPolicySigningEpoch: envelope.signingKeyEpoch,
@@ -165,12 +172,12 @@ package enum VerifiedPolicyStateCodec {
 
     package static func transition(
         _ state: VerifiedPolicyState,
-        to pinnedTrust: PolicyPinnedTrustV1
+        to pinnedTrust: PolicyPinnedTrustV2
     ) throws -> VerifiedPolicyState {
         try validate(state)
         try validatePinnedTrust(pinnedTrust)
         let previous = state.pinnedTrust
-        guard previous.organizationId == pinnedTrust.organizationId,
+        guard previous.instanceId == pinnedTrust.instanceId,
               previous.deviceId == pinnedTrust.deviceId,
               previous.policyKeyEpoch < maximumSafeInteger,
               pinnedTrust.policyKeyEpoch == previous.policyKeyEpoch + 1,
@@ -212,7 +219,7 @@ package enum VerifiedPolicyStateCodec {
         }
 
         var fields: [(UInt8, Data)] = [
-            (1, Data(trust.organizationId.utf8)),
+            (1, Data(trust.instanceId.utf8)),
             (2, Data(trust.deviceId.utf8)),
             (3, unsigned64(trust.pinnedRootEpoch)),
             (4, Data(trust.pinnedRootPublicKey.utf8)),
@@ -290,8 +297,8 @@ package enum VerifiedPolicyStateCodec {
             throw VerifiedPolicyStateCodecError.malformedRecord
         }
 
-        let pinnedTrust = PolicyPinnedTrustV1(
-            organizationId: try string(fields[1]),
+        let pinnedTrust = PolicyPinnedTrustV2(
+            instanceId: try string(fields[1]),
             deviceId: try string(fields[2]),
             policyKeyEpoch: try uint64(fields[3]),
             policyRootPublicKey: try string(fields[4]),
@@ -302,15 +309,15 @@ package enum VerifiedPolicyStateCodec {
             state = try makeTrustOnly(pinnedTrust: pinnedTrust)
         } else {
             let canonicalPayloadBytes = try field(fields[11])
-            let payload = try EffectivePolicyProtocolV1.decodePayload(from: canonicalPayloadBytes)
-            guard try EffectivePolicyProtocolV1.canonicalPayloadBytes(payload) == canonicalPayloadBytes else {
+            let payload = try EffectivePolicyProtocolV2.decodePayload(from: canonicalPayloadBytes)
+            guard try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload) == canonicalPayloadBytes else {
                 throw VerifiedPolicyStateCodecError.invalidState
             }
             state = .lastKnownGood(
                 VerifiedPinnedPolicyTrust(pinnedTrust),
                 VerifiedPolicyLastKnownGood(
                     verificationIdentity: VerifiedCachedPolicyVerificationIdentity(
-                        organizationId: pinnedTrust.organizationId,
+                        instanceId: pinnedTrust.instanceId,
                         deviceId: pinnedTrust.deviceId,
                         signingKeyEpoch: try uint64(fields[6]),
                         rootPublicKey: try string(fields[13]),
@@ -349,7 +356,7 @@ package enum VerifiedPolicyStateCodec {
             && verificationIdentity.signingKeyEpoch + 1 == pinnedTrust.policyKeyEpoch
             && verificationIdentity.rootPublicKey != pinnedTrust.policyRootPublicKey
             && verificationIdentity.rootFingerprint != pinnedTrust.policyRootFingerprint
-        guard verificationIdentity.organizationId == pinnedTrust.organizationId,
+        guard verificationIdentity.instanceId == pinnedTrust.instanceId,
               verificationIdentity.deviceId == pinnedTrust.deviceId,
               verificationIdentity.signingKeyEpoch == lastKnownGood.cachedPolicySigningEpoch,
               matchesActiveIdentity || retainedPredecessorIdentity,
@@ -357,10 +364,10 @@ package enum VerifiedPolicyStateCodec {
               lastKnownGood.baselineRevision <= maximumSafeInteger,
               lastKnownGood.effectiveRevision <= maximumSafeInteger,
               lastKnownGood.authenticatedEnvelopeBytes.count <= maximumAuthenticatedEnvelopeBytes,
-              lastKnownGood.canonicalPayloadBytes.count <= EffectivePolicyProtocolV1.maximumBytes,
+              lastKnownGood.canonicalPayloadBytes.count <= EffectivePolicyV2Generated.canonicalPayloadBytes,
               lastKnownGood.authenticatedEnvelopeDigest == digest(lastKnownGood.authenticatedEnvelopeBytes),
               lastKnownGood.canonicalPayloadDigest == digest(lastKnownGood.canonicalPayloadBytes),
-              try EffectivePolicyProtocolV1.canonicalPayloadBytes(lastKnownGood.payload) == lastKnownGood.canonicalPayloadBytes
+              try EffectivePolicyProtocolV2.canonicalPayloadBytes(lastKnownGood.payload) == lastKnownGood.canonicalPayloadBytes
         else { throw VerifiedPolicyStateCodecError.invalidState }
         try validateAuthenticatedEnvelope(
             lastKnownGood.authenticatedEnvelopeBytes,
@@ -368,21 +375,21 @@ package enum VerifiedPolicyStateCodec {
         )
     }
 
-    private static func validatePinnedTrust(_ trust: PolicyPinnedTrustV1) throws {
-        guard isCanonicalUUID(trust.organizationId),
+    private static func validatePinnedTrust(_ trust: PolicyPinnedTrustV2) throws {
+        guard isCanonicalUUID(trust.instanceId),
               isCanonicalUUID(trust.deviceId),
               trust.policyKeyEpoch <= maximumSafeInteger,
-              try EffectivePolicyProtocolV1.keyFingerprint(trust.policyRootPublicKey) == trust.policyRootFingerprint
+              try EffectivePolicyProtocolV2.keyFingerprint(trust.policyRootPublicKey) == trust.policyRootFingerprint
         else { throw VerifiedPolicyStateCodecError.invalidState }
     }
 
     private static func validateVerificationIdentity(
         _ identity: VerifiedCachedPolicyVerificationIdentity
     ) throws {
-        guard isCanonicalUUID(identity.organizationId),
+        guard isCanonicalUUID(identity.instanceId),
               isCanonicalUUID(identity.deviceId),
               identity.signingKeyEpoch <= maximumSafeInteger,
-              try EffectivePolicyProtocolV1.keyFingerprint(identity.rootPublicKey)
+              try EffectivePolicyProtocolV2.keyFingerprint(identity.rootPublicKey)
                   == identity.rootFingerprint
         else { throw VerifiedPolicyStateCodecError.invalidState }
     }
@@ -392,19 +399,19 @@ package enum VerifiedPolicyStateCodec {
         lastKnownGood: VerifiedPolicyLastKnownGood
     ) throws {
         let verificationIdentity = lastKnownGood.verificationIdentity
-        let (frames, signatureOffset) = try decodeFramePrefix(bytes, count: 10)
+        let (frames, signatureOffset) = try decodeFramePrefix(bytes, count: signedFrameCount)
         let issuedAt = try uint64(frames[7])
-        guard frames[0] == Data(EffectivePolicyProtocolV1.effectivePolicyDomain.utf8),
-              frames[1] == Data([1]),
-              frames[2] == uuidBytes(verificationIdentity.organizationId),
-              frames[3] == uuidBytes(verificationIdentity.deviceId),
+        guard frames[0] == Data(EffectivePolicyProtocolV2.effectivePolicyDomain.utf8),
+              frames[1] == Data([2]),
+              frames[2] == canonicalUUIDBytes(verificationIdentity.instanceId),
+              frames[3] == canonicalUUIDBytes(verificationIdentity.deviceId),
               try uint64(frames[4]) == lastKnownGood.baselineRevision,
               try uint64(frames[5]) == lastKnownGood.effectiveRevision,
               try uint64(frames[6]) == lastKnownGood.cachedPolicySigningEpoch,
               issuedAt <= maximumSafeInteger,
               frames[8] == (try DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
                   lastKnownGood.canonicalPayloadDigest,
-                  expectedByteCount: 32
+                  expectedByteCount: payloadDigestBytes
               )),
               try uint64(frames[9]) == UInt64(lastKnownGood.canonicalPayloadBytes.count)
         else { throw VerifiedPolicyStateCodecError.invalidState }
@@ -412,8 +419,8 @@ package enum VerifiedPolicyStateCodec {
             Data(bytes[signatureOffset...]),
             cachedPolicySigningEpoch: lastKnownGood.cachedPolicySigningEpoch
         )
-        let envelope = EffectivePolicyEnvelopeV1(
-            organizationId: verificationIdentity.organizationId,
+        let envelope = EffectivePolicyEnvelopeV2(
+            instanceId: verificationIdentity.instanceId,
             deviceId: verificationIdentity.deviceId,
             baselineRevision: lastKnownGood.baselineRevision,
             effectiveRevision: lastKnownGood.effectiveRevision,
@@ -424,16 +431,16 @@ package enum VerifiedPolicyStateCodec {
             canonicalPayloadLength: UInt64(lastKnownGood.canonicalPayloadBytes.count),
             signatures: signatures
         )
-        guard try EffectivePolicyProtocolV1.verifyEffectivePolicy(
+        guard try EffectivePolicyProtocolV2.verifyEffectivePolicy(
             envelope,
             policyRootPublicKey: verificationIdentity.rootPublicKey
         ) else { throw VerifiedPolicyStateCodecError.invalidState }
     }
 
     private static func authenticatedEnvelopeBytes(
-        _ envelope: EffectivePolicyEnvelopeV1
+        _ envelope: EffectivePolicyEnvelopeV2
     ) throws -> Data {
-        var result = try EffectivePolicyProtocolV1.buildSignedBytes(envelope)
+        var result = try EffectivePolicyProtocolV2.buildSignedBytes(envelope)
         let signatures = envelope.signatures.map {
             "{\"epoch\":\($0.epoch),\"signature\":\"\($0.signature)\"}"
         }.joined(separator: ",")
@@ -466,14 +473,14 @@ package enum VerifiedPolicyStateCodec {
     private static func validateCanonicalSignatures(
         _ data: Data,
         cachedPolicySigningEpoch: UInt64
-    ) throws -> [EffectivePolicySignatureV1] {
+    ) throws -> [EffectivePolicySignatureV2] {
         let bytes = Array(data)
         var offset = 0
         guard consume(Data("[".utf8), in: bytes, offset: &offset) else {
             throw VerifiedPolicyStateCodecError.invalidState
         }
         var epochs: [UInt64] = []
-        var signatures: [EffectivePolicySignatureV1] = []
+        var signatures: [EffectivePolicySignatureV2] = []
         while offset < bytes.count, bytes[offset] != 0x5D {
             if !epochs.isEmpty {
                 guard consume(Data(",".utf8), in: bytes, offset: &offset) else {
@@ -499,7 +506,7 @@ package enum VerifiedPolicyStateCodec {
             while offset < bytes.count, isBase64URL(bytes[offset]) {
                 offset += 1
             }
-            guard offset - signatureStart == 86,
+            guard offset - signatureStart == signatureTextBytes,
                   let signature = String(
                       bytes: bytes[signatureStart..<offset],
                       encoding: .utf8
@@ -508,8 +515,8 @@ package enum VerifiedPolicyStateCodec {
             else { throw VerifiedPolicyStateCodecError.invalidState }
             _ = try DeviceAuthenticationProtocolV1.validateP1363Signature(signature)
             epochs.append(epoch)
-            signatures.append(EffectivePolicySignatureV1(epoch: epoch, signature: signature))
-            guard epochs.count <= 16 else {
+            signatures.append(EffectivePolicySignatureV2(epoch: epoch, signature: signature))
+            guard epochs.count <= maximumSignatures else {
                 throw VerifiedPolicyStateCodecError.invalidState
             }
         }
@@ -547,7 +554,7 @@ package enum VerifiedPolicyStateCodec {
 
     private static func isCanonicalUUID(_ value: String) -> Bool {
         let bytes = Array(value.utf8)
-        guard bytes.count == 36 else { return false }
+        guard bytes.count == uuidTextBytes else { return false }
         for (index, byte) in bytes.enumerated() {
             if [8, 13, 18, 23].contains(index) {
                 guard byte == 0x2D else { return false }
@@ -560,10 +567,10 @@ package enum VerifiedPolicyStateCodec {
         return true
     }
 
-    private static func uuidBytes(_ value: String) -> Data {
+    private static func canonicalUUIDBytes(_ value: String) -> Data {
         let hexadecimal = value.utf8.filter { $0 != 0x2D }
         var output = Data()
-        output.reserveCapacity(16)
+        output.reserveCapacity(uuidBytes)
         for offset in stride(from: 0, to: hexadecimal.count, by: 2) {
             let high = hexadecimal[offset]
             let low = hexadecimal[offset + 1]
@@ -577,7 +584,7 @@ package enum VerifiedPolicyStateCodec {
     }
 
     private static func digest(_ data: Data) -> String {
-        EffectivePolicyProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
     }
 
     private static func field(_ value: Data?) throws -> Data {

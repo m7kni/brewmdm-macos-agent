@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`2de877d63d181319781532299f51084d3b33323e`. Dependency direction is one way:
+`97556aededb47c6b23fde0baba23461afb82ed95`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -25,7 +25,7 @@ protocol repository reaches its separately approved public-release gate.
 
 ## Inventory collection
 
-The first slice is library-only:
+The inventory collector remains library-only:
 
 1. the process adapter runs native `/opt/homebrew/bin/brew` with exactly
    `info --json=v2 --installed` and `--version`;
@@ -78,7 +78,7 @@ transport and state contract is [Enrollment transport](enrollment-transport.md).
 
 ## Signed policy trust and offline evaluation
 
-`BrewMDMPolicy` consumes immutable protocol v0.4 and owns a library-only
+`BrewMDMPolicy` consumes immutable protocol v1.0.0 and owns a library-only
 verified-state boundary. Bootstrap requires package-scoped enrollment authority
 that current runtime targets cannot construct. The sole atomic record is either
 trust-only or a last-known-good policy; corrupt state is never equivalent to
@@ -95,11 +95,12 @@ the exact authenticated envelope bytes, including its canonical signature set,
 and exact canonical payload bytes.
 
 The included store is an in-memory concurrency/conformance implementation. A
-production file store is deferred until a daemon/install child can establish a
-fixed administrator-owned directory, service identity, traversal and symlink
-denial, atomic replacement and durability rules. This library has no fetch,
-clock, Homebrew execution, package removal, UI, XPC, private-key or session
-authority. Its evaluator receives already-resolved canonical identities only.
+production policy file store is still deferred; Wave 1 now provides only the
+separate root-only installer provenance directory, non-root service identity,
+and installation lock required to add such a store safely later. This library
+has no fetch, clock, Homebrew execution, package removal, UI, XPC, private-key
+or session authority. Its evaluator receives already-resolved canonical
+identities only.
 
 ## Platform support
 
@@ -107,13 +108,26 @@ The official matrix is Apple Silicon (`arm64`) macOS 26 and 27. The package
 minimum is macOS 26. Unsupported architecture, root execution and an OS major
 outside 26-27 fail before Homebrew launches.
 
-The future deployed service runs as a dedicated non-root account in the
-standard `/opt/homebrew` prefix. This slice does not provision that account or
-install anything.
+Wave 1 supplies fixed launchd definitions, a dedicated non-root `brewmdm`
+service account, root-only installer provenance, and descriptor-relative
+ownership migration for the standard `/opt/homebrew` prefix. The daemon has no
+work loop, the user agent has no user-facing behavior, and the root helper
+exposes only an authenticated status operation. A fixed uninstaller stops
+fixed launchd services before invoking the recorded ownership restore.
+
+The package skeleton validates a package made from the actual local release
+products with ad-hoc signatures. It is structural evidence only: Developer ID
+signing, notarisation, installation, launchd bootstrap, service-account,
+Homebrew-migration, root-helper, and macOS 26/27 host acceptance remain
+unverified until the external gate runs.
 
 ## Explicitly absent
 
-There is no CLI, daemon, launchd item, installer, durable report queue,
-reporting cadence, enrollment UI or persistence, tenant authority, XPC/helper, package mutation,
-signing, notarisation, update channel, release tag or binary distribution.
+There is no reporting daemon work loop, durable report queue, reporting
+cadence, enrollment UI or persistence, tenant authority, policy file store,
+package mutation endpoint, policy-delivery enforcement, update channel,
+release tag, distributed binary, Developer ID signing, notarisation, or
+verified installed-host behavior. The current CLI is status-only; the root
+helper is typed-XPC status-only; package installation and removal are fixed
+installer operations rather than a general command surface.
 Apple MDM/DDM remains a separate future bounded context and protocol namespace.

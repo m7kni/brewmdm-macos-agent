@@ -4,22 +4,22 @@ import Foundation
 package final class PolicyBootstrapAuthority: Sendable, CustomStringConvertible,
   CustomDebugStringConvertible, CustomReflectable
 {
-  fileprivate let context: PolicyTrustBootstrapContextV1
+  fileprivate let context: PolicyTrustBootstrapContextV2
 
   // This initializer is deliberately module-internal. Tests can exercise the
   // boundary through @testable import, but no current runtime target can mint
   // enrollment authority. A future reviewed enrollment adapter must add the
   // package-scoped issuance seam that creates this capability.
   init(
-    organizationId: String,
+    instanceId: String,
     deviceId: String,
     activeDeviceKeyFingerprint: String,
     deviceAuthorityVersion: UInt64,
     canonicalOrigin: String,
     expectedPolicyKeyEpoch: UInt64
   ) {
-    context = PolicyTrustBootstrapContextV1(
-      organizationId: organizationId,
+    context = PolicyTrustBootstrapContextV2(
+      instanceId: instanceId,
       deviceId: deviceId,
       activeDeviceKeyFingerprint: activeDeviceKeyFingerprint,
       deviceAuthorityVersion: deviceAuthorityVersion,
@@ -64,7 +64,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
   }
 
   package func bootstrap(
-    _ bootstrap: PolicyTrustBootstrapV1,
+    _ bootstrap: PolicyTrustBootstrapV2,
     authority: PolicyBootstrapAuthority
   ) async throws {
     do {
@@ -72,7 +72,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         switch record {
         case .absent:
           do {
-            let pinned = try EffectivePolicyProtocolV1.verifyBootstrap(
+            let pinned = try EffectivePolicyProtocolV2.verifyBootstrap(
               bootstrap,
               context: authority.context
             )
@@ -92,7 +92,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     }
   }
 
-  package func transition(_ transition: PolicyTrustTransitionV1) async throws {
+  package func transition(_ transition: PolicyTrustTransitionV2) async throws {
     do {
       try await store.transaction { record in
         guard case .valid(let current) = record else {
@@ -102,7 +102,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           throw PolicyTrustManagerError.transitionRejected
         }
         do {
-          let successorTrust = try EffectivePolicyProtocolV1.verifyTransition(
+          let successorTrust = try EffectivePolicyProtocolV2.verifyTransition(
             transition,
             pinned: current.pinnedTrust
           )
@@ -121,7 +121,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
   }
 
   package func accept(
-    _ envelope: EffectivePolicyEnvelopeV1
+    _ envelope: EffectivePolicyEnvelopeV2
   ) async throws -> PolicyTrustAcceptance {
     do {
       return try await store.transaction { record in
@@ -145,9 +145,9 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         }
 
         let previous = current.lastKnownGood.map(Self.monotonicState)
-        let update: PolicyMonotonicUpdateV1
+        let update: PolicyMonotonicUpdateV2
         do {
-          update = try EffectivePolicyProtocolV1.assessMonotonicUpdate(
+          update = try EffectivePolicyProtocolV2.assessMonotonicUpdate(
             previous: previous,
             candidate: Self.monotonicState(candidateLastKnownGood)
           )
@@ -173,8 +173,8 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
 
   private static func monotonicState(
     _ state: VerifiedPolicyLastKnownGood
-  ) -> PolicyMonotonicStateV1 {
-    PolicyMonotonicStateV1(
+  ) -> PolicyMonotonicStateV2 {
+    PolicyMonotonicStateV2(
       signingKeyEpoch: state.cachedPolicySigningEpoch,
       baselineRevision: state.baselineRevision,
       effectiveRevision: state.effectiveRevision,
@@ -191,7 +191,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     guard let lastKnownGood = state.lastKnownGood else { return true }
     let active = state.pinnedTrust
     let verification = lastKnownGood.verificationIdentity
-    return verification.organizationId == active.organizationId
+    return verification.instanceId == active.instanceId
       && verification.deviceId == active.deviceId
       && verification.signingKeyEpoch == active.policyKeyEpoch
       && verification.rootPublicKey == active.policyRootPublicKey

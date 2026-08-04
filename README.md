@@ -2,9 +2,9 @@
 
 This private repository contains unreleased Apache-2.0-licensed development
 code for the native BrewMDM endpoint on Apple Silicon Macs. It is not yet a
-usable agent or a distributed product.
+usable managed endpoint or distributed product.
 
-The current foundation contains seven Swift library targets:
+The current foundation contains eight Swift library targets:
 
 - `BrewMDMInventoryCore` validates and projects hostile
   `brew info --json=v2 --installed` output;
@@ -22,13 +22,23 @@ The current foundation contains seven Swift library targets:
 - `BrewMDMPolicy` verifies enrollment-bound policy trust, atomically retains
   one trust/last-known-good record, rejects rollback or equivocation, and
   evaluates already-resolved package identities offline.
+- `BrewMDMXPC` defines the closed, typed, signing-bound root-helper status
+  protocol used by the CLI and privileged helper executables.
 
-The reporting transport has no daemon, installer, launchd item, durable queue,
-reporting cadence, enrollment persistence or UI, generic credential persistence, XPC helper,
-privileged operation, package mutation, signing, notarisation, update channel
-or release artifact. Policy persistence currently has only an in-memory
-conformance store; a production file adapter waits for a deployed service
-identity and installer-owned state directory. See [reporting transport](docs/reporting-transport.md),
+Wave 1 now adds fixed installation scaffolding: a dedicated non-root service
+account, descriptor-relative migration of the one Homebrew prefix, root-only
+installer provenance, launchd definitions, a typed-XPC root-helper status
+boundary, and a fixed `brewmdm status` CLI shim. Its staged package includes a
+fixed uninstaller which stops those services before restoring the recorded
+ownership state. The package skeleton builds the five real release products,
+uses ad-hoc signatures only for structural verification, and inspects the
+expanded component payload.
+
+This is not Developer ID signing, notarisation, installer-host, launchd,
+service-account, Homebrew-migration, root-helper, or physical-Mac acceptance
+evidence. Reporting still has no cadence or durable queue; enrollment has no
+UI or persistence; policy persistence remains an in-memory conformance store;
+and there is no update channel or released artifact. See [reporting transport](docs/reporting-transport.md),
 [enrollment transport](docs/enrollment-transport.md), and
 [device identity custody](docs/device-identity.md).
 
@@ -58,7 +68,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`2de877d63d181319781532299f51084d3b33323e`. Tags, branches and semantic
+`97556aededb47c6b23fde0baba23461afb82ed95`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.

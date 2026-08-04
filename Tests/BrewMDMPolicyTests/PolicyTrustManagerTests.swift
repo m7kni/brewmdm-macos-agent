@@ -17,7 +17,7 @@ struct PolicyTrustManagerTests {
 
     let state = try #require(await store.validState())
     #expect(state.lastKnownGood == nil)
-    #expect(state.pinnedTrust.organizationId == fixture.organizationId)
+    #expect(state.pinnedTrust.instanceId == fixture.instanceId)
     #expect(state.pinnedTrust.deviceId == fixture.deviceId)
     #expect(state.pinnedTrust.policyKeyEpoch == 3)
     #expect(state.pinnedTrust.policyRootPublicKey == fixture.rootPublicKey)
@@ -30,7 +30,7 @@ struct PolicyTrustManagerTests {
   }
 
   @Test(
-    "bootstrap rejects organization device fingerprint authority origin and epoch substitutions",
+    "bootstrap rejects instance device fingerprint authority origin and epoch substitutions",
     arguments: PolicyBootstrapSubstitution.allCases
   )
   func bootstrapRejectsExpectedContextSubstitutions(
@@ -146,7 +146,7 @@ struct PolicyTrustManagerTests {
       VerifiedPolicyStateCodec.decode(transitionRecord).lastKnownGood
     )
     #expect(retained.cachedPolicySigningEpoch == 3)
-    #expect(retained.verificationIdentity.organizationId == fixture.organizationId)
+    #expect(retained.verificationIdentity.instanceId == fixture.instanceId)
     #expect(retained.verificationIdentity.deviceId == fixture.deviceId)
     #expect(retained.verificationIdentity.signingKeyEpoch == 3)
     #expect(retained.verificationIdentity.rootPublicKey == fixture.rootPublicKey)
@@ -235,7 +235,7 @@ struct PolicyTrustManagerTests {
     #expect(await store.validState() == before)
   }
 
-  @Test("acceptance binds organization device epoch root and fingerprint")
+  @Test("acceptance binds instance device epoch root and fingerprint")
   func acceptanceUsesOnlyCurrentPinnedTrust() async throws {
     let fixture = try PolicyTrustFixture()
     let store = PolicyTrustManagerTestStore()
@@ -243,21 +243,21 @@ struct PolicyTrustManagerTests {
     try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
     let before = try #require(await store.validState())
 
-    let wrongOrganization = try fixture.bundle(organizationId: fixture.otherOrganizationId)
+    let wrongInstance = try fixture.bundle(instanceId: fixture.otherInstanceId)
     let wrongDevice = try fixture.bundle(deviceId: fixture.otherDeviceId)
     let wrongEpoch = try fixture.bundle(
       signingKeyEpoch: 4,
       signingKeys: [(4, fixture.nextRootKey)]
     )
-    for candidate in [wrongOrganization, wrongDevice, wrongEpoch] {
+    for candidate in [wrongInstance, wrongDevice, wrongEpoch] {
       await #expect(throws: PolicyTrustManagerError.bundleRejected) {
         try await manager.accept(candidate)
       }
     }
     #expect(await store.validState() == before)
 
-    let otherTrust = PolicyPinnedTrustV1(
-      organizationId: fixture.organizationId,
+    let otherTrust = PolicyPinnedTrustV2(
+      instanceId: fixture.instanceId,
       deviceId: fixture.deviceId,
       policyKeyEpoch: 3,
       policyRootPublicKey: fixture.nextRootPublicKey,
@@ -388,7 +388,7 @@ struct PolicyTrustManagerTests {
 }
 
 enum PolicyBootstrapSubstitution: CaseIterable, Sendable {
-  case organization
+  case instance
   case device
   case deviceKeyFingerprint
   case deviceAuthorityVersion
@@ -397,7 +397,7 @@ enum PolicyBootstrapSubstitution: CaseIterable, Sendable {
 }
 
 enum PolicyTransitionSubstitution: CaseIterable, Sendable {
-  case organization
+  case instance
   case currentFingerprint
   case successorEpoch
   case successorFingerprint
@@ -413,7 +413,7 @@ private enum CapturedAcceptance: Equatable, Sendable {
 
 private func captureAcceptance(
   _ manager: PolicyTrustManager<PolicyTrustManagerTestStore>,
-  _ envelope: EffectivePolicyEnvelopeV1
+  _ envelope: EffectivePolicyEnvelopeV2
 ) async -> CapturedAcceptance {
   do {
     return try await manager.accept(envelope) == .accepted ? .accepted : .unexpected
@@ -473,9 +473,9 @@ private actor PolicyTrustManagerTestStore: PolicyTrustStore {
 }
 
 private struct PolicyTrustFixture {
-  let organizationId = "00112233-4455-6677-8899-aabbccddeeff"
+  let instanceId = "00112233-4455-6677-8899-aabbccddeeff"
   let deviceId = "10213243-5465-7687-98a9-bacbdcedfe0f"
-  let otherOrganizationId = "11223344-5566-7788-99aa-bbccddeeff00"
+  let otherInstanceId = "11223344-5566-7788-99aa-bbccddeeff00"
   let otherDeviceId = "21324354-6576-8798-a9ba-cbdcedfe0f10"
   let deviceKeyFingerprint: String
   let rootKey: P256.Signing.PrivateKey
@@ -488,7 +488,7 @@ private struct PolicyTrustFixture {
   let rootFingerprint: String
   let nextRootFingerprint: String
   let thirdRootFingerprint: String
-  let bootstrap: PolicyTrustBootstrapV1
+  let bootstrap: PolicyTrustBootstrapV2
 
   init() throws {
     rootKey = P256.Signing.PrivateKey()
@@ -498,13 +498,13 @@ private struct PolicyTrustFixture {
     rootPublicKey = Self.publicKey(rootKey)
     nextRootPublicKey = Self.publicKey(nextRootKey)
     thirdRootPublicKey = Self.publicKey(thirdRootKey)
-    rootFingerprint = try EffectivePolicyProtocolV1.keyFingerprint(rootPublicKey)
-    nextRootFingerprint = try EffectivePolicyProtocolV1.keyFingerprint(nextRootPublicKey)
-    thirdRootFingerprint = try EffectivePolicyProtocolV1.keyFingerprint(thirdRootPublicKey)
+    rootFingerprint = try EffectivePolicyProtocolV2.keyFingerprint(rootPublicKey)
+    nextRootFingerprint = try EffectivePolicyProtocolV2.keyFingerprint(nextRootPublicKey)
+    thirdRootFingerprint = try EffectivePolicyProtocolV2.keyFingerprint(thirdRootPublicKey)
     deviceKeyFingerprint = Self.digest(Data("active-device-key".utf8))
 
-    var candidate = PolicyTrustBootstrapV1(
-      organizationId: organizationId,
+    var candidate = PolicyTrustBootstrapV2(
+      instanceId: instanceId,
       deviceId: deviceId,
       deviceKeyFingerprint: deviceKeyFingerprint,
       deviceAuthorityVersion: 9,
@@ -514,19 +514,19 @@ private struct PolicyTrustFixture {
       policyRootFingerprint: rootFingerprint,
       signature: Self.placeholderSignature
     )
-    candidate.signature = try Self.signature(rootKey, for: EffectivePolicyProtocolV1.buildBootstrapBytes(candidate))
+    candidate.signature = try Self.signature(rootKey, for: EffectivePolicyProtocolV2.buildBootstrapBytes(candidate))
     bootstrap = candidate
   }
 
-  var changedPayload: EffectivePolicyPayloadV1 {
-    EffectivePolicyPayloadV1(
-      formulae: EffectivePolicyRulesV1(
+  var changedPayload: EffectivePolicyPayloadV2 {
+    EffectivePolicyPayloadV2(
+      formulae: EffectivePolicyRulesV2(
         admission: .open,
         allowed: [],
         required: ["homebrew/core/git"],
         prohibited: []
       ),
-      casks: EffectivePolicyRulesV1(
+      casks: EffectivePolicyRulesV2(
         admission: .open,
         allowed: [],
         required: [],
@@ -539,7 +539,7 @@ private struct PolicyTrustFixture {
     substitution: PolicyBootstrapSubstitution? = nil
   ) -> PolicyBootstrapAuthority {
     PolicyBootstrapAuthority(
-      organizationId: substitution == .organization ? otherOrganizationId : organizationId,
+      instanceId: substitution == .instance ? otherInstanceId : instanceId,
       deviceId: substitution == .device ? otherDeviceId : deviceId,
       activeDeviceKeyFingerprint: substitution == .deviceKeyFingerprint
         ? Self.digest(Data("other-device-key".utf8)) : deviceKeyFingerprint,
@@ -552,9 +552,9 @@ private struct PolicyTrustFixture {
 
   func transition(
     substitution: PolicyTransitionSubstitution? = nil
-  ) throws -> PolicyTrustTransitionV1 {
-    var candidate = PolicyTrustTransitionV1(
-      organizationId: substitution == .organization ? otherOrganizationId : organizationId,
+  ) throws -> PolicyTrustTransitionV2 {
+    var candidate = PolicyTrustTransitionV2(
+      instanceId: substitution == .instance ? otherInstanceId : instanceId,
       currentKeyEpoch: 3,
       currentKeyFingerprint: substitution == .currentFingerprint
         ? nextRootFingerprint : rootFingerprint,
@@ -571,18 +571,18 @@ private struct PolicyTrustFixture {
     }
     candidate.rootSignature = try Self.signature(
       rootKey,
-      for: EffectivePolicyProtocolV1.buildTransitionBytes(candidate)
+      for: EffectivePolicyProtocolV2.buildTransitionBytes(candidate)
     )
     candidate.newKeyProof = try Self.signature(
       substitution == .proof ? unrelatedKey : (substitution == .sameRoot ? rootKey : nextRootKey),
-      for: EffectivePolicyProtocolV1.buildTransitionBytes(candidate, proofOfPossession: true)
+      for: EffectivePolicyProtocolV2.buildTransitionBytes(candidate, proofOfPossession: true)
     )
     return candidate
   }
 
-  func secondTransition() throws -> PolicyTrustTransitionV1 {
-    var candidate = PolicyTrustTransitionV1(
-      organizationId: organizationId,
+  func secondTransition() throws -> PolicyTrustTransitionV2 {
+    var candidate = PolicyTrustTransitionV2(
+      instanceId: instanceId,
       currentKeyEpoch: 4,
       currentKeyFingerprint: nextRootFingerprint,
       nextKeyEpoch: 5,
@@ -593,43 +593,43 @@ private struct PolicyTrustFixture {
     )
     candidate.rootSignature = try Self.signature(
       nextRootKey,
-      for: EffectivePolicyProtocolV1.buildTransitionBytes(candidate)
+      for: EffectivePolicyProtocolV2.buildTransitionBytes(candidate)
     )
     candidate.newKeyProof = try Self.signature(
       thirdRootKey,
-      for: EffectivePolicyProtocolV1.buildTransitionBytes(candidate, proofOfPossession: true)
+      for: EffectivePolicyProtocolV2.buildTransitionBytes(candidate, proofOfPossession: true)
     )
     return candidate
   }
 
   func bundle(
-    organizationId: String? = nil,
+    instanceId: String? = nil,
     deviceId: String? = nil,
     baselineRevision: UInt64 = 7,
     effectiveRevision: UInt64 = 11,
     signingKeyEpoch: UInt64 = 3,
     issuedAt: UInt64 = 1_785_753_600,
-    payload: EffectivePolicyPayloadV1? = nil,
+    payload: EffectivePolicyPayloadV2? = nil,
     signingKeys: [(UInt64, P256.Signing.PrivateKey)]? = nil
-  ) throws -> EffectivePolicyEnvelopeV1 {
-    let payload = payload ?? EffectivePolicyPayloadV1(
-      formulae: EffectivePolicyRulesV1(
+  ) throws -> EffectivePolicyEnvelopeV2 {
+    let payload = payload ?? EffectivePolicyPayloadV2(
+      formulae: EffectivePolicyRulesV2(
         admission: .open,
         allowed: [],
         required: [],
         prohibited: []
       ),
-      casks: EffectivePolicyRulesV1(
+      casks: EffectivePolicyRulesV2(
         admission: .open,
         allowed: [],
         required: [],
         prohibited: []
       )
     )
-    let payloadBytes = try EffectivePolicyProtocolV1.canonicalPayloadBytes(payload)
+    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
     let keys = signingKeys ?? [(signingKeyEpoch, rootKey)]
-    var envelope = EffectivePolicyEnvelopeV1(
-      organizationId: organizationId ?? self.organizationId,
+    var envelope = EffectivePolicyEnvelopeV2(
+      instanceId: instanceId ?? self.instanceId,
       deviceId: deviceId ?? self.deviceId,
       baselineRevision: baselineRevision,
       effectiveRevision: effectiveRevision,
@@ -639,18 +639,18 @@ private struct PolicyTrustFixture {
       canonicalPayloadSha256: Self.digest(payloadBytes),
       canonicalPayloadLength: UInt64(payloadBytes.count),
       signatures: keys.map {
-        EffectivePolicySignatureV1(epoch: $0.0, signature: Self.placeholderSignature)
+        EffectivePolicySignatureV2(epoch: $0.0, signature: Self.placeholderSignature)
       }
     )
-    let signedBytes = try EffectivePolicyProtocolV1.buildSignedBytes(envelope)
+    let signedBytes = try EffectivePolicyProtocolV2.buildSignedBytes(envelope)
     envelope.signatures = try keys.map {
-      EffectivePolicySignatureV1(epoch: $0.0, signature: try Self.signature($0.1, for: signedBytes))
+      EffectivePolicySignatureV2(epoch: $0.0, signature: try Self.signature($0.1, for: signedBytes))
     }
     return envelope
   }
 
   private static func publicKey(_ key: P256.Signing.PrivateKey) -> String {
-    EffectivePolicyProtocolV1.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
   }
 
   private static func signature(
@@ -659,12 +659,12 @@ private struct PolicyTrustFixture {
   ) throws -> String {
     let raw = try key.signature(for: bytes).rawRepresentation
     return try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-      EffectivePolicyProtocolV1.encodeCanonicalBase64URL(raw)
+      EffectivePolicyProtocolV2.encodeCanonicalBase64URL(raw)
     )
   }
 
   private static func digest(_ data: Data) -> String {
-    EffectivePolicyProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+    EffectivePolicyProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
   }
 
   private static let placeholderSignature =
