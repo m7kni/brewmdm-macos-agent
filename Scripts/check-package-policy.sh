@@ -13,7 +13,7 @@ test -f "$manifest" || fail
 test -f "$resolved" || fail
 if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then fail; fi
 
-revision='b77f7f88592b965de1f93eb2ed475676f92ddf41'
+revision='a3a7d0debc33bad0085f2b319b873e28e1de2434'
 url='https://github.com/brewmdm/protocol.git'
 
 test "$(grep -Fxc "let protocolRevision = \"$revision\"" "$manifest")" -eq 1 || fail

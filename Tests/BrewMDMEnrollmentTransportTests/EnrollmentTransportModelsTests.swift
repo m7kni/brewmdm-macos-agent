@@ -89,11 +89,12 @@ struct EnrollmentTransportModelsTests {
     }
   }
 
-  @Test("compact proof submission rejects missing duplicate or full-envelope fields")
+  @Test("proof submission carries the raw signed challenge and rejects missing duplicate or full-envelope fields")
   func validatesCompactProofSubmission() throws {
     try EnrollmentApplicationModels.validateProofSubmission(proofSubmissionData())
 
     for invalid in [
+      proofSubmissionJSON().replacing(#""challenge":"\#(challenge)","#, with: ""),
       proofSubmissionJSON().replacing(#""challengeId":"\#(challengeId)","#, with: ""),
       proofSubmissionJSON().replacing(#""signature":"\#(signature)""#, with: #""signature":"\#(signature)","extra":true"#),
       proofSubmissionJSON().replacing(
@@ -102,7 +103,7 @@ struct EnrollmentTransportModelsTests {
       ),
       proofSubmissionJSON().replacing(
         #""challengeId":"\#(challengeId)""#,
-        with: #""challengeId":"\#(challengeId)","challenge":"\#(challenge)""#
+        with: #""challengeId":"\#(challengeId)","instanceId":"\#(instanceId)""#
       ),
     ] {
       #expect(throws: EnrollmentTransportError.terminal) {
@@ -358,7 +359,7 @@ private func proofSubmissionData() -> Data {
 }
 
 private func proofSubmissionJSON() -> String {
-  #"{"messageType":"proof-submission","protocolVersion":2,"challengeId":"\#(challengeId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","bodyDigest":"\#(digest)","signature":"\#(signature)"}"#
+  #"{"messageType":"proof-submission","protocolVersion":2,"challenge":"\#(challenge)","challengeId":"\#(challengeId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","bodyDigest":"\#(digest)","signature":"\#(signature)"}"#
 }
 
 private func completionResponse(

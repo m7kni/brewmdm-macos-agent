@@ -659,11 +659,12 @@ private func assertProof(
   let value = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
   #expect(
     Set(value.keys) == [
-      "messageType", "protocolVersion", "challengeId", "deviceId", "keyId", "bodyDigest",
-      "signature",
+      "messageType", "protocolVersion", "challenge", "challengeId", "deviceId", "keyId",
+      "bodyDigest", "signature",
     ])
   #expect(value["messageType"] as? String == "proof-submission")
   #expect((value["protocolVersion"] as? NSNumber)?.intValue == DeviceAuthenticationV2Limits.protocolVersion)
+  #expect(value["challenge"] as? String == expectedEnvelope.challenge)
   #expect(value["challengeId"] as? String == expectedEnvelope.challengeId)
   #expect(value["deviceId"] as? String == expectedEnvelope.deviceId)
   #expect(value["keyId"] as? String == expectedEnvelope.keyId)

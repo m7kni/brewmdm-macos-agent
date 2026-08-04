@@ -459,6 +459,7 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       withJSONObject: [
         "messageType": "proof-submission",
         "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+        "challenge": envelope.challenge,
         "challengeId": envelope.challengeId,
         "deviceId": envelope.deviceId,
         "keyId": envelope.keyId,
