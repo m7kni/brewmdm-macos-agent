@@ -14,6 +14,17 @@ is stored as a local-only Keychain generic-password item using
 only be used by the originating Secure Enclave and is not exposed by the
 module.
 
+The packaged non-login daemon uses a narrower custody adapter because a
+background service account has no login Keychain session. It persists only the
+Secure Enclave key's opaque, device-bound representation in
+`/private/var/db/brewmdm/device-identity-key.v1`. The containing directory must
+be owned by the service identity with mode `0700`; the fixed record and its
+advisory lock must be regular, no-follow, service-owned mode-`0600` files.
+Creation is exclusive, durable and read back through the Secure Enclave before
+the key becomes enrollment authority. Unsafe metadata, links, corruption or
+key reload failure fail closed without creating a replacement identity. The
+general library provider and lifecycle stores retain their Keychain behavior.
+
 When Secure Enclave is unavailable, the provider creates a permanent 256-bit
 `SecKey` in the agent account's Keychain. It uses a fixed application tag and
 label plus `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. The deployed

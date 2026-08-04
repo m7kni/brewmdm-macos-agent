@@ -35,7 +35,7 @@ let statusListener = BrewMDMDaemonStatusListener(
 )
 let custodian = BrewMDMEnrollmentCustodian(
     configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(),
-    keyProvider: ProductionDeviceIdentityKeyProvider(),
+    keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider(),
     enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
     bindingStore: DarwinBrewMDMEnrollmentBindingStore(),
     sessionMinter: ProductionBrewMDMDeviceSessionMinter(),

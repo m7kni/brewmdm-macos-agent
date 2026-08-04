@@ -99,6 +99,7 @@ let package = Package(
             ],
             sources: [
                 "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
@@ -113,6 +114,7 @@ let package = Package(
             path: "Sources/BrewMDMDaemon",
             exclude: [
                 "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallLifecycleMain.swift",
@@ -129,6 +131,7 @@ let package = Package(
             path: "Sources/BrewMDMDaemon",
             exclude: [
                 "BrewMDMDaemonLaunchGate.swift",
+                "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
