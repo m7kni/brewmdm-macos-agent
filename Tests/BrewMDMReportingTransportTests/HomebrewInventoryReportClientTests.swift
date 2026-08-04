@@ -13,7 +13,7 @@ struct HomebrewInventoryReportClientTests {
         let transport = ReportTestTransport(
             inventoryResults: [
                 .failure(AgentHTTPTransportError.transportFailed),
-                .success(AgentHTTPResponse(statusCode: 201, retryAfter: nil, body: try committedResponse())),
+                .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: try committedResponse())),
             ]
         )
         let sleeps = ReportTestSleeps()
@@ -111,7 +111,7 @@ struct HomebrewInventoryReportClientTests {
             sessionAcquirer: ReportTestSessions(),
             transport: ReportTestTransport(
                 inventoryResults: [
-                    .success(AgentHTTPResponse(statusCode: 201, retryAfter: nil, body: malformed)),
+                    .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: malformed)),
                 ]
             ),
             sleep: { _ in }
@@ -129,7 +129,7 @@ struct HomebrewInventoryReportClientTests {
             sessionAcquirer: ReportTestSessions(),
             transport: ReportTestTransport(
                 inventoryResults: [
-                    .success(AgentHTTPResponse(statusCode: 201, retryAfter: nil, body: duplicate)),
+                    .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: duplicate)),
                 ]
             ),
             sleep: { _ in }
@@ -151,7 +151,7 @@ struct HomebrewInventoryReportClientTests {
         let transport = ReportTestTransport(
             inventoryResults: [
                 .success(AgentHTTPResponse(statusCode: 503, retryAfter: "600", body: Data())),
-                .success(AgentHTTPResponse(statusCode: 201, retryAfter: nil, body: try committedResponse())),
+                .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: try committedResponse())),
             ]
         )
         let sleeps = ReportTestSleeps()
@@ -217,14 +217,14 @@ struct HomebrewInventoryReportClientTests {
 }
 
 private actor ReportTestCollection {
-    private let snapshot: HomebrewInventorySnapshotV1
+    private let snapshot: HomebrewInventorySnapshotV2
     private(set) var count = 0
 
-    init(snapshot: HomebrewInventorySnapshotV1) {
+    init(snapshot: HomebrewInventorySnapshotV2) {
         self.snapshot = snapshot
     }
 
-    func collect() -> HomebrewInventorySnapshotV1 {
+    func collect() -> HomebrewInventorySnapshotV2 {
         count += 1
         return snapshot
     }
@@ -287,14 +287,23 @@ private actor ReportTestSleeps {
     }
 }
 
-private func reportSnapshot() throws -> HomebrewInventorySnapshotV1 {
-    let content = HomebrewInventoryContentV1(
+private func reportSnapshot() throws -> HomebrewInventorySnapshotV2 {
+    let installed = HomebrewInventoryContentV1(
         hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
         sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
         formulae: [],
         casks: []
     )
-    return HomebrewInventorySnapshotV1(
+    let content = HomebrewInventoryContentV2(
+        hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+        installed: installed,
+        outdated: .init(
+            sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+            formulae: [],
+            casks: []
+        )
+    )
+    return HomebrewInventorySnapshotV2(
         collectedAt: "2026-08-03T08:00:00.000Z",
         agentVersion: "1.0.0",
         sourceVersions: .init(homebrewVersion: "6.0.14", workbrewVersion: nil),
@@ -309,8 +318,8 @@ private func committedResponse() throws -> Data {
             "status": "committed",
             "receipt": [
                 "id": "123e4567-e89b-42d3-a456-426614174001",
-                "collectedAt": "2026-08-03T08:00:00.000Z",
-                "acceptedAt": "2026-08-03T08:00:01.000Z",
+                "collectedAt": "2026-08-03T08:00:00Z",
+                "acceptedAt": "2026-08-03T08:00:01.123456Z",
                 "becameCurrent": true,
             ],
         ],

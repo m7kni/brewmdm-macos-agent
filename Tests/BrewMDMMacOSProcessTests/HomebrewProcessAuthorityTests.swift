@@ -23,6 +23,18 @@ func versionInvocationIsFixed() {
     #expect(specification.timeout == .seconds(15))
 }
 
+@Test("outdated invocation is a fixed native Homebrew registration")
+func outdatedInvocationIsFixed() {
+    let inventory = HomebrewProcessSpecification(command: .inventory)
+    let specification = HomebrewProcessSpecification(command: .outdated)
+
+    #expect(HomebrewProcessSpecification.executablePath == "/opt/homebrew/bin/brew")
+    #expect(specification.arguments == ["outdated", "--json=v2"])
+    #expect(specification.stdoutLimit == inventory.stdoutLimit)
+    #expect(specification.stderrLimit == inventory.stderrLimit)
+    #expect(specification.timeout == inventory.timeout)
+}
+
 @Test("process environment contains only fixed and account-local values")
 func processEnvironmentIsSanitized() {
     let environment = HomebrewProcessEnvironment.make(

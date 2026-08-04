@@ -103,7 +103,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     }
 }
 
-package actor BrewMDMEnrollmentCustodian {
+package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private enum RunState {
         case idle
         case running
@@ -191,6 +191,67 @@ package actor BrewMDMEnrollmentCustodian {
 
     package func hasActiveSession() -> Bool {
         activeSession != nil
+    }
+
+    package func reportingOrigin() throws -> URL {
+        guard runState == .established else {
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+        do {
+            let configuration = try configurationReader.read()
+            let signingKey = try keyProvider.loadOrCreateSigningKey()
+            let binding = try bindingStore.read()
+            guard binding.origin == configuration.origin.url.absoluteString,
+                  binding.keyFingerprint == (try Self.fingerprint(signingKey))
+            else {
+                throw BrewMDMEnrollmentCustodyError.bindingConflict
+            }
+            return configuration.origin.url
+        } catch BrewMDMEnrollmentCustodyError.bindingConflict {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch BrewMDMEnrollmentBindingError.absent {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch BrewMDMEnrollmentBindingError.corrupt {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch BrewMDMEnrollmentBindingError.unsafeRecord {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch {
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+    }
+
+    package func acquireSession() async throws -> DeviceSessionCredential {
+        guard runState == .established else {
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+        do {
+            let configuration = try configurationReader.read()
+            let signingKey = try keyProvider.loadOrCreateSigningKey()
+            let binding = try bindingStore.read()
+            guard binding.origin == configuration.origin.url.absoluteString,
+                  binding.keyFingerprint == (try Self.fingerprint(signingKey))
+            else {
+                throw BrewMDMEnrollmentCustodyError.bindingConflict
+            }
+            let session = try await sessionMinter.mint(
+                binding: binding,
+                signingKey: signingKey
+            )
+            activeSession = session
+            return session
+        } catch is CancellationError {
+            throw DeviceSessionAcquisitionError.cancelled
+        } catch BrewMDMEnrollmentCustodyError.bindingConflict {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch BrewMDMEnrollmentBindingError.absent {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch BrewMDMEnrollmentBindingError.corrupt {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch BrewMDMEnrollmentBindingError.unsafeRecord {
+            throw DeviceSessionAcquisitionError.terminal
+        } catch {
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
     }
 
     private func enroll(

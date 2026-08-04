@@ -19,13 +19,14 @@ final class NativeHomebrewInventoryTests: XCTestCase {
 
         XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
         XCTAssertLessThanOrEqual(
-            snapshot.content.formulae.count + snapshot.content.casks.count,
+            snapshot.content.installed.formulae.count
+                + snapshot.content.installed.casks.count,
             HomebrewInventoryLimits.maximumPackageRecords
         )
         print(
             "BREWMDM_NATIVE_INVENTORY "
-                + "formulae=\(snapshot.content.formulae.count) "
-                + "casks=\(snapshot.content.casks.count) "
+                + "formulae=\(snapshot.content.installed.formulae.count) "
+                + "casks=\(snapshot.content.installed.casks.count) "
                 + "content_hash=\(snapshot.contentHash)"
         )
     }

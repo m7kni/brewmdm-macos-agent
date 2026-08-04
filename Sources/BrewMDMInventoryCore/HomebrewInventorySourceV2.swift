@@ -80,6 +80,77 @@ public enum HomebrewInventorySourceV2 {
     return content
   }
 
+  public static func decodeOutdatedAndProject(
+    _ data: Data,
+    installed: HomebrewInventoryContentV1
+  ) throws -> HomebrewInventoryOutdatedProjectionV2 {
+    try SourceJSONPreflight.validate(data)
+
+    let source: RawOutdatedSource
+    do {
+      source = try JSONDecoder().decode(RawOutdatedSource.self, from: data)
+    } catch {
+      throw HomebrewInventorySourceError.invalidSource
+    }
+    guard source.formulae.count <= HomebrewInventoryLimits.maximumPackageRecords,
+      source.casks.count <= HomebrewInventoryLimits.maximumPackageRecords
+        - source.formulae.count
+    else {
+      throw HomebrewInventorySourceError.limitExceeded
+    }
+
+    let formulae = try projectOutdated(
+      source.formulae,
+      identities: installed.formulae.map(\.identity)
+    )
+    let casks = try projectOutdated(
+      source.casks,
+      identities: installed.casks.map(\.identity)
+    )
+
+    let projection = HomebrewInventoryOutdatedProjectionV2(
+      sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+      formulae: formulae,
+      casks: casks
+    )
+    do {
+      try HomebrewInventoryConformance.validate(
+        HomebrewInventoryContentV2(
+          hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+          installed: installed,
+          outdated: projection
+        )
+      )
+    } catch {
+      throw HomebrewInventorySourceError.invalidProjectedContent
+    }
+    return projection
+  }
+
+  private static func projectOutdated(
+    _ records: [RawOutdatedRecord],
+    identities: [HomebrewInventoryIdentityV1]
+  ) throws -> [HomebrewInventoryOutdatedRecordV2] {
+    try records.map { record in
+      let candidates = identities.filter { identity in
+        identity.token == record.name
+          || identity.tap.map { "\($0)/\(identity.token)" } == record.name
+      }
+      guard candidates.count == 1, let identity = candidates.first else {
+        throw HomebrewInventorySourceError.invalidProjectedContent
+      }
+      return HomebrewInventoryOutdatedRecordV2(
+        identity: identity,
+        installedVersions: record.installedVersions.sorted {
+          compareUTF8($0, $1) < 0
+        },
+        currentVersion: record.currentVersion,
+        pinned: record.pinned,
+        pinnedVersion: record.pinnedVersion
+      )
+    }.sorted { compareIdentity($0.identity, $1.identity) < 0 }
+  }
+
   public static func parseVersions(_ data: Data) throws -> HomebrewInventorySourceVersionsV1 {
     guard let output = String(data: data, encoding: .utf8) else {
       throw HomebrewInventorySourceError.invalidUTF8
@@ -169,6 +240,36 @@ public enum HomebrewInventorySourceV2 {
 private struct RawSource: Decodable {
   let formulae: [RawFormula]
   let casks: [RawCask]
+}
+
+private struct RawOutdatedSource: Decodable {
+  let formulae: [RawOutdatedRecord]
+  let casks: [RawOutdatedRecord]
+}
+
+private struct RawOutdatedRecord: Decodable {
+  let name: String
+  let installedVersions: [String]
+  let currentVersion: String
+  let pinned: Bool
+  let pinnedVersion: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case name
+    case installedVersions = "installed_versions"
+    case currentVersion = "current_version"
+    case pinned
+    case pinnedVersion = "pinned_version"
+  }
+
+  init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    name = try values.decode(String.self, forKey: .name)
+    installedVersions = try values.decode([String].self, forKey: .installedVersions)
+    currentVersion = try values.decode(String.self, forKey: .currentVersion)
+    pinned = try values.decode(Bool.self, forKey: .pinned)
+    pinnedVersion = try values.decode(String?.self, forKey: .pinnedVersion)
+  }
 }
 
 private struct RawInstalledVersion: Decodable {

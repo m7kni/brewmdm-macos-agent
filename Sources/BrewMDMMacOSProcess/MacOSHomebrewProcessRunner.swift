@@ -115,10 +115,16 @@ struct HomebrewProcessSpecification: Sendable {
         switch command {
         case .inventory:
             arguments = ["info", "--json=v2", "--installed"]
+        case .outdated:
+            arguments = ["outdated", "--json=v2"]
+        case .version:
+            arguments = ["--version"]
+        }
+        switch command {
+        case .inventory, .outdated:
             stdoutLimit = 64 * 1024 * 1024
             timeout = .seconds(120)
         case .version:
-            arguments = ["--version"]
             stdoutLimit = 64 * 1024
             timeout = .seconds(15)
         }

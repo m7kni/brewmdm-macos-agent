@@ -23,6 +23,7 @@ done
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
+BREWMDM_VERSION=0.0.0 \
     "$repo_root/Packaging/stage-package-root.sh"
 
 check_mode() {
@@ -70,6 +71,7 @@ check_extracted_daemon_bundle() {
     /usr/bin/plutil -lint "$bundle/Contents/Info.plist" >/dev/null
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = brewmdmd
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = uk.brewmdm.daemon
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     check_extracted_executable \
         /Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd \

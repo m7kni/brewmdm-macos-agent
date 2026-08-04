@@ -18,6 +18,7 @@ mkdir "$package_root"
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
+BREWMDM_VERSION=0.0.0 \
     "$repo_root/Packaging/stage-package-root.sh"
 BREWMDM_APPLICATION_SIGNING_IDENTITY=5FEA66BE5C6A2C256757C0DA60161B1AC6192B5E \
 BREWMDM_DAEMON_BUNDLE="$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \

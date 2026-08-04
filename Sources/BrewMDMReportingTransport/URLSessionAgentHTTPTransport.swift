@@ -7,7 +7,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
-  private static let inventoryBodyLimit = 4_194_304
+  private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
 
   private let baseOrigin: URL

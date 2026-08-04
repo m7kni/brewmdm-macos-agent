@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
 import Foundation
@@ -150,6 +151,92 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(starter.beginCount == 0)
         #expect(minter.callCount == 1)
         #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("reporting acquisition remints from the retained bound device key")
+    func reportingAcquisitionRemintsSession() async throws {
+        let signingKey = SigningKeyFixture()
+        let minter = SessionMinterFixture(results: [
+            .success(try credential(0x55)),
+            .success(try credential(0x66)),
+        ])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+
+        let reminted = try await custodian.acquireSession()
+
+        #expect(minter.callCount == 2)
+        #expect(reminted.withUnsafeBytes { Data($0) }
+            == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
+    }
+
+    @Test("reporting acquisition fails closed if the canonical origin changes")
+    func reportingAcquisitionRejectsOriginChange() async throws {
+        let signingKey = SigningKeyFixture()
+        let configurations = ChangingConfigurationReaderFixture([
+            try configuration(),
+            BrewMDMEnrollmentConfiguration(
+                origin: try EnrollmentOrigin(URL(string: "https://other.example")!),
+                proposedDeviceName: "Build Mac",
+                proposedPlacement: "engineering/macos"
+            ),
+        ])
+        let minter = SessionMinterFixture(results: [
+            .success(try credential(0x55)),
+            .success(try credential(0x66)),
+        ])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: configurations,
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+
+        await #expect(throws: DeviceSessionAcquisitionError.terminal) {
+            _ = try await custodian.acquireSession()
+        }
+        #expect(minter.callCount == 1)
+    }
+
+    @Test("reporting transport origin comes from the revalidated immutable binding")
+    func reportingOriginRejectsConfigurationChange() async throws {
+        let signingKey = SigningKeyFixture()
+        let configurations = ChangingConfigurationReaderFixture([
+            try configuration(),
+            BrewMDMEnrollmentConfiguration(
+                origin: try EnrollmentOrigin(URL(string: "https://other.example")!),
+                proposedDeviceName: "Build Mac",
+                proposedPlacement: "engineering/macos"
+            ),
+        ])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: configurations,
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(results: [
+                .success(try credential(0x55)),
+            ]),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+
+        await #expect(throws: DeviceSessionAcquisitionError.terminal) {
+            _ = try await custodian.reportingOrigin()
+        }
     }
 
     @Test("an existing binding retries session remint without creating a claim")
@@ -477,6 +564,26 @@ private struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading
     let configuration: BrewMDMEnrollmentConfiguration
     init(_ configuration: BrewMDMEnrollmentConfiguration) { self.configuration = configuration }
     func read() throws -> BrewMDMEnrollmentConfiguration { configuration }
+}
+
+private final class ChangingConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading,
+    @unchecked Sendable
+{
+    private let lock = NSLock()
+    private var configurations: [BrewMDMEnrollmentConfiguration]
+
+    init(_ configurations: [BrewMDMEnrollmentConfiguration]) {
+        self.configurations = configurations
+    }
+
+    func read() throws -> BrewMDMEnrollmentConfiguration {
+        try lock.withLock {
+            guard !configurations.isEmpty else {
+                throw BrewMDMEnrollmentConfigurationError.invalid
+            }
+            return configurations.removeFirst()
+        }
+    }
 }
 
 private struct KeyProviderFixture: DeviceIdentityKeyProvider {

@@ -111,10 +111,16 @@ struct URLSessionAgentHTTPTransportTests {
       )
     }
     _ = try await transport.inventory(
-      body: Data(repeating: 0, count: 4_194_304), credential: credential)
+      body: Data(
+        repeating: 0,
+        count: HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
+      ), credential: credential)
     await #expect(throws: AgentHTTPTransportError.requestTooLarge) {
       _ = try await transport.inventory(
-        body: Data(repeating: 0, count: 4_194_305),
+        body: Data(
+          repeating: 0,
+          count: HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes + 1
+        ),
         credential: credential
       )
     }

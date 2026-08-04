@@ -4,9 +4,10 @@ import Foundation
 import XCTest
 
 final class HomebrewInventoryCollectorTests: XCTestCase {
-    func testCollectRunsInventoryThenVersionExactlyOnceAndBuildsVerifiedSnapshot() async throws {
+    func testCollectRunsInventoryOutdatedAndVersionExactlyOnceAndBuildsVerifiedSnapshot() async throws {
         let runner = RecordingRunner(
             results: [
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
                 .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
                 .success(.init(stdout: Data("Homebrew 6.0.14\n".utf8))),
             ]
@@ -19,8 +20,8 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let commandNames = await runner.commandNames
         let runnerCallCount = await runner.callCount
         let clockCallCount = await clock.callCount
-        XCTAssertEqual(commandNames, ["inventory", "version"])
-        XCTAssertEqual(runnerCallCount, 2)
+        XCTAssertEqual(commandNames, ["inventory", "outdated", "version"])
+        XCTAssertEqual(runnerCallCount, 3)
         XCTAssertEqual(clockCallCount, 1)
         XCTAssertEqual(snapshot.collectedAt, "2026-08-02T14:15:16.123Z")
         XCTAssertEqual(snapshot.agentVersion, "1.0.0")
@@ -28,8 +29,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
             snapshot.sourceVersions,
             .init(homebrewVersion: "6.0.14", workbrewVersion: nil)
         )
-        XCTAssertEqual(snapshot.content.formulae, [])
-        XCTAssertEqual(snapshot.content.casks, [])
+        XCTAssertEqual(snapshot.content.installed.formulae, [])
+        XCTAssertEqual(snapshot.content.installed.casks, [])
+        XCTAssertEqual(snapshot.content.outdated.formulae, [])
+        XCTAssertEqual(snapshot.content.outdated.casks, [])
         XCTAssertEqual(
             snapshot.contentHash,
             try HomebrewInventoryConformance.contentHash(for: snapshot.content)
@@ -41,9 +44,13 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let inventory = #"""
         {"formulae":[{"name":"wget","tap":"homebrew/core","installed":[{"version":"1.21.4","installed_on_request":true}],"linked_keg":"1.21.4","keg_only":false,"pinned":false,"outdated":true}],"casks":[]}
         """#
+        let outdated = #"""
+        {"formulae":[{"name":"wget","installed_versions":["1.21.4"],"current_version":"1.21.5","pinned":false,"pinned_version":null}],"casks":[]}
+        """#
         let runner = RecordingRunner(
             results: [
                 .success(.init(stdout: Data(inventory.utf8))),
+                .success(.init(stdout: Data(outdated.utf8))),
                 .success(.init(stdout: Data("Homebrew 6.0.14\nWorkbrew 1.2.3\n".utf8))),
             ]
         )
@@ -55,7 +62,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let snapshot = try await collector.collect(agentVersion: "1.0.0")
 
         XCTAssertEqual(
-            snapshot.content.formulae,
+            snapshot.content.installed.formulae,
             [
                 .init(
                     identity: .init(kind: .formula, tap: "homebrew/core", token: "wget"),
@@ -64,6 +71,18 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
                     kegOnly: false,
                     pinned: false,
                     outdated: true
+                ),
+            ]
+        )
+        XCTAssertEqual(
+            snapshot.content.outdated.formulae,
+            [
+                .init(
+                    identity: .init(kind: .formula, tap: "homebrew/core", token: "wget"),
+                    installedVersions: ["1.21.4"],
+                    currentVersion: "1.21.5",
+                    pinned: false,
+                    pinnedVersion: nil
                 ),
             ]
         )
@@ -90,6 +109,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let runner = RecordingRunner(
             results: [
                 .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
                 .failure(LeakingRunnerError("raw version secret")),
             ]
         )
@@ -102,7 +122,27 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
 
         let commandNames = await runner.commandNames
         let clockCallCount = await clock.callCount
-        XCTAssertEqual(commandNames, ["inventory", "version"])
+        XCTAssertEqual(commandNames, ["inventory", "outdated", "version"])
+        XCTAssertEqual(clockCallCount, 0)
+    }
+
+    func testCollectFailsFastOnOutdatedCommandFailureWithoutReadingClockOrVersion() async {
+        let runner = RecordingRunner(
+            results: [
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
+                .failure(LeakingRunnerError("raw outdated secret")),
+            ]
+        )
+        let clock = RecordingClock(date: .distantPast)
+        let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
+
+        await assertCollectorError(.outdatedCommandFailed, excluding: "raw outdated secret") {
+            _ = try await collector.collect(agentVersion: "1.0.0")
+        }
+
+        let commandNames = await runner.commandNames
+        let clockCallCount = await clock.callCount
+        XCTAssertEqual(commandNames, ["inventory", "outdated"])
         XCTAssertEqual(clockCallCount, 0)
     }
 
@@ -111,6 +151,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let runner = RecordingRunner(
             results: [
                 .success(.init(stdout: Data(rawOutput.utf8))),
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
                 .success(.init(stdout: Data("Homebrew 6.0.14\n".utf8))),
             ]
         )
@@ -130,10 +171,30 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         }
     }
 
+    func testCollectUsesFixedNonLeakingErrorsForOutdatedSourceFailures() async {
+        let rawOutput = "untrusted outdated inventory and secret"
+        let runner = RecordingRunner(
+            results: [
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
+                .success(.init(stdout: Data(rawOutput.utf8))),
+                .success(.init(stdout: Data("Homebrew 6.0.14\n".utf8))),
+            ]
+        )
+        let collector = HomebrewInventoryCollector(
+            runner: runner,
+            clock: RecordingClock(date: .distantPast)
+        )
+
+        await assertCollectorError(.invalidInventorySource, excluding: rawOutput) {
+            _ = try await collector.collect(agentVersion: "1.0.0")
+        }
+    }
+
     func testCollectUsesFixedNonLeakingErrorsForInvalidVersionOutput() async {
         let rawOutput = "untrusted version output and secret"
         let runner = RecordingRunner(
             results: [
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
                 .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
                 .success(.init(stdout: Data(rawOutput.utf8))),
             ]
@@ -170,6 +231,8 @@ private actor RecordingRunner: HomebrewCommandRunning {
             switch command {
             case .inventory:
                 "inventory"
+            case .outdated:
+                "outdated"
             case .version:
                 "version"
             }

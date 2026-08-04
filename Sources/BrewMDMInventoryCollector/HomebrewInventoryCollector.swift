@@ -4,6 +4,7 @@ import Foundation
 
 public enum HomebrewCommand: Sendable {
     case inventory
+    case outdated
     case version
 }
 
@@ -25,6 +26,7 @@ public protocol HomebrewInventoryClock: Sendable {
 
 public enum HomebrewInventoryCollectorError: Error, Equatable, Sendable {
     case inventoryCommandFailed
+    case outdatedCommandFailed
     case versionCommandFailed
     case invalidInventorySource
     case invalidVersionOutput
@@ -36,6 +38,8 @@ extension HomebrewInventoryCollectorError: CustomStringConvertible {
         switch self {
         case .inventoryCommandFailed:
             "Homebrew inventory command failed"
+        case .outdatedCommandFailed:
+            "Homebrew outdated command failed"
         case .versionCommandFailed:
             "Homebrew version command failed"
         case .invalidInventorySource:
@@ -60,12 +64,19 @@ public struct HomebrewInventoryCollector: Sendable {
         self.clock = clock
     }
 
-    public func collect(agentVersion: String) async throws -> HomebrewInventorySnapshotV1 {
+    public func collect(agentVersion: String) async throws -> HomebrewInventorySnapshotV2 {
         let inventoryOutput: HomebrewCommandOutput
         do {
             inventoryOutput = try await runner.run(.inventory)
         } catch {
             throw HomebrewInventoryCollectorError.inventoryCommandFailed
+        }
+
+        let outdatedOutput: HomebrewCommandOutput
+        do {
+            outdatedOutput = try await runner.run(.outdated)
+        } catch {
+            throw HomebrewInventoryCollectorError.outdatedCommandFailed
         }
 
         let versionOutput: HomebrewCommandOutput
@@ -75,9 +86,19 @@ public struct HomebrewInventoryCollector: Sendable {
             throw HomebrewInventoryCollectorError.versionCommandFailed
         }
 
-        let content: HomebrewInventoryContentV1
+        let installed: HomebrewInventoryContentV1
         do {
-            content = try HomebrewInventorySourceV2.decodeAndProject(inventoryOutput.stdout)
+            installed = try HomebrewInventorySourceV2.decodeAndProject(inventoryOutput.stdout)
+        } catch {
+            throw HomebrewInventoryCollectorError.invalidInventorySource
+        }
+
+        let outdated: HomebrewInventoryOutdatedProjectionV2
+        do {
+            outdated = try HomebrewInventorySourceV2.decodeOutdatedAndProject(
+                outdatedOutput.stdout,
+                installed: installed
+            )
         } catch {
             throw HomebrewInventoryCollectorError.invalidInventorySource
         }
@@ -91,7 +112,12 @@ public struct HomebrewInventoryCollector: Sendable {
 
         let collectedAt = Self.timestamp(await clock.now())
         do {
-            let snapshot = HomebrewInventorySnapshotV1(
+            let content = HomebrewInventoryContentV2(
+                hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+                installed: installed,
+                outdated: outdated
+            )
+            let snapshot = HomebrewInventorySnapshotV2(
                 collectedAt: collectedAt,
                 agentVersion: agentVersion,
                 sourceVersions: sourceVersions,

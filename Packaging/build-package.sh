@@ -18,6 +18,7 @@ product_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-$BREWMDM_VERSION.pkg"
 /bin/mkdir -p "$BREWMDM_PACKAGE_OUTPUT"
 BREWMDM_RELEASE_ARTIFACTS="$BREWMDM_RELEASE_ARTIFACTS" \
 BREWMDM_PACKAGE_ROOT="$BREWMDM_PACKAGE_ROOT" \
+BREWMDM_VERSION="$BREWMDM_VERSION" \
     "$repo_root/Packaging/stage-package-root.sh"
 /usr/bin/sed "s/__BREWMDM_VERSION__/$BREWMDM_VERSION/g" \
     "$repo_root/Packaging/Distribution.xml" > "$distribution"

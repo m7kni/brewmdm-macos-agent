@@ -40,14 +40,14 @@ public enum HomebrewInventoryReportError: Error, Equatable, Sendable,
 }
 
 public struct HomebrewInventoryReportClient: Sendable {
-    private let collect: @Sendable () async throws -> HomebrewInventorySnapshotV1
+    private let collect: @Sendable () async throws -> HomebrewInventorySnapshotV2
     private let sessionAcquirer: any DeviceSessionAcquiring
     private let transport: any AgentHTTPTransport
     private let retryPolicy: ReportingRetryPolicy
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     public init(
-        collect: @escaping @Sendable () async throws -> HomebrewInventorySnapshotV1,
+        collect: @escaping @Sendable () async throws -> HomebrewInventorySnapshotV2,
         sessionAcquirer: any DeviceSessionAcquiring,
         transport: any AgentHTTPTransport,
         retryPolicy: ReportingRetryPolicy = .init(),
@@ -96,10 +96,8 @@ public struct HomebrewInventoryReportClient: Sendable {
                 do {
                     let response = try await transport.inventory(body: bytes, credential: credential)
                     switch response.statusCode {
-                    case 201:
-                        return try Self.decodeResult(response.body, status: .committed)
                     case 200:
-                        return try Self.decodeResult(response.body, status: .replayed)
+                        return try Self.decodeResult(response.body)
                     case 401 where !sawUnauthorized && acquisitionCycle < 3:
                         sawUnauthorized = true
                         break
@@ -143,12 +141,14 @@ public struct HomebrewInventoryReportClient: Sendable {
     }
 
     private func retainedReportBytes() async throws -> Data {
-        let snapshot: HomebrewInventorySnapshotV1
+        let snapshot: HomebrewInventorySnapshotV2
         do {
             snapshot = try await collect()
             let bytes = try JSONEncoder().encode(snapshot)
-            guard bytes.count <= 4_194_304 else { throw HomebrewInventoryReportError.requestTooLarge }
-            let decoded = try HomebrewInventoryConformance.decodeSnapshot(from: bytes)
+            guard bytes.count <= HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes else {
+                throw HomebrewInventoryReportError.requestTooLarge
+            }
+            let decoded = try HomebrewInventoryConformance.decodeSnapshotV2(from: bytes)
             try HomebrewInventoryConformance.verify(decoded)
             return bytes
         } catch let error as HomebrewInventoryReportError {
@@ -169,18 +169,15 @@ public struct HomebrewInventoryReportClient: Sendable {
         }
     }
 
-    private static func decodeResult(
-        _ data: Data,
-        status: HomebrewInventoryReportStatus
-    ) throws -> HomebrewInventoryReportResult {
+    private static func decodeResult(_ data: Data) throws -> HomebrewInventoryReportResult {
         do {
-            guard data.count <= 8_192 else {
+            guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes else {
                 throw HomebrewInventoryReportError.terminal
             }
             try JSONDuplicateKeyPreflight.validate(data)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                 Set(object.keys) == ["status", "receipt"],
-                object["status"] as? String == (status == .committed ? "committed" : "replayed"),
+                let statusValue = object["status"] as? String,
                 let receipt = object["receipt"] as? [String: Any],
                 Set(receipt.keys) == ["id", "collectedAt", "acceptedAt", "becameCurrent"],
                 let id = receipt["id"] as? String,
@@ -192,6 +189,12 @@ public struct HomebrewInventoryReportClient: Sendable {
                 let becameCurrent = receipt["becameCurrent"] as? Bool
             else {
                 throw HomebrewInventoryReportError.terminal
+            }
+            let status: HomebrewInventoryReportStatus
+            switch statusValue {
+            case "committed": status = .committed
+            case "replayed": status = .replayed
+            default: throw HomebrewInventoryReportError.terminal
             }
             return HomebrewInventoryReportResult(
                 status: status,
@@ -218,18 +221,17 @@ public struct HomebrewInventoryReportClient: Sendable {
 
     private static func isCanonicalTimestamp(_ value: String) -> Bool {
         guard value.range(
-            of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"#,
+            of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$"#,
             options: .regularExpression
         ) != nil
         else {
             return false
         }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
-        return formatter.date(from: value).map { formatter.string(from: $0) == value } ?? false
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = value.contains(".")
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
+        return formatter.date(from: value) != nil
     }
 }
 

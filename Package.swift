@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "a3a7d0debc33bad0085f2b319b873e28e1de2434"
+let protocolRevision = "1e8aeb3608815e68b8a0e6b69745f020d9004bd9"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -110,7 +110,12 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMDaemonExecutable",
-            dependencies: ["BrewMDMDaemon"],
+            dependencies: [
+                "BrewMDMDaemon",
+                "BrewMDMInventoryCollector",
+                "BrewMDMMacOSProcess",
+                "BrewMDMReportingTransport",
+            ],
             path: "Sources/BrewMDMDaemon",
             exclude: [
                 "BrewMDMDaemonLaunchGate.swift",

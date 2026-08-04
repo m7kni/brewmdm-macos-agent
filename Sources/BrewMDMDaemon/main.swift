@@ -1,8 +1,16 @@
 import BrewMDMDaemon
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
+import BrewMDMMacOSProcess
+import BrewMDMReportingTransport
 import BrewMDMXPC
 import Darwin
 import Dispatch
+import Foundation
+
+private struct SystemHomebrewInventoryClock: HomebrewInventoryClock {
+    func now() async -> Date { Date() }
+}
 
 guard let account = getpwuid(geteuid()) else {
     exit(EX_NOUSER)
@@ -33,19 +41,49 @@ let statusListener = BrewMDMDaemonStatusListener(
     clientIdentity: statusConfiguration.clientIdentity,
     exportedObject: { _ in BrewMDMDaemonStatusService(provider: statusStore) }
 )
+let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
 let custodian = BrewMDMEnrollmentCustodian(
-    configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(),
+    configurationReader: configurationReader,
     keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider(),
     enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
     bindingStore: DarwinBrewMDMEnrollmentBindingStore(),
     sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
     statusUpdater: statusStore
 )
+let inventoryCollector = HomebrewInventoryCollector(
+    runner: MacOSHomebrewProcessRunner(),
+    clock: SystemHomebrewInventoryClock()
+)
 
 statusListener.activate()
 Task {
-    try? await custodian.establishSession()
+    do {
+        try await custodian.establishSession()
+    } catch {
+        return
+    }
+    guard let agentVersion = Bundle.main.object(
+        forInfoDictionaryKey: "CFBundleShortVersionString"
+    ) as? String, !agentVersion.isEmpty else {
+        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
+        return
+    }
+    let inventoryReporter: HomebrewInventoryReportClient
+    do {
+        let origin = try await custodian.reportingOrigin()
+        inventoryReporter = try HomebrewInventoryReportClient(
+            collect: {
+                try await inventoryCollector.collect(agentVersion: agentVersion)
+            },
+            sessionAcquirer: custodian,
+            transport: URLSessionAgentHTTPTransport(baseOrigin: origin)
+        )
+    } catch {
+        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
+        return
+    }
+    _ = try? await inventoryReporter.report()
 }
-withExtendedLifetime((statusListener, statusStore, custodian)) {
+withExtendedLifetime((statusListener, statusStore, custodian, inventoryCollector)) {
     dispatchMain()
 }

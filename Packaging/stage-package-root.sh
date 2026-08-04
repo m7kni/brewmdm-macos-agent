@@ -3,6 +3,7 @@ set -eu
 
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
+: "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
@@ -29,6 +30,17 @@ stage_plist() {
     /usr/bin/install -m 644 "$source" "$destination"
 }
 
+stage_daemon_plist() {
+    source=$1
+    destination=$2
+    test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$source")" = \
+        __BREWMDM_VERSION__
+    stage_plist "$source" "$destination"
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$BREWMDM_VERSION" "$destination"
+    test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$destination")" = \
+        "$BREWMDM_VERSION"
+}
+
 application_support="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM"
 daemon_bundle="$application_support/BrewMDMDaemon.app"
 privileged_helpers="$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools"
@@ -44,7 +56,7 @@ cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
     "$cli_directory"
 
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdmd" "$daemon_bundle/Contents/MacOS/brewmdmd"
-stage_plist "$repo_root/Packaging/BrewMDMDaemon-Info.plist" "$daemon_bundle/Contents/Info.plist"
+stage_daemon_plist "$repo_root/Packaging/BrewMDMDaemon-Info.plist" "$daemon_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
 stage_executable "$repo_root/Installer/brewmdm-uninstall" "$application_support/brewmdm-uninstall"
