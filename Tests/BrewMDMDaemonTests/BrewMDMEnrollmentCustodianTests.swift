@@ -270,6 +270,114 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("an absent ambiguous read-back retries the completed enrollment binding")
+    func retriesBindingPersistenceWithoutRepeatingEnrollment() async throws {
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult(sessionCredential: nil))]
+        )
+        let starter = EnrollmentStarterFixture([pending])
+        let bindings = AbsentThenSuccessfulBindingStoreFixture()
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: bindings,
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 1)
+        #expect(pending.completionCount == 1)
+        #expect(bindings.persistCount == 2)
+        #expect(minter.callCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("a conflicting ambiguous read-back fails closed without repeating enrollment")
+    func rejectsConflictingBindingAfterPersistenceFailure() async throws {
+        let signingKey = SigningKeyFixture()
+        let conflicting = try BrewMDMEnrollmentBinding(
+            origin: "https://brewmdm.uk",
+            instanceID: instanceID,
+            deviceID: "123e4567-e89b-42d3-a456-426614174099",
+            keyID: keyID,
+            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+        )
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult(sessionCredential: nil))]
+        )
+        let starter = EnrollmentStarterFixture([pending])
+        let bindings = FailedPersistenceReadbackFixture(.success(conflicting))
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: bindings,
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        await #expect(throws: BrewMDMEnrollmentBindingError.conflict) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 1)
+        #expect(pending.completionCount == 1)
+        #expect(bindings.persistCount == 1)
+        #expect(minter.callCount == 0)
+        #expect(!(await custodian.hasActiveSession()))
+        #expect(statuses.snapshots.last?.state == .failedClosed)
+    }
+
+    @Test(
+        "corrupt or unsafe ambiguous read-back fails closed without repeating enrollment",
+        arguments: [
+            BrewMDMEnrollmentBindingError.corrupt,
+            BrewMDMEnrollmentBindingError.unsafeRecord,
+        ]
+    )
+    func rejectsUntrustworthyBindingAfterPersistenceFailure(
+        _ readbackError: BrewMDMEnrollmentBindingError
+    ) async throws {
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult(sessionCredential: nil))]
+        )
+        let starter = EnrollmentStarterFixture([pending])
+        let bindings = FailedPersistenceReadbackFixture(.failure(readbackError))
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: bindings,
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        await #expect(throws: readbackError) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 1)
+        #expect(pending.completionCount == 1)
+        #expect(bindings.persistCount == 1)
+        #expect(minter.callCount == 0)
+        #expect(!(await custodian.hasActiveSession()))
+        #expect(statuses.snapshots.last?.state == .failedClosed)
+    }
+
     @Test("origin or key-binding changes fail closed before any network authority")
     func bindingChangeFailsClosed() async throws {
         let signingKey = SigningKeyFixture()
@@ -423,6 +531,57 @@ private final class AmbiguousBindingStoreFixture: BrewMDMEnrollmentBindingStorin
             persists += 1
             stored = binding
         }
+        throw BrewMDMEnrollmentBindingError.persistence
+    }
+}
+
+private final class AbsentThenSuccessfulBindingStoreFixture: BrewMDMEnrollmentBindingStoring,
+    @unchecked Sendable
+{
+    private let lock = NSLock()
+    private var stored: BrewMDMEnrollmentBinding?
+    private var persists = 0
+
+    var persistCount: Int { lock.withLock { persists } }
+
+    func read() throws -> BrewMDMEnrollmentBinding {
+        try lock.withLock {
+            guard let stored else { throw BrewMDMEnrollmentBindingError.absent }
+            return stored
+        }
+    }
+
+    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+        try lock.withLock {
+            persists += 1
+            if persists == 1 { throw BrewMDMEnrollmentBindingError.persistence }
+            stored = binding
+        }
+    }
+}
+
+private final class FailedPersistenceReadbackFixture: BrewMDMEnrollmentBindingStoring,
+    @unchecked Sendable
+{
+    private let lock = NSLock()
+    private let readback: Result<BrewMDMEnrollmentBinding, BrewMDMEnrollmentBindingError>
+    private var persists = 0
+
+    init(_ readback: Result<BrewMDMEnrollmentBinding, BrewMDMEnrollmentBindingError>) {
+        self.readback = readback
+    }
+
+    var persistCount: Int { lock.withLock { persists } }
+
+    func read() throws -> BrewMDMEnrollmentBinding {
+        try lock.withLock {
+            guard persists > 0 else { throw BrewMDMEnrollmentBindingError.absent }
+            return try readback.get()
+        }
+    }
+
+    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+        lock.withLock { persists += 1 }
         throw BrewMDMEnrollmentBindingError.persistence
     }
 }
