@@ -1,0 +1,468 @@
+import BrewMDMProtocol
+import Foundation
+import Testing
+
+@testable import BrewMDMMacOSProcess
+
+@Suite("Homebrew mutation process boundary")
+struct HomebrewMutationProcessBoundaryTests {
+    @Test("formula install has one fixed native Homebrew invocation")
+    func formulaInstallInvocationIsFixed() throws {
+        let specification = try HomebrewProcessSpecification(
+            operation: .install,
+            target: HomebrewPackageReferenceV1(
+                kind: .formula,
+                identity: "homebrew/core/git"
+            )
+        )
+
+        #expect(HomebrewProcessSpecification.executablePath == "/opt/homebrew/bin/brew")
+        #expect(specification.arguments == [
+            "install", "--formula", "--force-bottle", "homebrew/core/git",
+        ])
+    }
+
+    @Test("mutation environment disables implicit update cleanup prompts and analytics")
+    func mutationEnvironmentSuppressesImplicitBehavior() {
+        let environment = HomebrewProcessEnvironment.make(
+            accountName: "brewmdm",
+            homeDirectory: "/Users/brewmdm",
+            temporaryDirectory: "/private/tmp/brewmdm/"
+        )
+
+        #expect(environment["HOMEBREW_NO_AUTO_UPDATE"] == "1")
+        #expect(environment["HOMEBREW_NO_INSTALL_CLEANUP"] == "1")
+        #expect(environment["HOMEBREW_NO_ASK"] == "1")
+        #expect(environment["HOMEBREW_NO_ANALYTICS"] == "1")
+        #expect(environment["HOMEBREW_NO_ENV_HINTS"] == "1")
+        #expect(environment["HOMEBREW_FORCE_BREW_WRAPPER"] == nil)
+    }
+
+    @Test(arguments: [
+        (
+            HomebrewPolicyOperationV1.uninstall,
+            HomebrewPackageKindV1.formula,
+            ["uninstall", "--formula", "homebrew/core/git"]
+        ),
+        (
+            HomebrewPolicyOperationV1.uninstall,
+            HomebrewPackageKindV1.cask,
+            ["uninstall", "--cask", "homebrew/cask/firefox"]
+        ),
+    ])
+    func uninstallInvocationsAreFixed(
+        operation: HomebrewPolicyOperationV1,
+        kind: HomebrewPackageKindV1,
+        arguments: [String]
+    ) throws {
+        let identity = kind == .formula
+            ? "homebrew/core/git" : "homebrew/cask/firefox"
+
+        let specification = try HomebrewProcessSpecification(
+            operation: operation,
+            target: HomebrewPackageReferenceV1(kind: kind, identity: identity)
+        )
+
+        #expect(specification.arguments == arguments)
+    }
+
+    @Test("upgrade is outside the Wave 2 execution surface")
+    func upgradeIsUnsupported() {
+        #expect(throws: HomebrewMutationProcessError.unsupportedOperation) {
+            try HomebrewProcessSpecification(
+                operation: .upgrade,
+                target: HomebrewPackageReferenceV1(
+                    kind: .formula,
+                    identity: "homebrew/core/git"
+                )
+            )
+        }
+    }
+
+    @Test("invalid target identity is a fixed boundary error")
+    func invalidTargetIsFixedError() {
+        #expect(throws: HomebrewMutationProcessError.invalidTarget) {
+            try HomebrewProcessSpecification(
+                operation: .install,
+                target: HomebrewPackageReferenceV1(
+                    kind: .formula,
+                    identity: "--arbitrary-argument"
+                )
+            )
+        }
+    }
+
+    @Test("the production adapter passes only the internally generated operation")
+    func fixedExecutorGeneratesProcessSpecification() async throws {
+        let process = RecordingMutationProcessExecutor()
+        let executor = MacOSHomebrewFixedOperationExecutor(processExecutor: process)
+
+        try await executor.execute(
+            operation: .uninstall,
+            target: HomebrewPackageReferenceV1(
+                kind: .cask,
+                identity: "homebrew/cask/firefox"
+            )
+        )
+
+        #expect(await process.arguments == [
+            ["uninstall", "--cask", "homebrew/cask/firefox"],
+        ])
+    }
+
+    @Test("cask install fails before a mutation process is launched")
+    func caskInstallFailsBeforeMutation() async {
+        let process = RecordingMutationProcessExecutor()
+        let executor = MacOSHomebrewFixedOperationExecutor(processExecutor: process)
+
+        await #expect(throws: HomebrewMutationProcessError.invalidDependencyPlan) {
+            try await executor.execute(
+                operation: .install,
+                target: HomebrewPackageReferenceV1(
+                    kind: .cask,
+                    identity: "homebrew/cask/firefox"
+                )
+            )
+        }
+        #expect(await process.arguments.isEmpty)
+    }
+
+    @Test("install prediction uses one fixed dependency query")
+    func installPredictionInvocationIsFixed() throws {
+        let specification = try HomebrewProcessSpecification(
+            dependencyPlanFor: HomebrewPackageReferenceV1(
+                kind: .formula,
+                identity: "homebrew/core/git"
+            )
+        )
+
+        #expect(specification.arguments == [
+            "deps", "--full-name", "--formula", "homebrew/core/git",
+        ])
+    }
+
+    @Test("dependency output becomes a typed canonical install closure")
+    func dependencyOutputBecomesCanonicalPlan() throws {
+        let target = HomebrewPackageReferenceV1(
+            kind: .formula,
+            identity: "homebrew/core/git"
+        )
+
+        let plan = try HomebrewDependencyPlanOutput.decode(
+            Data("openssl@3\nhomebrew/core/zlib\n".utf8),
+            operation: .install,
+            target: target
+        )
+
+        #expect(plan == HomebrewDependencyPlanV2(
+            operation: .install,
+            target: target,
+            references: [
+                target,
+                HomebrewPackageReferenceV1(
+                    kind: .formula,
+                    identity: "homebrew/core/openssl@3"
+                ),
+                HomebrewPackageReferenceV1(
+                    kind: .formula,
+                    identity: "homebrew/core/zlib"
+                ),
+            ]
+        ))
+    }
+
+    @Test("untyped dependency output cannot authorize a cask install closure")
+    func dependencyOutputRejectsCaskInstall() {
+        #expect(throws: HomebrewMutationProcessError.invalidDependencyPlan) {
+            try HomebrewDependencyPlanOutput.decode(
+                Data("homebrew/core/zlib\nhomebrew/cask/java\n".utf8),
+                operation: .install,
+                target: HomebrewPackageReferenceV1(
+                    kind: .cask,
+                    identity: "homebrew/cask/firefox"
+                )
+            )
+        }
+    }
+
+    @Test("dependency chatter fails closed instead of becoming package authority")
+    func dependencyChatterFailsClosed() {
+        #expect(throws: HomebrewMutationProcessError.invalidDependencyPlan) {
+            try HomebrewDependencyPlanOutput.decode(
+                Data("Downloading metadata...\nhomebrew/core/zlib\n".utf8),
+                operation: .install,
+                target: HomebrewPackageReferenceV1(
+                    kind: .formula,
+                    identity: "homebrew/core/git"
+                )
+            )
+        }
+    }
+
+    @Test("authoritative state uses canonical full identities and content-sensitive digests")
+    func authoritativeStateProjectionIsCanonicalAndContentSensitive() throws {
+        let original = HomebrewInventoryContentV2(
+            hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+            installed: HomebrewInventoryContentV1(
+                hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+                sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+                formulae: [formula(version: "2.45.0")],
+                casks: [cask(version: "126.0")]
+            ),
+            outdated: HomebrewInventoryOutdatedProjectionV2(
+                sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+                formulae: [],
+                casks: []
+            )
+        )
+        let changed = HomebrewInventoryContentV2(
+            hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+            installed: HomebrewInventoryContentV1(
+                hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+                sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+                formulae: [formula(version: "2.46.0")],
+                casks: [cask(version: "126.0")]
+            ),
+            outdated: HomebrewInventoryOutdatedProjectionV2(
+                sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+                formulae: [],
+                casks: []
+            )
+        )
+
+        let originalState = try HomebrewAuthoritativeStateProjection.project(original)
+        let changedState = try HomebrewAuthoritativeStateProjection.project(changed)
+
+        #expect(originalState.entries.map(\.reference) == [
+            HomebrewPackageReferenceV1(
+                kind: .cask,
+                identity: "homebrew/cask/firefox"
+            ),
+            HomebrewPackageReferenceV1(
+                kind: .formula,
+                identity: "homebrew/core/git"
+            ),
+        ])
+        #expect(originalState.entries[0].contentDigest == changedState.entries[0].contentDigest)
+        #expect(originalState.entries[1].contentDigest != changedState.entries[1].contentDigest)
+        #expect(originalState.digest != changedState.digest)
+    }
+
+    @Test("authoritative package digests include the V2 outdated projection")
+    func authoritativeStateDigestIncludesOutdatedProjection() throws {
+        let original = inventoryContent(
+            formula: formula(version: "2.45.0")
+        )
+        let changed = inventoryContent(
+            formula: formula(version: "2.45.0", outdated: true),
+            outdatedFormulae: [HomebrewInventoryOutdatedRecordV2(
+                identity: HomebrewInventoryIdentityV1(
+                    kind: .formula,
+                    tap: nil,
+                    token: "git"
+                ),
+                installedVersions: ["2.45.0"],
+                currentVersion: "2.46.0",
+                pinned: false,
+                pinnedVersion: nil
+            )]
+        )
+
+        let originalState = try HomebrewAuthoritativeStateProjection.project(original)
+        let changedState = try HomebrewAuthoritativeStateProjection.project(changed)
+
+        #expect(originalState.entries[0].contentDigest != changedState.entries[0].contentDigest)
+        #expect(originalState.digest != changedState.digest)
+    }
+
+    @Test(arguments: InvalidV2InventoryMetadata.allCases)
+    func authoritativeStateRejectsInvalidV2Metadata(
+        _ invalidMetadata: InvalidV2InventoryMetadata
+    ) {
+        var content = inventoryContent(formula: formula(version: "2.45.0"))
+        switch invalidMetadata {
+        case .contentHashRevision:
+            content.hashRevision = "untrusted"
+        case .installedHashRevision:
+            content.installed.hashRevision = "untrusted"
+        case .installedSourceFormat:
+            content.installed.sourceFormat = "untrusted"
+        case .outdatedSourceFormat:
+            content.outdated.sourceFormat = "untrusted"
+        }
+
+        #expect(throws: HomebrewInventoryProtocolError.self) {
+            try HomebrewAuthoritativeStateProjection.project(content)
+        }
+    }
+
+    @Test("production predictor executes only the fixed install dependency query")
+    func productionPredictorUsesFixedQuery() async throws {
+        let process = RecordingMutationProcessExecutor(
+            stdout: Data("homebrew/core/zlib\n".utf8)
+        )
+        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let target = HomebrewPackageReferenceV1(
+            kind: .formula,
+            identity: "homebrew/core/git"
+        )
+
+        let plan = try await predictor.predict(operation: .install, target: target)
+
+        #expect(plan.references == [target, HomebrewPackageReferenceV1(
+            kind: .formula,
+            identity: "homebrew/core/zlib"
+        )])
+        #expect(await process.arguments == [[
+            "deps", "--full-name", "--formula", "homebrew/core/git",
+        ]])
+    }
+
+    @Test("cask install prediction fails before an untyped dependency query")
+    func caskInstallPredictionFailsBeforeDependencyQuery() async {
+        let process = RecordingMutationProcessExecutor(
+            stdout: Data("homebrew/core/zlib\nhomebrew/cask/java\n".utf8)
+        )
+        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let target = HomebrewPackageReferenceV1(
+            kind: .cask,
+            identity: "homebrew/cask/firefox"
+        )
+
+        await #expect(throws: HomebrewMutationProcessError.invalidDependencyPlan) {
+            try await predictor.predict(operation: .install, target: target)
+        }
+        #expect(await process.arguments.isEmpty)
+    }
+
+    @Test("uninstall prediction is target-only and executes no planning process")
+    func uninstallPredictionIsTargetOnly() async throws {
+        let process = RecordingMutationProcessExecutor()
+        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let target = HomebrewPackageReferenceV1(
+            kind: .cask,
+            identity: "homebrew/cask/firefox"
+        )
+
+        let plan = try await predictor.predict(operation: .uninstall, target: target)
+
+        #expect(plan == HomebrewDependencyPlanV2(
+            operation: .uninstall,
+            target: target,
+            references: [target]
+        ))
+        #expect(await process.arguments.isEmpty)
+    }
+
+    @Test("authoritative collector projects fresh inventory content on each call")
+    func authoritativeCollectorProjectsFreshContent() async throws {
+        let content = HomebrewInventoryContentV2(
+            hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+            installed: HomebrewInventoryContentV1(
+                hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+                sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+                formulae: [formula(version: "2.45.0")],
+                casks: []
+            ),
+            outdated: HomebrewInventoryOutdatedProjectionV2(
+                sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+                formulae: [],
+                casks: []
+            )
+        )
+        let collector = HomebrewInventoryAuthoritativeStateCollector {
+            content
+        }
+
+        let state = try await collector.collect()
+
+        #expect(state.entries.map(\.reference) == [
+            HomebrewPackageReferenceV1(
+                kind: .formula,
+                identity: "homebrew/core/git"
+            ),
+        ])
+    }
+
+    private func inventoryContent(
+        formula: HomebrewInventoryFormulaV1,
+        outdatedFormulae: [HomebrewInventoryOutdatedRecordV2] = []
+    ) -> HomebrewInventoryContentV2 {
+        HomebrewInventoryContentV2(
+            hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+            installed: HomebrewInventoryContentV1(
+                hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+                sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+                formulae: [formula],
+                casks: []
+            ),
+            outdated: HomebrewInventoryOutdatedProjectionV2(
+                sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+                formulae: outdatedFormulae,
+                casks: []
+            )
+        )
+    }
+
+    private func formula(
+        version: String,
+        outdated: Bool = false
+    ) -> HomebrewInventoryFormulaV1 {
+        HomebrewInventoryFormulaV1(
+            identity: HomebrewInventoryIdentityV1(
+                kind: .formula,
+                tap: nil,
+                token: "git"
+            ),
+            installed: [
+                HomebrewInventoryInstalledVersionV1(
+                    version: version,
+                    installedOnRequest: true
+                ),
+            ],
+            linkedVersion: version,
+            kegOnly: false,
+            pinned: false,
+            outdated: outdated
+        )
+    }
+
+    private func cask(version: String) -> HomebrewInventoryCaskV1 {
+        HomebrewInventoryCaskV1(
+            identity: HomebrewInventoryIdentityV1(
+                kind: .cask,
+                tap: nil,
+                token: "firefox"
+            ),
+            installedVersion: version,
+            pinned: false,
+            pinnedVersion: nil,
+            autoUpdates: true,
+            outdated: false
+        )
+    }
+}
+
+enum InvalidV2InventoryMetadata: CaseIterable, Sendable {
+    case contentHashRevision
+    case installedHashRevision
+    case installedSourceFormat
+    case outdatedSourceFormat
+}
+
+private actor RecordingMutationProcessExecutor: HomebrewProcessExecuting {
+    private let stdout: Data
+    private(set) var arguments: [[String]] = []
+
+    init(stdout: Data = Data()) {
+        self.stdout = stdout
+    }
+
+    func execute(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String]
+    ) async throws -> Data {
+        arguments.append(specification.arguments)
+        return stdout
+    }
+}

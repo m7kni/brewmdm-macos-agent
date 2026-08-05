@@ -6,10 +6,12 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
+  private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
+  private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
 
@@ -63,6 +65,20 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body: body,
       bodyLimit: Self.inventoryBodyLimit,
       path: Self.inventoryPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func containment(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.containmentBodyLimit,
+      responseBodyLimit: Self.containmentBodyLimit,
+      path: Self.containmentPath,
       idempotencyKey: nil,
       credential: credential
     )

@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "c9954fc1d74aab4ec0592b6919373b39d5949d02"
+let protocolRevision = "3c50c33e8c9c7fd5d17857a804c19df8362fdc21"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -19,6 +19,7 @@ let package = Package(
         .library(name: "BrewMDMPolicy", targets: ["BrewMDMPolicy"]),
         .library(name: "BrewMDMXPC", targets: ["BrewMDMXPC"]),
         .executable(name: "brewmdmd", targets: ["BrewMDMDaemonExecutable"]),
+        .executable(name: "brewmdm-containment", targets: ["BrewMDMContainmentExecutor"]),
         .executable(name: "brewmdm-user-agent", targets: ["BrewMDMUserAgent"]),
         .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
         .executable(name: "uk.brewmdm.root-helper", targets: ["BrewMDMRootHelper"]),
@@ -153,6 +154,16 @@ let package = Package(
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
+        ),
+        .executableTarget(
+            name: "BrewMDMContainmentExecutor",
+            dependencies: [
+                "BrewMDMDaemon",
+                "BrewMDMInventoryCollector",
+                "BrewMDMMacOSProcess",
+                "BrewMDMPolicy",
+                "BrewMDMReportingTransport",
+            ]
         ),
         .executableTarget(
             name: "BrewMDMUserAgent",

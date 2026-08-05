@@ -10,6 +10,20 @@ public protocol AgentHTTPTransport: Sendable {
     body: Data,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
+
+  func containment(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+}
+
+public extension AgentHTTPTransport {
+  func containment(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
 }
 
 public struct AgentHTTPResponse: Equatable, Sendable {

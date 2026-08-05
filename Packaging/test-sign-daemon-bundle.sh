@@ -13,6 +13,7 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 
 package_root="$temporary_root/root"
 signed_entitlements="$temporary_root/signed-entitlements.plist"
+containment_signed_entitlements="$temporary_root/containment-signed-entitlements.plist"
 release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
 mkdir "$package_root"
 
@@ -29,6 +30,17 @@ BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
 test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$signed_entitlements")" = \
     D3CJ67Z95V.uk.brewmdm.daemon
 if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$signed_entitlements" >/dev/null 2>&1; then
+    exit 1
+fi
+/usr/bin/codesign -d --xml --entitlements "$containment_signed_entitlements" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment"
+test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$containment_signed_entitlements")" = \
+    D3CJ67Z95V.uk.brewmdm.daemon
+test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$containment_signed_entitlements")" = \
+    D3CJ67Z95V
+test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$containment_signed_entitlements")" = \
+    D3CJ67Z95V.uk.brewmdm.daemon
+if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$containment_signed_entitlements" >/dev/null 2>&1; then
     exit 1
 fi
 

@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`c9954fc1d74aab4ec0592b6919373b39d5949d02`. Dependency direction is one way:
+`3c50c33e8c9c7fd5d17857a804c19df8362fdc21`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -108,13 +108,19 @@ execution, package removal, UI, XPC, private-key or session authority.
 
 ## Homebrew containment boundary
 
-`HomebrewContainmentCoordinator` is currently a library-only operation-boundary
-control for a supported target Homebrew operation. No production coordinator
-command or Homebrew executor is mounted. It is not a sandbox around Homebrew,
-macOS, or a local administrator. When a caller supplies the fixed operation
-dependencies, it evaluates the predicted dependency closure against the
-applicable policy, fail-closed for each policy section. A denied predicted
-identity prevents that caller's supported operation from beginning; formula and
+`brewmdm-containment` is the packaged local operation-boundary coordinator at
+`/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment`.
+It runs as the non-root `brewmdm` service identity and accepts exactly an
+`install|uninstall`, `formula|cask`, and canonical Homebrew identity. Formula
+install and formula/cask uninstall use fixed native commands. Cask install
+fails closed before planning or mutation because Homebrew's supported `deps`
+output does not preserve formula-versus-cask dependency kind. A
+descriptor-confined, cross-process lock serializes the boundary. The coordinator
+reads the verified atomic last-known-good policy before any network dependency,
+revalidates it immediately before one fixed native Homebrew operation, and
+fails closed for every other executable, argv, path, operation or package kind.
+It is not a sandbox around Homebrew, macOS, or a local administrator. A denied
+predicted identity prevents the supported operation from beginning; formula and
 cask inputs never fall through an untyped path.
 
 The prediction is a pre-execution decision aid, not an assertion that the
@@ -123,6 +129,15 @@ diffs the observable post-state against the captured pre-state. An unexpected
 denied change is recorded as a violation event and leaves the device in sticky
 non-compliance. If the required post-state cannot be obtained, containment is
 instead `containment-unknown`, which is likewise sticky and fail-closed.
+Immediately before a permitted mutation, the coordinator atomically reserves
+one valid `containment-unknown` report in the fixed administrator-controlled
+state directory. It refines that reservation after post-state classification.
+If refinement or the one-shot authenticated upload fails, the valid pending
+record remains, the local outcome text is preserved, and the command exits
+nonzero. Every later invocation must deliver that exact report and receive a
+strict execution-matched `committed` or `replayed` receipt before a new
+mutation can begin. This is a capacity-one fail-closed latch, not a generic
+journal, queue, report stream, or retrying daemon.
 
 This library mechanism does not prove that a denied package can never appear,
 and it does not automatically uninstall or otherwise destructively remediate
@@ -148,18 +163,21 @@ service. A fixed uninstaller stops fixed launchd services before invoking the
 recorded ownership restore.
 
 The package skeleton validates a package made from the actual local release
-products with ad-hoc signatures. It is structural evidence only: Developer ID
-signing, notarisation, installation, launchd bootstrap, service-account,
-Homebrew-migration, root-helper, and macOS 26/27 host acceptance remain
-unverified until the external gate runs.
+products, and the protected release path signs nested executables, signs the
+installer, notarises with direct key material, staples, assesses, and emits
+digest/provenance sidecars. Those scripts are structural evidence only until
+the external gate produces and independently verifies the artifact;
+installation, launchd bootstrap, service-account, Homebrew-migration,
+root-helper, and macOS 26/27 host acceptance remain separately unverified.
 
 ## Explicitly absent
 
-There is no reporting daemon work loop, durable report queue, reporting
-cadence, graphical enrollment UI, claim/session persistence, tenant authority,
-package mutation endpoint, mounted Homebrew containment command or executor,
+There is no reporting daemon work loop, general report queue or stream,
+inventory-reporting cadence, graphical enrollment UI, claim/session
+persistence, tenant authority,
+remote package-mutation endpoint, generic command executor,
 policy-delivery enforcement, update channel, release tag, distributed binary,
-Developer ID signing, notarisation, or verified installed-host behavior. The
+public release, or verified installed-host behavior. The
 current CLI is status-only; the root helper is typed-XPC status-only; package
 installation and removal are fixed installer operations rather than a general
 command surface. Apple MDM/DDM remains a separate future bounded context and

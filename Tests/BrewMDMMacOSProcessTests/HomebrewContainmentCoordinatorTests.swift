@@ -1,6 +1,7 @@
 import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -31,6 +32,7 @@ struct HomebrewContainmentCoordinatorTests {
         let executor = FixedExecutor()
         let sink = ReportSink()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
@@ -40,8 +42,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000001")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .predictedMemberDenied)
@@ -70,6 +71,7 @@ struct HomebrewContainmentCoordinatorTests {
         let executor = FixedExecutor()
         let sink = ReportSink()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: predictor,
             stateCollector: StateCollector(states: [initial, changed]),
             executor: executor,
@@ -79,8 +81,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000002")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .preStateChanged)
@@ -104,6 +105,7 @@ struct HomebrewContainmentCoordinatorTests {
         let executor = FixedExecutor()
         let sink = ReportSink()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(
                 plan: HomebrewDependencyPlanV2(
                     operation: .install,
@@ -119,8 +121,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000003")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .executedWithAdmittedDivergence)
@@ -149,6 +150,7 @@ struct HomebrewContainmentCoordinatorTests {
         ])
         let executor = FixedExecutor()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(
                 plan: HomebrewDependencyPlanV2(
                     operation: .install,
@@ -164,8 +166,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000004")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .containmentBreach)
@@ -189,6 +190,7 @@ struct HomebrewContainmentCoordinatorTests {
         let preState = try authoritativeState([])
         let executor = FixedExecutor()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(
                 plan: HomebrewDependencyPlanV2(
                     operation: .install,
@@ -204,8 +206,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000005")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .containmentUnknown)
@@ -230,6 +231,7 @@ struct HomebrewContainmentCoordinatorTests {
         let executor = FixedExecutor()
         let collector = StateCollector(states: [try authoritativeState([])])
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
@@ -239,8 +241,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000006")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .targetDenied)
@@ -257,6 +258,7 @@ struct HomebrewContainmentCoordinatorTests {
         )
         let executor = FixedExecutor()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: [try authoritativeState([])]),
             executor: executor,
@@ -266,8 +268,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000007")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .predictionUnavailableOrAmbiguous)
@@ -283,6 +284,7 @@ struct HomebrewContainmentCoordinatorTests {
         )
         let executor = FixedExecutor()
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(
                 plan: HomebrewDependencyPlanV2(
                     operation: .upgrade,
@@ -298,8 +300,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000b")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .predictionUnavailableOrAmbiguous)
@@ -316,6 +317,7 @@ struct HomebrewContainmentCoordinatorTests {
         let preState = try authoritativeState([])
         let postState = try authoritativeState([stateEntry(target, marker: 0x41)])
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(
                 plan: HomebrewDependencyPlanV2(
                     operation: .install,
@@ -331,12 +333,175 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000008")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .executedContained)
         #expect(result.report?.unexpectedChanges == [])
+    }
+
+    @Test("an unavailable report sink preserves the closed local outcome")
+    func unavailableReportSinkPreservesLocalOutcome() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let preState = try authoritativeState([])
+        let postState = try authoritativeState([stateEntry(target, marker: 0x42)])
+        let executor = FixedExecutor()
+        let fixture = try ContainmentReportLatchDirectoryFixture()
+        let latch = fixture.latch()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .install,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [preState, preState, postState]),
+            executor: executor,
+            reportSink: UnavailableReportSink(),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000011")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .executedContained)
+        #expect(result.report?.outcome == .executedContained)
+        #expect(result.reportDeliveryPending)
+        #expect(await executor.executionCount == 1)
+        #expect(try fixture.latch().pendingReport() == result.report)
+    }
+
+    @Test("an unavailable pending delivery prevents a later mutation")
+    func unavailablePendingDeliveryPreventsLaterMutation() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let executor = FixedExecutor()
+        let latch = VolatileHomebrewContainmentReportLatch()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .install,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [state, state, state]),
+            executor: executor,
+            reportSink: UnavailableReportSink(),
+            reportLatch: latch
+        )
+
+        let first = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000012")!,
+            operation: .install,
+            target: target
+        )
+        let second = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000013")!,
+            operation: .uninstall,
+            target: target
+        )
+
+        #expect(first.reportDeliveryPending)
+        #expect(second == first)
+        #expect(await executor.executionCount == 1)
+    }
+
+    @Test("a successful replay clears the pending report before the next mutation")
+    func successfulReplayClearsPendingReport() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let executor = FixedExecutor()
+        let latch = VolatileHomebrewContainmentReportLatch()
+        let sink = SequencedReportSink(failures: [true, false, false])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .install,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [state, state, state, state, state, state]),
+            executor: executor,
+            reportSink: sink,
+            reportLatch: latch
+        )
+
+        let first = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000014")!,
+            operation: .install,
+            target: target
+        )
+        let second = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000015")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(first.reportDeliveryPending)
+        #expect(!second.reportDeliveryPending)
+        #expect(latch.pendingReport() == nil)
+        #expect(await sink.submissionCount == 3)
+        #expect(await executor.executionCount == 2)
+    }
+
+    @Test("failed post-mutation refinement preserves durable unknown evidence")
+    func failedRefinementPreservesUnknownEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let preState = try authoritativeState([])
+        let postState = try authoritativeState([stateEntry(target, marker: 0x43)])
+        let executor = FixedExecutor()
+        let latch = RefinementFailingReportLatch()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .install,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [preState, preState, postState]),
+            executor: executor,
+            reportSink: ReportSink(),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000016")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.reportDeliveryPending)
+        #expect(result.report?.outcome == .containmentUnknown)
+        #expect(await executor.executionCount == 1)
+        #expect(latch.pendingReport() == result.report)
     }
 
     @Test("a failed fixed operation still collects post-state and records contained failure")
@@ -349,6 +514,7 @@ struct HomebrewContainmentCoordinatorTests {
         let preState = try authoritativeState([])
         let collector = StateCollector(states: [preState, preState, preState])
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
             predictor: PlanPredictor(
                 plan: HomebrewDependencyPlanV2(
                     operation: .install,
@@ -364,8 +530,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000009")!,
             operation: .install,
-            target: target,
-            policy: policy
+            target: target
         )
 
         #expect(result.outcome == .executionFailedContained)
@@ -386,6 +551,7 @@ struct HomebrewContainmentCoordinatorTests {
         let executor = FixedExecutor()
         let collector = StateCollector(states: [try authoritativeState([])])
         let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(failing: true),
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
@@ -395,8 +561,7 @@ struct HomebrewContainmentCoordinatorTests {
         let result = try await coordinator.execute(
             executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000a")!,
             operation: .install,
-            target: target,
-            policy: nil
+            target: target
         )
 
         #expect(result.outcome == .policyUnavailableOrCorrupt)
@@ -404,6 +569,139 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await predictor.predictionCount == 0)
         #expect(await collector.collectionCount == 0)
         #expect(await executor.executionCount == 0)
+    }
+
+    @Test("policy authority is reacquired at every serialized operation boundary")
+    func policyIsReacquiredAtEveryOperationBoundary() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let admitted = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let denied = try await makePolicyContext(
+            formulae: rules(admission: .allowlist),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let provider = PolicyProvider(contexts: [admitted, admitted, denied])
+        let predictor = PlanPredictor(
+            plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )
+        )
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: provider,
+            predictor: predictor,
+            stateCollector: StateCollector(states: [state, state, state, state]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let first = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000c")!,
+            operation: .install,
+            target: target
+        )
+        let second = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000d")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(first.outcome == .executedContained)
+        #expect(second.outcome == .targetDenied)
+        #expect(await provider.requestCount == 3)
+        #expect(await predictor.predictionCount == 1)
+        #expect(await executor.executionCount == 1)
+    }
+
+    @Test("a policy transition during prediction is enforced before mutation")
+    func policyTransitionDuringPredictionPreventsMutation() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let admitted = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let denied = try await makePolicyContext(
+            formulae: rules(admission: .allowlist),
+            casks: rules(admission: .open)
+        )
+        let executor = FixedExecutor()
+        let provider = PolicyProvider(contexts: [admitted, denied])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: provider,
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .install,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [
+                try authoritativeState([]), try authoritativeState([]),
+            ]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000e")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .predictedMemberDenied)
+        #expect(result.report?.effectiveRevision == denied.effectiveRevision)
+        #expect(await provider.requestCount == 2)
+        #expect(await executor.executionCount == 0)
+    }
+
+    @Test("a concurrent operation fails closed while one mutation boundary is active")
+    func concurrentOperationFailsClosed() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let predictor = BlockingPlanPredictor(
+            plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )
+        )
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: predictor,
+            stateCollector: StateCollector(states: [state, state, state]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let first = Task {
+            try await coordinator.execute(
+                executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000f")!,
+                operation: .install,
+                target: target
+            )
+        }
+        await predictor.waitUntilEntered()
+
+        await #expect(throws: HomebrewContainmentCoordinatorError.operationInProgress) {
+            try await coordinator.execute(
+                executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000010")!,
+                operation: .uninstall,
+                target: target
+            )
+        }
+        await predictor.release()
+
+        #expect(try await first.value.outcome == .executedContained)
+        #expect(await executor.executionCount == 1)
     }
 
     private func reference(
@@ -527,6 +825,56 @@ private actor PlanPredictor: HomebrewDependencyPlanPredicting {
     }
 }
 
+private actor PolicyProvider: HomebrewPolicyEnforcementContextProviding {
+    private var contexts: [PolicyEnforcementContext]
+    private let failing: Bool
+    private(set) var requestCount = 0
+
+    init(contexts: [PolicyEnforcementContext]) {
+        self.contexts = contexts
+        failing = false
+    }
+
+    init(failing: Bool) {
+        contexts = []
+        self.failing = failing
+    }
+
+    func enforcementContext() throws -> PolicyEnforcementContext {
+        requestCount += 1
+        guard !failing, !contexts.isEmpty else { throw TestBoundaryError.exhausted }
+        return contexts.count == 1 ? contexts[0] : contexts.removeFirst()
+    }
+}
+
+private actor BlockingPlanPredictor: HomebrewDependencyPlanPredicting {
+    private let plan: HomebrewDependencyPlanV2
+    private let entered = AsyncStream<Void>.makeStream()
+    private let released = AsyncStream<Void>.makeStream()
+
+    init(plan: HomebrewDependencyPlanV2) {
+        self.plan = plan
+    }
+
+    func predict(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async throws -> HomebrewDependencyPlanV2 {
+        entered.continuation.yield()
+        for await _ in released.stream { break }
+        return plan
+    }
+
+    func waitUntilEntered() async {
+        for await _ in entered.stream { break }
+    }
+
+    func release() {
+        released.continuation.yield()
+        released.continuation.finish()
+    }
+}
+
 private actor StateCollector: HomebrewAuthoritativeStateCollecting {
     private var remainingStates: [HomebrewAuthoritativePackageState]
     private(set) var collectionCount = 0
@@ -566,6 +914,93 @@ private actor ReportSink: HomebrewContainmentReportSinking {
 
     func submit(_ report: HomebrewContainmentReportV1) {
         reports.append(report)
+    }
+}
+
+private struct UnavailableReportSink: HomebrewContainmentReportSinking {
+    func submit(_ report: HomebrewContainmentReportV1) throws {
+        throw TestBoundaryError.unavailable
+    }
+}
+
+private actor SequencedReportSink: HomebrewContainmentReportSinking {
+    private var failures: [Bool]
+    private(set) var submissionCount = 0
+
+    init(failures: [Bool]) {
+        self.failures = failures
+    }
+
+    func submit(_ report: HomebrewContainmentReportV1) throws {
+        submissionCount += 1
+        guard !failures.isEmpty else { throw TestBoundaryError.exhausted }
+        if failures.removeFirst() { throw TestBoundaryError.unavailable }
+    }
+}
+
+private final class RefinementFailingReportLatch:
+    HomebrewContainmentReportLatching, @unchecked Sendable
+{
+    private let lock = NSLock()
+    private var report: HomebrewContainmentReportV1?
+
+    func pendingReport() -> HomebrewContainmentReportV1? {
+        lock.withLock { report }
+    }
+
+    func retain(_ report: HomebrewContainmentReportV1) throws {
+        try lock.withLock {
+            guard self.report == nil else { throw TestBoundaryError.unavailable }
+            self.report = report
+        }
+    }
+
+    func replace(
+        _ current: HomebrewContainmentReportV1,
+        with successor: HomebrewContainmentReportV1
+    ) throws {
+        throw TestBoundaryError.unavailable
+    }
+
+    func clear(_ report: HomebrewContainmentReportV1) throws {
+        try lock.withLock {
+            guard self.report == report else { throw TestBoundaryError.unavailable }
+            self.report = nil
+        }
+    }
+}
+
+private final class ContainmentReportLatchDirectoryFixture: @unchecked Sendable {
+    let path: String
+
+    init() throws {
+        path = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(
+                path: "brewmdm-containment-report-latch-\(UUID().uuidString)",
+                directoryHint: .isDirectory
+            )
+            .path
+        try FileManager.default.createDirectory(
+            atPath: path,
+            withIntermediateDirectories: false
+        )
+        guard chown(path, geteuid(), getegid()) == 0,
+              chmod(path, S_IRWXU) == 0
+        else {
+            throw TestBoundaryError.unavailable
+        }
+    }
+
+    func latch() -> DarwinHomebrewContainmentReportLatch {
+        DarwinHomebrewContainmentReportLatch(
+            testDirectory: path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: path)
     }
 }
 

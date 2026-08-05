@@ -11,6 +11,9 @@ set -eu
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
 : "${BREWMDM_PACKAGE_OUTPUT:?set BREWMDM_PACKAGE_OUTPUT}"
+: "${BREWMDM_SOURCE_REVISION:?set BREWMDM_SOURCE_REVISION}"
+: "${BREWMDM_BUILD_TIMESTAMP:?set BREWMDM_BUILD_TIMESTAMP}"
+: "${BREWMDM_ENDPOINT_UPDATE_LIMITS:?set BREWMDM_ENDPOINT_UPDATE_LIMITS}"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 component_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDMAgent.pkg"
@@ -68,3 +71,9 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
     --wait
 /usr/bin/xcrun stapler staple "$product_pkg"
 /usr/sbin/spctl --assess --type install --verbose=4 "$product_pkg"
+BREWMDM_RELEASE_PACKAGE="$product_pkg" \
+BREWMDM_VERSION="$BREWMDM_VERSION" \
+BREWMDM_SOURCE_REVISION="$BREWMDM_SOURCE_REVISION" \
+BREWMDM_BUILD_TIMESTAMP="$BREWMDM_BUILD_TIMESTAMP" \
+BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \
+    "$repo_root/Packaging/generate-release-metadata.sh"

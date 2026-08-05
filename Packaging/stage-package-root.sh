@@ -56,6 +56,7 @@ cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
     "$cli_directory"
 
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdmd" "$daemon_bundle/Contents/MacOS/brewmdmd"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-containment" "$daemon_bundle/Contents/MacOS/brewmdm-containment"
 stage_daemon_plist "$repo_root/Packaging/BrewMDMDaemon-Info.plist" "$daemon_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"

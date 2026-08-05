@@ -15,6 +15,7 @@ expected_keychain_access_group="$expected_application_identifier"
 test "$BREWMDM_APPLICATION_SIGNING_IDENTITY" = "$expected_identity"
 test -d "$BREWMDM_DAEMON_BUNDLE"
 test -f "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdmd"
+test -f "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdm-containment"
 test -f "$BREWMDM_DAEMON_PROVISIONING_PROFILE"
 
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-daemon-signing.XXXXXX")
@@ -22,7 +23,9 @@ trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
 profile_plist="$temporary_directory/profile.plist"
 entitlements="$temporary_directory/entitlements.plist"
 signed_entitlements="$temporary_directory/signed-entitlements.plist"
+containment_signed_entitlements="$temporary_directory/containment-signed-entitlements.plist"
 certificate_prefix="$temporary_directory/certificate"
+containment_certificate_prefix="$temporary_directory/containment-certificate"
 
 /usr/bin/security cms -D -i "$BREWMDM_DAEMON_PROVISIONING_PROFILE" > "$profile_plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")" = "$expected_application_identifier"
@@ -47,6 +50,28 @@ test "$profile_certificate_sha256" = "$expected_certificate_sha256"
 
 /usr/bin/install -m 644 "$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
     "$BREWMDM_DAEMON_BUNDLE/Contents/embedded.provisionprofile"
+/usr/bin/codesign --force --options runtime --timestamp \
+    --identifier uk.brewmdm.containment \
+    --entitlements "$entitlements" \
+    --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
+    "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdm-containment"
+/usr/bin/codesign --verify --strict --verbose=4 "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdm-containment"
+test "$(/usr/bin/codesign -d --verbose=4 "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdm-containment" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = uk.brewmdm.containment
+/usr/bin/codesign -d --xml --entitlements "$containment_signed_entitlements" \
+    "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdm-containment"
+test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$containment_signed_entitlements")" = "$expected_application_identifier"
+test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$containment_signed_entitlements")" = "$expected_team_identifier"
+test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$containment_signed_entitlements")" = "$expected_keychain_access_group"
+if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$containment_signed_entitlements" >/dev/null 2>&1; then
+    exit 1
+fi
+/usr/bin/codesign -d --extract-certificates="$containment_certificate_prefix" \
+    "$BREWMDM_DAEMON_BUNDLE/Contents/MacOS/brewmdm-containment"
+containment_certificate_sha256=$(
+    /usr/bin/openssl x509 -inform der -in "${containment_certificate_prefix}0" -noout -fingerprint -sha256 \
+        | /usr/bin/awk -F= '{ print $2 }' | /usr/bin/tr -d ':'
+)
+test "$containment_certificate_sha256" = "$expected_certificate_sha256"
 /usr/bin/codesign --force --options runtime --timestamp \
     --identifier uk.brewmdm.daemon \
     --entitlements "$entitlements" \

@@ -16,7 +16,7 @@ mkdir -p "$package_root"
 
 /usr/bin/swift build -c release
 release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
-for executable in brewmdmd brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm
 do
     test -f "$release_artifacts/$executable"
 done
@@ -73,9 +73,12 @@ check_extracted_daemon_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = uk.brewmdm.daemon
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
     test ! -e "$bundle/Contents/embedded.provisionprofile"
-    check_extracted_executable \
-        /Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd \
-        uk.brewmdm.daemon
+	check_extracted_executable \
+		/Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd \
+		uk.brewmdm.daemon
+	check_extracted_executable \
+		/Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment \
+		uk.brewmdm.containment
 }
 
 check_extracted_plist() {
@@ -115,6 +118,7 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"' "$path" >/dev/null
 }
 
+sign_payload "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment" uk.brewmdm.containment
 sign_payload "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" uk.brewmdm.daemon
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
@@ -132,6 +136,7 @@ sign_payload "$package_root/usr/local/bin/brewmdm" uk.brewmdm.cli
 
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/Info.plist
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd
+check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-user-agent
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-uninstall

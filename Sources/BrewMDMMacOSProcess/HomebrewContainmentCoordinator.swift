@@ -93,41 +93,131 @@ package protocol HomebrewContainmentReportSinking: Sendable {
     func submit(_ report: HomebrewContainmentReportV1) async throws
 }
 
+package struct HomebrewContainmentReportSink: HomebrewContainmentReportSinking,
+    Sendable
+{
+    private let submitReport: @Sendable (HomebrewContainmentReportV1) async throws -> Void
+
+    package init(
+        submit: @escaping @Sendable (HomebrewContainmentReportV1) async throws -> Void
+    ) {
+        submitReport = submit
+    }
+
+    package func submit(_ report: HomebrewContainmentReportV1) async throws {
+        try await submitReport(report)
+    }
+}
+
+package protocol HomebrewPolicyEnforcementContextProviding: Sendable {
+    func enforcementContext() async throws -> PolicyEnforcementContext
+}
+
+package struct HomebrewPolicyEnforcementContextProvider:
+    HomebrewPolicyEnforcementContextProviding, Sendable
+{
+    private let provide: @Sendable () async throws -> PolicyEnforcementContext
+
+    package init(
+        provide: @escaping @Sendable () async throws -> PolicyEnforcementContext
+    ) {
+        self.provide = provide
+    }
+
+    package func enforcementContext() async throws -> PolicyEnforcementContext {
+        try await provide()
+    }
+}
+
 package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
     package let outcome: HomebrewContainmentOutcomeV1
     package let report: HomebrewContainmentReportV1?
+    package let reportDeliveryPending: Bool
+
+    package init(
+        outcome: HomebrewContainmentOutcomeV1,
+        report: HomebrewContainmentReportV1?,
+        reportDeliveryPending: Bool = false
+    ) {
+        self.outcome = outcome
+        self.report = report
+        self.reportDeliveryPending = reportDeliveryPending
+    }
+}
+
+package enum HomebrewContainmentOperation: Equatable, Sendable {
+    case install
+    case uninstall
+
+    fileprivate var protocolOperation: HomebrewPolicyOperationV1 {
+        switch self {
+        case .install: .install
+        case .uninstall: .uninstall
+        }
+    }
 }
 
 package enum HomebrewContainmentCoordinatorError: Error, Equatable, Sendable {
     case invalidState
-    case reportingFailed
+    case operationInProgress
 }
 
-package struct HomebrewContainmentCoordinator: Sendable {
+package actor HomebrewContainmentCoordinator {
+    private var isOperationInProgress = false
+    private let policyProvider: any HomebrewPolicyEnforcementContextProviding
     private let predictor: any HomebrewDependencyPlanPredicting
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
     private let executor: any HomebrewFixedOperationExecuting
     private let reportSink: any HomebrewContainmentReportSinking
+    private let reportLatch: any HomebrewContainmentReportLatching
 
     package init(
+        policyProvider: any HomebrewPolicyEnforcementContextProviding,
         predictor: any HomebrewDependencyPlanPredicting,
         stateCollector: any HomebrewAuthoritativeStateCollecting,
         executor: any HomebrewFixedOperationExecuting,
-        reportSink: any HomebrewContainmentReportSinking
+        reportSink: any HomebrewContainmentReportSinking,
+        reportLatch: any HomebrewContainmentReportLatching =
+            VolatileHomebrewContainmentReportLatch()
     ) {
+        self.policyProvider = policyProvider
         self.predictor = predictor
         self.stateCollector = stateCollector
         self.executor = executor
         self.reportSink = reportSink
+        self.reportLatch = reportLatch
     }
 
     package func execute(
         executionID: UUID,
-        operation: HomebrewPolicyOperationV1,
-        target: HomebrewPackageReferenceV1,
-        policy: PolicyEnforcementContext?
+        operation requestedOperation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1
     ) async throws -> HomebrewContainmentExecutionResult {
-        guard let policy else {
+        guard !isOperationInProgress else {
+            throw HomebrewContainmentCoordinatorError.operationInProgress
+        }
+        isOperationInProgress = true
+        defer { isOperationInProgress = false }
+
+        if let pendingReport = try reportLatch.pendingReport() {
+            let pendingResult = HomebrewContainmentExecutionResult(
+                outcome: pendingReport.outcome,
+                report: pendingReport,
+                reportDeliveryPending: true
+            )
+            do {
+                try await reportSink.submit(pendingReport)
+            } catch {
+                return pendingResult
+            }
+            try reportLatch.clear(pendingReport)
+        }
+
+        let operation = requestedOperation.protocolOperation
+        var policy: PolicyEnforcementContext
+        do {
+            policy = try await policyProvider.enforcementContext()
+        } catch {
             return HomebrewContainmentExecutionResult(
                 outcome: .policyUnavailableOrCorrupt,
                 report: nil
@@ -219,6 +309,37 @@ package struct HomebrewContainmentCoordinator: Sendable {
             )
         }
 
+        do {
+            policy = try await policyProvider.enforcementContext()
+        } catch {
+            return HomebrewContainmentExecutionResult(
+                outcome: .policyUnavailableOrCorrupt,
+                report: nil
+            )
+        }
+        guard plan.references.allSatisfy({ admission(for: $0, using: policy) == .admitted }) else {
+            return try await record(
+                outcome: .predictedMemberDenied,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState
+            )
+        }
+
+        let reservedReport = try makeReport(
+            outcome: .containmentUnknown,
+            executionID: executionID,
+            operation: operation,
+            target: target,
+            policy: policy,
+            planDigest: planDigest,
+            preState: preState
+        )
+        try reportLatch.retain(reservedReport)
+
         let executionSucceeded: Bool
         do {
             try await executor.execute(operation: operation, target: target)
@@ -238,7 +359,8 @@ package struct HomebrewContainmentCoordinator: Sendable {
                 target: target,
                 policy: policy,
                 planDigest: planDigest,
-                preState: preState
+                preState: preState,
+                reservedReport: reservedReport
             )
         }
 
@@ -254,7 +376,8 @@ package struct HomebrewContainmentCoordinator: Sendable {
                 policy: policy,
                 planDigest: planDigest,
                 preState: preState,
-                postState: postState
+                postState: postState,
+                reservedReport: reservedReport
             )
         }
         let predictedKeys = Set(plan.references.map(StateKey.init))
@@ -281,7 +404,8 @@ package struct HomebrewContainmentCoordinator: Sendable {
                 policy: policy,
                 planDigest: planDigest,
                 preState: preState,
-                postState: postState
+                postState: postState,
+                reservedReport: reservedReport
             )
         }
 
@@ -305,7 +429,8 @@ package struct HomebrewContainmentCoordinator: Sendable {
             planDigest: planDigest,
             preState: preState,
             postState: postState,
-            unexpectedChanges: unexpectedChanges
+            unexpectedChanges: unexpectedChanges,
+            reservedReport: reservedReport
         )
     }
 
@@ -338,8 +463,60 @@ package struct HomebrewContainmentCoordinator: Sendable {
         planDigest: Data,
         preState: HomebrewAuthoritativePackageState,
         postState: HomebrewAuthoritativePackageState? = nil,
-        unexpectedChanges: [HomebrewContainmentChangeV1] = []
+        unexpectedChanges: [HomebrewContainmentChangeV1] = [],
+        reservedReport: HomebrewContainmentReportV1? = nil
     ) async throws -> HomebrewContainmentExecutionResult {
+        let report = try makeReport(
+            outcome: outcome,
+            executionID: executionID,
+            operation: operation,
+            target: target,
+            policy: policy,
+            planDigest: planDigest,
+            preState: preState,
+            postState: postState,
+            unexpectedChanges: unexpectedChanges
+        )
+        if let reservedReport {
+            if report != reservedReport {
+                do {
+                    try reportLatch.replace(reservedReport, with: report)
+                } catch {
+                    return HomebrewContainmentExecutionResult(
+                        outcome: reservedReport.outcome,
+                        report: reservedReport,
+                        reportDeliveryPending: true
+                    )
+                }
+            }
+        } else {
+            try reportLatch.retain(report)
+        }
+        let pendingResult = HomebrewContainmentExecutionResult(
+            outcome: outcome,
+            report: report,
+            reportDeliveryPending: true
+        )
+        do {
+            try await reportSink.submit(report)
+        } catch {
+            return pendingResult
+        }
+        try reportLatch.clear(report)
+        return HomebrewContainmentExecutionResult(outcome: outcome, report: report)
+    }
+
+    private func makeReport(
+        outcome: HomebrewContainmentOutcomeV1,
+        executionID: UUID,
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext,
+        planDigest: Data,
+        preState: HomebrewAuthoritativePackageState,
+        postState: HomebrewAuthoritativePackageState? = nil,
+        unexpectedChanges: [HomebrewContainmentChangeV1] = []
+    ) throws -> HomebrewContainmentReportV1 {
         let report = HomebrewContainmentReportV1(
             executionId: executionID.uuidString.lowercased(),
             operation: operation,
@@ -350,7 +527,7 @@ package struct HomebrewContainmentCoordinator: Sendable {
             preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
                 preState.digest
             ),
-            postStateDigest: postState.map {
+            postStateDigest: outcome == .containmentUnknown ? nil : postState.map {
                 DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL($0.digest)
             },
             outcome: outcome,
@@ -359,12 +536,7 @@ package struct HomebrewContainmentCoordinator: Sendable {
             )
         )
         _ = try buildHomebrewContainmentReportBytesV1(report)
-        do {
-            try await reportSink.submit(report)
-        } catch {
-            throw HomebrewContainmentCoordinatorError.reportingFailed
-        }
-        return HomebrewContainmentExecutionResult(outcome: outcome, report: report)
+        return report
     }
 
     private static func diff(

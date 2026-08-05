@@ -61,25 +61,27 @@ struct URLSessionAgentHTTPTransportTests {
       idempotencyKey: "fresh-idempotency-key"
     )
     _ = try await transport.inventory(body: Data("inventory".utf8), credential: credential)
+    _ = try await transport.containment(body: Data("containment".utf8), credential: credential)
     _ = try await transport.policyTrustBootstrap(credential: credential)
     _ = try await transport.effectivePolicy(credential: credential)
 
     let requests = AgentHTTPStubURLProtocol.capturedRequests()
-    #expect(requests.count == 5)
-    #expect(requests.map(\.method) == ["POST", "POST", "POST", "POST", "GET"])
+    #expect(requests.count == 6)
+    #expect(requests.map(\.method) == ["POST", "POST", "POST", "POST", "POST", "GET"])
     #expect(
       requests.map(\.path) == [
         "/agent/v1/authentication/challenges",
         "/agent/v1/authentication/session",
         "/agent/v1/inventory/homebrew/snapshots",
+        "/agent/v1/policy/homebrew/containment-reports",
         "/agent/v1/policy/trust-bootstrap",
         "/agent/v1/policy/effective",
       ])
     #expect(
       requests.map(\.contentType)
-        == ["application/json", "application/json", "application/json", nil, nil])
-    #expect(requests.map(\.contentEncoding) == [nil, nil, nil, nil, nil])
-    #expect(requests.map(\.idempotencyKey) == [nil, "fresh-idempotency-key", nil, nil, nil])
+        == ["application/json", "application/json", "application/json", "application/json", nil, nil])
+    #expect(requests.map(\.contentEncoding) == [nil, nil, nil, nil, nil, nil])
+    #expect(requests.map(\.idempotencyKey) == [nil, "fresh-idempotency-key", nil, nil, nil, nil])
     #expect(
       requests.map(\.authorization) == [
         nil,
@@ -87,13 +89,15 @@ struct URLSessionAgentHTTPTransportTests {
         "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
         "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
         "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       ])
-    #expect(requests.map(\.timeout) == [30, 30, 30, 30, 30])
+    #expect(requests.map(\.timeout) == [30, 30, 30, 30, 30, 30])
     #expect(
       requests.map(\.body) == [
         Data("challenge".utf8),
         Data("session".utf8),
         Data("inventory".utf8),
+        Data("containment".utf8),
         Data(),
         Data(),
       ])
@@ -133,8 +137,21 @@ struct URLSessionAgentHTTPTransportTests {
         credential: credential
       )
     }
+    _ = try await transport.containment(
+      body: Data(repeating: 0, count: Int(HomebrewContainmentReportV1Limits.ingressBytes)),
+      credential: credential
+    )
+    await #expect(throws: AgentHTTPTransportError.requestTooLarge) {
+      _ = try await transport.containment(
+        body: Data(
+          repeating: 0,
+          count: Int(HomebrewContainmentReportV1Limits.ingressBytes) + 1
+        ),
+        credential: credential
+      )
+    }
 
-    #expect(AgentHTTPStubURLProtocol.capturedRequests().count == 2)
+    #expect(AgentHTTPStubURLProtocol.capturedRequests().count == 3)
   }
 
   @Test("session rejects noncanonical idempotency material before URLSession")

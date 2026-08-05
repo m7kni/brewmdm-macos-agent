@@ -1,12 +1,12 @@
 {
-  "originHash" : "147695c4928f8260c7b661eda4caf35cd69543910447d89ce900c56361a24f32",
+  "originHash" : "57f50d8e5342f1893ccae16ae91c0c291043334019a60fca89e40cc2ff22403f",
   "pins" : [
     {
       "identity" : "protocol",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/brewmdm/protocol.git",
       "state" : {
-        "revision" : "c9954fc1d74aab4ec0592b6919373b39d5949d02"
+        "revision" : "3c50c33e8c9c7fd5d17857a804c19df8362fdc21"
       }
     }
   ],

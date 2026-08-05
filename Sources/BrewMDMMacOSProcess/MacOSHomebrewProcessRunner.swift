@@ -1,4 +1,5 @@
 import BrewMDMInventoryCollector
+import BrewMDMProtocol
 import Darwin
 import Foundation
 
@@ -129,6 +130,57 @@ struct HomebrewProcessSpecification: Sendable {
             timeout = .seconds(15)
         }
     }
+
+    init(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) throws {
+        try Self.validate(target)
+        switch operation {
+        case .install:
+            guard target.kind == .formula else {
+                throw HomebrewMutationProcessError.invalidDependencyPlan
+            }
+            arguments = ["install", "--formula", "--force-bottle", target.identity]
+        case .uninstall:
+            let kindArgument = target.kind == .formula ? "--formula" : "--cask"
+            arguments = ["uninstall", kindArgument, target.identity]
+        case .upgrade:
+            throw HomebrewMutationProcessError.unsupportedOperation
+        }
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+
+    init(dependencyPlanFor target: HomebrewPackageReferenceV1) throws {
+        try Self.validate(target)
+        guard target.kind == .formula else {
+            throw HomebrewMutationProcessError.invalidDependencyPlan
+        }
+        arguments = ["deps", "--full-name", "--formula", target.identity]
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+
+    private static func validate(_ target: HomebrewPackageReferenceV1) throws {
+        do {
+            guard try canonicalizeHomebrewPackageReferencesV1([target]) == [target] else {
+                throw HomebrewMutationProcessError.invalidTarget
+            }
+        } catch {
+            throw HomebrewMutationProcessError.invalidTarget
+        }
+    }
+}
+
+enum HomebrewMutationProcessError: Error, Equatable, Sendable {
+    case invalidDependencyPlan
+    case invalidTarget
+    case unsupportedOperation
 }
 
 struct HomebrewProcessDeadline: Sendable {
@@ -160,7 +212,11 @@ enum HomebrewProcessEnvironment {
     ) -> [String: String] {
         [
             "HOME": homeDirectory,
+            "HOMEBREW_NO_ANALYTICS": "1",
+            "HOMEBREW_NO_ASK": "1",
             "HOMEBREW_NO_AUTO_UPDATE": "1",
+            "HOMEBREW_NO_ENV_HINTS": "1",
+            "HOMEBREW_NO_INSTALL_CLEANUP": "1",
             "LANG": "en_US.UTF-8",
             "LC_ALL": "en_US.UTF-8",
             "LOGNAME": accountName,
@@ -448,6 +504,13 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
     }
 
     public func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
+        let stdout = try await execute(
+            specification: HomebrewProcessSpecification(command: command)
+        )
+        return HomebrewCommandOutput(stdout: stdout)
+    }
+
+    func execute(specification: HomebrewProcessSpecification) async throws -> Data {
         let context = try CurrentMacOSHost.context()
         try MacOSHostSupport.validate(
             effectiveUserID: context.effectiveUserID,
@@ -459,11 +522,75 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
             homeDirectory: context.homeDirectory,
             temporaryDirectory: context.temporaryDirectory
         )
-        let stdout = try await executor.execute(
-            specification: HomebrewProcessSpecification(command: command),
+        return try await executor.execute(
+            specification: specification,
             environment: environment
         )
-        return HomebrewCommandOutput(stdout: stdout)
+    }
+}
+
+package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecuting,
+    Sendable
+{
+    private let runner: MacOSHomebrewProcessRunner
+
+    package init() {
+        runner = MacOSHomebrewProcessRunner()
+    }
+
+    init(processExecutor: any HomebrewProcessExecuting) {
+        runner = MacOSHomebrewProcessRunner(executor: processExecutor)
+    }
+
+    package func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async throws {
+        _ = try await runner.execute(
+            specification: HomebrewProcessSpecification(
+                operation: operation,
+                target: target
+            )
+        )
+    }
+}
+
+package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredicting,
+    Sendable
+{
+    private let runner: MacOSHomebrewProcessRunner
+
+    package init() {
+        runner = MacOSHomebrewProcessRunner()
+    }
+
+    init(processExecutor: any HomebrewProcessExecuting) {
+        runner = MacOSHomebrewProcessRunner(executor: processExecutor)
+    }
+
+    package func predict(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async throws -> HomebrewDependencyPlanV2 {
+        switch operation {
+        case .install:
+            let output = try await runner.execute(
+                specification: HomebrewProcessSpecification(dependencyPlanFor: target)
+            )
+            return try HomebrewDependencyPlanOutput.decode(
+                output,
+                operation: operation,
+                target: target
+            )
+        case .uninstall:
+            return HomebrewDependencyPlanV2(
+                operation: operation,
+                target: target,
+                references: try canonicalizeHomebrewPackageReferencesV1([target])
+            )
+        case .upgrade:
+            throw HomebrewMutationProcessError.unsupportedOperation
+        }
     }
 }
 

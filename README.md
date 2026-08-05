@@ -31,18 +31,23 @@ installer provenance, launchd definitions, a non-root daemon that owns
 interactive enrollment and its memory-only session, a separate typed-XPC CLI
 status boundary, and the status-only root helper. Its staged package includes a
 fixed uninstaller which stops those services before restoring the recorded
-ownership state. The package skeleton builds the five real release products,
+ownership state. The package skeleton builds the six real release products,
 uses ad-hoc signatures only for structural verification, and inspects the
 expanded component payload.
 
-This is not Developer ID signing, notarisation, installer-host, launchd,
-service-account, Homebrew-migration, root-helper, or physical-Mac acceptance
-evidence. Reporting still has no cadence or durable queue; enrollment has no
+The repository now contains the Developer ID signing and direct-key
+notarisation pipeline, but its final artifact and installed-host evidence must
+still be produced by the release gate. Inventory reporting still has no cadence
+or durable queue; containment reporting has one fixed capacity-one pending
+record rather than a journal or stream. Enrollment has no
 graphical UI or crash-resumable claim state; and there is no update channel or
 released artifact. The daemon mounts an atomic on-disk policy-trust store and
 derives an offline evaluator context from its verified last-known-good record,
-but no production Homebrew containment command or executor is mounted and no
-real-device containment checkpoint has been proven. See [reporting transport](docs/reporting-transport.md),
+and the package mounts the typed local install/uninstall-only
+`brewmdm-containment` executor. Offline enforcement may complete a permitted
+mutation, retain its report, and exit nonzero until the next invocation obtains
+a strict committed/replayed receipt. No real-device containment checkpoint has
+been proven. See [reporting transport](docs/reporting-transport.md),
 [enrollment transport](docs/enrollment-transport.md), and
 [device identity custody](docs/device-identity.md).
 
@@ -72,7 +77,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`c9954fc1d74aab4ec0592b6919373b39d5949d02`. Tags, branches and semantic
+`3c50c33e8c9c7fd5d17857a804c19df8362fdc21`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.
