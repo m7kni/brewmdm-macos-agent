@@ -1,18 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>BrewMDM</title>
-    <options customize="never" require-scripts="true"/>
+    <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
     <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
-    <installation-check script="installationCheck()"/>
-    <script>
-        function installationCheck() {
-            var architecture = system.runOnce("/usr/bin/arch");
-            if (architecture != "arm64" &amp;&amp; architecture != "arm64\n") {
-                return false;
-            }
-            return true;
-        }
-    </script>
     <choices-outline>
         <line choice="uk.brewmdm.agent"/>
     </choices-outline>
