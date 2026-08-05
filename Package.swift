@@ -46,7 +46,11 @@ let package = Package(
         ),
         .target(
             name: "BrewMDMMacOSProcess",
-            dependencies: ["BrewMDMInventoryCollector"]
+            dependencies: [
+                "BrewMDMInventoryCollector",
+                "BrewMDMPolicy",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
         ),
         .target(
             name: "BrewMDMDeviceIdentity",
@@ -184,7 +188,11 @@ let package = Package(
         ),
         .testTarget(
             name: "BrewMDMMacOSProcessTests",
-            dependencies: ["BrewMDMMacOSProcess"]
+            dependencies: [
+                "BrewMDMMacOSProcess",
+                "BrewMDMPolicy",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
         ),
         .testTarget(
             name: "BrewMDMDeviceIdentityTests",

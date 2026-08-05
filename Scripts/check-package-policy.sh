@@ -13,13 +13,13 @@ test -f "$manifest" || fail
 test -f "$resolved" || fail
 if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then fail; fi
 
-revision='1e8aeb3608815e68b8a0e6b69745f020d9004bd9'
+revision='72a8b79e7e7b67b1ee806057c10e082cf38e38c5'
 url='https://github.com/brewmdm/protocol.git'
 
 test "$(grep -Fxc "let protocolRevision = \"$revision\"" "$manifest")" -eq 1 || fail
 test "$(grep -Fc "url: \"$url\"" "$manifest")" -eq 1 || fail
 test "$(grep -Fc 'revision: protocolRevision' "$manifest")" -eq 1 || fail
-test "$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest")" -eq 16 || fail
+test "$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest")" -eq 18 || fail
 test "$(grep -Fc '.package(' "$manifest")" -eq 1 || fail
 if grep -Eq 'branch:|from:|exact:|\.upToNext|\.range' "$manifest"; then fail; fi
 
