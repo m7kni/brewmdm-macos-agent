@@ -9,6 +9,9 @@ case "$temporary_root" in
 esac
 trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 
+/usr/bin/grep -F 'var architecture = system.runOnce("/usr/bin/arch");' "$repo_root/Packaging/Distribution.xml" >/dev/null
+/usr/bin/grep -F 'if (architecture != "arm64" &amp;&amp; architecture != "arm64\n") {' "$repo_root/Packaging/Distribution.xml" >/dev/null
+
 package_root="$temporary_root/root"
 expanded="$temporary_root/expanded"
 component="$temporary_root/BrewMDMAgent.pkg"

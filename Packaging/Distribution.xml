@@ -6,7 +6,8 @@
     <installation-check script="installationCheck()"/>
     <script>
         function installationCheck() {
-            if (system.runOnce("/usr/bin/arch") != "arm64\n") {
+            var architecture = system.runOnce("/usr/bin/arch");
+            if (architecture != "arm64" &amp;&amp; architecture != "arm64\n") {
                 return false;
             }
             return true;
