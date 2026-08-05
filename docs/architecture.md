@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`b77f7f88592b965de1f93eb2ed475676f92ddf41`. Dependency direction is one way:
+`c9954fc1d74aab4ec0592b6919373b39d5949d02`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -97,23 +97,25 @@ revisions are independent monotonic namespaces; same-coordinate retry requires
 the exact authenticated envelope bytes, including its canonical signature set,
 and exact canonical payload bytes.
 
-The included store is an in-memory concurrency/conformance implementation. A
-production policy file store is still deferred; Wave 1 now provides only the
-separate root-only installer provenance directory, non-root service identity,
-and installation lock required to add such a store safely later. This library
-has no fetch, clock, Homebrew execution, package removal, UI, XPC, private-key
-or session authority. Its evaluator receives already-resolved canonical
-identities only.
+`DarwinAtomicPolicyTrustStore` is the mounted production store. It serializes
+the one verified record under `/private/var/db/brewmdm`, validates ownership,
+mode, framing and digest on read, and publishes replacements through a locked,
+fsynced temporary-file rename. Corrupt or unavailable state remains fail-closed.
+After policy refresh, the daemon derives an `OfflinePolicyEvaluator` context
+from that verified last-known-good record. The evaluator receives only
+already-resolved canonical identities; it has no fetch, clock, Homebrew
+execution, package removal, UI, XPC, private-key or session authority.
 
 ## Homebrew containment boundary
 
-Wave 2 containment is an operation-boundary control for a supported target
-Homebrew operation. It is not a sandbox around Homebrew, macOS, or a local
-administrator. Before the executor begins that operation, it evaluates the
-predicted dependency closure against the applicable policy, fail-closed for
-each policy section. A denied predicted identity prevents that supported
-operation from beginning; formula and cask inputs never fall through an
-untyped path.
+`HomebrewContainmentCoordinator` is currently a library-only operation-boundary
+control for a supported target Homebrew operation. No production coordinator
+command or Homebrew executor is mounted. It is not a sandbox around Homebrew,
+macOS, or a local administrator. When a caller supplies the fixed operation
+dependencies, it evaluates the predicted dependency closure against the
+applicable policy, fail-closed for each policy section. A denied predicted
+identity prevents that caller's supported operation from beginning; formula and
+cask inputs never fall through an untyped path.
 
 The prediction is a pre-execution decision aid, not an assertion that the
 actual Homebrew closure is exact or complete. After execution, the agent
@@ -122,12 +124,12 @@ denied change is recorded as a violation event and leaves the device in sticky
 non-compliance. If the required post-state cannot be obtained, containment is
 instead `containment-unknown`, which is likewise sticky and fail-closed.
 
-This mechanism does not prove that a denied package can never appear, and it
-does not automatically uninstall or otherwise destructively remediate
+This library mechanism does not prove that a denied package can never appear,
+and it does not automatically uninstall or otherwise destructively remediate
 unexpected changes. A local administrator remains outside this enforcement
-boundary. The consequence is deliberately limited and honest: BrewMDM can
-block a supported operation at its boundary and detect certain deviations from
-the state it can observe; it cannot claim complete Homebrew containment.
+boundary. It describes the intended supported-operation behavior, not a
+real-device containment result: no such checkpoint has been proven. It cannot
+support a claim of complete Homebrew containment.
 
 ## Platform support
 
@@ -155,9 +157,10 @@ unverified until the external gate runs.
 
 There is no reporting daemon work loop, durable report queue, reporting
 cadence, graphical enrollment UI, claim/session persistence, tenant authority,
-policy file store, package mutation endpoint, policy-delivery enforcement,
-update channel, release tag, distributed binary, Developer ID signing,
-notarisation, or verified installed-host behavior. The current CLI is
-status-only; the root helper is typed-XPC status-only; package installation and
-removal are fixed installer operations rather than a general command surface.
-Apple MDM/DDM remains a separate future bounded context and protocol namespace.
+package mutation endpoint, mounted Homebrew containment command or executor,
+policy-delivery enforcement, update channel, release tag, distributed binary,
+Developer ID signing, notarisation, or verified installed-host behavior. The
+current CLI is status-only; the root helper is typed-XPC status-only; package
+installation and removal are fixed installer operations rather than a general
+command surface. Apple MDM/DDM remains a separate future bounded context and
+protocol namespace.

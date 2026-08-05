@@ -38,9 +38,11 @@ expanded component payload.
 This is not Developer ID signing, notarisation, installer-host, launchd,
 service-account, Homebrew-migration, root-helper, or physical-Mac acceptance
 evidence. Reporting still has no cadence or durable queue; enrollment has no
-graphical UI or crash-resumable claim state; policy persistence remains an
-in-memory conformance store;
-and there is no update channel or released artifact. See [reporting transport](docs/reporting-transport.md),
+graphical UI or crash-resumable claim state; and there is no update channel or
+released artifact. The daemon mounts an atomic on-disk policy-trust store and
+derives an offline evaluator context from its verified last-known-good record,
+but no production Homebrew containment command or executor is mounted and no
+real-device containment checkpoint has been proven. See [reporting transport](docs/reporting-transport.md),
 [enrollment transport](docs/enrollment-transport.md), and
 [device identity custody](docs/device-identity.md).
 
@@ -70,7 +72,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`b77f7f88592b965de1f93eb2ed475676f92ddf41`. Tags, branches and semantic
+`c9954fc1d74aab4ec0592b6919373b39d5949d02`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.
