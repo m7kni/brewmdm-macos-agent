@@ -1,0 +1,418 @@
+import BrewMDMPolicy
+import BrewMDMProtocol
+import CryptoKit
+import Foundation
+
+package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
+    package struct Entry: Equatable, Sendable {
+        package let reference: HomebrewPackageReferenceV1
+        package let contentDigest: Data
+
+        package init(reference: HomebrewPackageReferenceV1, contentDigest: Data) {
+            self.reference = reference
+            self.contentDigest = contentDigest
+        }
+    }
+
+    package let entries: [Entry]
+    package let digest: Data
+
+    package init(entries: [Entry]) throws {
+        let references = try canonicalizeHomebrewPackageReferencesV1(
+            entries.map(\.reference)
+        )
+        let entriesByReference = Dictionary(
+            uniqueKeysWithValues: entries.map { (StateKey($0.reference), $0) }
+        )
+        let canonicalEntries = try references.map { reference in
+            guard let entry = entriesByReference[StateKey(reference)],
+                  entry.contentDigest.count
+                    == Int(HomebrewContainmentReportV1Limits.digestBytes)
+            else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            return entry
+        }
+        self.entries = canonicalEntries
+        digest = try Self.hash(canonicalEntries)
+    }
+
+    private static func hash(_ entries: [Entry]) throws -> Data {
+        var bytes = Data()
+        for frame in [Data("brewmdm.homebrew-authoritative-state/v1".utf8)]
+            + entries.flatMap({ entry in
+                [
+                    Data(entry.reference.kind.rawValue.utf8),
+                    Data(entry.reference.identity.utf8),
+                    entry.contentDigest,
+                ]
+            })
+        {
+            try appendFrame(frame, to: &bytes)
+        }
+        return Data(SHA256.hash(data: bytes))
+    }
+
+    private static func appendFrame(_ frame: Data, to output: inout Data) throws {
+        var remainingLength = frame.count
+        var encodedLength = Data(
+            repeating: 0,
+            count: Int(HomebrewContainmentReportV1Limits.frameLengthBytes)
+        )
+        for index in encodedLength.indices.reversed() {
+            encodedLength[index] = UInt8(truncatingIfNeeded: remainingLength)
+            remainingLength >>= UInt8.bitWidth
+        }
+        guard remainingLength == 0 else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        output.append(encodedLength)
+        output.append(frame)
+    }
+}
+
+package protocol HomebrewDependencyPlanPredicting: Sendable {
+    func predict(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async throws -> HomebrewDependencyPlanV2
+}
+
+package protocol HomebrewAuthoritativeStateCollecting: Sendable {
+    func collect() async throws -> HomebrewAuthoritativePackageState
+}
+
+package protocol HomebrewFixedOperationExecuting: Sendable {
+    func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async throws
+}
+
+package protocol HomebrewContainmentReportSinking: Sendable {
+    func submit(_ report: HomebrewContainmentReportV1) async throws
+}
+
+package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
+    package let outcome: HomebrewContainmentOutcomeV1
+    package let report: HomebrewContainmentReportV1?
+}
+
+package enum HomebrewContainmentCoordinatorError: Error, Equatable, Sendable {
+    case invalidState
+    case reportingFailed
+}
+
+package struct HomebrewContainmentCoordinator: Sendable {
+    private let predictor: any HomebrewDependencyPlanPredicting
+    private let stateCollector: any HomebrewAuthoritativeStateCollecting
+    private let executor: any HomebrewFixedOperationExecuting
+    private let reportSink: any HomebrewContainmentReportSinking
+
+    package init(
+        predictor: any HomebrewDependencyPlanPredicting,
+        stateCollector: any HomebrewAuthoritativeStateCollecting,
+        executor: any HomebrewFixedOperationExecuting,
+        reportSink: any HomebrewContainmentReportSinking
+    ) {
+        self.predictor = predictor
+        self.stateCollector = stateCollector
+        self.executor = executor
+        self.reportSink = reportSink
+    }
+
+    package func execute(
+        executionID: UUID,
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext?
+    ) async throws -> HomebrewContainmentExecutionResult {
+        guard let policy else {
+            return HomebrewContainmentExecutionResult(
+                outcome: .policyUnavailableOrCorrupt,
+                report: nil
+            )
+        }
+        let preState = try await stateCollector.collect()
+
+        let targetOnlyReferences = try canonicalizeHomebrewPackageReferencesV1([target])
+        let targetOnlyPlanDigest = try hashHomebrewDependencyPlanV2(
+            operation: operation,
+            target: target,
+            references: targetOnlyReferences
+        )
+        guard admission(for: target, using: policy) == .admitted else {
+            return try await record(
+                outcome: .targetDenied,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: targetOnlyPlanDigest,
+                preState: preState
+            )
+        }
+
+        let plan: HomebrewDependencyPlanV2
+        do {
+            let predicted = try await predictor.predict(operation: operation, target: target)
+            let canonical = try canonicalizeHomebrewPackageReferencesV1(predicted.references)
+            guard predicted.operation == operation,
+                  predicted.target == target,
+                  predicted.references == canonical
+            else {
+                return try await record(
+                    outcome: .predictionUnavailableOrAmbiguous,
+                    executionID: executionID,
+                    operation: operation,
+                    target: target,
+                    policy: policy,
+                    planDigest: targetOnlyPlanDigest,
+                    preState: preState
+                )
+            }
+            _ = try buildHomebrewDependencyPlanBytesV2(
+                operation: predicted.operation,
+                target: predicted.target,
+                references: predicted.references
+            )
+            plan = predicted
+        } catch {
+            return try await record(
+                outcome: .predictionUnavailableOrAmbiguous,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: targetOnlyPlanDigest,
+                preState: preState
+            )
+        }
+
+        let planDigest = try hashHomebrewDependencyPlanV2(
+            operation: plan.operation,
+            target: plan.target,
+            references: plan.references
+        )
+        guard plan.references.allSatisfy({ admission(for: $0, using: policy) == .admitted }) else {
+            return try await record(
+                outcome: .predictedMemberDenied,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState
+            )
+        }
+
+        let immediatePreState = try await stateCollector.collect()
+        guard immediatePreState == preState else {
+            return try await record(
+                outcome: .preStateChanged,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState
+            )
+        }
+
+        let executionSucceeded: Bool
+        do {
+            try await executor.execute(operation: operation, target: target)
+            executionSucceeded = true
+        } catch {
+            executionSucceeded = false
+        }
+
+        let postState: HomebrewAuthoritativePackageState
+        do {
+            postState = try await stateCollector.collect()
+        } catch {
+            return try await record(
+                outcome: .containmentUnknown,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState
+            )
+        }
+
+        let actualChanges: [HomebrewStateChange]
+        do {
+            actualChanges = try Self.diff(preState: preState, postState: postState)
+        } catch {
+            return try await record(
+                outcome: .containmentUnknown,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState,
+                postState: postState
+            )
+        }
+        let predictedKeys = Set(plan.references.map(StateKey.init))
+        let evaluatedChanges = actualChanges.map { change in
+            HomebrewContainmentChangeV1(
+                reference: change.reference,
+                change: change.change,
+                admission: admission(for: change.reference, using: policy) == .admitted
+                    ? .admitted : .denied
+            )
+        }
+        let unexpectedChanges = evaluatedChanges.filter {
+            !predictedKeys.contains(StateKey($0.reference))
+        }
+
+        guard UInt64(unexpectedChanges.count)
+            <= HomebrewContainmentReportV1Limits.unexpectedChanges
+        else {
+            return try await record(
+                outcome: .containmentUnknown,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState,
+                postState: postState
+            )
+        }
+
+        let outcome: HomebrewContainmentOutcomeV1
+        if evaluatedChanges.contains(where: { $0.admission == .denied }) {
+            outcome = .containmentBreach
+        } else if executionSucceeded, !unexpectedChanges.isEmpty {
+            outcome = .executedWithAdmittedDivergence
+        } else if executionSucceeded {
+            outcome = .executedContained
+        } else {
+            outcome = .executionFailedContained
+        }
+
+        return try await record(
+            outcome: outcome,
+            executionID: executionID,
+            operation: operation,
+            target: target,
+            policy: policy,
+            planDigest: planDigest,
+            preState: preState,
+            postState: postState,
+            unexpectedChanges: unexpectedChanges
+        )
+    }
+
+    private func admission(
+        for reference: HomebrewPackageReferenceV1,
+        using policy: PolicyEnforcementContext
+    ) -> PolicyPackageAdmissionV2 {
+        let kind: PolicyPackageKindV2
+        switch reference.kind {
+        case .formula:
+            kind = .formula
+        case .cask:
+            kind = .cask
+        }
+        return policy.evaluator.admission(
+            for: PolicyPackageEvaluationInputV2(
+                kind: kind,
+                identity: reference.identity,
+                isLocalPath: false
+            )
+        )
+    }
+
+    private func record(
+        outcome: HomebrewContainmentOutcomeV1,
+        executionID: UUID,
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext,
+        planDigest: Data,
+        preState: HomebrewAuthoritativePackageState,
+        postState: HomebrewAuthoritativePackageState? = nil,
+        unexpectedChanges: [HomebrewContainmentChangeV1] = []
+    ) async throws -> HomebrewContainmentExecutionResult {
+        let report = HomebrewContainmentReportV1(
+            executionId: executionID.uuidString.lowercased(),
+            operation: operation,
+            target: target,
+            effectiveRevision: policy.effectiveRevision,
+            authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest,
+            planDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(planDigest),
+            preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                preState.digest
+            ),
+            postStateDigest: postState.map {
+                DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL($0.digest)
+            },
+            outcome: outcome,
+            unexpectedChanges: try canonicalizeHomebrewContainmentChangesV1(
+                unexpectedChanges
+            )
+        )
+        _ = try buildHomebrewContainmentReportBytesV1(report)
+        do {
+            try await reportSink.submit(report)
+        } catch {
+            throw HomebrewContainmentCoordinatorError.reportingFailed
+        }
+        return HomebrewContainmentExecutionResult(outcome: outcome, report: report)
+    }
+
+    private static func diff(
+        preState: HomebrewAuthoritativePackageState,
+        postState: HomebrewAuthoritativePackageState
+    ) throws -> [HomebrewStateChange] {
+        let before = Dictionary(
+            uniqueKeysWithValues: preState.entries.map { (StateKey($0.reference), $0) }
+        )
+        let after = Dictionary(
+            uniqueKeysWithValues: postState.entries.map { (StateKey($0.reference), $0) }
+        )
+        let referencesByKey = Dictionary(
+            (preState.entries + postState.entries).map {
+                (StateKey($0.reference), $0.reference)
+            },
+            uniquingKeysWith: { current, _ in current }
+        )
+        let canonicalReferences = try canonicalizeHomebrewPackageReferencesV1(
+            Array(referencesByKey.values)
+        )
+        return canonicalReferences.compactMap { reference -> HomebrewStateChange? in
+            let key = StateKey(reference)
+            switch (before[key], after[key]) {
+            case (nil, .some):
+                return HomebrewStateChange(reference: reference, change: .added)
+            case (.some, nil):
+                return HomebrewStateChange(reference: reference, change: .removed)
+            case (.some(let old), .some(let new)) where old.contentDigest != new.contentDigest:
+                return HomebrewStateChange(reference: reference, change: .changed)
+            default:
+                return nil
+            }
+        }
+    }
+}
+
+private struct StateKey: Hashable, Sendable {
+    let kind: String
+    let identity: String
+
+    init(_ reference: HomebrewPackageReferenceV1) {
+        kind = reference.kind.rawValue
+        identity = reference.identity
+    }
+}
+
+private struct HomebrewStateChange: Sendable {
+    let reference: HomebrewPackageReferenceV1
+    let change: HomebrewContainmentChangeKindV1
+}
