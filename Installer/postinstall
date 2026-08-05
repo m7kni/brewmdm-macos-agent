@@ -18,4 +18,54 @@ fi
 # The lifecycle executable exposes no command, path, owner, group, or argv
 # input. It owns creation/read-back of the fixed service account and the
 # transactional fixed-prefix ownership migration.
-exec "$lifecycle" install
+"$lifecycle" install
+
+bootstrap_system_service() {
+    label=$1
+    plist="/Library/LaunchDaemons/$label.plist"
+    /bin/launchctl bootstrap system "$plist"
+    /bin/launchctl print "system/$label" >/dev/null
+}
+
+console_uid=$(/usr/bin/stat -f '%u' /dev/console)
+case "$console_uid" in
+    ''|*[!0-9]*) exit 70 ;;
+esac
+
+recover_fixed_services() {
+    recovery_failed=0
+    for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment
+    do
+        if ! /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+            /bin/launchctl bootstrap system "/Library/LaunchDaemons/$label.plist" >/dev/null 2>&1 || recovery_failed=1
+        fi
+    done
+    if [ "$console_uid" -ne 0 ] && ! /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
+        /bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist >/dev/null 2>&1 || recovery_failed=1
+    fi
+    return "$recovery_failed"
+}
+
+restart_system_service() {
+    label=$1
+    if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+        /bin/launchctl bootout "system/$label"
+    fi
+    bootstrap_system_service "$label"
+}
+
+# If any restart or later user-agent step fails, make one compensating attempt
+# to leave every fixed system job loaded before PackageKit receives failure.
+trap 'recover_fixed_services || true' EXIT HUP INT TERM
+restart_system_service uk.brewmdm.root-helper
+restart_system_service uk.brewmdm.daemon
+restart_system_service uk.brewmdm.containment
+
+if [ "$console_uid" -ne 0 ]; then
+    if /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
+        /bin/launchctl bootout "gui/$console_uid/uk.brewmdm.user-agent"
+    fi
+    /bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist
+    /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null
+fi
+trap - EXIT HUP INT TERM

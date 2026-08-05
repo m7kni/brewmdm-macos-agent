@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>uk.brewmdm.containment</string>
+    <key>Program</key>
+    <string>/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>UserName</key>
+    <string>brewmdm</string>
+    <key>GroupName</key>
+    <string>brewmdm</string>
+    <key>WorkingDirectory</key>
+    <string>/var/db/brewmdm</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <string>__BREWMDM_CONTAINMENT_CADENCE_SECONDS__</string>
+</dict>
+</plist>

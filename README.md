@@ -44,7 +44,10 @@ graphical UI or crash-resumable claim state; and there is no update channel or
 released artifact. The daemon mounts an atomic on-disk policy-trust store and
 derives an offline evaluator context from its verified last-known-good record,
 and the package mounts the typed local install/uninstall-only
-`brewmdm-containment` executor. Offline enforcement may complete a permitted
+`brewmdm-containment` executor plus a protocol-cadenced LaunchDaemon. Scheduled
+runs refresh authenticated policy, flush the pending-report latch, install
+missing required formulae, and uninstall prohibited formulae or casks; cask
+installation and every generic command surface remain fail-closed. Offline enforcement may complete a permitted
 mutation, retain its report, and exit nonzero until the next invocation obtains
 a strict committed/replayed receipt. No real-device containment checkpoint has
 been proven. See [reporting transport](docs/reporting-transport.md),
@@ -77,7 +80,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`3c50c33e8c9c7fd5d17857a804c19df8362fdc21`. Tags, branches and semantic
+`a69139ccbbb0429eb733a404ef6bb46fab48825c`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.

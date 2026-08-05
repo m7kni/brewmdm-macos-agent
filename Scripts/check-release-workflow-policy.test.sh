@@ -42,7 +42,7 @@ expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/3c50c33e8c9c7fd5d17857a804c19df8362fdc21/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+    's/a69139ccbbb0429eb733a404ef6bb46fab48825c/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
@@ -71,6 +71,11 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's#\.private-dependencies/protocol/schema/endpoint-update-limits\.v1\.json#wrong/limits.json#' \
     "$temporary_root/workflow.yml"
 expect_failure changed-package-limits-source "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#\.private-dependencies/protocol/schema/homebrew-containment-runtime-limits\.v1\.json#wrong/containment-limits.json#' \
+    "$temporary_root/workflow.yml"
+expect_failure changed-containment-limits-source "$temporary_root/workflow.yml" "$packager"
 
 cp "$packager" "$temporary_root/build-package.sh"
 perl -0pi -e 's/--key "\$BREWMDM_NOTARY_KEY"/--keychain-profile legacy/' \

@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`3c50c33e8c9c7fd5d17857a804c19df8362fdc21`. Dependency direction is one way:
+`a69139ccbbb0429eb733a404ef6bb46fab48825c`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -110,8 +110,8 @@ execution, package removal, UI, XPC, private-key or session authority.
 
 `brewmdm-containment` is the packaged local operation-boundary coordinator at
 `/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment`.
-It runs as the non-root `brewmdm` service identity and accepts exactly an
-`install|uninstall`, `formula|cask`, and canonical Homebrew identity. Formula
+It runs as the non-root `brewmdm` service identity. Manual invocation accepts
+exactly an `install|uninstall`, `formula|cask`, and canonical Homebrew identity. Formula
 install and formula/cask uninstall use fixed native commands. Cask install
 fails closed before planning or mutation because Homebrew's supported `deps`
 output does not preserve formula-versus-cask dependency kind. A
@@ -122,6 +122,16 @@ fails closed for every other executable, argv, path, operation or package kind.
 It is not a sandbox around Homebrew, macOS, or a local administrator. A denied
 predicted identity prevents the supported operation from beginning; formula and
 cask inputs never fall through an untyped path.
+
+The package also installs `uk.brewmdm.containment` as a fixed system
+LaunchDaemon. It runs at load and at the protocol-owned reconciliation cadence
+with zero arguments. Each scheduled run must refresh authenticated policy
+before mutation, flush the durable pending-report latch, install missing
+required formulae, and uninstall prohibited formulae or casks. A missing
+required cask fails the whole cycle closed because cask installation remains
+outside the supported boundary. Every selected remediation is revalidated
+against the latest atomic policy immediately before its fixed operation. This
+timer is not a remote command channel and adds no generic executable surface.
 
 The prediction is a pre-execution decision aid, not an assertion that the
 actual Homebrew closure is exact or complete. After execution, the agent
@@ -139,9 +149,9 @@ strict execution-matched `committed` or `replayed` receipt before a new
 mutation can begin. This is a capacity-one fail-closed latch, not a generic
 journal, queue, report stream, or retrying daemon.
 
-This library mechanism does not prove that a denied package can never appear,
-and it does not automatically uninstall or otherwise destructively remediate
-unexpected changes. A local administrator remains outside this enforcement
+This mechanism does not prove that a denied package can never appear. Scheduled
+reconciliation removes only identities prohibited by the current policy; it
+does not infer or execute generic cleanup for unexpected changes. A local administrator remains outside this enforcement
 boundary. It describes the intended supported-operation behavior, not a
 real-device containment result: no such checkpoint has been proven. It cannot
 support a claim of complete Homebrew containment.
@@ -167,7 +177,7 @@ products, and the protected release path signs nested executables, signs the
 installer, notarises with direct key material, staples, assesses, and emits
 digest/provenance sidecars. Those scripts are structural evidence only until
 the external gate produces and independently verifies the artifact;
-installation, launchd bootstrap, service-account, Homebrew-migration,
+installation, live launchd execution, service-account, Homebrew-migration,
 root-helper, and macOS 26/27 host acceptance remain separately unverified.
 
 ## Explicitly absent
@@ -176,7 +186,7 @@ There is no reporting daemon work loop, general report queue or stream,
 inventory-reporting cadence, graphical enrollment UI, claim/session
 persistence, tenant authority,
 remote package-mutation endpoint, generic command executor,
-policy-delivery enforcement, update channel, release tag, distributed binary,
+remote command dispatch, update channel, release tag, distributed binary,
 public release, or verified installed-host behavior. The
 current CLI is status-only; the root helper is typed-XPC status-only; package
 installation and removal are fixed installer operations rather than a general

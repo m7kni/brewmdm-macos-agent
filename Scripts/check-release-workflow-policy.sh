@@ -12,7 +12,7 @@ packager=$2
 test -f "$workflow" || fail
 test -f "$packager" || fail
 
-protocol_revision='3c50c33e8c9c7fd5d17857a804c19df8362fdc21'
+protocol_revision='a69139ccbbb0429eb733a404ef6bb46fab48825c'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 
@@ -44,6 +44,7 @@ test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fai
 test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-limits.v1.json" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/homebrew-containment-runtime-limits.v1.json" \' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 7 || fail
 for secret in \
@@ -76,7 +77,9 @@ test "$(grep -Fxc '    --key "$BREWMDM_NOTARY_KEY" \' "$packager")" -eq 1 || fai
 test "$(grep -Fxc '    --key-id "$BREWMDM_NOTARY_KEY_ID" \' "$packager")" -eq 1 || fail
 test "$(grep -Fxc '    --issuer "$BREWMDM_NOTARY_ISSUER" \' "$packager")" -eq 1 || fail
 test "$(grep -Fxc ': "${BREWMDM_ENDPOINT_UPDATE_LIMITS:?set BREWMDM_ENDPOINT_UPDATE_LIMITS}"' "$packager")" -eq 1 || fail
+test "$(grep -Fxc ': "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"' "$packager")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \' "$packager")" -eq 1 || fail
+test "$(grep -Fxc 'BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNTIME_LIMITS" \' "$packager")" -eq 1 || fail
 if grep -Eq -- '--keychain-profile|store-credentials|gh[[:space:]]+release|actions/create-release' "$workflow" "$packager"; then
     fail
 fi

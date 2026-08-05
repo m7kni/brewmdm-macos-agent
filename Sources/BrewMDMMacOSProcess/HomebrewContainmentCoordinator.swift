@@ -162,7 +162,9 @@ package enum HomebrewContainmentCoordinatorError: Error, Equatable, Sendable {
     case operationInProgress
 }
 
-package actor HomebrewContainmentCoordinator {
+package actor HomebrewContainmentCoordinator:
+    HomebrewContainmentScheduledOperationRunning
+{
     private var isOperationInProgress = false
     private let policyProvider: any HomebrewPolicyEnforcementContextProviding
     private let predictor: any HomebrewDependencyPlanPredicting
@@ -193,24 +195,41 @@ package actor HomebrewContainmentCoordinator {
         operation requestedOperation: HomebrewContainmentOperation,
         target: HomebrewPackageReferenceV1
     ) async throws -> HomebrewContainmentExecutionResult {
+        try await execute(
+            executionID: executionID,
+            operation: requestedOperation,
+            target: target,
+            scheduledReconciliation: false
+        )
+    }
+
+    package func executeScheduled(
+        executionID: UUID,
+        operation requestedOperation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1
+    ) async throws -> HomebrewContainmentExecutionResult {
+        try await execute(
+            executionID: executionID,
+            operation: requestedOperation,
+            target: target,
+            scheduledReconciliation: true
+        )
+    }
+
+    private func execute(
+        executionID: UUID,
+        operation requestedOperation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1,
+        scheduledReconciliation: Bool
+    ) async throws -> HomebrewContainmentExecutionResult {
         guard !isOperationInProgress else {
             throw HomebrewContainmentCoordinatorError.operationInProgress
         }
         isOperationInProgress = true
         defer { isOperationInProgress = false }
 
-        if let pendingReport = try reportLatch.pendingReport() {
-            let pendingResult = HomebrewContainmentExecutionResult(
-                outcome: pendingReport.outcome,
-                report: pendingReport,
-                reportDeliveryPending: true
-            )
-            do {
-                try await reportSink.submit(pendingReport)
-            } catch {
-                return pendingResult
-            }
-            try reportLatch.clear(pendingReport)
+        if let pendingResult = try await flushPendingReportWithoutLease() {
+            return pendingResult
         }
 
         let operation = requestedOperation.protocolOperation
@@ -231,7 +250,13 @@ package actor HomebrewContainmentCoordinator {
             target: target,
             references: targetOnlyReferences
         )
-        guard admission(for: target, using: policy) == .admitted else {
+        guard operationIsAuthorized(
+            requestedOperation,
+            target: target,
+            policy: policy,
+            state: preState,
+            scheduledReconciliation: scheduledReconciliation
+        ) else {
             return try await record(
                 outcome: .targetDenied,
                 executionID: executionID,
@@ -284,7 +309,13 @@ package actor HomebrewContainmentCoordinator {
             target: plan.target,
             references: plan.references
         )
-        guard plan.references.allSatisfy({ admission(for: $0, using: policy) == .admitted }) else {
+        guard planIsAuthorized(
+            plan,
+            requestedOperation: requestedOperation,
+            policy: policy,
+            state: preState,
+            scheduledReconciliation: scheduledReconciliation
+        ) else {
             return try await record(
                 outcome: .predictedMemberDenied,
                 executionID: executionID,
@@ -317,7 +348,13 @@ package actor HomebrewContainmentCoordinator {
                 report: nil
             )
         }
-        guard plan.references.allSatisfy({ admission(for: $0, using: policy) == .admitted }) else {
+        guard planIsAuthorized(
+            plan,
+            requestedOperation: requestedOperation,
+            policy: policy,
+            state: immediatePreState,
+            scheduledReconciliation: scheduledReconciliation
+        ) else {
             return try await record(
                 outcome: .predictedMemberDenied,
                 executionID: executionID,
@@ -410,11 +447,19 @@ package actor HomebrewContainmentCoordinator {
         }
 
         let outcome: HomebrewContainmentOutcomeV1
-        if evaluatedChanges.contains(where: { $0.admission == .denied }) {
+        let targetPostconditionSatisfied = !scheduledReconciliation
+            || Self.targetPostconditionSatisfied(
+                operation: operation,
+                target: target,
+                postState: postState
+            )
+        if unexpectedChanges.contains(where: { $0.admission == .denied }) {
             outcome = .containmentBreach
-        } else if executionSucceeded, !unexpectedChanges.isEmpty {
+        } else if executionSucceeded, targetPostconditionSatisfied,
+                  !unexpectedChanges.isEmpty
+        {
             outcome = .executedWithAdmittedDivergence
-        } else if executionSucceeded {
+        } else if executionSucceeded, targetPostconditionSatisfied {
             outcome = .executedContained
         } else {
             outcome = .executionFailedContained
@@ -432,6 +477,33 @@ package actor HomebrewContainmentCoordinator {
             unexpectedChanges: unexpectedChanges,
             reservedReport: reservedReport
         )
+    }
+
+    package func flushPendingReport() async throws -> HomebrewContainmentExecutionResult? {
+        guard !isOperationInProgress else {
+            throw HomebrewContainmentCoordinatorError.operationInProgress
+        }
+        isOperationInProgress = true
+        defer { isOperationInProgress = false }
+        return try await flushPendingReportWithoutLease()
+    }
+
+    private func flushPendingReportWithoutLease()
+        async throws -> HomebrewContainmentExecutionResult?
+    {
+        guard let pendingReport = try reportLatch.pendingReport() else { return nil }
+        let pendingResult = HomebrewContainmentExecutionResult(
+            outcome: pendingReport.outcome,
+            report: pendingReport,
+            reportDeliveryPending: true
+        )
+        do {
+            try await reportSink.submit(pendingReport)
+        } catch {
+            return pendingResult
+        }
+        try reportLatch.clear(pendingReport)
+        return nil
     }
 
     private func admission(
@@ -452,6 +524,83 @@ package actor HomebrewContainmentCoordinator {
                 isLocalPath: false
             )
         )
+    }
+
+    private func operationIsAuthorized(
+        _ operation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext,
+        state: HomebrewAuthoritativePackageState,
+        scheduledReconciliation: Bool
+    ) -> Bool {
+        guard scheduledReconciliation else {
+            return admission(for: target, using: policy) == .admitted
+        }
+        let formulae = state.entries.compactMap {
+            $0.reference.kind == .formula ? $0.reference.identity : nil
+        }
+        let casks = state.entries.compactMap {
+            $0.reference.kind == .cask ? $0.reference.identity : nil
+        }
+        guard case .evaluated(let evaluation) = policy.evaluator.evaluate(
+            PolicyEvaluationInputV2(
+                formulae: formulae,
+                casks: casks,
+                requestedFormulae: [],
+                requestedCasks: [],
+                containsLocalPathInstall: false
+            )
+        ) else { return false }
+        switch (operation, target.kind) {
+        case (.install, .formula):
+            return evaluation.missingRequiredFormulae.contains(target.identity)
+        case (.install, .cask):
+            return false
+        case (.uninstall, .formula):
+            return evaluation.prohibitedFormulae.contains(target.identity)
+        case (.uninstall, .cask):
+            return evaluation.prohibitedCasks.contains(target.identity)
+        }
+    }
+
+    private func planIsAuthorized(
+        _ plan: HomebrewDependencyPlanV2,
+        requestedOperation: HomebrewContainmentOperation,
+        policy: PolicyEnforcementContext,
+        state: HomebrewAuthoritativePackageState,
+        scheduledReconciliation: Bool
+    ) -> Bool {
+        if scheduledReconciliation {
+            guard operationIsAuthorized(
+                requestedOperation,
+                target: plan.target,
+                policy: policy,
+                state: state,
+                scheduledReconciliation: true
+            ) else { return false }
+            if requestedOperation == .uninstall {
+                return plan.references == [plan.target]
+            }
+        }
+        return plan.references.allSatisfy {
+            admission(for: $0, using: policy) == .admitted
+        }
+    }
+
+    private static func targetPostconditionSatisfied(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        postState: HomebrewAuthoritativePackageState
+    ) -> Bool {
+        let targetIsPresent = postState.entries.contains { $0.reference == target }
+        switch operation {
+        case .install:
+            return targetIsPresent
+        case .uninstall:
+            return !targetIsPresent
+        case .upgrade:
+            return false
+        }
     }
 
     private func record(

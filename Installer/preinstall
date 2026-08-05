@@ -28,3 +28,7 @@ installer_state_directory="/private/var/db/brewmdm-installer"
 if [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$installer_state_directory")" != "0:0:700" ]; then
     exit 65
 fi
+
+# Existing jobs remain loaded while PackageKit replaces the payload. A failure
+# before postinstall therefore leaves the prior mapped executables running;
+# postinstall owns the bounded stop/bootstrap window and compensation.

@@ -10,6 +10,9 @@ fi
 
 # All launchd targets are fixed. A loaded root service must stop successfully
 # before ownership is restored; an absent service is already safely stopped.
+if /bin/launchctl print system/uk.brewmdm.containment >/dev/null 2>&1; then
+    /bin/launchctl bootout system/uk.brewmdm.containment
+fi
 if /bin/launchctl print system/uk.brewmdm.root-helper >/dev/null 2>&1; then
     /bin/launchctl bootout system/uk.brewmdm.root-helper
 fi
@@ -52,6 +55,7 @@ remove_daemon_bundle_and_prove_absent() {
 
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.daemon.plist"
+remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.containment.plist"
 remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"
 remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"
 remove_daemon_bundle_and_prove_absent

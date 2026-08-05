@@ -180,6 +180,83 @@ struct HomebrewContainmentCoordinatorTests {
         ])
     }
 
+    @Test("scheduled reconciliation may remove an exact prohibited target")
+    func scheduledReconciliationRemovesProhibitedTarget() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open, prohibited: [target.identity]),
+            casks: rules(admission: .open)
+        )
+        let installed = try authoritativeState([
+            stateEntry(target, marker: 0x33),
+        ])
+        let absent = try authoritativeState([])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy]),
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .uninstall,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [installed, installed, absent]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeScheduled(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000104")!,
+            operation: .uninstall,
+            target: target
+        )
+
+        #expect(result.outcome == .executedContained)
+        #expect(result.report?.unexpectedChanges == [])
+        #expect(await executor.executionCount == 1)
+    }
+
+    @Test("scheduled formula install loses authority when it is no longer required")
+    func scheduledInstallRechecksRequiredAuthority() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let required = try await makePolicyContext(
+            formulae: rules(
+                admission: .open,
+                required: [target.identity]
+            ),
+            casks: rules(admission: .open)
+        )
+        let noLongerRequired = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let absent = try authoritativeState([])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [required, noLongerRequired]),
+            predictor: PlanPredictor(
+                plan: HomebrewDependencyPlanV2(
+                    operation: .install,
+                    target: target,
+                    references: [target]
+                )
+            ),
+            stateCollector: StateCollector(states: [absent, absent]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeScheduled(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000105")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .predictedMemberDenied)
+        #expect(await executor.executionCount == 0)
+    }
+
     @Test("failure to establish post-state is containment unknown")
     func missingPostStateIsContainmentUnknown() async throws {
         let target = reference(.formula, "homebrew/core/git")

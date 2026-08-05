@@ -7,8 +7,10 @@ cd "$repo_root"
 Scripts/check-package-policy.test.sh
 Scripts/check-ci-policy.test.sh
 Scripts/check-release-workflow-policy.test.sh
+Scripts/check-containment-composition.test.sh
 Scripts/check-license.sh
 Installer/test-brewmdm-uninstall.sh
+Installer/test-service-bootstrap.sh
 swift test --no-parallel
 swift build -c release
 Packaging/test-package-skeleton.sh

@@ -1,4 +1,5 @@
 import BrewMDMDaemon
+import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
@@ -24,7 +25,7 @@ enum BrewMDMContainmentExecutorMain {
         }
     }
 
-    private static func execute() async throws -> HomebrewContainmentCommandPresentation {
+    private static func execute() async throws -> ContainmentCommandPresentation {
         guard let agentVersion = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleShortVersionString"
         ) as? String, !agentVersion.isEmpty else {
@@ -36,54 +37,157 @@ enum BrewMDMContainmentExecutorMain {
             runner: processRunner,
             clock: SystemInventoryClock()
         )
-        let runner = HomebrewContainmentLocalInvocationRunner(
+        let scheduledPolicyProvider = FreshContainmentPolicyProvider(
+            refresh: { try await refreshPolicy(store: policyStore) },
+            current: {
+                try await PolicyTrustManager(store: policyStore).enforcementContext()
+            }
+        )
+        let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
+            try await inventory.collect(agentVersion: agentVersion).content
+        }
+        let reportSink = HomebrewContainmentOneShotReportSink { report in
+            let identity = try validatedIdentity()
+            let origin = try canonicalOrigin(identity.binding.origin)
+            let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
+                binding: identity.binding,
+                signingKey: identity.signingKey
+            )
+            let response = try await URLSessionAgentHTTPTransport(
+                baseOrigin: origin
+            ).containment(
+                body: try encodeHomebrewContainmentReportTransportV1(report),
+                credential: credential
+            )
+            guard response.statusCode == 200 else {
+                throw ContainmentCompositionError.unavailable
+            }
+            try validateHomebrewContainmentReportReceiptV1(
+                response.body,
+                executionID: report.executionId
+            )
+        }
+        let commandArguments = Array(CommandLine.arguments.dropFirst())
+        if commandArguments.isEmpty {
+            let result = try await HomebrewContainmentScheduledInvocationRunner(
+                policyProvider: scheduledPolicyProvider,
+                predictor: MacOSHomebrewDependencyPlanPredictor(),
+                stateCollector: stateCollector,
+                executor: MacOSHomebrewFixedOperationExecutor(),
+                reportSink: reportSink,
+                reportLatch: DarwinHomebrewContainmentReportLatch()
+            ).run()
+            let presentation = HomebrewContainmentScheduledPresentation(result: result)
+            return ContainmentCommandPresentation(
+                standardOutput: presentation.standardOutput,
+                exitStatus: presentation.exitStatus
+            )
+        }
+
+        let result = try await HomebrewContainmentLocalInvocationRunner(
             policyProvider: HomebrewPolicyEnforcementContextProvider {
                 try await PolicyTrustManager(store: policyStore).enforcementContext()
             },
             predictor: MacOSHomebrewDependencyPlanPredictor(),
-            stateCollector: HomebrewInventoryAuthoritativeStateCollector {
-                try await inventory.collect(agentVersion: agentVersion).content
-            },
+            stateCollector: stateCollector,
             executor: MacOSHomebrewFixedOperationExecutor(),
-            reportSink: HomebrewContainmentOneShotReportSink { report in
-                let bindingStore = DarwinBrewMDMEnrollmentBindingStore()
-                let binding = try bindingStore.read()
-                let signingKey = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
-                    .loadOrCreateSigningKey()
-                guard Data(SHA256.hash(data: try signingKey.publicKeyX963()))
-                    == binding.keyFingerprint,
-                      let origin = URL(string: binding.origin),
-                      origin.absoluteString == binding.origin
-                else {
-                    throw ContainmentCompositionError.unavailable
-                }
-                let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
-                    binding: binding,
-                    signingKey: signingKey
-                )
-                let response = try await URLSessionAgentHTTPTransport(
-                    baseOrigin: origin
-                ).containment(
-                    body: try encodeHomebrewContainmentReportTransportV1(report),
-                    credential: credential
-                )
-                guard response.statusCode == 200 else {
-                    throw ContainmentCompositionError.unavailable
-                }
-                try validateHomebrewContainmentReportReceiptV1(
-                    response.body,
-                    executionID: report.executionId
-                )
-            },
+            reportSink: reportSink,
             reportLatch: DarwinHomebrewContainmentReportLatch()
-        )
-        let result = try await runner.run(
-            commandArguments: Array(CommandLine.arguments.dropFirst()),
-            executionID: UUID()
-        )
-        return HomebrewContainmentCommandPresentation(
+        ).run(commandArguments: commandArguments, executionID: UUID())
+        let presentation = HomebrewContainmentCommandPresentation(
             outcome: result.outcome,
             reportDeliveryPending: result.reportDeliveryPending
+        )
+        return ContainmentCommandPresentation(
+            standardOutput: presentation.standardOutput,
+            exitStatus: presentation.exitStatus
+        )
+    }
+
+    private static func refreshPolicy(
+        store: DarwinAtomicPolicyTrustStore
+    ) async throws {
+        let identity = try validatedIdentity()
+        let origin = try canonicalOrigin(identity.binding.origin)
+        let sessionAcquirer = ContainmentSessionAcquirer(
+            binding: identity.binding,
+            signingKey: identity.signingKey
+        )
+        _ = try await PolicyRefreshClient(
+            sessionAcquirer: sessionAcquirer,
+            transport: URLSessionAgentHTTPTransport(baseOrigin: origin),
+            store: store
+        ).refresh(authority: try identity.binding.policyBootstrapAuthority())
+    }
+
+    private static func validatedIdentity() throws -> ContainmentIdentity {
+        let binding = try DarwinBrewMDMEnrollmentBindingStore().read()
+        let signingKey = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
+            .loadOrCreateSigningKey()
+        guard Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+            == binding.keyFingerprint
+        else {
+            throw ContainmentCompositionError.unavailable
+        }
+        return ContainmentIdentity(binding: binding, signingKey: signingKey)
+    }
+
+    private static func canonicalOrigin(_ value: String) throws -> URL {
+        guard let origin = URL(string: value), origin.absoluteString == value else {
+            throw ContainmentCompositionError.unavailable
+        }
+        return origin
+    }
+}
+
+private struct ContainmentCommandPresentation {
+    let standardOutput: String
+    let exitStatus: Int32
+}
+
+private struct ContainmentIdentity: Sendable {
+    let binding: BrewMDMEnrollmentBinding
+    let signingKey: any DeviceIdentitySigningKey
+}
+
+private actor FreshContainmentPolicyProvider:
+    HomebrewPolicyEnforcementContextProviding
+{
+    private let refresh: @Sendable () async throws -> Void
+    private let current: @Sendable () async throws -> PolicyEnforcementContext
+    private var refreshing: Task<Void, Error>?
+
+    init(
+        refresh: @escaping @Sendable () async throws -> Void,
+        current: @escaping @Sendable () async throws -> PolicyEnforcementContext
+    ) {
+        self.refresh = refresh
+        self.current = current
+    }
+
+    func enforcementContext() async throws -> PolicyEnforcementContext {
+        if let refreshing {
+            try await refreshing.value
+        } else {
+            let task = Task { try await refresh() }
+            refreshing = task
+            try await task.value
+        }
+        // Re-read the atomically published record at each coordinator gate so
+        // a concurrent verified policy transition cannot be hidden by this
+        // process's successful initial refresh.
+        return try await current()
+    }
+}
+
+private struct ContainmentSessionAcquirer: DeviceSessionAcquiring {
+    let binding: BrewMDMEnrollmentBinding
+    let signingKey: any DeviceIdentitySigningKey
+
+    func acquireSession() async throws -> DeviceSessionCredential {
+        try await ProductionBrewMDMDeviceSessionMinter().mint(
+            binding: binding,
+            signingKey: signingKey
         )
     }
 }

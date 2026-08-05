@@ -24,6 +24,7 @@ done
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
 BREWMDM_VERSION=0.0.0 \
+BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
 
 check_mode() {
@@ -95,6 +96,18 @@ check_extracted_daemon_plist() {
         "/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd"
 }
 
+check_extracted_containment_plist() {
+    path="$expanded/Payload/Library/LaunchDaemons/uk.brewmdm.containment.plist"
+    limits="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json"
+    check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.containment.plist
+    test "$(/usr/libexec/PlistBuddy -c 'Print :Program' "$path")" = \
+        "/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment"
+    test "$(/usr/bin/plutil -extract StartInterval raw -o - "$path")" = \
+        "$(/usr/bin/plutil -extract scheduledReconciliationCadenceSeconds raw -o - "$limits")"
+    test "$(/usr/bin/plutil -extract UserName raw -o - "$path")" = brewmdm
+    test "$(/usr/bin/plutil -extract GroupName raw -o - "$path")" = brewmdm
+}
+
 check_extracted_uninstaller() {
     path="$expanded/Payload/Library/Application Support/BrewMDM/brewmdm-uninstall"
     test -f "$path"
@@ -102,6 +115,7 @@ check_extracted_uninstaller() {
     /bin/sh -n "$path"
     /usr/bin/grep -Fx '    /bin/launchctl bootout system/uk.brewmdm.root-helper' "$path" >/dev/null
     /usr/bin/grep -Fx '    /bin/launchctl bootout system/uk.brewmdm.daemon' "$path" >/dev/null
+    /usr/bin/grep -Fx '    /bin/launchctl bootout system/uk.brewmdm.containment' "$path" >/dev/null
     /usr/bin/grep -Fx '    /bin/launchctl bootout "gui/$console_uid/uk.brewmdm.user-agent"' "$path" >/dev/null
     /usr/bin/grep -Fx '"$lifecycle" uninstall' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent() {' "$path" >/dev/null
@@ -109,6 +123,7 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx '    if [ -e "$asset" ] || [ -L "$asset" ]; then' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.daemon.plist"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.containment.plist"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"' "$path" >/dev/null
 	/usr/bin/grep -Fx 'remove_daemon_bundle_and_prove_absent' "$path" >/dev/null
@@ -143,6 +158,7 @@ check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-uninstall
 check_payload_file ./Library/PrivilegedHelperTools/uk.brewmdm.root-helper
 check_payload_file ./usr/local/bin/brewmdm
 check_payload_file ./Library/LaunchDaemons/uk.brewmdm.daemon.plist
+check_payload_file ./Library/LaunchDaemons/uk.brewmdm.containment.plist
 check_payload_file ./Library/LaunchDaemons/uk.brewmdm.root-helper.plist
 check_payload_file ./Library/LaunchAgents/uk.brewmdm.user-agent.plist
 
@@ -152,6 +168,16 @@ test -f "$expanded/Scripts/postinstall"
 check_mode "$expanded/Scripts/preinstall" 755
 check_mode "$expanded/Scripts/postinstall" 755
 /bin/sh -n "$expanded/Scripts/preinstall" "$expanded/Scripts/postinstall"
+for label in uk.brewmdm.containment uk.brewmdm.daemon uk.brewmdm.root-helper
+do
+    /usr/bin/grep -F "restart_system_service $label" "$expanded/Scripts/postinstall" >/dev/null
+done
+if /usr/bin/grep -F '/bin/launchctl bootout' "$expanded/Scripts/preinstall" >/dev/null; then
+    exit 1
+fi
+/usr/bin/grep -F "trap 'recover_fixed_services || true' EXIT HUP INT TERM" "$expanded/Scripts/postinstall" >/dev/null
+/usr/bin/grep -F '/bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist' \
+    "$expanded/Scripts/postinstall" >/dev/null
 check_extracted_daemon_bundle
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-user-agent uk.brewmdm.user-agent
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle uk.brewmdm.install-lifecycle
@@ -159,6 +185,7 @@ check_extracted_executable /Library/PrivilegedHelperTools/uk.brewmdm.root-helper
 check_extracted_executable /usr/local/bin/brewmdm uk.brewmdm.cli
 check_extracted_uninstaller
 check_extracted_daemon_plist
+check_extracted_containment_plist
 check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.root-helper.plist
 check_extracted_plist /Library/LaunchAgents/uk.brewmdm.user-agent.plist
 

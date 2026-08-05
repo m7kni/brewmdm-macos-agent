@@ -4,10 +4,12 @@ set -eu
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
+: "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 test -d "$BREWMDM_RELEASE_ARTIFACTS"
+test -f "$BREWMDM_CONTAINMENT_RUNTIME_LIMITS"
 if [ -e "$BREWMDM_PACKAGE_ROOT" ]; then
     test -d "$BREWMDM_PACKAGE_ROOT"
     test -z "$(/usr/bin/find "$BREWMDM_PACKAGE_ROOT" -mindepth 1 -maxdepth 1 -print -quit)"
@@ -65,5 +67,18 @@ stage_executable "$BREWMDM_RELEASE_ARTIFACTS/uk.brewmdm.root-helper" "$privilege
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm" "$cli_directory/brewmdm"
 
 stage_plist "$repo_root/Launchd/uk.brewmdm.daemon.plist" "$launch_daemons/uk.brewmdm.daemon.plist"
+containment_plist="$launch_daemons/uk.brewmdm.containment.plist"
+stage_plist "$repo_root/Launchd/uk.brewmdm.containment.plist" "$containment_plist"
+containment_cadence=$(
+    /usr/bin/plutil -extract scheduledReconciliationCadenceSeconds raw -o - \
+        "$BREWMDM_CONTAINMENT_RUNTIME_LIMITS"
+)
+case "$containment_cadence" in
+    ''|*[!0-9]*) exit 1 ;;
+esac
+test "$containment_cadence" -gt 0
+/usr/bin/plutil -replace StartInterval -integer "$containment_cadence" "$containment_plist"
+test "$(/usr/bin/plutil -extract StartInterval raw -o - "$containment_plist")" = \
+    "$containment_cadence"
 stage_plist "$repo_root/Launchd/uk.brewmdm.root-helper.plist" "$launch_daemons/uk.brewmdm.root-helper.plist"
 stage_plist "$repo_root/Launchd/uk.brewmdm.user-agent.plist" "$launch_agents/uk.brewmdm.user-agent.plist"
