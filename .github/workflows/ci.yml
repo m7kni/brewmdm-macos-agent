@@ -15,8 +15,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  swift:
-    name: Swift inventory collector
+  policy:
+    name: Policy, packaging and installer checks
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install checksum-verified actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint_version='1.7.12'
+          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"
+          actionlint_directory="$RUNNER_TEMP/actionlint"
+          curl --fail --location --silent --show-error \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_darwin_arm64.tar.gz" \
+            --output "$actionlint_archive"
+          printf '%s  %s\n' 'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f' \
+            "$actionlint_archive" | shasum -a 256 --check
+          mkdir -p "$actionlint_directory"
+          tar -xzf "$actionlint_archive" -C "$actionlint_directory"
+          "$actionlint_directory/actionlint" -version
+
+      - name: Run action, policy, packaging and installer checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/*.yml
+          Scripts/check-package-policy.test.sh
+          Scripts/check-ci-policy.test.sh
+          Scripts/check-release-workflow-policy.test.sh
+          Scripts/check-containment-composition.test.sh
+          Scripts/check-license.sh
+          Installer/test-brewmdm-uninstall.sh
+          Installer/test-service-bootstrap.sh
+          Packaging/test-package-skeleton.sh
+          Packaging/test-release-metadata.sh
+          git diff --check
+
+  swift-test:
+    name: Swift tests
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -50,5 +92,43 @@ jobs:
           test "$(uname -m)" = arm64
           swift --version
 
-      - name: Run complete gate
-        run: Scripts/check.sh
+      - name: Run Swift tests
+        run: swift test --no-parallel
+
+  swift-release-build:
+    name: Swift release build
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out private protocol dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: brewmdm/protocol
+          ref: b943d86c7dcf477c608248471c3415e30b4c3e1e
+          path: .private-dependencies/protocol
+          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+
+      - name: Configure immutable protocol mirror
+        run: |
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol" rev-parse HEAD)" = \
+            'b943d86c7dcf477c608248471c3415e30b4c3e1e'
+          swift package config set-mirror \
+            --original 'https://github.com/brewmdm/protocol.git' \
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
+
+      - name: Record toolchain and platform
+        run: |
+          sw_vers
+          uname -m
+          test "$(uname -m)" = arm64
+          swift --version
+
+      - name: Run Swift release build
+        run: swift build -c release

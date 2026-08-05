@@ -68,6 +68,14 @@ perl -0pi -e 's/persist-credentials: false/persist-credentials: true/' "$tempora
 expect_failure persisted-credentials "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+expect_failure changed-actionlint-checksum "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's#\"\$RUNNER_TEMP/actionlint/actionlint\" \.github/workflows/\*\.yml#true#' "$temporary_root/ci.yml"
+expect_failure skipped-actionlint "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
 expect_failure unpinned-extra-action "$temporary_root/ci.yml"
 
