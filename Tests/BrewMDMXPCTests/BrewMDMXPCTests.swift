@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import Testing
+import CryptoKit
 @testable import BrewMDMXPC
 
 @Suite("typed root-helper XPC contract")
@@ -123,6 +124,202 @@ struct BrewMDMXPCTests {
         }
 
         #expect(outcomes.values.count == 1)
+    }
+}
+
+@Suite("root-helper device-identity XPC contract")
+struct BrewMDMRootHelperDeviceIdentityXPCTests {
+    @Test("device identity exposes exactly the two closed operations")
+    func operationsAreClosed() {
+        #expect(BrewMDMRootHelperDeviceIdentityOperation.identity.rawValue == "identity")
+        #expect(BrewMDMRootHelperDeviceIdentityOperation.sign.rawValue == "sign")
+        #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "status") == nil)
+        #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "shell") == nil)
+        #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "run") == nil)
+    }
+
+    @Test("signing accepts only the protocol purposes owned by the root helper")
+    func signingPurposesAreClosed() {
+        #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceAuthenticationV2.rawValue
+                == "device-authentication-v2"
+        )
+        #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceLifecycleV1.rawValue
+                == "device-lifecycle-v1"
+        )
+        #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV1.rawValue
+                == "device-enrollment-commitment-v1"
+        )
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "status") == nil)
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
+    }
+
+    @Test("device identity reports only terminal custody outcomes")
+    func outcomesAreClosed() {
+        #expect(BrewMDMRootHelperDeviceIdentityOutcome.success.rawValue == "success")
+        #expect(BrewMDMRootHelperDeviceIdentityOutcome.denied.rawValue == "denied")
+        #expect(
+            BrewMDMRootHelperDeviceIdentityOutcome.invalidRequest.rawValue == "invalid-request"
+        )
+        #expect(
+            BrewMDMRootHelperDeviceIdentityOutcome.custodyUnavailable.rawValue
+                == "custody-unavailable"
+        )
+        #expect(BrewMDMRootHelperDeviceIdentityOutcome.signingFailed.rawValue == "signing-failed")
+        #expect(BrewMDMRootHelperDeviceIdentityOutcome(rawValue: "available") == nil)
+        #expect(BrewMDMRootHelperDeviceIdentityOutcome(rawValue: "error") == nil)
+    }
+
+    @Test("identity requests carry only an exact correlation identifier")
+    func identityRequestIsCorrelationOnly() throws {
+        let identifier = UUID()
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(requestIdentifier: identifier)
+
+        #expect(request.requestIdentifier == identifier)
+        #expect(request.operation == .identity)
+
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: request,
+            requiringSecureCoding: true
+        )
+        let unarchived = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMRootHelperDeviceIdentityXPCRequest.self,
+            from: archived
+        )
+        let decoded = try #require(unarchived)
+        #expect(decoded.requestIdentifier == identifier)
+    }
+
+    @Test("sign requests preserve the purpose and exact message without generic inputs")
+    func signRequestPreservesItsClosedInput() throws {
+        let identifier = UUID()
+        let message = Data("root-helper-signature-input".utf8)
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
+            requestIdentifier: identifier,
+            purpose: .deviceLifecycleV1,
+            message: message
+        )
+
+        #expect(request.requestIdentifier == identifier)
+        #expect(request.operation == .sign)
+        #expect(request.purpose == .deviceLifecycleV1)
+        #expect(request.message == message)
+
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: request,
+            requiringSecureCoding: true
+        )
+        let unarchived = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMRootHelperDeviceIdentityXPCRequest.self,
+            from: archived
+        )
+        let decoded = try #require(unarchived)
+        #expect(decoded.requestIdentifier == identifier)
+        #expect(decoded.purpose == .deviceLifecycleV1)
+        #expect(decoded.message == message)
+    }
+
+    @Test("successful replies preserve X9.63, P1363, and the fixed custody identifier")
+    func successfulReplyPreservesCryptoMaterial() throws {
+        let identifier = UUID()
+        let publicKeyX963 = Data([0x04] + Array(repeating: 0xA5, count: 64))
+        let signatureP1363 = Data(repeating: 0x5A, count: 64)
+        let reply = BrewMDMRootHelperDeviceIdentityXPCReply(
+            requestIdentifier: identifier,
+            outcome: .success,
+            custodyIdentifier: "system-keychain-root-helper/v1",
+            publicKeyX963: publicKeyX963,
+            signatureP1363: signatureP1363
+        )
+
+        #expect(reply.requestIdentifier == identifier)
+        #expect(reply.outcome == .success)
+        #expect(reply.custodyIdentifier == "system-keychain-root-helper/v1")
+        #expect(reply.publicKeyX963 == publicKeyX963)
+        #expect(reply.signatureP1363 == signatureP1363)
+
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: reply,
+            requiringSecureCoding: true
+        )
+        let unarchived = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMRootHelperDeviceIdentityXPCReply.self,
+            from: archived
+        )
+        let decoded = try #require(unarchived)
+        #expect(decoded.requestIdentifier == identifier)
+        #expect(decoded.outcome == .success)
+        #expect(decoded.custodyIdentifier == "system-keychain-root-helper/v1")
+        #expect(decoded.publicKeyX963 == publicKeyX963)
+        #expect(decoded.signatureP1363 == signatureP1363)
+    }
+
+    @Test("denied replies disclose no custody or cryptographic material")
+    func deniedReplyContainsNoMaterial() {
+        let reply = BrewMDMRootHelperDeviceIdentityXPCReply(
+            requestIdentifier: UUID(),
+            outcome: .denied,
+            custodyIdentifier: nil,
+            publicKeyX963: nil,
+            signatureP1363: nil
+        )
+
+        #expect(reply.outcome == .denied)
+        #expect(reply.custodyIdentifier == nil)
+        #expect(reply.publicKeyX963 == nil)
+        #expect(reply.signatureP1363 == nil)
+    }
+
+    @Test("identity and signing validation accept exact X9.63 and P1363 output")
+    func validatorsAcceptExactCryptographicOutput() throws {
+        let key = P256.Signing.PrivateKey()
+        let publicKey = key.publicKey.x963Representation
+        let message = Data("signed by the root helper".utf8)
+        let signature = try key.signature(for: message).rawRepresentation
+
+        let identityIdentifier = UUID()
+        let identityResult = try BrewMDMRootHelperDeviceIdentityReplyValidator.validateIdentity(
+            BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: identityIdentifier,
+                outcome: .success,
+                custodyIdentifier: "system-keychain-root-helper/v1",
+                publicKeyX963: publicKey
+            ),
+            for: identityIdentifier
+        )
+        #expect(identityResult.custodyIdentifier == "system-keychain-root-helper/v1")
+        #expect(identityResult.publicKeyX963 == publicKey)
+
+        let signingIdentifier = UUID()
+        let signingResult = try BrewMDMRootHelperDeviceIdentityReplyValidator.validateSignature(
+            BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: signingIdentifier,
+                outcome: .success,
+                custodyIdentifier: "system-keychain-root-helper/v1",
+                publicKeyX963: publicKey,
+                signatureP1363: signature
+            ),
+            for: signingIdentifier,
+            message: message
+        )
+        #expect(signingResult.custodyIdentifier == "system-keychain-root-helper/v1")
+        #expect(signingResult.publicKeyX963 == publicKey)
+        #expect(signingResult.signatureP1363 == signature)
+    }
+
+    @Test("substituted device-identity replies are rejected before custody data is used")
+    func validatorRejectsSubstitutedReply() {
+        #expect(throws: BrewMDMRootHelperDeviceIdentityClientError.replyMismatch) {
+            try BrewMDMRootHelperDeviceIdentityReplyValidator.validateIdentity(
+                BrewMDMRootHelperDeviceIdentityXPCReply(
+                    requestIdentifier: UUID(),
+                    outcome: .denied
+                ),
+                for: UUID()
+            )
+        }
     }
 }
 

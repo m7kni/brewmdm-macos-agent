@@ -3,5 +3,11 @@
 <plist version="1.0"><dict>
     <key>Label</key><string>uk.brewmdm.root-helper</string>
     <key>Program</key><string>/Library/PrivilegedHelperTools/uk.brewmdm.root-helper</string>
-    <key>MachServices</key><dict><key>uk.brewmdm.root-helper</key><true/></dict>
+    <key>MachServices</key>
+    <dict>
+        <key>uk.brewmdm.root-helper</key>
+        <true/>
+        <key>uk.brewmdm.root-helper.device-identity</key>
+        <true/>
+    </dict>
 </dict></plist>

@@ -47,7 +47,7 @@ enum BrewMDMContainmentExecutorMain {
             try await inventory.collect(agentVersion: agentVersion).content
         }
         let reportSink = HomebrewContainmentOneShotReportSink { report in
-            let identity = try validatedIdentity()
+            let identity = try await validatedIdentity()
             let origin = try canonicalOrigin(identity.binding.origin)
             let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
                 binding: identity.binding,
@@ -107,7 +107,7 @@ enum BrewMDMContainmentExecutorMain {
     private static func refreshPolicy(
         store: DarwinAtomicPolicyTrustStore
     ) async throws {
-        let identity = try validatedIdentity()
+        let identity = try await validatedIdentity()
         let origin = try canonicalOrigin(identity.binding.origin)
         let sessionAcquirer = ContainmentSessionAcquirer(
             binding: identity.binding,
@@ -120,11 +120,11 @@ enum BrewMDMContainmentExecutorMain {
         ).refresh(authority: try identity.binding.policyBootstrapAuthority())
     }
 
-    private static func validatedIdentity() throws -> ContainmentIdentity {
+    private static func validatedIdentity() async throws -> ContainmentIdentity {
         let binding = try DarwinBrewMDMEnrollmentBindingStore().read()
-        let signingKey = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
+        let signingKey = try await DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
             .loadOrCreateSigningKey()
-        guard Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+        guard Data(SHA256.hash(data: try await signingKey.publicKeyX963()))
             == binding.keyFingerprint
         else {
             throw ContainmentCompositionError.unavailable

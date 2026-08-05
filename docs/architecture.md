@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`a69139ccbbb0429eb733a404ef6bb46fab48825c`. Dependency direction is one way:
+`b943d86c7dcf477c608248471c3415e30b4c3e1e`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -108,8 +108,9 @@ execution, package removal, UI, XPC, private-key or session authority.
 
 ## Homebrew containment boundary
 
-`brewmdm-containment` is the packaged local operation-boundary coordinator at
-`/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment`.
+`brewmdm-containment` is the packaged local operation-boundary coordinator in the sibling
+`/Library/Application Support/BrewMDM/BrewMDMContainment.app` bundle. It is deliberately
+not nested in the daemon bundle, so re-signing the daemon cannot invalidate the helper.
 It runs as the non-root `brewmdm` service identity. Manual invocation accepts
 exactly an `install|uninstall`, `formula|cask`, and canonical Homebrew identity. Formula
 install and formula/cask uninstall use fixed native commands. Cask install
@@ -165,15 +166,16 @@ outside 26-27 fail before Homebrew launches.
 Wave 1 supplies fixed launchd definitions, a dedicated non-root `brewmdm`
 service account, root-only installer provenance, and descriptor-relative
 ownership migration for the standard `/opt/homebrew` prefix. The daemon owns
-interactive enrollment, its P-256 key, one integrity-checked binding, and the
-memory-only device session. A separate signed-peer XPC endpoint exposes only
-bounded enrollment status to the CLI. The user agent has no user-facing
-behavior, and the root helper remains an independent authenticated status-only
-service. A fixed uninstaller stops fixed launchd services before invoking the
+interactive enrollment, one integrity-checked binding, and the memory-only
+device session. Its P-256 private key is held only by the root helper in
+System.keychain. Separate signed-peer XPC endpoints expose bounded enrollment
+status to the CLI and closed device-identity read/sign operations to the exact
+same-team daemon and containment identities running as `brewmdm`. The user
+agent has no user-facing behavior. A fixed uninstaller stops fixed launchd services before invoking the
 recorded ownership restore.
 
 The package skeleton validates a package made from the actual local release
-products, and the protected release path signs nested executables, signs the
+products, and the protected release path signs each payload and app bundle independently, signs the
 installer, notarises with direct key material, staples, assesses, and emits
 digest/provenance sidecars. Those scripts are structural evidence only until
 the external gate produces and independently verifies the artifact;
@@ -188,7 +190,9 @@ persistence, tenant authority,
 remote package-mutation endpoint, generic command executor,
 remote command dispatch, update channel, release tag, distributed binary,
 public release, or verified installed-host behavior. The
-current CLI is status-only; the root helper is typed-XPC status-only; package
+current CLI and its root-helper service are status-only; the root helper's
+separate device-identity service is custody/signing-only and accepts no command,
+path, algorithm, key-selection or Homebrew input; package
 installation and removal are fixed installer operations rather than a general
 command surface. Apple MDM/DDM remains a separate future bounded context and
 protocol namespace.

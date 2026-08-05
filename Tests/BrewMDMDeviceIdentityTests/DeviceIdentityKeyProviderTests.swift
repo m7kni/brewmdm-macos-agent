@@ -1,51 +1,69 @@
 import CryptoKit
 import Foundation
-import Security
 import Testing
 @testable import BrewMDMDeviceIdentity
 
-@Test("Secure Enclave is preferred when it is available")
-func secureEnclaveIsPreferredWhenAvailable() throws {
-    let expectedKey = TestSigningKey(backing: .secureEnclave)
-    let provider = ProductionDeviceIdentityKeyProvider(
-        secureEnclaveIsAvailable: { true },
-        secureEnclaveStore: CreatingKeyStore(key: expectedKey),
-        softwareKeychainStore: EmptyKeyStore()
-    )
+@Test("production identity uses only root-helper system Keychain custody")
+func productionIdentityUsesOnlyRootHelperSystemKeychainCustody() async throws {
+    let signer = RootHelperSignerFixture()
+    let provider = ProductionDeviceIdentityKeyProvider(rootHelperSigner: signer)
 
-    let key = try provider.loadOrCreateSigningKey()
+    let key = try await provider.loadOrCreateSigningKey()
 
-    #expect(key.backing == .secureEnclave)
-    #expect(try key.publicKeyX963() == TestSigningKey.publicKey)
+    #expect(key.backing == .systemKeychainRootHelper)
+    #expect(key.backing.rawValue == "system-keychain-root-helper/v1")
+    #expect(try await key.publicKeyX963() == signer.publicKey)
+    #expect(signer.identityLoadCount == 1)
 }
 
-@Test("software Keychain is used when Secure Enclave is unavailable")
-func softwareKeychainIsUsedWhenSecureEnclaveIsUnavailable() throws {
-    let expectedKey = TestSigningKey(backing: .softwareKeychain)
-    let provider = ProductionDeviceIdentityKeyProvider(
-        secureEnclaveIsAvailable: { false },
-        secureEnclaveStore: EmptyKeyStore(),
-        softwareKeychainStore: CreatingKeyStore(key: expectedKey)
+@Test("signing purposes are a closed protocol vocabulary")
+func signingPurposesAreClosedProtocolVocabulary() {
+    #expect(
+        DeviceIdentitySigningPurpose.deviceAuthenticationV2.rawValue
+            == "device-authentication-v2"
     )
-
-    let key = try provider.loadOrCreateSigningKey()
-
-    #expect(key.backing == .softwareKeychain)
-    #expect(try key.publicKeyX963() == TestSigningKey.publicKey)
+    #expect(
+        DeviceIdentitySigningPurpose.deviceLifecycleV1.rawValue
+            == "device-lifecycle-v1"
+    )
+    #expect(
+        DeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV1.rawValue
+            == "device-enrollment-commitment-v1"
+    )
+    #expect(DeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
 }
 
-@Test("an available Secure Enclave failure is fixed and never silently downgraded")
-func availableSecureEnclaveFailureIsFixedAndDoesNotDowngrade() {
-    let secret = "private-key-material-must-not-escape"
+@Test("signing delegates bytes and purpose to the root helper")
+func signingDelegatesBytesAndPurposeToRootHelper() async throws {
+    let signer = RootHelperSignerFixture()
+    let key = try await ProductionDeviceIdentityKeyProvider(
+        rootHelperSigner: signer
+    ).loadOrCreateSigningKey()
+    let message = Data("closed-purpose-message".utf8)
+
+    let signature = try await key.sign(message, purpose: .deviceLifecycleV1)
+
+    #expect(signer.signedMessages == [message])
+    #expect(signer.signingPurposes == [.deviceLifecycleV1])
+    #expect(
+        try P256.Signing.PublicKey(x963Representation: signer.publicKey)
+            .isValidSignature(
+                P256.Signing.ECDSASignature(rawRepresentation: signature),
+                for: message
+            )
+    )
+}
+
+@Test("invalid root-helper public keys fail with a fixed custody error")
+func invalidRootHelperPublicKeysFailWithFixedCustodyError() async {
+    let secret = "root-helper-custody-detail-must-not-escape"
     let provider = ProductionDeviceIdentityKeyProvider(
-        secureEnclaveIsAvailable: { true },
-        secureEnclaveStore: LeakingKeyStore(secret: secret),
-        softwareKeychainStore: UnusedKeyStore()
+        rootHelperSigner: InvalidRootHelperSignerFixture(secret: secret)
     )
 
     do {
-        _ = try provider.loadOrCreateSigningKey()
-        Issue.record("expected the Secure Enclave failure to fail closed")
+        _ = try await provider.loadOrCreateSigningKey()
+        Issue.record("expected invalid root-helper identity to fail closed")
     } catch {
         #expect(error as? DeviceIdentityError == .keyCreationFailed)
         #expect(!String(describing: error).contains(secret))
@@ -53,219 +71,64 @@ func availableSecureEnclaveFailureIsFixedAndDoesNotDowngrade() {
     }
 }
 
-@Test("production composition chooses the strongest available key backing")
-func productionCompositionChoosesStrongestAvailableBacking() throws {
-    deviceIdentityKeychainTestLock.lock()
-    defer { deviceIdentityKeychainTestLock.unlock() }
-    let namespace = "com.brewmdm.tests.device-identity.\(UUID().uuidString)"
-    defer { deleteProductionCompositionTestKeys(namespace: namespace) }
-    let provider = ProductionDeviceIdentityKeyProvider(keychainNamespace: namespace)
+@Test("invalid root-helper signatures fail with a fixed signing error")
+func invalidRootHelperSignaturesFailWithFixedSigningError() async throws {
+    let signer = RootHelperSignerFixture(signatureOverride: Data(repeating: 0, count: 64))
+    let key = try await ProductionDeviceIdentityKeyProvider(
+        rootHelperSigner: signer
+    ).loadOrCreateSigningKey()
 
-    let key = try provider.loadOrCreateSigningKey()
-
-    #expect(key.backing == (SecureEnclave.isAvailable ? .secureEnclave : .softwareKeychain))
-}
-
-@Test("production composition follows the promoted lifecycle active pointer")
-func productionCompositionFollowsPromotedLifecyclePointer() throws {
-    deviceIdentityKeychainTestLock.lock()
-    defer { deviceIdentityKeychainTestLock.unlock() }
-    let namespace = "com.brewmdm.tests.device-identity.\(UUID().uuidString)"
-    let operationID = UUID()
-    defer { deletePromotedLifecycleTestKeys(namespace: namespace, operationID: operationID) }
-    let lifecycle = DeviceIdentityLifecycleKeyProvider(keychainNamespace: namespace)
-    _ = try lifecycle.loadOrCreateActiveSigningKey()
-    let staged = try lifecycle.stage(operationID: operationID, kind: .rotation)
-    let stagedPublicKey = try #require(staged.stagedSigningKey).publicKeyX963()
-    _ = try lifecycle.record(
-        evidence: .serverCommitted,
-        operationID: operationID,
-        kind: .rotation
-    )
-
-    let production = ProductionDeviceIdentityKeyProvider(keychainNamespace: namespace)
-    let loaded = try production.loadOrCreateSigningKey()
-
-    #expect(try loaded.publicKeyX963() == stagedPublicKey)
-}
-
-@Test("an existing software identity is not rotated when Secure Enclave becomes available")
-func existingSoftwareIdentityIsNotRotatedToSecureEnclave() throws {
-    let provider = ProductionDeviceIdentityKeyProvider(
-        secureEnclaveIsAvailable: { true },
-        secureEnclaveStore: EmptyKeyStore(),
-        softwareKeychainStore: ExistingKeyStore(
-            key: TestSigningKey(backing: .softwareKeychain)
-        )
-    )
-
-    let key = try provider.loadOrCreateSigningKey()
-
-    #expect(key.backing == .softwareKeychain)
-}
-
-@Test("an unavailable existing Secure Enclave identity fails closed without replacement")
-func unavailableExistingSecureEnclaveIdentityFailsClosed() {
-    let secret = "opaque-secure-enclave-reference"
-    let provider = ProductionDeviceIdentityKeyProvider(
-        secureEnclaveIsAvailable: { false },
-        secureEnclaveStore: LeakingKeyStore(secret: secret),
-        softwareKeychainStore: UnusedKeyStore()
-    )
-
-    do {
-        _ = try provider.loadOrCreateSigningKey()
-        Issue.record("expected the persisted Secure Enclave identity to fail closed")
-    } catch {
-        #expect(error as? DeviceIdentityError == .keyCreationFailed)
-        #expect(!String(describing: error).contains(secret))
+    await #expect(throws: DeviceIdentityError.signingFailed) {
+        _ = try await key.sign(Data("message".utf8), purpose: .deviceAuthenticationV2)
     }
 }
 
-@Test("conflicting persisted key backings fail closed")
-func conflictingPersistedKeyBackingsFailClosed() {
-    let provider = ProductionDeviceIdentityKeyProvider(
-        secureEnclaveIsAvailable: { true },
-        secureEnclaveStore: ExistingKeyStore(
-            key: TestSigningKey(backing: .secureEnclave)
-        ),
-        softwareKeychainStore: ExistingKeyStore(
-            key: TestSigningKey(backing: .softwareKeychain)
-        )
-    )
+private final class RootHelperSignerFixture: DeviceIdentityRootHelperSigning,
+    @unchecked Sendable
+{
+    private let privateKey = P256.Signing.PrivateKey()
+    private let signatureOverride: Data?
+    private(set) var identityLoadCount = 0
+    private(set) var signedMessages = [Data]()
+    private(set) var signingPurposes = [DeviceIdentitySigningPurpose]()
 
-    #expect(throws: DeviceIdentityError.keyCreationFailed) {
-        _ = try provider.loadOrCreateSigningKey()
+    init(signatureOverride: Data? = nil) {
+        self.signatureOverride = signatureOverride
+    }
+
+    var publicKey: Data { privateKey.publicKey.x963Representation }
+
+    func loadOrCreateDeviceIdentityPublicKeyX963() async throws -> Data {
+        identityLoadCount += 1
+        return publicKey
+    }
+
+    func signDeviceIdentity(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        signedMessages.append(message)
+        signingPurposes.append(purpose)
+        if let signatureOverride { return signatureOverride }
+        return try privateKey.signature(for: message).rawRepresentation
     }
 }
 
-private final class TestSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
-    static let publicKey = Data([0x04] + Array(repeating: 0x01, count: 64))
-
-    let backing: DeviceIdentityKeyBacking
-
-    init(backing: DeviceIdentityKeyBacking) {
-        self.backing = backing
-    }
-
-    func publicKeyX963() throws -> Data {
-        Self.publicKey
-    }
-
-    func sign(_ message: Data) throws -> Data {
-        Data(repeating: 0x01, count: 64)
-    }
-}
-
-private struct ExistingKeyStore: DeviceIdentityKeyStore {
-    let key: any DeviceIdentitySigningKey
-
-    func loadSigningKey() throws -> (any DeviceIdentitySigningKey)? {
-        key
-    }
-
-    func createSigningKey() throws -> any DeviceIdentitySigningKey {
-        throw TestKeyStoreError.unexpectedUse
-    }
-}
-
-private struct CreatingKeyStore: DeviceIdentityKeyStore {
-    let key: any DeviceIdentitySigningKey
-
-    func loadSigningKey() throws -> (any DeviceIdentitySigningKey)? {
-        nil
-    }
-
-    func createSigningKey() throws -> any DeviceIdentitySigningKey {
-        key
-    }
-}
-
-private struct EmptyKeyStore: DeviceIdentityKeyStore {
-    func loadSigningKey() throws -> (any DeviceIdentitySigningKey)? {
-        nil
-    }
-
-    func createSigningKey() throws -> any DeviceIdentitySigningKey {
-        throw TestKeyStoreError.unexpectedUse
-    }
-}
-
-private struct UnusedKeyStore: DeviceIdentityKeyStore {
-    func loadSigningKey() throws -> (any DeviceIdentitySigningKey)? {
-        throw TestKeyStoreError.unexpectedUse
-    }
-
-    func createSigningKey() throws -> any DeviceIdentitySigningKey {
-        throw TestKeyStoreError.unexpectedUse
-    }
-}
-
-private struct LeakingKeyStore: DeviceIdentityKeyStore {
+private struct InvalidRootHelperSignerFixture: DeviceIdentityRootHelperSigning {
     let secret: String
 
-    func loadSigningKey() throws -> (any DeviceIdentitySigningKey)? {
-        throw LeakingKeyStoreError.details(secret)
+    func loadOrCreateDeviceIdentityPublicKeyX963() async throws -> Data {
+        throw InvalidRootHelperSignerError.details(secret)
     }
 
-    func createSigningKey() throws -> any DeviceIdentitySigningKey {
-        throw LeakingKeyStoreError.details(secret)
+    func signDeviceIdentity(
+        _: Data,
+        purpose _: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        throw InvalidRootHelperSignerError.details(secret)
     }
 }
 
-private enum TestKeyStoreError: Error {
-    case unexpectedUse
-}
-
-private enum LeakingKeyStoreError: Error {
+private enum InvalidRootHelperSignerError: Error {
     case details(String)
-}
-
-private func deleteProductionCompositionTestKeys(namespace: String) {
-    let secureEnclaveQuery: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: namespace + ".secure-enclave",
-        kSecAttrAccount: "signing-key",
-    ]
-    let softwareQuery: [CFString: Any] = [
-        kSecClass: kSecClassKey,
-        kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-        kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-        kSecAttrApplicationTag: Data((namespace + ".software-key").utf8),
-    ]
-    for query in [secureEnclaveQuery, softwareQuery] {
-        let status = SecItemDelete(query as CFDictionary)
-        #expect(status == errSecSuccess || status == errSecItemNotFound)
-    }
-    let lifecycleQuery: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: namespace + ".lifecycle-state",
-    ]
-    let lifecycleStatus = SecItemDelete(lifecycleQuery as CFDictionary)
-    #expect(lifecycleStatus == errSecSuccess || lifecycleStatus == errSecItemNotFound)
-    DeviceIdentityLifecycleFileLock.removeFileIfPresent(
-        identifier: namespace + ".lifecycle-state"
-    )
-}
-
-private func deletePromotedLifecycleTestKeys(namespace: String, operationID: UUID) {
-    deleteProductionCompositionTestKeys(namespace: namespace)
-    let store = NativeDeviceIdentityLocatedKeyStore(namespace: namespace)
-    for backing in [
-        DeviceIdentityKeyBacking.secureEnclave,
-        .softwareKeychain,
-    ] {
-        for locator in [
-            "lifecycle.rotation.\(operationID.uuidString.lowercased()).secure-enclave",
-            "lifecycle.rotation.\(operationID.uuidString.lowercased()).software-keychain",
-        ] {
-            _ = try? store.deleteSigningKey(backing: backing, locator: locator)
-        }
-    }
-    let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: namespace + ".lifecycle-state",
-    ]
-    let status = SecItemDelete(query as CFDictionary)
-    #expect(status == errSecSuccess || status == errSecItemNotFound)
 }

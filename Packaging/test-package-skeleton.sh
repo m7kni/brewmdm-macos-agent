@@ -27,6 +27,12 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleIsVersionChecked' "$component
 test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleIsRelocatable' "$component_plist")" = false
 test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleHasStrictIdentifier' "$component_plist")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleOverwriteAction' "$component_plist")" = upgrade
+test "$(/usr/libexec/PlistBuddy -c 'Print :1:RootRelativeBundlePath' "$component_plist")" = \
+    'Library/Application Support/BrewMDM/BrewMDMContainment.app'
+test "$(/usr/libexec/PlistBuddy -c 'Print :1:BundleIsVersionChecked' "$component_plist")" = false
+test "$(/usr/libexec/PlistBuddy -c 'Print :1:BundleIsRelocatable' "$component_plist")" = false
+test "$(/usr/libexec/PlistBuddy -c 'Print :1:BundleHasStrictIdentifier' "$component_plist")" = true
+test "$(/usr/libexec/PlistBuddy -c 'Print :1:BundleOverwriteAction' "$component_plist")" = upgrade
 
 /usr/bin/swift build -c release
 release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
@@ -91,9 +97,20 @@ check_extracted_daemon_bundle() {
 	check_extracted_executable \
 		/Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd \
 		uk.brewmdm.daemon
-	check_extracted_executable \
-		/Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment \
-		uk.brewmdm.containment
+    test ! -e "$bundle/Contents/MacOS/brewmdm-containment"
+}
+
+check_extracted_containment_bundle() {
+    bundle="$expanded/Payload/Library/Application Support/BrewMDM/BrewMDMContainment.app"
+    test -d "$bundle"
+    /usr/bin/plutil -lint "$bundle/Contents/Info.plist" >/dev/null
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = brewmdm-containment
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = uk.brewmdm.containment
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
+    test ! -e "$bundle/Contents/embedded.provisionprofile"
+    check_extracted_executable \
+        /Library/Application\ Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment \
+        uk.brewmdm.containment
 }
 
 check_extracted_plist() {
@@ -115,11 +132,18 @@ check_extracted_containment_plist() {
     limits="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json"
     check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.containment.plist
     test "$(/usr/libexec/PlistBuddy -c 'Print :Program' "$path")" = \
-        "/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment"
+        "/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment"
     test "$(/usr/bin/plutil -extract StartInterval raw -o - "$path")" = \
         "$(/usr/bin/plutil -extract scheduledReconciliationCadenceSeconds raw -o - "$limits")"
     test "$(/usr/bin/plutil -extract UserName raw -o - "$path")" = brewmdm
     test "$(/usr/bin/plutil -extract GroupName raw -o - "$path")" = brewmdm
+}
+
+check_extracted_root_helper_plist() {
+    path="$expanded/Payload/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"
+    check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.root-helper.plist
+    test "$(/usr/libexec/PlistBuddy -c 'Print :MachServices:uk.brewmdm.root-helper' "$path")" = true
+    test "$(/usr/libexec/PlistBuddy -c 'Print :MachServices:uk.brewmdm.root-helper.device-identity' "$path")" = true
 }
 
 check_extracted_uninstaller() {
@@ -141,13 +165,14 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"' "$path" >/dev/null
 	/usr/bin/grep -Fx 'remove_daemon_bundle_and_prove_absent' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_containment_bundle_and_prove_absent' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/usr/local/bin/brewmdm"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"' "$path" >/dev/null
 }
 
-sign_payload "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment" uk.brewmdm.containment
+sign_payload "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app" uk.brewmdm.containment
 sign_payload "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" uk.brewmdm.daemon
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
@@ -166,7 +191,8 @@ sign_payload "$package_root/usr/local/bin/brewmdm" uk.brewmdm.cli
 
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/Info.plist
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd
-check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment
+check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMContainment.app/Contents/Info.plist
+check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-user-agent
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-uninstall
@@ -181,12 +207,16 @@ check_payload_file ./Library/LaunchAgents/uk.brewmdm.user-agent.plist
 package_info="$expanded/PackageInfo"
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/bundle-version/*)' "$package_info")" = 0
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/relocate/*)' "$package_info")" = 0
-test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/upgrade-bundle/bundle)' "$package_info")" = 1
-test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/upgrade-bundle/bundle/@id)' "$package_info")" = \
-    uk.brewmdm.daemon
-test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/strict-identifier/bundle)' "$package_info")" = 1
-test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/strict-identifier/bundle/@id)' "$package_info")" = \
-    uk.brewmdm.daemon
+test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/upgrade-bundle/bundle)' "$package_info")" = 2
+for bundle_identifier in uk.brewmdm.daemon uk.brewmdm.containment
+do
+    test "$(/usr/bin/xmllint --xpath "count(/pkg-info/upgrade-bundle/bundle[@id='$bundle_identifier'])" "$package_info")" = 1
+done
+test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/strict-identifier/bundle)' "$package_info")" = 2
+for bundle_identifier in uk.brewmdm.daemon uk.brewmdm.containment
+do
+    test "$(/usr/bin/xmllint --xpath "count(/pkg-info/strict-identifier/bundle[@id='$bundle_identifier'])" "$package_info")" = 1
+done
 test -f "$expanded/Scripts/preinstall"
 test -f "$expanded/Scripts/postinstall"
 check_mode "$expanded/Scripts/preinstall" 755
@@ -203,6 +233,7 @@ fi
 /usr/bin/grep -F '/bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist' \
     "$expanded/Scripts/postinstall" >/dev/null
 check_extracted_daemon_bundle
+check_extracted_containment_bundle
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-user-agent uk.brewmdm.user-agent
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle uk.brewmdm.install-lifecycle
 check_extracted_executable /Library/PrivilegedHelperTools/uk.brewmdm.root-helper uk.brewmdm.root-helper
@@ -210,7 +241,7 @@ check_extracted_executable /usr/local/bin/brewmdm uk.brewmdm.cli
 check_extracted_uninstaller
 check_extracted_daemon_plist
 check_extracted_containment_plist
-check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.root-helper.plist
+check_extracted_root_helper_plist
 check_extracted_plist /Library/LaunchAgents/uk.brewmdm.user-agent.plist
 
 echo 'package skeleton passed'

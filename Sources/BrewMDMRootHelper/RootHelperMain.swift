@@ -5,11 +5,14 @@ import Foundation
 public enum BrewMDMRootHelperLaunchError: Error, Equatable, Sendable {
     case notRoot
     case unexpectedSelfIdentifier
+    case serviceAccountUnavailable
 }
 
 public struct BrewMDMRootHelperLaunchConfiguration: Sendable {
     public let machServiceName: BrewMDMRootHelperMachServiceName
     public let clientIdentity: BrewMDMCodeSigningIdentity
+    public let deviceIdentityMachServiceName: BrewMDMRootHelperDeviceIdentityMachServiceName
+    public let deviceIdentityClientIdentities: BrewMDMCodeSigningIdentitySet
 
     public static func make(
         signingInfo: any BrewMDMSelfSigningInfoProviding,
@@ -27,7 +30,56 @@ public struct BrewMDMRootHelperLaunchConfiguration: Sendable {
             clientIdentity: BrewMDMCodeSigningIdentity(
                 teamIdentifier: selfIdentity.teamIdentifier,
                 bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier
+            ),
+            deviceIdentityMachServiceName: BrewMDMRootHelperDeviceIdentityMachServiceName(
+                BrewMDMRootHelperDeviceIdentityContract.machServiceName
+            ),
+            deviceIdentityClientIdentities: BrewMDMCodeSigningIdentitySet(
+                teamIdentifier: selfIdentity.teamIdentifier,
+                bundleIdentifiers: [
+                    BrewMDMExecutableContract.daemonBundleIdentifier,
+                    BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
+                ]
             )
+        )
+    }
+}
+
+public struct BrewMDMRootHelperServiceAccountIdentity: Equatable, Sendable {
+    public let userIdentifier: uid_t
+    public let groupIdentifier: gid_t
+
+    public init(userIdentifier: uid_t, groupIdentifier: gid_t) {
+        self.userIdentifier = userIdentifier
+        self.groupIdentifier = groupIdentifier
+    }
+}
+
+public protocol BrewMDMRootHelperServiceAccountIdentityResolving: Sendable {
+    func resolve() throws -> BrewMDMRootHelperServiceAccountIdentity
+}
+
+public struct BrewMDMSystemRootHelperServiceAccountIdentityResolver:
+    BrewMDMRootHelperServiceAccountIdentityResolving
+{
+    private static let accountName = "brewmdm"
+
+    public init() {}
+
+    public func resolve() throws -> BrewMDMRootHelperServiceAccountIdentity {
+        guard let user = getpwnam(Self.accountName) else {
+            throw BrewMDMRootHelperLaunchError.serviceAccountUnavailable
+        }
+        let userIdentifier = user.pointee.pw_uid
+        let primaryGroupIdentifier = user.pointee.pw_gid
+        guard let group = getgrnam(Self.accountName),
+              group.pointee.gr_gid == primaryGroupIdentifier
+        else {
+            throw BrewMDMRootHelperLaunchError.serviceAccountUnavailable
+        }
+        return BrewMDMRootHelperServiceAccountIdentity(
+            userIdentifier: userIdentifier,
+            groupIdentifier: group.pointee.gr_gid
         )
     }
 }
@@ -52,13 +104,33 @@ enum BrewMDMRootHelperMain {
                 effectiveUserIdentifier: geteuid()
             )
             let service = BrewMDMRootHelperService(authorizer: BrewMDMClosedStatusAuthorizer())
-            let listener = BrewMDMRootHelperListener(
+            let statusListener = BrewMDMRootHelperListener(
                 machServiceName: configuration.machServiceName,
                 clientIdentity: configuration.clientIdentity
             ) { peer in
                 BrewMDMRootHelperXPCService(service: service, peer: peer)
             }
-            listener.activate()
+            let account = try BrewMDMSystemRootHelperServiceAccountIdentityResolver().resolve()
+            let deviceIdentityService = BrewMDMRootHelperDeviceIdentityService(
+                authorizer: BrewMDMClosedDeviceIdentityAuthorizer(
+                    expectedUserIdentifier: account.userIdentifier,
+                    expectedGroupIdentifier: account.groupIdentifier
+                ),
+                custody: BrewMDMSystemKeychainDeviceIdentityCustody()
+            )
+            let deviceIdentityListener = BrewMDMRootHelperListener(
+                machServiceName: configuration.deviceIdentityMachServiceName,
+                clientIdentities: configuration.deviceIdentityClientIdentities,
+                expectedUserIdentifier: account.userIdentifier,
+                expectedGroupIdentifier: account.groupIdentifier
+            ) { peer in
+                BrewMDMRootHelperDeviceIdentityXPCService(
+                    service: deviceIdentityService,
+                    peer: peer
+                )
+            }
+            statusListener.activate()
+            deviceIdentityListener.activate()
             RunLoop.current.run()
         } catch {
             exit(EXIT_FAILURE)

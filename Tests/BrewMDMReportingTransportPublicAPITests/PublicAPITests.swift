@@ -63,8 +63,10 @@ private actor PublicTransport: AgentHTTPTransport {
 }
 
 private struct PublicSigningKey: DeviceIdentitySigningKey {
-    let backing = DeviceIdentityKeyBacking.softwareKeychain
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
 
-    func publicKeyX963() throws -> Data { Data(repeating: 0, count: 65) }
-    func sign(_ message: Data) throws -> Data { Data(repeating: 0, count: 64) }
+    func publicKeyX963() async throws -> Data { Data(repeating: 0, count: 65) }
+    func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
+        Data(repeating: 0, count: 64)
+    }
 }

@@ -13,7 +13,7 @@ struct InteractiveDeviceEnrollmentClientTests {
   func completesOneExactlyBoundCycle() async throws {
     let signingKey = EnrollmentTestSigningKey()
     let publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-      try signingKey.publicKeyX963()
+      try await signingKey.publicKeyX963()
     )
     let initiation = Data(
       #"{"messageType":"interactive-claim-initiation","proposedDeviceName":"Build Mac","proposedPlacement":"engineering/macos","protocolVersion":2,"publicKey":"\#(publicKey)"}"#
@@ -469,12 +469,12 @@ private actor EnrollmentTestTransport: EnrollmentHTTPTransport {
 }
 
 private final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
-  let backing = DeviceIdentityKeyBacking.softwareKeychain
+  let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
   private let key = P256.Signing.PrivateKey()
 
-  func publicKeyX963() throws -> Data { key.publicKey.x963Representation }
+  func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
 
-  func sign(_ message: Data) throws -> Data {
+  func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
     try key.signature(for: message).rawRepresentation
   }
 }

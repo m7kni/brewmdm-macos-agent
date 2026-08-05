@@ -77,7 +77,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         responseBody: challengeResponse.body,
         candidateBytes: candidateBytes
       )
-      let proof = try proofBuilder.makeProof(envelope: envelope)
+      let proof = try await proofBuilder.makeProof(envelope: envelope)
       let submission = try Self.encodeJSON([
         "messageType": "proof-submission",
         "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,

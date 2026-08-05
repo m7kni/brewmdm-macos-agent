@@ -5,7 +5,7 @@
     <key>Label</key>
     <string>uk.brewmdm.containment</string>
     <key>Program</key>
-    <string>/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment</string>
+    <string>/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment</string>
     <key>ProcessType</key>
     <string>Background</string>
     <key>UserName</key>

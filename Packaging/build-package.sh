@@ -43,6 +43,7 @@ sign_payload() {
 
 BREWMDM_APPLICATION_SIGNING_IDENTITY="$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
 BREWMDM_DAEMON_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
+BREWMDM_CONTAINMENT_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMContainment.app" \
 BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
     "$repo_root/Packaging/sign-daemon-bundle.sh"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent

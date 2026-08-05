@@ -20,7 +20,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
     public func makeProof(
         envelope: DeviceAuthenticationSignedEnvelopeV2
-    ) throws -> DeviceIdentityProof {
+    ) async throws -> DeviceIdentityProof {
         let signedBytes: Data
         do {
             signedBytes = try DeviceAuthenticationProtocolV2.buildSignedBytes(envelope)
@@ -30,7 +30,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
         let publicKey: String
         do {
-            let bytes = try signingKey.publicKeyX963()
+            let bytes = try await signingKey.publicKeyX963()
             publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
             _ = try DeviceAuthenticationProtocolV2.validateP256PublicKey(publicKey)
         } catch {
@@ -39,7 +39,10 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
         let rawSignature: Data
         do {
-            rawSignature = try signingKey.sign(signedBytes)
+            rawSignature = try await signingKey.sign(
+                signedBytes,
+                purpose: .deviceAuthenticationV2
+            )
         } catch {
             throw DeviceIdentityError.signingFailed
         }
@@ -67,7 +70,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
     public func makeProof(
         envelope: DeviceLifecycleSignedEnvelopeV1
-    ) throws -> DeviceIdentityProof {
+    ) async throws -> DeviceIdentityProof {
         let signedBytes: Data
         do {
             signedBytes = try DeviceLifecycleProtocolV1.buildSignedBytes(envelope)
@@ -77,7 +80,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
         let publicKey: String
         do {
-            let bytes = try signingKey.publicKeyX963()
+            let bytes = try await signingKey.publicKeyX963()
             publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
             _ = try DeviceAuthenticationProtocolV2.validateP256PublicKey(publicKey)
         } catch {
@@ -86,7 +89,10 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
         let rawSignature: Data
         do {
-            rawSignature = try signingKey.sign(signedBytes)
+            rawSignature = try await signingKey.sign(
+                signedBytes,
+                purpose: .deviceLifecycleV1
+            )
         } catch {
             throw DeviceIdentityError.signingFailed
         }
@@ -114,7 +120,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
     public func makeProof(
         envelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
-    ) throws -> DeviceIdentityProof {
+    ) async throws -> DeviceIdentityProof {
         let signedBytes: Data
         do {
             signedBytes = try DeviceEnrollmentCommitmentProtocolV1.buildSignedBytes(envelope)
@@ -124,7 +130,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
         let publicKey: String
         do {
-            let bytes = try signingKey.publicKeyX963()
+            let bytes = try await signingKey.publicKeyX963()
             publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
             _ = try DeviceAuthenticationProtocolV2.validateP256PublicKey(publicKey)
         } catch {
@@ -133,7 +139,10 @@ public struct DeviceIdentityProofBuilder: Sendable {
 
         let rawSignature: Data
         do {
-            rawSignature = try signingKey.sign(signedBytes)
+            rawSignature = try await signingKey.sign(
+                signedBytes,
+                purpose: .deviceEnrollmentCommitmentV1
+            )
         } catch {
             throw DeviceIdentityError.signingFailed
         }

@@ -5,84 +5,39 @@ identity authority; host names, serial-like metadata, inventory fields and
 owner-approved display or placement metadata are never identity or tenant
 authority.
 
-## Key selection and persistence
+## Key custody and signing
 
-The production provider uses `SecureEnclave.P256.Signing.PrivateKey` whenever
-`SecureEnclave.isAvailable` is true. Its opaque Secure Enclave representation
-is stored as a local-only Keychain generic-password item using
-`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. The representation can
-only be used by the originating Secure Enclave and is not exposed by the
-module.
+Production has one custody path on every supported macOS version:
+`system-keychain-root-helper/v1`. The root helper creates and retains one
+permanent P-256 private key in `/Library/Keychains/System.keychain` under root
+authority. The non-root daemon and containment coordinator never receive or
+persist private-key material; they request the public key or a signature over
+the authenticated XPC boundary.
 
-The packaged non-login daemon uses a narrower custody adapter because a
-background service account has no login Keychain session. It persists only the
-Secure Enclave key's opaque, device-bound representation in
-`/private/var/db/brewmdm/device-identity-key.v1`. The containing directory must
-be owned by the service identity with mode `0700`; the fixed record and its
-advisory lock must be regular, no-follow, service-owned mode-`0600` files.
-Creation is exclusive, durable and read back through the Secure Enclave before
-the key becomes enrollment authority. Unsafe metadata, links, corruption or
-key reload failure fail closed without creating a replacement identity. The
-general library provider and lifecycle stores retain their Keychain behavior.
+The signing service accepts only the exact same-team daemon and containment
+identities running as the fixed `brewmdm` account. Its closed purposes are the
+published device-authentication, device-lifecycle and enrollment-commitment
+protocol revisions. It accepts no caller-selected key, keychain, locator,
+algorithm, executable, command, path or mutation. The status service remains a
+separate CLI-only XPC surface.
 
-When Secure Enclave is unavailable, the provider creates a permanent 256-bit
-`SecKey` in the agent account's Keychain. It uses a fixed application tag and
-label plus `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. The deployed
-agent's dedicated non-root account and the Keychain application ACL provide
-the agent-only boundary. The module does not accept a caller-selected access
-group, application tag or production namespace.
+Secure Enclave use from a launchd daemon is unsupported by Apple, so production
+never attempts it and has no software fallback or OS-version branch. There is
+no assurance-attestation field: the server enrollment record stores the single
+versioned custody identifier instead. The only exported key material is the
+validated uncompressed X9.63 public key. Signatures are raw IEEE-P1363
+ECDSA-SHA256 and are verified by the client before use.
 
-Persisted backing always wins over current hardware availability. An existing
-software key is not silently replaced if Secure Enclave later becomes
-available. An existing Secure Enclave reference that cannot be loaded fails
-closed instead of creating a new software identity. Hardware preference is
-used only when neither store contains an identity. If both stores contain a
-key, the provider treats the conflicting authority as an error instead of
-guessing. Neither production signer
-has a private-key export API. The only exported key material is the validated
-65-byte uncompressed X9.63 public key (`0x04 || X[32] || Y[32]`). Key loss is
-recovered by owner-authorized re-enrollment.
-
-## Lifecycle key custody
-
-Rotation stages a fresh key in the active key's existing backing. Re-enrollment
-without a usable active key prefers Secure Enclave and falls back to the
-software Keychain; it never silently migrates an existing usable software key.
-Every generated key has a distinct immutable locator, and an active/staged
-locator collision fails closed.
-
-One secret-free Keychain record tracks operation ID and kind, phase, backing,
-active/staged locators and public-key fingerprints. The durable phases are
-`preparing`, `staged`, `discarding`, `server-committed`, `promoting`, and
-`cleanup-required`. `discarding` is restricted to pre-commit staged cleanup
-while the old active pointer remains authoritative. Server-commit evidence is
-monotonic: a staged-key authentication can advance custody, while old-key
-authentication can establish non-commit only before any commit evidence.
-
-Lifecycle transitions hold a Darwin advisory file lock across record, key and
-active-pointer operations. Record replacement is compare-and-replace and the
-phase graph cannot regress, so a stale process cannot recreate or overwrite a
-removed or advanced marker. Promotion first persists server commitment, then
-atomically changes the active pointer and reloads/sign-tests the staged key.
-Only then may old material be deleted. Every phase resumes idempotently after
-restart; missing, duplicate or mismatched records, locators, backings or
-fingerprints fail closed without deleting authoritative material.
-
-Lifecycle state never contains a private key, session token, claim credential
-or server secret. The provider exposes no recovery guess: `staged` requires
-server reconciliation, and cleanup retries remain explicit.
-
-The access policy deliberately requires no biometric or interactive prompt.
-This library is intended for the future unattended, dedicated agent account;
-installer, account creation, launchd and entitlement design remain separate
-work.
+There is no alternate local active/staged key store. Key loss or a future
+custody-version change is an explicit owner-authorized wipe and re-enrollment,
+not a silent fallback or compatibility migration.
 
 ## Proof boundary
 
 `DeviceIdentityProofBuilder` signs only protocol-owned framed bytes from
-`BrewMDMProtocol`, including the v0.2 authentication and v0.3 lifecycle
-domains. CryptoKit raw signatures and Security-framework DER
-signatures are converted to exact 64-byte IEEE-P1363, normalized to low-S by
+`BrewMDMProtocol`, including authentication-v2, lifecycle-v1 and
+enrollment-commitment-v1 domains. Security-framework DER signatures are
+converted to exact raw IEEE-P1363, normalized to low-S by
 the protocol implementation, encoded as canonical unpadded base64url and
 verified against the exported public key before they leave the builder.
 Envelope validation, method and route registration, timestamps and body

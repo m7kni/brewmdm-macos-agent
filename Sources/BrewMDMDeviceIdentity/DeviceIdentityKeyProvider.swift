@@ -1,80 +1,116 @@
+import BrewMDMProtocol
 import CryptoKit
 import Foundation
 
+public enum DeviceIdentityError: String, Error, Equatable, Sendable {
+    case keyCreationFailed = "key-creation-failed"
+    case publicKeyUnavailable = "public-key-unavailable"
+    case signingFailed = "signing-failed"
+    case invalidSignature = "invalid-signature"
+    case invalidProof = "invalid-proof"
+    case invalidCredential = "invalid-credential"
+}
+
+extension DeviceIdentityError: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { rawValue }
+    public var debugDescription: String { rawValue }
+}
+
 public enum DeviceIdentityKeyBacking: String, Codable, Equatable, Sendable {
-    case secureEnclave = "secure-enclave"
-    case softwareKeychain = "software-keychain"
+    case systemKeychainRootHelper = "system-keychain-root-helper/v1"
+}
+
+public enum DeviceIdentitySigningPurpose: String, Codable, Equatable, Sendable {
+    case deviceAuthenticationV2 = "device-authentication-v2"
+    case deviceLifecycleV1 = "device-lifecycle-v1"
+    case deviceEnrollmentCommitmentV1 = "device-enrollment-commitment-v1"
 }
 
 public protocol DeviceIdentitySigningKey: Sendable {
     var backing: DeviceIdentityKeyBacking { get }
 
-    func publicKeyX963() throws -> Data
-    func sign(_ message: Data) throws -> Data
+    func publicKeyX963() async throws -> Data
+    func sign(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data
 }
 
-protocol DeviceIdentityKeyStore: Sendable {
-    func loadSigningKey() throws -> (any DeviceIdentitySigningKey)?
-    func createSigningKey() throws -> any DeviceIdentitySigningKey
+public protocol DeviceIdentityRootHelperSigning: Sendable {
+    func loadOrCreateDeviceIdentityPublicKeyX963() async throws -> Data
+    func signDeviceIdentity(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data
 }
 
 public protocol DeviceIdentityKeyProvider: Sendable {
-    func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey
+    func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey
 }
 
 public struct ProductionDeviceIdentityKeyProvider: DeviceIdentityKeyProvider {
-    private let loader: @Sendable () throws -> any DeviceIdentitySigningKey
+    private let rootHelperSigner: any DeviceIdentityRootHelperSigning
 
-    public init() {
-        self.init(keychainNamespace: "com.brewmdm.agent.device-identity.v1")
+    public init(rootHelperSigner: any DeviceIdentityRootHelperSigning) {
+        self.rootHelperSigner = rootHelperSigner
     }
 
-    init(keychainNamespace: String) {
-        let lifecycleProvider = DeviceIdentityLifecycleKeyProvider(
-            keychainNamespace: keychainNamespace
-        )
-        self.loader = {
-            try lifecycleProvider.loadOrCreateActiveSigningKey()
-        }
-    }
-
-    init(
-        secureEnclaveIsAvailable: @escaping @Sendable () -> Bool,
-        secureEnclaveStore: any DeviceIdentityKeyStore,
-        softwareKeychainStore: any DeviceIdentityKeyStore
-    ) {
-        self.loader = {
-            let existingSecureEnclaveKey = try secureEnclaveStore.loadSigningKey()
-            let existingSoftwareKey = try softwareKeychainStore.loadSigningKey()
-            switch (existingSecureEnclaveKey, existingSoftwareKey) {
-            case (.some, .some):
-                throw DeviceIdentityError.keyCreationFailed
-            case (.some(let key), .none), (.none, .some(let key)):
-                return key
-            case (.none, .none):
-                break
-            }
-            if secureEnclaveIsAvailable() {
-                return try secureEnclaveStore.createSigningKey()
-            }
-            return try softwareKeychainStore.createSigningKey()
-        }
-    }
-
-    public func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey {
+    public func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey {
         do {
-            return try loader()
+            let publicKey = try await rootHelperSigner
+                .loadOrCreateDeviceIdentityPublicKeyX963()
+            guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
+                  publicKey.first == 0x04,
+                  (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil
+            else {
+                throw DeviceIdentityError.keyCreationFailed
+            }
+            return RootHelperDeviceIdentitySigningKey(
+                publicKey: publicKey,
+                signer: rootHelperSigner
+            )
         } catch {
             throw DeviceIdentityError.keyCreationFailed
         }
     }
 }
 
-extension DeviceIdentityKeyStore {
-    func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey {
-        if let existing = try loadSigningKey() {
-            return existing
+private struct RootHelperDeviceIdentitySigningKey: DeviceIdentitySigningKey {
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+    private let publicKey: Data
+    private let signer: any DeviceIdentityRootHelperSigning
+
+    init(publicKey: Data, signer: any DeviceIdentityRootHelperSigning) {
+        self.publicKey = publicKey
+        self.signer = signer
+    }
+
+    func publicKeyX963() async throws -> Data {
+        publicKey
+    }
+
+    func sign(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        do {
+            let signatureBytes = try await signer.signDeviceIdentity(
+                message,
+                purpose: purpose
+            )
+            guard let signature = try? P256.Signing.ECDSASignature(
+                rawRepresentation: signatureBytes
+            ),
+                let verifier = try? P256.Signing.PublicKey(
+                    x963Representation: publicKey
+                ),
+                verifier.isValidSignature(signature, for: message)
+            else {
+                throw DeviceIdentityError.signingFailed
+            }
+            return signatureBytes
+        } catch {
+            throw DeviceIdentityError.signingFailed
         }
-        return try createSigningKey()
     }
 }

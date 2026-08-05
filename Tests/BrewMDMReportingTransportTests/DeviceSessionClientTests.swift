@@ -564,18 +564,18 @@ private func jsonData(_ object: Any) throws -> Data {
 }
 
 private struct SessionTestSigningKey: DeviceIdentitySigningKey {
-  let backing = DeviceIdentityKeyBacking.softwareKeychain
+  let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
   private let key = P256.Signing.PrivateKey()
 
   var publicKey: String {
     DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
   }
 
-  func publicKeyX963() throws -> Data {
+  func publicKeyX963() async throws -> Data {
     key.publicKey.x963Representation
   }
 
-  func sign(_ message: Data) throws -> Data {
+  func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
     try key.signature(for: message).rawRepresentation
   }
 }

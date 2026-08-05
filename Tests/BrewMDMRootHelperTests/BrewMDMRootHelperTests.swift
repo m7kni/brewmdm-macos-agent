@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import BrewMDMProtocol
 @testable import BrewMDMRootHelper
 @testable import BrewMDMXPC
 
@@ -15,6 +16,16 @@ struct BrewMDMRootHelperTests {
 
         #expect(configuration.machServiceName.rawValue == BrewMDMExecutableContract.machServiceName)
         #expect(configuration.clientIdentity.bundleIdentifier == BrewMDMExecutableContract.cliBundleIdentifier)
+        #expect(
+            configuration.deviceIdentityMachServiceName.rawValue
+                == BrewMDMRootHelperDeviceIdentityContract.machServiceName
+        )
+        #expect(
+            configuration.deviceIdentityClientIdentities.bundleIdentifiers == [
+                BrewMDMExecutableContract.daemonBundleIdentifier,
+                BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
+            ]
+        )
         #expect(throws: BrewMDMRootHelperLaunchError.notRoot) {
             try BrewMDMRootHelperLaunchConfiguration.make(signingInfo: signed, effectiveUserIdentifier: 501)
         }
@@ -107,6 +118,215 @@ struct BrewMDMRootHelperTests {
     }
 }
 
+@Suite("root-helper device-identity authority boundary")
+struct BrewMDMRootHelperDeviceIdentityTests {
+    @Test("the closed authorizer rejects a peer with the wrong effective user identifier")
+    func closedAuthorizerRejectsWrongUser() {
+        let authorizer = BrewMDMClosedDeviceIdentityAuthorizer(
+            expectedUserIdentifier: 501,
+            expectedGroupIdentifier: 20
+        )
+        let wrongUser = BrewMDMTrustedPeerIdentity(
+            effectiveUserIdentifier: 502,
+            effectiveGroupIdentifier: 20,
+            processIdentifier: 42,
+            auditSessionIdentifier: 7
+        )
+
+        #expect(!authorizer.authorize(peer: wrongUser, operation: .identity, purpose: nil))
+    }
+
+    @Test("the closed authorizer rejects a peer with the wrong effective group identifier")
+    func closedAuthorizerRejectsWrongGroup() {
+        let authorizer = BrewMDMClosedDeviceIdentityAuthorizer(
+            expectedUserIdentifier: 501,
+            expectedGroupIdentifier: 20
+        )
+        let wrongGroup = BrewMDMTrustedPeerIdentity(
+            effectiveUserIdentifier: 501,
+            effectiveGroupIdentifier: 80,
+            processIdentifier: 42,
+            auditSessionIdentifier: 7
+        )
+
+        #expect(!authorizer.authorize(peer: wrongGroup, operation: .identity, purpose: nil))
+    }
+
+    @Test("the identity endpoint rejects a signing-shaped request")
+    func identityEndpointRejectsWrongOperation() async {
+        let authorizer = DeviceIdentityAuthorizerFixture(result: true)
+        let custody = DeviceIdentityUnavailableCustody()
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: authorizer,
+                custody: custody
+            ),
+            peer: fixturePeer
+        )
+        let identifier = UUID()
+        let reply = await identityReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: identifier,
+                purpose: .deviceAuthenticationV2,
+                message: Data("wrong endpoint".utf8)
+            )
+        )
+
+        #expect(reply.requestIdentifier == identifier)
+        #expect(reply.outcome == .invalidRequest)
+        #expect(custody.callCount == 0)
+    }
+
+    @Test("the exported device-identity service denies wrong peer credentials")
+    func exportedServiceDeniesWrongPeer() async {
+        let authorizer = DeviceIdentityAuthorizerFixture { peer, _, _ in peer == fixturePeer }
+        let custody = DeviceIdentityUnavailableCustody()
+        let wrongPeer = BrewMDMTrustedPeerIdentity(
+            effectiveUserIdentifier: 502,
+            effectiveGroupIdentifier: fixturePeer.effectiveGroupIdentifier,
+            processIdentifier: fixturePeer.processIdentifier,
+            auditSessionIdentifier: fixturePeer.auditSessionIdentifier
+        )
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: authorizer,
+                custody: custody
+            ),
+            peer: wrongPeer
+        )
+        let identifier = UUID()
+        let reply = await identityReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(requestIdentifier: identifier)
+        )
+
+        #expect(reply.requestIdentifier == identifier)
+        #expect(reply.outcome == .denied)
+        #expect(reply.custodyIdentifier == nil)
+        #expect(reply.publicKeyX963 == nil)
+        #expect(reply.signatureP1363 == nil)
+        #expect(custody.callCount == 0)
+    }
+
+    @Test("one connection denies a replay and preserves each request identifier")
+    func exportedServiceDeniesReplay() async {
+        let authorizer = DeviceIdentityAuthorizerFixture(result: true)
+        let custody = DeviceIdentityUnavailableCustody()
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: authorizer,
+                custody: custody
+            ),
+            peer: fixturePeer
+        )
+        let first = UUID()
+        let replay = UUID()
+        let firstReply = await identityReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(requestIdentifier: first)
+        )
+        let replayReply = await identityReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(requestIdentifier: replay)
+        )
+
+        #expect([firstReply.requestIdentifier, replayReply.requestIdentifier] == [first, replay])
+        #expect([firstReply.outcome, replayReply.outcome] == [.custodyUnavailable, .denied])
+        #expect(custody.callCount == 1)
+    }
+
+    @Test("signing invokes custody only for a closed purpose")
+    func signInvokesCustodyForClosedPurpose() async {
+        let authorizer = DeviceIdentityAuthorizerFixture(result: true)
+        let custody = DeviceIdentityUnavailableCustody()
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: authorizer,
+                custody: custody
+            ),
+            peer: fixturePeer
+        )
+        let identifier = UUID()
+        let reply = await signReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: identifier,
+                purpose: .deviceEnrollmentCommitmentV1,
+                message: Data("enrollment commitment".utf8)
+            )
+        )
+
+        #expect(reply.requestIdentifier == identifier)
+        #expect(reply.outcome == .custodyUnavailable)
+        #expect(reply.custodyIdentifier == nil)
+        #expect(reply.publicKeyX963 == nil)
+        #expect(reply.signatureP1363 == nil)
+        #expect(custody.callCount == 1)
+    }
+
+    @Test("a signing custody failure is not reported as a custody availability failure")
+    func signMapsSigningFailureExactly() async {
+        let authorizer = DeviceIdentityAuthorizerFixture(result: true)
+        let custody = DeviceIdentityUnavailableCustody(error: .signingFailed)
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: authorizer,
+                custody: custody
+            ),
+            peer: fixturePeer
+        )
+        let identifier = UUID()
+        let reply = await signReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: identifier,
+                purpose: .deviceLifecycleV1,
+                message: Data("lifecycle signature".utf8)
+            )
+        )
+
+        #expect(reply.requestIdentifier == identifier)
+        #expect(reply.outcome == .signingFailed)
+        #expect(reply.custodyIdentifier == nil)
+        #expect(reply.publicKeyX963 == nil)
+        #expect(reply.signatureP1363 == nil)
+        #expect(custody.callCount == 1)
+    }
+
+    @Test("signing rejects a message above the protocol's unsigned-body bound")
+    func signRejectsOversizedMessage() async {
+        let authorizer = DeviceIdentityAuthorizerFixture(result: true)
+        let custody = DeviceIdentityUnavailableCustody()
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: authorizer,
+                custody: custody
+            ),
+            peer: fixturePeer
+        )
+        let identifier = UUID()
+        let reply = await signReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: identifier,
+                purpose: .deviceAuthenticationV2,
+                message: Data(
+                    repeating: 0xA5,
+                    count: DeviceAuthenticationV2Limits.unsignedRequestBodyBytes + 1
+                )
+            )
+        )
+
+        #expect(reply.requestIdentifier == identifier)
+        #expect(reply.outcome == .invalidRequest)
+        #expect(reply.custodyIdentifier == nil)
+        #expect(reply.publicKeyX963 == nil)
+        #expect(reply.signatureP1363 == nil)
+        #expect(custody.callCount == 0)
+    }
+}
+
 private struct SigningInfoFixture: BrewMDMSelfSigningInfoProviding {
     let result: Result<BrewMDMSelfSigningInfo, Error>
 
@@ -167,5 +387,79 @@ private final class RecordingStatusOperation: BrewMDMRootHelperStatusPerforming,
     func performStatus() -> BrewMDMRootHelperOutcome {
         callCount += 1
         return .available
+    }
+}
+
+private final class DeviceIdentityAuthorizerFixture: BrewMDMRootHelperDeviceIdentityAuthorizing,
+    @unchecked Sendable
+{
+    private let result: @Sendable (
+        BrewMDMTrustedPeerIdentity,
+        BrewMDMRootHelperDeviceIdentityOperation,
+        BrewMDMRootHelperDeviceIdentitySigningPurpose?
+    ) -> Bool
+
+    init(result: Bool) {
+        self.result = { _, _, _ in result }
+    }
+
+    init(
+        result: @escaping @Sendable (
+            BrewMDMTrustedPeerIdentity,
+            BrewMDMRootHelperDeviceIdentityOperation,
+            BrewMDMRootHelperDeviceIdentitySigningPurpose?
+        ) -> Bool
+    ) {
+        self.result = result
+    }
+
+    func authorize(
+        peer: BrewMDMTrustedPeerIdentity,
+        operation: BrewMDMRootHelperDeviceIdentityOperation,
+        purpose: BrewMDMRootHelperDeviceIdentitySigningPurpose?
+    ) -> Bool {
+        result(peer, operation, purpose)
+    }
+}
+
+private final class DeviceIdentityUnavailableCustody: BrewMDMRootHelperDeviceIdentityCustody,
+    @unchecked Sendable
+{
+    private let error: BrewMDMRootHelperDeviceIdentityCustodyError
+    private(set) var callCount = 0
+
+    init(error: BrewMDMRootHelperDeviceIdentityCustodyError = .custodyUnavailable) {
+        self.error = error
+    }
+
+    func identity() throws -> BrewMDMRootHelperDeviceIdentityResult {
+        callCount += 1
+        throw error
+    }
+
+    func sign(
+        message _: Data,
+        purpose _: BrewMDMRootHelperDeviceIdentitySigningPurpose
+    ) throws -> BrewMDMRootHelperDeviceIdentitySigningResult {
+        callCount += 1
+        throw error
+    }
+}
+
+private func identityReply(
+    from service: BrewMDMRootHelperDeviceIdentityXPCService,
+    request: BrewMDMRootHelperDeviceIdentityXPCRequest
+) async -> BrewMDMRootHelperDeviceIdentityXPCReply {
+    await withCheckedContinuation { continuation in
+        service.identity(request) { continuation.resume(returning: $0) }
+    }
+}
+
+private func signReply(
+    from service: BrewMDMRootHelperDeviceIdentityXPCService,
+    request: BrewMDMRootHelperDeviceIdentityXPCRequest
+) async -> BrewMDMRootHelperDeviceIdentityXPCReply {
+    await withCheckedContinuation { continuation in
+        service.sign(request) { continuation.resume(returning: $0) }
     }
 }

@@ -49,7 +49,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
         deviceName: proposedDeviceName,
         placement: proposedPlacement
       )
-      let publicKey = try signerPublicKey()
+      let publicKey = try await signerPublicKey()
       let placementValue: Any =
         if let proposedPlacement {
           proposedPlacement
@@ -128,8 +128,8 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     }
   }
 
-  private func signerPublicKey() throws -> String {
-    let bytes = try signingKey.publicKeyX963()
+  private func signerPublicKey() async throws -> String {
+    let bytes = try await signingKey.publicKeyX963()
     let value = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
     _ = try DeviceAuthenticationProtocolV2.validateP256PublicKey(value)
     return value
@@ -213,7 +213,7 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
 
     do {
-      let submission = try makeProofSubmission(
+      let submission = try await makeProofSubmission(
         envelope: claim.preapprovalEnvelope,
         publicKey: claim.publicKey
       )
@@ -319,7 +319,10 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         challengeResponse.body,
         claim: claim
       )
-      let submission = try makeCommitmentSubmission(envelope: envelope, publicKey: claim.publicKey)
+      let submission = try await makeCommitmentSubmission(
+        envelope: envelope,
+        publicKey: claim.publicKey
+      )
       let key = try idempotencyKey()
       guard Self.isCanonicalIdempotencyKey(key) else {
         throw EnrollmentTransportError.terminal
@@ -455,8 +458,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private func makeCommitmentSubmission(
     envelope: DeviceEnrollmentCommitmentSignedEnvelopeV1,
     publicKey: String
-  ) throws -> Data {
-    let proof = try proofBuilder.makeProof(envelope: envelope)
+  ) async throws -> Data {
+    let proof = try await proofBuilder.makeProof(envelope: envelope)
     guard proof.publicKey == publicKey else { throw EnrollmentTransportError.terminal }
     let expectedPolicyKeyEpoch: Any
     if let epoch = envelope.expectedPolicyKeyEpoch {
@@ -486,8 +489,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private func makeProofSubmission(
     envelope: DeviceAuthenticationSignedEnvelopeV2,
     publicKey: String
-  ) throws -> Data {
-    let proof = try proofBuilder.makeProof(envelope: envelope)
+  ) async throws -> Data {
+    let proof = try await proofBuilder.makeProof(envelope: envelope)
     guard proof.publicKey == publicKey else {
       throw EnrollmentTransportError.terminal
     }

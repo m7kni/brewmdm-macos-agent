@@ -51,7 +51,7 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(binding.keyID == keyID)
         #expect(
             binding.keyFingerprint
-                == Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+                == Data(SHA256.hash(data: try await signingKey.publicKeyX963()))
         )
         #expect(await custodian.hasActiveSession())
         #expect(statuses.snapshots.last?.state == .enrolled)
@@ -132,7 +132,7 @@ struct BrewMDMEnrollmentCustodianTests {
     @Test("an existing exact binding remints a session without creating a claim")
     func remintsSessionAfterRestart() async throws {
         let signingKey = SigningKeyFixture()
-        let stored = try binding(signingKey: signingKey)
+        let stored = try await binding(signingKey: signingKey)
         let bindings = BindingStoreFixture(stored)
         let starter = EnrollmentStarterFixture([])
         let minter = SessionMinterFixture(credential: try credential(0x55))
@@ -164,7 +164,7 @@ struct BrewMDMEnrollmentCustodianTests {
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(signingKey),
             enrollmentStarter: EnrollmentStarterFixture([]),
-            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
             sleep: { _ in }
@@ -204,7 +204,7 @@ struct BrewMDMEnrollmentCustodianTests {
             configurationReader: configurations,
             keyProvider: KeyProviderFixture(signingKey),
             enrollmentStarter: EnrollmentStarterFixture([]),
-            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
             sleep: { _ in }
@@ -232,7 +232,7 @@ struct BrewMDMEnrollmentCustodianTests {
             configurationReader: configurations,
             keyProvider: KeyProviderFixture(signingKey),
             enrollmentStarter: EnrollmentStarterFixture([]),
-            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: SessionMinterFixture(results: [
                 .success(try credential(0x55)),
             ]),
@@ -259,7 +259,7 @@ struct BrewMDMEnrollmentCustodianTests {
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(signingKey),
             enrollmentStarter: starter,
-            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
             sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
@@ -287,7 +287,7 @@ struct BrewMDMEnrollmentCustodianTests {
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(signingKey),
             enrollmentStarter: starter,
-            bindingStore: BindingStoreFixture(try binding(signingKey: signingKey)),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: minter,
             statusUpdater: statuses,
             sleep: { _ in throw CancellationError() }
@@ -400,7 +400,7 @@ struct BrewMDMEnrollmentCustodianTests {
             instanceID: instanceID,
             deviceID: "123e4567-e89b-42d3-a456-426614174099",
             keyID: keyID,
-            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963())),
+            keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
             deviceAuthorityVersion: 1,
             expectedPolicyKeyEpoch: 1
         )
@@ -482,7 +482,7 @@ struct BrewMDMEnrollmentCustodianTests {
             instanceID: instanceID,
             deviceID: deviceID,
             keyID: keyID,
-            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963())),
+            keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
             deviceAuthorityVersion: 1,
             expectedPolicyKeyEpoch: 1
         )
@@ -521,13 +521,13 @@ private func configuration() throws -> BrewMDMEnrollmentConfiguration {
     )
 }
 
-private func binding(signingKey: SigningKeyFixture) throws -> BrewMDMEnrollmentBinding {
+private func binding(signingKey: SigningKeyFixture) async throws -> BrewMDMEnrollmentBinding {
     try BrewMDMEnrollmentBinding(
         origin: "https://brewmdm.uk",
         instanceID: instanceID,
         deviceID: deviceID,
         keyID: keyID,
-        keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963())),
+        keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
         deviceAuthorityVersion: 1,
         expectedPolicyKeyEpoch: 1
     )
@@ -566,11 +566,11 @@ private func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
 }
 
 private final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Sendable {
-    let backing = DeviceIdentityKeyBacking.softwareKeychain
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
     private let key = P256.Signing.PrivateKey()
 
-    func publicKeyX963() throws -> Data { key.publicKey.x963Representation }
-    func sign(_ message: Data) throws -> Data {
+    func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
+    func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
         try key.signature(for: message).rawRepresentation
     }
 }
@@ -604,7 +604,7 @@ private final class ChangingConfigurationReaderFixture: BrewMDMEnrollmentConfigu
 private struct KeyProviderFixture: DeviceIdentityKeyProvider {
     let key: any DeviceIdentitySigningKey
     init(_ key: any DeviceIdentitySigningKey) { self.key = key }
-    func loadOrCreateSigningKey() throws -> any DeviceIdentitySigningKey { key }
+    func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey { key }
 }
 
 private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unchecked Sendable {

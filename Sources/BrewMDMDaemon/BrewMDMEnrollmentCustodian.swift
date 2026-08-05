@@ -147,11 +147,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             let configuration = try configurationReader.read()
             let signingKey: any DeviceIdentitySigningKey
             do {
-                signingKey = try keyProvider.loadOrCreateSigningKey()
+                signingKey = try await keyProvider.loadOrCreateSigningKey()
             } catch {
                 throw BrewMDMEnrollmentCustodyError.keyUnavailable
             }
-            let fingerprint = try Self.fingerprint(signingKey)
+            let fingerprint = try await Self.fingerprint(signingKey)
 
             do {
                 let binding = try bindingStore.read()
@@ -197,16 +197,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         activeSession = nil
     }
 
-    package func reportingOrigin() throws -> URL {
+    package func reportingOrigin() async throws -> URL {
         guard runState == .established else {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
         }
         do {
             let configuration = try configurationReader.read()
-            let signingKey = try keyProvider.loadOrCreateSigningKey()
+            let signingKey = try await keyProvider.loadOrCreateSigningKey()
             let binding = try bindingStore.read()
             guard binding.origin == configuration.origin.url.absoluteString,
-                  binding.keyFingerprint == (try Self.fingerprint(signingKey))
+                  binding.keyFingerprint == (try await Self.fingerprint(signingKey))
             else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
@@ -230,10 +230,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
         do {
             let configuration = try configurationReader.read()
-            let signingKey = try keyProvider.loadOrCreateSigningKey()
+            let signingKey = try await keyProvider.loadOrCreateSigningKey()
             let binding = try bindingStore.read()
             guard binding.origin == configuration.origin.url.absoluteString,
-                  binding.keyFingerprint == (try Self.fingerprint(signingKey))
+                  binding.keyFingerprint == (try await Self.fingerprint(signingKey))
             else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
@@ -394,8 +394,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private static func fingerprint(_ signingKey: any DeviceIdentitySigningKey) throws -> Data {
-        let publicKey = try signingKey.publicKeyX963()
+    private static func fingerprint(
+        _ signingKey: any DeviceIdentitySigningKey
+    ) async throws -> Data {
+        let publicKey = try await signingKey.publicKeyX963()
         guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               publicKey.first == 0x04,
               (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil

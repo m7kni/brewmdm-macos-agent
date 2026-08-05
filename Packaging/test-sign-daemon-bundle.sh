@@ -24,6 +24,7 @@ BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/
     "$repo_root/Packaging/stage-package-root.sh"
 BREWMDM_APPLICATION_SIGNING_IDENTITY=9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B \
 BREWMDM_DAEMON_BUNDLE="$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
+BREWMDM_CONTAINMENT_BUNDLE="$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app" \
 BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
     "$repo_root/Packaging/sign-daemon-bundle.sh"
 /usr/bin/codesign -d --xml --entitlements "$signed_entitlements" \
@@ -34,7 +35,7 @@ if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$signed_entitle
     exit 1
 fi
 /usr/bin/codesign -d --xml --entitlements "$containment_signed_entitlements" \
-    "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdm-containment"
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$containment_signed_entitlements")" = \
     D3CJ67Z95V.uk.brewmdm.daemon
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$containment_signed_entitlements")" = \
@@ -44,5 +45,8 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$containme
 if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$containment_signed_entitlements" >/dev/null 2>&1; then
     exit 1
 fi
+test -f "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/embedded.provisionprofile"
+cmp -s "$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/embedded.provisionprofile"
 
 echo 'daemon signing entitlement test passed'

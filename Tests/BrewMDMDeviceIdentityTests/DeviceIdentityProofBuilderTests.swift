@@ -1,15 +1,16 @@
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 import Testing
 @testable import BrewMDMDeviceIdentity
 
 @Test("proof builder consumes both shared protocol vector envelopes")
-func proofBuilderConsumesBothSharedProtocolVectorEnvelopes() throws {
+func proofBuilderConsumesBothSharedProtocolVectorEnvelopes() async throws {
     let key = VectorSigningKey()
     let builder = DeviceIdentityProofBuilder(signingKey: key)
 
     for vector in DeviceAuthenticationVector.all {
-        let proof = try builder.makeProof(envelope: vector.envelope)
+        let proof = try await builder.makeProof(envelope: vector.envelope)
 
         #expect(proof.publicKey == DeviceAuthenticationVector.publicKey)
         #expect(proof.signature == vector.signature)
@@ -32,13 +33,13 @@ func proofBuilderConsumesBothSharedProtocolVectorEnvelopes() throws {
 }
 
 @Test("proof builder consumes all four lifecycle protocol vector envelopes")
-func proofBuilderConsumesAllLifecycleProtocolVectorEnvelopes() throws {
+func proofBuilderConsumesAllLifecycleProtocolVectorEnvelopes() async throws {
     for vector in DeviceLifecycleVector.all {
         let key = LifecycleVectorSigningKey(
             publicKey: vector.signingPublicKey,
             vector: vector
         )
-        let proof = try DeviceIdentityProofBuilder(signingKey: key).makeProof(
+        let proof = try await DeviceIdentityProofBuilder(signingKey: key).makeProof(
             envelope: vector.envelope
         )
 
@@ -63,7 +64,7 @@ func proofBuilderConsumesAllLifecycleProtocolVectorEnvelopes() throws {
 }
 
 @Test("proof builder normalizes a genuine high-S signature before transmission")
-func proofBuilderNormalizesGenuineHighSSignature() throws {
+func proofBuilderNormalizesGenuineHighSSignature() async throws {
     let vector = DeviceAuthenticationVector.all[0]
     let highSignature =
         "kxG4oPi4phkLPPVGB5HN1d1YIlkqPn72m8EWuS274YO"
@@ -75,7 +76,7 @@ func proofBuilderNormalizesGenuineHighSSignature() throws {
             == vector.signature
     )
 
-    let proof = try DeviceIdentityProofBuilder(signingKey: key).makeProof(
+    let proof = try await DeviceIdentityProofBuilder(signingKey: key).makeProof(
         envelope: vector.envelope
     )
 
@@ -90,9 +91,9 @@ func proofBuilderNormalizesGenuineHighSSignature() throws {
 }
 
 @Test("proof signature cannot be substituted across instances")
-func proofSignatureCannotBeSubstitutedAcrossInstances() throws {
+func proofSignatureCannotBeSubstitutedAcrossInstances() async throws {
     let vector = DeviceAuthenticationVector.all[0]
-    let proof = try DeviceIdentityProofBuilder(signingKey: VectorSigningKey()).makeProof(
+    let proof = try await DeviceIdentityProofBuilder(signingKey: VectorSigningKey()).makeProof(
         envelope: vector.envelope
     )
     var substituted = vector.envelope
@@ -108,12 +109,12 @@ func proofSignatureCannotBeSubstitutedAcrossInstances() throws {
 }
 
 @Test("proof failures collapse signer details to fixed secret-free errors")
-func proofFailuresAreFixedAndSecretFree() {
+func proofFailuresAreFixedAndSecretFree() async {
     let secret = "claim-session-or-key-material-must-not-escape"
     let key = LeakingProofSigningKey(secret: secret)
 
     do {
-        _ = try DeviceIdentityProofBuilder(signingKey: key).makeProof(
+        _ = try await DeviceIdentityProofBuilder(signingKey: key).makeProof(
             envelope: DeviceAuthenticationVector.all[0].envelope
         )
         Issue.record("expected signing to fail")
@@ -124,15 +125,43 @@ func proofFailuresAreFixedAndSecretFree() {
     }
 }
 
-private final class VectorSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
-    let backing = DeviceIdentityKeyBacking.softwareKeychain
+@Test("enrollment commitment proofs use only the enrollment commitment purpose")
+func enrollmentCommitmentProofsUseEnrollmentCommitmentPurpose() async throws {
+    let key = PurposeRecordingSigningKey()
+    let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+        Data(repeating: 0, count: 32)
+    )
+    let envelope = DeviceEnrollmentCommitmentSignedEnvelopeV1(
+        instanceId: "00112233-4455-6677-8899-aabbccddeeff",
+        challenge: digest,
+        challengeId: "11223344-5566-7788-99aa-bbccddeeff00",
+        deviceId: "10213243-5465-7687-98a9-bacbdcedfe0f",
+        keyId: "ffeeddcc-bbaa-9988-7766-554433221100",
+        deviceAuthorityVersion: 1,
+        expectedPolicyKeyEpoch: 1,
+        issuedAt: 1_785_751_200,
+        expiresAt: 1_785_751_500,
+        bodyDigest: digest
+    )
 
-    func publicKeyX963() throws -> Data {
+    _ = try await DeviceIdentityProofBuilder(signingKey: key).makeProof(envelope: envelope)
+
+    #expect(key.purposes == [.deviceEnrollmentCommitmentV1])
+}
+
+private final class VectorSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+
+    func publicKeyX963() async throws -> Data {
         try decodeBase64URL(DeviceAuthenticationVector.publicKey)
     }
 
-    func sign(_ message: Data) throws -> Data {
-        guard let vector = DeviceAuthenticationVector.all.first(where: {
+    func sign(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        guard purpose == .deviceAuthenticationV2,
+              let vector = DeviceAuthenticationVector.all.first(where: {
             $0.signedBytesHex == message.hex
         }) else {
             throw VectorError.unexpectedSignedBytes
@@ -142,7 +171,7 @@ private final class VectorSigningKey: DeviceIdentitySigningKey, @unchecked Senda
 }
 
 private final class LifecycleVectorSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
-    let backing = DeviceIdentityKeyBacking.softwareKeychain
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
     private let publicKey: String
     private let vector: DeviceLifecycleVector
 
@@ -151,12 +180,17 @@ private final class LifecycleVectorSigningKey: DeviceIdentitySigningKey, @unchec
         self.vector = vector
     }
 
-    func publicKeyX963() throws -> Data {
+    func publicKeyX963() async throws -> Data {
         try decodeBase64URL(publicKey)
     }
 
-    func sign(_ message: Data) throws -> Data {
-        guard message.hex == vector.signedBytesHex else {
+    func sign(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        guard purpose == .deviceLifecycleV1,
+              message.hex == vector.signedBytesHex
+        else {
             throw VectorError.unexpectedSignedBytes
         }
         return try decodeBase64URL(vector.signature)
@@ -164,36 +198,65 @@ private final class LifecycleVectorSigningKey: DeviceIdentitySigningKey, @unchec
 }
 
 private final class FixedVectorSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
-    let backing = DeviceIdentityKeyBacking.softwareKeychain
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
     private let signature: String
 
     init(signature: String) {
         self.signature = signature
     }
 
-    func publicKeyX963() throws -> Data {
+    func publicKeyX963() async throws -> Data {
         try decodeBase64URL(DeviceAuthenticationVector.publicKey)
     }
 
-    func sign(_ message: Data) throws -> Data {
-        try decodeBase64URL(signature)
+    func sign(
+        _: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        guard purpose == .deviceAuthenticationV2 else {
+            throw VectorError.unexpectedSignedBytes
+        }
+        return try decodeBase64URL(signature)
     }
 }
 
 private final class LeakingProofSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
-    let backing = DeviceIdentityKeyBacking.softwareKeychain
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
     private let secret: String
 
     init(secret: String) {
         self.secret = secret
     }
 
-    func publicKeyX963() throws -> Data {
+    func publicKeyX963() async throws -> Data {
         try decodeBase64URL(DeviceAuthenticationVector.publicKey)
     }
 
-    func sign(_ message: Data) throws -> Data {
+    func sign(
+        _: Data,
+        purpose _: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
         throw LeakingProofError.details(secret)
+    }
+}
+
+private final class PurposeRecordingSigningKey: DeviceIdentitySigningKey,
+    @unchecked Sendable
+{
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+    private let key = P256.Signing.PrivateKey()
+    private(set) var purposes = [DeviceIdentitySigningPurpose]()
+
+    func publicKeyX963() async throws -> Data {
+        key.publicKey.x963Representation
+    }
+
+    func sign(
+        _ message: Data,
+        purpose: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        purposes.append(purpose)
+        return try key.signature(for: message).rawRepresentation
     }
 }
 

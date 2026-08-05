@@ -12,9 +12,8 @@ The current foundation contains eight Swift library targets:
   snapshots;
 - `BrewMDMMacOSProcess` runs the two fixed read-only Homebrew commands through
   a bounded native process adapter;
-- `BrewMDMDeviceIdentity` owns Secure Enclave-preferred P-256 key custody,
-  protocol proof construction, crash-safe staged lifecycle keys and redacted
-  process-memory credentials.
+- `BrewMDMDeviceIdentity` owns uniform root-helper/System-keychain P-256 key custody,
+  protocol proof construction and redacted process-memory credentials.
 - `BrewMDMReportingTransport` acquires an ephemeral device session and reports
   a verified Homebrew snapshot through a bounded HTTPS transport.
 - `BrewMDMEnrollmentTransport` drives the existing owner-approved interactive
@@ -29,7 +28,8 @@ Wave 1 now adds fixed installation scaffolding: a dedicated non-root service
 account, descriptor-relative migration of the one Homebrew prefix, root-only
 installer provenance, launchd definitions, a non-root daemon that owns
 interactive enrollment and its memory-only session, a separate typed-XPC CLI
-status boundary, and the status-only root helper. Its staged package includes a
+status boundary, and a root helper whose distinct device-identity service is
+custody/signing-only. Its staged package includes a
 fixed uninstaller which stops those services before restoring the recorded
 ownership state. The package skeleton builds the six real release products,
 uses ad-hoc signatures only for structural verification, and inspects the
@@ -80,7 +80,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`a69139ccbbb0429eb733a404ef6bb46fab48825c`. Tags, branches and semantic
+`b943d86c7dcf477c608248471c3415e30b4c3e1e`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.
