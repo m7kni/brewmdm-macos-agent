@@ -5,7 +5,9 @@ set -eu
 : "${BREWMDM_SIGNING_IDENTITY:?set BREWMDM_SIGNING_IDENTITY}"
 : "${BREWMDM_APPLICATION_SIGNING_IDENTITY:?set BREWMDM_APPLICATION_SIGNING_IDENTITY}"
 : "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
-: "${BREWMDM_NOTARY_PROFILE:?set BREWMDM_NOTARY_PROFILE}"
+: "${BREWMDM_NOTARY_KEY:?set BREWMDM_NOTARY_KEY}"
+: "${BREWMDM_NOTARY_KEY_ID:?set BREWMDM_NOTARY_KEY_ID}"
+: "${BREWMDM_NOTARY_ISSUER:?set BREWMDM_NOTARY_ISSUER}"
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
 : "${BREWMDM_PACKAGE_OUTPUT:?set BREWMDM_PACKAGE_OUTPUT}"
@@ -60,7 +62,9 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
     "$product_pkg"
 
 /usr/bin/xcrun notarytool submit "$product_pkg" \
-    --keychain-profile "$BREWMDM_NOTARY_PROFILE" \
+    --key "$BREWMDM_NOTARY_KEY" \
+    --key-id "$BREWMDM_NOTARY_KEY_ID" \
+    --issuer "$BREWMDM_NOTARY_ISSUER" \
     --wait
 /usr/bin/xcrun stapler staple "$product_pkg"
 /usr/sbin/spctl --assess --type install --verbose=4 "$product_pkg"
