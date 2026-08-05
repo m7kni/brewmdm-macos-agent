@@ -105,6 +105,30 @@ has no fetch, clock, Homebrew execution, package removal, UI, XPC, private-key
 or session authority. Its evaluator receives already-resolved canonical
 identities only.
 
+## Homebrew containment boundary
+
+Wave 2 containment is an operation-boundary control for a supported target
+Homebrew operation. It is not a sandbox around Homebrew, macOS, or a local
+administrator. Before the executor begins that operation, it evaluates the
+predicted dependency closure against the applicable policy, fail-closed for
+each policy section. A denied predicted identity prevents that supported
+operation from beginning; formula and cask inputs never fall through an
+untyped path.
+
+The prediction is a pre-execution decision aid, not an assertion that the
+actual Homebrew closure is exact or complete. After execution, the agent
+diffs the observable post-state against the captured pre-state. An unexpected
+denied change is recorded as a violation event and leaves the device in sticky
+non-compliance. If the required post-state cannot be obtained, containment is
+instead `containment-unknown`, which is likewise sticky and fail-closed.
+
+This mechanism does not prove that a denied package can never appear, and it
+does not automatically uninstall or otherwise destructively remediate
+unexpected changes. A local administrator remains outside this enforcement
+boundary. The consequence is deliberately limited and honest: BrewMDM can
+block a supported operation at its boundary and detect certain deviations from
+the state it can observe; it cannot claim complete Homebrew containment.
+
 ## Platform support
 
 The official matrix is Apple Silicon (`arm64`) macOS 26 and 27. The package

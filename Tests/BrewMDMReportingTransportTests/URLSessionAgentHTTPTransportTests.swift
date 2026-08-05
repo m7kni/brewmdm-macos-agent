@@ -46,7 +46,7 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(configuration.protocolClasses?.count == 1)
   }
 
-  @Test("the three operations emit only their fixed method path and authority headers")
+  @Test("operations emit only their fixed method path body and authority headers")
   func fixedOperations() async throws {
     AgentHTTPStubURLProtocol.reset(
       defaultPlan: .http(statusCode: 200, bodyChunks: [Data("response".utf8)])
@@ -61,32 +61,41 @@ struct URLSessionAgentHTTPTransportTests {
       idempotencyKey: "fresh-idempotency-key"
     )
     _ = try await transport.inventory(body: Data("inventory".utf8), credential: credential)
+    _ = try await transport.policyTrustBootstrap(credential: credential)
+    _ = try await transport.effectivePolicy(credential: credential)
 
     let requests = AgentHTTPStubURLProtocol.capturedRequests()
-    #expect(requests.count == 3)
-    #expect(requests.map(\.method) == ["POST", "POST", "POST"])
+    #expect(requests.count == 5)
+    #expect(requests.map(\.method) == ["POST", "POST", "POST", "POST", "GET"])
     #expect(
       requests.map(\.path) == [
         "/agent/v1/authentication/challenges",
         "/agent/v1/authentication/session",
         "/agent/v1/inventory/homebrew/snapshots",
+        "/agent/v1/policy/trust-bootstrap",
+        "/agent/v1/policy/effective",
       ])
     #expect(
-      requests.map(\.contentType) == ["application/json", "application/json", "application/json"])
-    #expect(requests.map(\.contentEncoding) == [nil, nil, nil])
-    #expect(requests.map(\.idempotencyKey) == [nil, "fresh-idempotency-key", nil])
+      requests.map(\.contentType)
+        == ["application/json", "application/json", "application/json", nil, nil])
+    #expect(requests.map(\.contentEncoding) == [nil, nil, nil, nil, nil])
+    #expect(requests.map(\.idempotencyKey) == [nil, "fresh-idempotency-key", nil, nil, nil])
     #expect(
       requests.map(\.authorization) == [
         nil,
         nil,
         "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       ])
-    #expect(requests.map(\.timeout) == [30, 30, 30])
+    #expect(requests.map(\.timeout) == [30, 30, 30, 30, 30])
     #expect(
       requests.map(\.body) == [
         Data("challenge".utf8),
         Data("session".utf8),
         Data("inventory".utf8),
+        Data(),
+        Data(),
       ])
   }
 
@@ -172,6 +181,30 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(response.body == bodyAtLimit)
     await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
       _ = try await transport.challenge(body: Data("over-limit".utf8))
+    }
+  }
+
+  @Test("policy responses use the generated effective-policy ingress bound")
+  func policyResponseBounds() async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let bodyAtLimit = Data(repeating: 1, count: EffectivePolicyV2Generated.outerIngressBytes)
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 7, count: 32))
+    let transport = try makeTransport()
+
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: [bodyAtLimit])
+    )
+    let response = try await transport.policyTrustBootstrap(credential: credential)
+    #expect(response.body == bodyAtLimit)
+
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(
+        statusCode: 200,
+        bodyChunks: [bodyAtLimit, Data([2])]
+      )
+    )
+    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+      _ = try await transport.effectivePolicy(credential: credential)
     }
   }
 

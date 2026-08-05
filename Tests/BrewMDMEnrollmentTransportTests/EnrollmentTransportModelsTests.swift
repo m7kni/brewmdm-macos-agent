@@ -141,6 +141,8 @@ struct EnrollmentTransportModelsTests {
       keyId: keyId,
       deviceName: "Build Mac",
       placement: "engineering/macos",
+      deviceAuthorityVersion: 1,
+      expectedPolicyKeyEpoch: 1,
       enrolledAt: "2026-08-03T10:00:00.000Z"
     ))
     let reflected = String(reflecting: issued)
@@ -176,6 +178,8 @@ struct EnrollmentTransportModelsTests {
       keyId: "123e4567-e89b-42d3-a456-426614174003",
       deviceName: "Build Mac",
       placement: "engineering/macos",
+      deviceAuthorityVersion: 1,
+      expectedPolicyKeyEpoch: 1,
       enrolledAt: "2026-08-03T10:00:00.000Z"
     )
     let backing = StubCapabilityBacking(result: EnrollmentResult(receipt: receipt))
@@ -267,7 +271,9 @@ private let expectedReceipt = ExpectedEnrollmentReceipt(
   deviceId: deviceId,
   keyId: keyId,
   deviceName: "Build Mac",
-  placement: "engineering/macos"
+  placement: "engineering/macos",
+  deviceAuthorityVersion: 1,
+  expectedPolicyKeyEpoch: 1
 )
 
 private func deeplyNestedJSON(depth: Int) -> String {
@@ -309,6 +315,8 @@ enum CompletionViolation: CaseIterable, CustomTestStringConvertible, Sendable {
   case substitutedKeyId
   case substitutedDeviceName
   case substitutedPlacement
+  case substitutedDeviceAuthorityVersion
+  case substitutedExpectedPolicyKeyEpoch
   case noncanonicalTimestamp
   case idleLifetime
   case absoluteLifetime
@@ -367,7 +375,7 @@ private func completionResponse(
   violation: CompletionViolation? = nil
 ) -> Data {
   let session = #""session":{"messageType":"device-session","protocolVersion":2,"authorizationScheme":"Bearer","sessionToken":"\#(sessionToken)","issuedAt":1785751200,"idleExpiresAt":1785751500,"expiresAt":1785752100}"#
-  var json = #"{"credentialState":"\#(credentialState)","receipt":{"instanceId":"\#(instanceId)","claimId":"\#(claimId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","sessionId":"\#(sessionId)","deviceName":"Build Mac","placement":"engineering/macos","enrolledAt":"2026-08-03T10:00:00.000Z","sessionIdleExpiresAt":"2026-08-03T10:05:00.000Z","sessionAbsoluteExpiresAt":"2026-08-03T10:15:00.000Z"}\#(credentialState == "issued" ? ",\(session)" : "")}"#
+  var json = #"{"credentialState":"\#(credentialState)","receipt":{"instanceId":"\#(instanceId)","claimId":"\#(claimId)","deviceId":"\#(deviceId)","keyId":"\#(keyId)","sessionId":"\#(sessionId)","deviceName":"Build Mac","placement":"engineering/macos","deviceAuthorityVersion":1,"expectedPolicyKeyEpoch":1,"enrolledAt":"2026-08-03T10:00:00.000Z","sessionIdleExpiresAt":"2026-08-03T10:05:00.000Z","sessionAbsoluteExpiresAt":"2026-08-03T10:15:00.000Z"}\#(credentialState == "issued" ? ",\(session)" : "")}"#
   switch violation {
   case nil:
     break
@@ -401,6 +409,10 @@ private func completionResponse(
     json = json.replacing("Build Mac", with: "Other Mac")
   case .substitutedPlacement:
     json = json.replacing("engineering/macos", with: "finance")
+  case .substitutedDeviceAuthorityVersion:
+    json = json.replacing(#""deviceAuthorityVersion":1"#, with: #""deviceAuthorityVersion":2"#)
+  case .substitutedExpectedPolicyKeyEpoch:
+    json = json.replacing(#""expectedPolicyKeyEpoch":1"#, with: #""expectedPolicyKeyEpoch":2"#)
   case .noncanonicalTimestamp:
     json = json.replacing("2026-08-03T10:00:00.000Z", with: "2026-08-03T10:00:00Z")
   case .idleLifetime:

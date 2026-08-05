@@ -289,6 +289,33 @@ struct PolicyTrustManagerTests {
     }
   }
 
+  @Test("enforcement context is available only from one verified last known good record")
+  func enforcementContextRequiresLastKnownGood() async throws {
+    let fixture = try PolicyTrustFixture()
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+
+    await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
+      try await manager.enforcementContext()
+    }
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+    await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
+      try await manager.enforcementContext()
+    }
+
+    let bundle = try fixture.bundle()
+    #expect(try await manager.accept(bundle) == .accepted)
+    let context = try await manager.enforcementContext()
+
+    #expect(context.effectiveRevision == bundle.effectiveRevision)
+    #expect(context.authenticatedEnvelopeDigest == (await store.validState())?.lastKnownGood?.authenticatedEnvelopeDigest)
+    #expect(context.evaluator.admission(for: PolicyPackageEvaluationInputV2(
+      kind: .formula,
+      identity: "homebrew/core/git",
+      isLocalPath: false
+    )) == .admitted)
+  }
+
   @Test("baseline and effective revisions are independently monotonic with exact retry only")
   func revisionsRetryRollbackAndEquivocation() async throws {
     let fixture = try PolicyTrustFixture()

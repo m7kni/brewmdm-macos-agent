@@ -111,4 +111,47 @@ public struct DeviceIdentityProofBuilder: Sendable {
         }
         return DeviceIdentityProof(publicKey: publicKey, signature: signature)
     }
+
+    public func makeProof(
+        envelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
+    ) throws -> DeviceIdentityProof {
+        let signedBytes: Data
+        do {
+            signedBytes = try DeviceEnrollmentCommitmentProtocolV1.buildSignedBytes(envelope)
+        } catch {
+            throw DeviceIdentityError.invalidProof
+        }
+
+        let publicKey: String
+        do {
+            let bytes = try signingKey.publicKeyX963()
+            publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
+            _ = try DeviceAuthenticationProtocolV2.validateP256PublicKey(publicKey)
+        } catch {
+            throw DeviceIdentityError.publicKeyUnavailable
+        }
+
+        let rawSignature: Data
+        do {
+            rawSignature = try signingKey.sign(signedBytes)
+        } catch {
+            throw DeviceIdentityError.signingFailed
+        }
+        let signature: String
+        do {
+            signature = try DeviceAuthenticationProtocolV2.normalizeP1363Signature(
+                DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(rawSignature)
+            )
+            guard try DeviceEnrollmentCommitmentProtocolV1.verifySignature(
+                publicKey: publicKey,
+                signature: signature,
+                envelope: envelope
+            ) else {
+                throw DeviceIdentityError.invalidSignature
+            }
+        } catch {
+            throw DeviceIdentityError.invalidSignature
+        }
+        return DeviceIdentityProof(publicKey: publicKey, signature: signature)
+    }
 }

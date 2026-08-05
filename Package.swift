@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "1e8aeb3608815e68b8a0e6b69745f020d9004bd9"
+let protocolRevision = "72a8b79e7e7b67b1ee806057c10e082cf38e38c5"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -59,6 +59,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMDeviceIdentity",
                 "BrewMDMInventoryCollector",
+                "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),
@@ -88,6 +89,7 @@ let package = Package(
                 "BrewMDMHomebrewOwnership",
                 "BrewMDMDeviceIdentity",
                 "BrewMDMEnrollmentTransport",
+                "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
@@ -114,6 +116,7 @@ let package = Package(
                 "BrewMDMDaemon",
                 "BrewMDMInventoryCollector",
                 "BrewMDMMacOSProcess",
+                "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
             ],
             path: "Sources/BrewMDMDaemon",
@@ -196,6 +199,7 @@ let package = Package(
                 "BrewMDMReportingTransport",
                 "BrewMDMDeviceIdentity",
                 "BrewMDMInventoryCollector",
+                "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),

@@ -6,11 +6,10 @@ package final class PolicyBootstrapAuthority: Sendable, CustomStringConvertible,
 {
   fileprivate let context: PolicyTrustBootstrapContextV2
 
-  // This initializer is deliberately module-internal. Tests can exercise the
-  // boundary through @testable import, but no current runtime target can mint
-  // enrollment authority. A future reviewed enrollment adapter must add the
-  // package-scoped issuance seam that creates this capability.
-  init(
+  // Package scope lets the daemon mint this capability only from its
+  // integrity-checked enrollment binding. It remains unavailable to external
+  // consumers and carries no printable authority fields.
+  package init(
     instanceId: String,
     deviceId: String,
     activeDeviceKeyFingerprint: String,
@@ -38,6 +37,12 @@ package final class PolicyBootstrapAuthority: Sendable, CustomStringConvertible,
 package enum PolicyTrustAcceptance: Equatable, Sendable {
   case accepted
   case idempotent
+}
+
+package struct PolicyEnforcementContext: Sendable {
+  package let evaluator: OfflinePolicyEvaluator
+  package let effectiveRevision: UInt64
+  package let authenticatedEnvelopeDigest: String
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
@@ -168,6 +173,25 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       }
     } catch {
       throw Self.mapStoreError(error, fallback: .bundleRejected)
+    }
+  }
+
+  package func enforcementContext() async throws -> PolicyEnforcementContext {
+    do {
+      return try await store.transaction { record in
+        guard case .valid(let state) = record,
+          let lastKnownGood = state.lastKnownGood
+        else {
+          throw PolicyTrustManagerError.stateUnavailable
+        }
+        return .noChange(PolicyEnforcementContext(
+          evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
+          effectiveRevision: lastKnownGood.effectiveRevision,
+          authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest
+        ))
+      }
+    } catch {
+      throw Self.mapStoreError(error, fallback: .stateUnavailable)
     }
   }
 

@@ -164,6 +164,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private struct CompletionReplay: Sendable {
     let body: Data
     let idempotencyKey: String
+    let deviceAuthorityVersion: UInt64
+    let expectedPolicyKeyEpoch: UInt64?
   }
 
   private enum Phase: Sendable {
@@ -317,17 +319,19 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         challengeResponse.body,
         claim: claim
       )
-      let submission = try makeProofSubmission(
-        envelope: envelope,
-        publicKey: claim.publicKey
-      )
+      let submission = try makeCommitmentSubmission(envelope: envelope, publicKey: claim.publicKey)
       let key = try idempotencyKey()
       guard Self.isCanonicalIdempotencyKey(key) else {
         throw EnrollmentTransportError.terminal
       }
       return try await submitCompletion(
         claim: claim,
-        replay: CompletionReplay(body: submission, idempotencyKey: key)
+        replay: CompletionReplay(
+          body: submission,
+          idempotencyKey: key,
+          deviceAuthorityVersion: envelope.deviceAuthorityVersion,
+          expectedPolicyKeyEpoch: envelope.expectedPolicyKeyEpoch
+        )
       )
     } catch let error as EnrollmentTransportError {
       if case .completionInFlight = phase { phase = .terminal }
@@ -388,7 +392,9 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           deviceId: claim.deviceId,
           keyId: claim.keyId,
           deviceName: claim.deviceName,
-          placement: claim.placement
+          placement: claim.placement,
+          deviceAuthorityVersion: replay.deviceAuthorityVersion,
+          expectedPolicyKeyEpoch: replay.expectedPolicyKeyEpoch
         )
       )
       phase = .completed(result)
@@ -402,20 +408,15 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private func completionEnvelope(
     _ data: Data,
     claim: EnrollmentTrustedClaim
-  ) throws -> DeviceAuthenticationSignedEnvelopeV2 {
-    let value = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(data)
-    guard value["messageType"] as? String == "proof-challenge",
-      value["protocolVersion"] as? NSNumber
-        == NSNumber(value: DeviceAuthenticationV2Limits.protocolVersion),
+  ) throws -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
+    let value = try DeviceEnrollmentCommitmentProtocolV1.decodeChallengeTransport(data)
+    guard value["messageType"] as? String == "enrollment-commitment-challenge",
       value["instanceId"] as? String == claim.instanceId,
-      value["proofKind"] as? String
-        == DeviceAuthenticationProofKindV2.enrollmentKeyPossession.rawValue,
       let challenge = value["challenge"] as? String,
       let challengeId = value["challengeId"] as? String,
       value["deviceId"] as? String == claim.deviceId,
       value["keyId"] as? String == claim.keyId,
-      value["method"] as? String == "POST",
-      value["registeredRoute"] as? String == "/agent/v1/enrollment/complete",
+      let deviceAuthorityVersion = (value["deviceAuthorityVersion"] as? NSNumber)?.uint64Value,
       let issuedAt = (value["issuedAt"] as? NSNumber)?.uint64Value,
       let expiresAt = (value["expiresAt"] as? NSNumber)?.uint64Value,
       let bodyDigest = value["bodyDigest"] as? String,
@@ -423,28 +424,63 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     else {
       throw EnrollmentTransportError.terminal
     }
-    let envelope = DeviceAuthenticationSignedEnvelopeV2(
+    let expectedPolicyKeyEpoch: UInt64?
+    if value["expectedPolicyKeyEpoch"] is NSNull {
+      expectedPolicyKeyEpoch = nil
+    } else if let epoch = (value["expectedPolicyKeyEpoch"] as? NSNumber)?.uint64Value {
+      expectedPolicyKeyEpoch = epoch
+    } else {
+      throw EnrollmentTransportError.terminal
+    }
+    let envelope = DeviceEnrollmentCommitmentSignedEnvelopeV1(
       instanceId: claim.instanceId,
-      proofKind: .enrollmentKeyPossession,
       challenge: challenge,
       challengeId: challengeId,
       deviceId: claim.deviceId,
       keyId: claim.keyId,
-      method: "POST",
-      registeredRoute: "/agent/v1/enrollment/complete",
+      deviceAuthorityVersion: deviceAuthorityVersion,
+      expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
       issuedAt: issuedAt,
       expiresAt: expiresAt,
       bodyDigest: bodyDigest
     )
-    guard
-      try DeviceAuthenticationProtocolV2.isFresh(
-        envelope,
-        serverUnixSeconds: unixSeconds()
-      )
-    else {
+    let now = unixSeconds()
+    guard issuedAt <= now, now < expiresAt else {
       throw EnrollmentTransportError.terminal
     }
+    _ = try DeviceEnrollmentCommitmentProtocolV1.buildSignedBytes(envelope)
     return envelope
+  }
+
+  private func makeCommitmentSubmission(
+    envelope: DeviceEnrollmentCommitmentSignedEnvelopeV1,
+    publicKey: String
+  ) throws -> Data {
+    let proof = try proofBuilder.makeProof(envelope: envelope)
+    guard proof.publicKey == publicKey else { throw EnrollmentTransportError.terminal }
+    let expectedPolicyKeyEpoch: Any
+    if let epoch = envelope.expectedPolicyKeyEpoch {
+      expectedPolicyKeyEpoch = epoch
+    } else {
+      expectedPolicyKeyEpoch = NSNull()
+    }
+    let data = try JSONSerialization.data(
+      withJSONObject: [
+        "messageType": "enrollment-commitment-submission",
+        "protocolVersion": DeviceEnrollmentCommitmentV1Limits.protocolVersion,
+        "challenge": envelope.challenge,
+        "challengeId": envelope.challengeId,
+        "deviceId": envelope.deviceId,
+        "keyId": envelope.keyId,
+        "deviceAuthorityVersion": envelope.deviceAuthorityVersion,
+        "expectedPolicyKeyEpoch": expectedPolicyKeyEpoch,
+        "bodyDigest": envelope.bodyDigest,
+        "signature": proof.signature,
+      ],
+      options: [.sortedKeys, .withoutEscapingSlashes]
+    )
+    _ = try DeviceEnrollmentCommitmentProtocolV1.decodeSubmissionTransport(data)
+    return data
   }
 
   private func makeProofSubmission(

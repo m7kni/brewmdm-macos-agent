@@ -1,4 +1,5 @@
 import BrewMDMEnrollmentTransport
+import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
 import Darwin
@@ -10,13 +11,21 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
     package let deviceID: String
     package let keyID: String
     package let keyFingerprint: Data
+    package let deviceAuthorityVersion: UInt64
+    package let expectedPolicyKeyEpoch: UInt64?
+
+    // The enrollment receipt fixes lower bounds, not perpetual equality. The
+    // verified lifecycle and policy-trust state machines may advance their
+    // active versions, but this immutable commitment can never lower them.
 
     package init(
         origin: String,
         instanceID: String,
         deviceID: String,
         keyID: String,
-        keyFingerprint: Data
+        keyFingerprint: Data,
+        deviceAuthorityVersion: UInt64,
+        expectedPolicyKeyEpoch: UInt64?
     ) throws {
         guard let originURL = URL(string: origin),
               originURL.absoluteString == origin,
@@ -24,7 +33,13 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
               Self.isCanonicalUUID(instanceID),
               Self.isCanonicalUUID(deviceID),
               Self.isCanonicalUUID(keyID),
-              keyFingerprint.count == DeviceAuthenticationV2Limits.digestBytes
+              keyFingerprint.count == DeviceAuthenticationV2Limits.digestBytes,
+              deviceAuthorityVersion >= DeviceEnrollmentCommitmentV1Limits.minimumPositiveInteger,
+              deviceAuthorityVersion <= DeviceEnrollmentCommitmentV1Limits.maximumSafeInteger,
+              (expectedPolicyKeyEpoch.map {
+                $0 >= DeviceEnrollmentCommitmentV1Limits.minimumPositiveInteger
+                    && $0 <= DeviceEnrollmentCommitmentV1Limits.maximumSafeInteger
+              } ?? true)
         else {
             throw BrewMDMEnrollmentBindingError.invalid
         }
@@ -33,6 +48,24 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
         self.deviceID = deviceID
         self.keyID = keyID
         self.keyFingerprint = keyFingerprint
+        self.deviceAuthorityVersion = deviceAuthorityVersion
+        self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
+    }
+
+    package func policyBootstrapAuthority() throws -> PolicyBootstrapAuthority {
+        guard let expectedPolicyKeyEpoch else {
+            throw BrewMDMEnrollmentBindingError.policyTrustUnavailable
+        }
+        return PolicyBootstrapAuthority(
+            instanceId: instanceID,
+            deviceId: deviceID,
+            activeDeviceKeyFingerprint: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                keyFingerprint
+            ),
+            deviceAuthorityVersion: deviceAuthorityVersion,
+            canonicalOrigin: origin,
+            expectedPolicyKeyEpoch: expectedPolicyKeyEpoch
+        )
     }
 
     private static func isCanonicalUUID(_ value: String) -> Bool {
@@ -47,6 +80,7 @@ package enum BrewMDMEnrollmentBindingError: Error, Equatable, Sendable {
     case unsafeRecord
     case conflict
     case persistence
+    case policyTrustUnavailable
 }
 
 package protocol BrewMDMEnrollmentBindingStoring: Sendable {
@@ -58,10 +92,11 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     @unchecked Sendable
 {
     private static let productionDirectory = "/private/var/db/brewmdm"
-    private static let bindingName = "enrollment-binding.v1"
-    private static let temporaryName = ".enrollment-binding.v1.tmp"
-    private static let lockName = ".enrollment-binding.v1.lock"
-    private static let magic = Data([0x42, 0x4d, 0x42, 0x01])
+    private static let bindingName = "enrollment-binding.v2"
+    private static let legacyBindingName = "enrollment-binding.v1"
+    private static let temporaryName = ".enrollment-binding.v2.tmp"
+    private static let lockName = ".enrollment-binding.v2.lock"
+    private static let magic = Data([0x42, 0x4d, 0x42, 0x02])
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -91,7 +126,12 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
             )
             guard descriptor >= 0 else {
-                if errno == ENOENT { throw BrewMDMEnrollmentBindingError.absent }
+                if errno == ENOENT {
+                    guard !Self.entryExists(Self.legacyBindingName, directory: directory) else {
+                        throw BrewMDMEnrollmentBindingError.unsafeRecord
+                    }
+                    throw BrewMDMEnrollmentBindingError.absent
+                }
                 throw BrewMDMEnrollmentBindingError.unsafeRecord
             }
             defer { _ = close(descriptor) }
@@ -243,6 +283,13 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         try append(binding.deviceID, to: &body)
         try append(binding.keyID, to: &body)
         try append(binding.keyFingerprint, to: &body)
+        try append(binding.deviceAuthorityVersion, to: &body)
+        if let epoch = binding.expectedPolicyKeyEpoch {
+            try append(Data([1]), to: &body)
+            try append(epoch, to: &body)
+        } else {
+            try append(Data([0]), to: &body)
+        }
         var result = body
         result.append(contentsOf: SHA256.hash(data: body))
         return result
@@ -276,6 +323,17 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             throw BrewMDMEnrollmentBindingError.corrupt
         }
         let fingerprint = try takeField(from: body, index: &index)
+        let deviceAuthorityVersion = try takeIntegerField(from: body, index: &index)
+        let epochPresence = try takeField(from: body, index: &index)
+        let expectedPolicyKeyEpoch: UInt64?
+        switch epochPresence {
+        case Data([0]):
+            expectedPolicyKeyEpoch = nil
+        case Data([1]):
+            expectedPolicyKeyEpoch = try takeIntegerField(from: body, index: &index)
+        default:
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
         guard index == body.count else { throw BrewMDMEnrollmentBindingError.corrupt }
         do {
             return try BrewMDMEnrollmentBinding(
@@ -283,7 +341,9 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 instanceID: instanceID,
                 deviceID: deviceID,
                 keyID: keyID,
-                keyFingerprint: fingerprint
+                keyFingerprint: fingerprint,
+                deviceAuthorityVersion: deviceAuthorityVersion,
+                expectedPolicyKeyEpoch: expectedPolicyKeyEpoch
             )
         } catch {
             throw BrewMDMEnrollmentBindingError.corrupt
@@ -303,6 +363,13 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         data.append(value)
     }
 
+    private static func append(_ value: UInt64, to data: inout Data) throws {
+        var encoded = value.bigEndian
+        try withUnsafeBytes(of: &encoded) { bytes in
+            try append(Data(bytes), to: &data)
+        }
+    }
+
     private static func takeField(
         from data: Data.SubSequence,
         index: inout Int
@@ -312,6 +379,24 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             Int(pointer.loadUnaligned(as: UInt16.self).bigEndian)
         }
         return try take(length, from: data, index: &index)
+    }
+
+    private static func takeIntegerField(
+        from data: Data.SubSequence,
+        index: inout Int
+    ) throws -> UInt64 {
+        let encoded = try takeField(from: data, index: &index)
+        guard encoded.count == MemoryLayout<UInt64>.size else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        return encoded.withUnsafeBytes { pointer in
+            pointer.loadUnaligned(as: UInt64.self).bigEndian
+        }
+    }
+
+    private static func entryExists(_ name: String, directory: Int32) -> Bool {
+        var status = stat()
+        return fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW) == 0
     }
 
     private static func take(

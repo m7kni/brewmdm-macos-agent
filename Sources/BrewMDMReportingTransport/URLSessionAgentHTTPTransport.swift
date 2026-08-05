@@ -2,13 +2,16 @@ import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import Foundation
 
-public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
+public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport {
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
+  private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
+  private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
+  private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
 
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?
@@ -65,6 +68,36 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
     )
   }
 
+  package func policyTrustBootstrap(
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      method: "POST",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Self.policyResponseBodyLimit,
+      path: Self.policyTrustBootstrapPath,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  package func effectivePolicy(
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Self.policyResponseBodyLimit,
+      path: Self.effectivePolicyPath,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
   static func makeConfiguration(
     protocolClasses: [AnyClass]? = nil
   ) -> URLSessionConfiguration {
@@ -82,13 +115,16 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
   }
 
   private func send(
-    body: Data,
-    bodyLimit: Int,
+    method: String = "POST",
+    body: Data?,
+    bodyLimit: Int?,
+    responseBodyLimit: Int = Self.responseBodyLimit,
     path: String,
+    sendsJSON: Bool = true,
     idempotencyKey: String?,
     credential: DeviceSessionCredential?
   ) async throws -> AgentHTTPResponse {
-    guard body.count <= bodyLimit else {
+    guard body.map({ data in bodyLimit.map { data.count <= $0 } ?? false }) ?? true else {
       throw AgentHTTPTransportError.requestTooLarge
     }
     guard !Task.isCancelled else {
@@ -96,11 +132,15 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
     }
 
     var request = URLRequest(url: endpoint(path: path))
-    request.httpMethod = "POST"
+    request.httpMethod = method
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = 30
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = body
+    if sendsJSON {
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    if let body {
+      request.httpBody = body
+    }
     if let idempotencyKey {
       request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
     }
@@ -128,7 +168,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
         guard let response = response as? HTTPURLResponse else {
           throw AgentHTTPTransportError.invalidResponse
         }
-        if response.expectedContentLength > Self.responseBodyLimit {
+        if response.expectedContentLength > responseBodyLimit {
           throw AgentHTTPTransportError.responseTooLarge
         }
 
@@ -137,7 +177,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport {
           responseBody.reserveCapacity(Int(response.expectedContentLength))
         }
         for try await byte in bytes {
-          guard responseBody.count < Self.responseBodyLimit else {
+          guard responseBody.count < responseBodyLimit else {
             throw AgentHTTPTransportError.responseTooLarge
           }
           responseBody.append(byte)

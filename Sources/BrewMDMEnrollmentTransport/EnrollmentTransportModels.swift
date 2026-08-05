@@ -48,6 +48,8 @@ public struct EnrollmentReceipt: Equatable, Sendable {
   public let keyId: String
   public let deviceName: String
   public let placement: String?
+  public let deviceAuthorityVersion: UInt64
+  public let expectedPolicyKeyEpoch: UInt64?
   public let enrolledAt: String
 
   public init(
@@ -56,6 +58,8 @@ public struct EnrollmentReceipt: Equatable, Sendable {
     keyId: String,
     deviceName: String,
     placement: String?,
+    deviceAuthorityVersion: UInt64,
+    expectedPolicyKeyEpoch: UInt64?,
     enrolledAt: String
   ) {
     self.instanceId = instanceId
@@ -63,6 +67,8 @@ public struct EnrollmentReceipt: Equatable, Sendable {
     self.keyId = keyId
     self.deviceName = deviceName
     self.placement = placement
+    self.deviceAuthorityVersion = deviceAuthorityVersion
+    self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
     self.enrolledAt = enrolledAt
   }
 }
@@ -195,6 +201,8 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
   let keyId: String
   let deviceName: String
   let placement: String?
+  let deviceAuthorityVersion: UInt64
+  let expectedPolicyKeyEpoch: UInt64?
 
   init(
     instanceId: String,
@@ -202,7 +210,9 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
     deviceId: String,
     keyId: String,
     deviceName: String,
-    placement: String?
+    placement: String?,
+    deviceAuthorityVersion: UInt64,
+    expectedPolicyKeyEpoch: UInt64?
   ) {
     self.instanceId = instanceId
     self.claimId = claimId
@@ -210,6 +220,8 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
     self.keyId = keyId
     self.deviceName = deviceName
     self.placement = placement
+    self.deviceAuthorityVersion = deviceAuthorityVersion
+    self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
   }
 }
 
@@ -354,7 +366,8 @@ enum EnrollmentApplicationModels {
       let receiptValue = try nestedObject(value, "receipt")
       try exactKeys(receiptValue, [
         "instanceId", "claimId", "deviceId", "keyId", "sessionId", "deviceName",
-        "placement", "enrolledAt", "sessionIdleExpiresAt", "sessionAbsoluteExpiresAt",
+        "placement", "deviceAuthorityVersion", "expectedPolicyKeyEpoch", "enrolledAt",
+        "sessionIdleExpiresAt", "sessionAbsoluteExpiresAt",
       ])
       let instanceId = try uuid(receiptValue, "instanceId")
       let claimId = try uuid(receiptValue, "claimId")
@@ -371,12 +384,22 @@ enum EnrollmentApplicationModels {
         "placement",
         maximumBytes: DeviceAuthenticationV2Limits.placementUtf8Bytes
       )
+      let deviceAuthorityVersion = try positiveSafeInteger(
+        receiptValue,
+        "deviceAuthorityVersion"
+      )
+      let expectedPolicyKeyEpoch = try nullablePositiveSafeInteger(
+        receiptValue,
+        "expectedPolicyKeyEpoch"
+      )
       guard instanceId == expected.instanceId,
         claimId == expected.claimId,
         deviceId == expected.deviceId,
         keyId == expected.keyId,
         deviceName == expected.deviceName,
-        placement == expected.placement
+        placement == expected.placement,
+        deviceAuthorityVersion == expected.deviceAuthorityVersion,
+        expectedPolicyKeyEpoch == expected.expectedPolicyKeyEpoch
       else {
         throw EnrollmentTransportError.terminal
       }
@@ -413,6 +436,8 @@ enum EnrollmentApplicationModels {
         keyId: keyId,
         deviceName: deviceName,
         placement: placement,
+        deviceAuthorityVersion: deviceAuthorityVersion,
+        expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
         enrolledAt: enrolledAt.text
       ), credentialState: state == "issued" ? .issued : .notReissued,
         sessionCredential: sessionCredential)
@@ -522,6 +547,29 @@ enum EnrollmentApplicationModels {
       throw EnrollmentTransportError.terminal
     }
     return number.uint64Value
+  }
+
+  private static func positiveSafeInteger(
+    _ value: [String: Any],
+    _ key: String
+  ) throws -> UInt64 {
+    guard let number = value[key] as? NSNumber,
+      CFGetTypeID(number) != CFBooleanGetTypeID(),
+      number.doubleValue >= Double(DeviceEnrollmentCommitmentV1Limits.minimumPositiveInteger),
+      number.doubleValue.rounded(.towardZero) == number.doubleValue,
+      number.doubleValue <= Double(DeviceEnrollmentCommitmentV1Limits.maximumSafeInteger)
+    else {
+      throw EnrollmentTransportError.terminal
+    }
+    return number.uint64Value
+  }
+
+  private static func nullablePositiveSafeInteger(
+    _ value: [String: Any],
+    _ key: String
+  ) throws -> UInt64? {
+    if value[key] is NSNull { return nil }
+    return try positiveSafeInteger(value, key)
   }
 
   private static func uuid(_ value: [String: Any], _ key: String) throws -> String {

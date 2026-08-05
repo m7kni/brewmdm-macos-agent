@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 @testable import BrewMDMPolicy
@@ -80,11 +81,78 @@ struct PolicyTrustStoreTests {
 
         #expect(await store.encodedRecordForTesting() == before)
     }
+
+    @Test("production store persists one integrity-checked atomic record")
+    func productionStorePersistsAtomicRecord() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let initialStore = DarwinAtomicPolicyTrustStore(
+            testDirectory: fixture.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let state = try trustOnlyState(epoch: 1)
+
+        #expect(try await insertIfAbsent(state, in: initialStore))
+
+        let restartedStore = DarwinAtomicPolicyTrustStore(
+            testDirectory: fixture.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let observed = try await restartedStore.transaction { record in .noChange(record) }
+        #expect(observed == .valid(state))
+    }
+
+    @Test("production store exposes integrity failure as corrupt and never absent")
+    func productionStoreRejectsCorruption() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let store = DarwinAtomicPolicyTrustStore(
+            testDirectory: fixture.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let state = try trustOnlyState(epoch: 1)
+        _ = try await insertIfAbsent(state, in: store)
+
+        let recordURL = URL(fileURLWithPath: fixture.path)
+            .appendingPathComponent("policy-trust-state.v2")
+        var bytes = try Data(contentsOf: recordURL)
+        bytes[bytes.startIndex] ^= 0xFF
+        try bytes.write(to: recordURL)
+        #expect(chmod(recordURL.path, S_IRUSR | S_IWUSR) == 0)
+
+        let observed = try await store.transaction { record in .noChange(record) }
+        #expect(observed == .corrupt)
+        #expect(!(try await insertIfAbsent(state, in: store)))
+    }
+
+    @Test("production store serializes competing writers across store instances")
+    func productionStoreSerializesCompetingWriters() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let firstStore = DarwinAtomicPolicyTrustStore(
+            testDirectory: fixture.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let secondStore = DarwinAtomicPolicyTrustStore(
+            testDirectory: fixture.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let state = try trustOnlyState(epoch: 1)
+
+        async let first = insertIfAbsent(state, in: firstStore)
+        async let second = insertIfAbsent(state, in: secondStore)
+        let results = try await [first, second]
+
+        #expect(results.filter { $0 }.count == 1)
+        #expect(results.filter { !$0 }.count == 1)
+    }
 }
 
 private func insertIfAbsent(
     _ state: VerifiedPolicyState,
-    in store: InMemoryPolicyTrustStore
+    in store: some PolicyTrustStore
 ) async throws -> Bool {
     try await store.transaction { record in
         switch record {
@@ -93,6 +161,29 @@ private func insertIfAbsent(
         case .valid, .corrupt:
             .noChange(false)
         }
+    }
+}
+
+private final class PolicyStoreDirectoryFixture: @unchecked Sendable {
+    let path: String
+
+    init() throws {
+        path = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-policy-store-\(UUID().uuidString)", directoryHint: .isDirectory)
+            .path
+        try FileManager.default.createDirectory(
+            atPath: path,
+            withIntermediateDirectories: false
+        )
+        guard chown(path, geteuid(), getegid()) == 0,
+              chmod(path, S_IRWXU) == 0
+        else {
+            throw StoreFixtureError.setup
+        }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: path)
     }
 }
 
@@ -112,4 +203,5 @@ private func trustOnlyState(epoch: UInt64) throws -> VerifiedPolicyState {
 
 private enum StoreFixtureError: Error {
     case rejected
+    case setup
 }

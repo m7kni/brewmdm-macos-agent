@@ -55,7 +55,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         #expect(claimID == testClaimId)
         #expect(claimSecret.withUnsafeBytes { Data($0) } == claimSecretBytes)
         #expect(idempotencyKey == "enrollment-operation-0001")
-        try assertProof(
+        try assertCommitmentProof(
           body,
           publicKey: publicKey,
           expectedEnvelope: completionEnvelope(bodyDigest: digest(challengeBody))
@@ -105,6 +105,8 @@ struct InteractiveDeviceEnrollmentClientTests {
           keyId: testKeyId,
           deviceName: "Build Mac",
           placement: "engineering/macos",
+          deviceAuthorityVersion: 1,
+          expectedPolicyKeyEpoch: 1,
           enrolledAt: "2026-08-03T10:00:00.000Z"
         ))
     #expect(await transport.requestCounts() == [1, 1, 1, 1])
@@ -572,14 +574,16 @@ private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Da
 private func challengeResponse(bodyDigest: String) throws -> Data {
   try JSONSerialization.data(
     withJSONObject: [
-      "messageType": "proof-challenge",
-      "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+      "messageType": "enrollment-commitment-challenge",
+      "protocolVersion": DeviceEnrollmentCommitmentV1Limits.protocolVersion,
       "instanceId": testInstanceId,
-      "proofKind": "enrollment-key-possession",
+      "proofKind": "enrollment-commitment",
       "challenge": completionChallenge,
       "challengeId": completionChallengeId,
       "deviceId": testDeviceId,
       "keyId": testKeyId,
+      "deviceAuthorityVersion": 1,
+      "expectedPolicyKeyEpoch": 1,
       "method": "POST",
       "registeredRoute": "/agent/v1/enrollment/complete",
       "issuedAt": 1_785_751_200,
@@ -597,6 +601,8 @@ private func completionResponse(credentialState: String) -> Data {
     "sessionId": sessionId,
     "deviceName": "Build Mac",
     "placement": "engineering/macos",
+    "deviceAuthorityVersion": 1,
+    "expectedPolicyKeyEpoch": 1,
     "enrolledAt": "2026-08-03T10:00:00.000Z",
     "sessionIdleExpiresAt": "2026-08-03T10:05:00.000Z",
     "sessionAbsoluteExpiresAt": "2026-08-03T10:15:00.000Z",
@@ -635,20 +641,47 @@ private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSign
   )
 }
 
-private func completionEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV2 {
-  DeviceAuthenticationSignedEnvelopeV2(
+private func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
+  DeviceEnrollmentCommitmentSignedEnvelopeV1(
     instanceId: testInstanceId,
-    proofKind: .enrollmentKeyPossession,
     challenge: completionChallenge,
     challengeId: completionChallengeId,
     deviceId: testDeviceId,
     keyId: testKeyId,
-    method: "POST",
-    registeredRoute: "/agent/v1/enrollment/complete",
+    deviceAuthorityVersion: 1,
+    expectedPolicyKeyEpoch: 1,
     issuedAt: 1_785_751_200,
     expiresAt: 1_785_751_500,
     bodyDigest: bodyDigest
   )
+}
+
+private func assertCommitmentProof(
+  _ body: Data,
+  publicKey: String,
+  expectedEnvelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
+) throws {
+  let value = try DeviceEnrollmentCommitmentProtocolV1.decodeSubmissionTransport(body)
+  #expect(
+    Set(value.keys) == [
+      "messageType", "protocolVersion", "challenge", "challengeId", "deviceId", "keyId",
+      "deviceAuthorityVersion", "expectedPolicyKeyEpoch", "bodyDigest", "signature",
+    ])
+  #expect(value["messageType"] as? String == "enrollment-commitment-submission")
+  #expect((value["protocolVersion"] as? NSNumber)?.uint64Value == DeviceEnrollmentCommitmentV1Limits.protocolVersion)
+  #expect(value["challenge"] as? String == expectedEnvelope.challenge)
+  #expect(value["challengeId"] as? String == expectedEnvelope.challengeId)
+  #expect(value["deviceId"] as? String == expectedEnvelope.deviceId)
+  #expect(value["keyId"] as? String == expectedEnvelope.keyId)
+  #expect((value["deviceAuthorityVersion"] as? NSNumber)?.uint64Value == expectedEnvelope.deviceAuthorityVersion)
+  #expect((value["expectedPolicyKeyEpoch"] as? NSNumber)?.uint64Value == expectedEnvelope.expectedPolicyKeyEpoch)
+  #expect(value["bodyDigest"] as? String == expectedEnvelope.bodyDigest)
+  #expect(
+    try DeviceEnrollmentCommitmentProtocolV1.verifySignature(
+      publicKey: publicKey,
+      signature: #require(value["signature"] as? String),
+      envelope: expectedEnvelope
+    ))
 }
 
 private func assertProof(

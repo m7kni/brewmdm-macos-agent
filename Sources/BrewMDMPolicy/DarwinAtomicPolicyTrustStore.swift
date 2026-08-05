@@ -1,0 +1,238 @@
+import BrewMDMProtocol
+import CryptoKit
+import Darwin
+import Foundation
+
+package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked Sendable {
+    private static let productionDirectory = "/private/var/db/brewmdm"
+    private static let recordName = "policy-trust-state.v2"
+    private static let temporaryName = ".policy-trust-state.v2.tmp"
+    private static let lockName = ".policy-trust-state.v2.lock"
+    private static let magic = Data("BMDMPTS2".utf8)
+    private static let digestBytes = EffectivePolicyV2Generated.payloadDigestBytes
+    private static let maximumFileBytes = magic.count + MemoryLayout<UInt32>.size
+        + VerifiedPolicyStateCodec.maximumRecordBytes + digestBytes
+    private static let processLock = NSLock()
+
+    private let directory: String
+    private let expectedOwnerID: uid_t
+    private let expectedGroupID: gid_t
+
+    package init() {
+        directory = Self.productionDirectory
+        expectedOwnerID = geteuid()
+        expectedGroupID = getegid()
+    }
+
+    package init(
+        testDirectory: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t
+    ) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+    }
+
+    package func transaction<Result: Sendable>(
+        _ body: @Sendable (PolicyTrustStoreRecord) throws -> PolicyTrustStoreMutation<Result>
+    ) async throws -> Result {
+        try withExclusiveLock {
+            let current = try readRecord()
+            switch try body(current) {
+            case .noChange(let result):
+                return result
+            case .replace(let successor, let result):
+                try persist(successor)
+                return result
+            }
+        }
+    }
+
+    private func readRecord() throws -> PolicyTrustStoreRecord {
+        return try withDirectory { directoryDescriptor in
+            let descriptor = openat(
+                directoryDescriptor,
+                Self.recordName,
+                O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            )
+            guard descriptor >= 0 else {
+                if errno == ENOENT { return .absent }
+                throw PolicyTrustStoreError.persistenceFailure
+            }
+            defer { _ = close(descriptor) }
+            var status = stat()
+            guard fstat(descriptor, &status) == 0,
+                  (status.st_mode & S_IFMT) == S_IFREG,
+                  status.st_uid == expectedOwnerID,
+                  status.st_gid == expectedGroupID,
+                  (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+                  status.st_size > 0,
+                  status.st_size <= Self.maximumFileBytes
+            else {
+                throw PolicyTrustStoreError.persistenceFailure
+            }
+
+            var bytes = Data()
+            var buffer = [UInt8](repeating: 0, count: Self.maximumFileBytes)
+            while true {
+                let count = Darwin.read(descriptor, &buffer, buffer.count)
+                guard count >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
+                if count == 0 { break }
+                guard bytes.count <= Self.maximumFileBytes - count else {
+                    return .corrupt
+                }
+                bytes.append(buffer, count: count)
+            }
+            do {
+                return .valid(try Self.decode(bytes))
+            } catch {
+                return .corrupt
+            }
+        }
+    }
+
+    private func persist(_ state: VerifiedPolicyState) throws {
+        let bytes: Data
+        do {
+            bytes = try Self.encode(state)
+        } catch {
+            throw PolicyTrustStoreError.persistenceFailure
+        }
+        try withDirectory { directoryDescriptor in
+            _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
+            let descriptor = openat(
+                directoryDescriptor,
+                Self.temporaryName,
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                S_IRUSR | S_IWUSR
+            )
+            guard descriptor >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
+            var published = false
+            defer {
+                _ = close(descriptor)
+                if !published { _ = unlinkat(directoryDescriptor, Self.temporaryName, 0) }
+            }
+            guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+                  fchmod(descriptor, S_IRUSR | S_IWUSR) == 0
+            else {
+                throw PolicyTrustStoreError.persistenceFailure
+            }
+            try bytes.withUnsafeBytes { buffer in
+                var offset = 0
+                while offset < buffer.count {
+                    let count = Darwin.write(
+                        descriptor,
+                        buffer.baseAddress!.advanced(by: offset),
+                        buffer.count - offset
+                    )
+                    guard count > 0 else { throw PolicyTrustStoreError.persistenceFailure }
+                    offset += count
+                }
+            }
+            guard fsync(descriptor) == 0,
+                  renameat(
+                    directoryDescriptor,
+                    Self.temporaryName,
+                    directoryDescriptor,
+                    Self.recordName
+                  ) == 0,
+                  fsync(directoryDescriptor) == 0
+            else {
+                throw PolicyTrustStoreError.persistenceFailure
+            }
+            published = true
+        }
+        guard case .valid(let observed) = try readRecord(), observed == state else {
+            throw PolicyTrustStoreError.persistenceFailure
+        }
+    }
+
+    private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
+        return try withDirectory { directoryDescriptor in
+            let descriptor = openat(
+                directoryDescriptor,
+                Self.lockName,
+                O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                S_IRUSR | S_IWUSR
+            )
+            guard descriptor >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
+            defer { _ = close(descriptor) }
+            var status = stat()
+            guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+                  fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+                  fstat(descriptor, &status) == 0,
+                  (status.st_mode & S_IFMT) == S_IFREG,
+                  status.st_uid == expectedOwnerID,
+                  status.st_gid == expectedGroupID,
+                  (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+                  flock(descriptor, LOCK_EX) == 0
+            else {
+                throw PolicyTrustStoreError.persistenceFailure
+            }
+            return try body()
+        }
+    }
+
+    private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+        let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard descriptor >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFDIR,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+        else {
+            throw PolicyTrustStoreError.persistenceFailure
+        }
+        return try body(descriptor)
+    }
+
+    private static func encode(_ state: VerifiedPolicyState) throws -> Data {
+        let record = try VerifiedPolicyStateCodec.encode(state)
+        guard record.count <= VerifiedPolicyStateCodec.maximumRecordBytes,
+              let length = UInt32(exactly: record.count)
+        else {
+            throw PolicyTrustStoreError.persistenceFailure
+        }
+        var body = magic
+        body.append(UInt8((length >> 24) & 0xFF))
+        body.append(UInt8((length >> 16) & 0xFF))
+        body.append(UInt8((length >> 8) & 0xFF))
+        body.append(UInt8(length & 0xFF))
+        body.append(record)
+        var result = body
+        result.append(contentsOf: SHA256.hash(data: body))
+        return result
+    }
+
+    private static func decode(_ data: Data) throws -> VerifiedPolicyState {
+        let headerBytes = magic.count + MemoryLayout<UInt32>.size
+        guard data.count >= headerBytes + digestBytes,
+              data.prefix(magic.count) == magic
+        else {
+            throw VerifiedPolicyStateCodecError.malformedRecord
+        }
+        let digestOffset = data.count - digestBytes
+        let body = data.prefix(digestOffset)
+        guard Data(SHA256.hash(data: body)) == data.suffix(digestBytes) else {
+            throw VerifiedPolicyStateCodecError.malformedRecord
+        }
+        let lengthOffset = magic.count
+        let length = UInt32(data[lengthOffset]) << 24
+            | UInt32(data[lengthOffset + 1]) << 16
+            | UInt32(data[lengthOffset + 2]) << 8
+            | UInt32(data[lengthOffset + 3])
+        guard length <= VerifiedPolicyStateCodec.maximumRecordBytes,
+              Int(length) == digestOffset - headerBytes
+        else {
+            throw VerifiedPolicyStateCodecError.malformedRecord
+        }
+        return try VerifiedPolicyStateCodec.decode(Data(data[headerBytes..<digestOffset]))
+    }
+
+}

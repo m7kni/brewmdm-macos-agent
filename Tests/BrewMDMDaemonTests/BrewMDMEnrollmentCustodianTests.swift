@@ -393,7 +393,9 @@ struct BrewMDMEnrollmentCustodianTests {
             instanceID: instanceID,
             deviceID: "123e4567-e89b-42d3-a456-426614174099",
             keyID: keyID,
-            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963())),
+            deviceAuthorityVersion: 1,
+            expectedPolicyKeyEpoch: 1
         )
         let pending = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP",
@@ -473,7 +475,9 @@ struct BrewMDMEnrollmentCustodianTests {
             instanceID: instanceID,
             deviceID: deviceID,
             keyID: keyID,
-            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+            keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963())),
+            deviceAuthorityVersion: 1,
+            expectedPolicyKeyEpoch: 1
         )
         let starter = EnrollmentStarterFixture([])
         let minter = SessionMinterFixture(credential: try credential(0x55))
@@ -516,7 +520,9 @@ private func binding(signingKey: SigningKeyFixture) throws -> BrewMDMEnrollmentB
         instanceID: instanceID,
         deviceID: deviceID,
         keyID: keyID,
-        keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963()))
+        keyFingerprint: Data(SHA256.hash(data: try signingKey.publicKeyX963())),
+        deviceAuthorityVersion: 1,
+        expectedPolicyKeyEpoch: 1
     )
 }
 
@@ -533,6 +539,8 @@ private func issuedResult(
         keyId: keyID,
         deviceName: "Build Mac",
         placement: "engineering/macos",
+        deviceAuthorityVersion: 1,
+        expectedPolicyKeyEpoch: 1,
         enrolledAt: "2026-08-03T10:00:00.000Z"
     )
     if let sessionCredential {

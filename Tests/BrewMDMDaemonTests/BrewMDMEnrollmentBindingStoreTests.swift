@@ -94,6 +94,19 @@ struct BrewMDMEnrollmentBindingStoreTests {
             )
         }
     }
+
+    @Test("only a committed policy epoch floor can mint bootstrap authority")
+    func mintsBootstrapAuthorityFromCommittedFloor() throws {
+        let fixture = try BindingStoreFixture()
+
+        #expect(
+            String(describing: try fixture.binding().policyBootstrapAuthority())
+                == "PolicyBootstrapAuthority(<redacted>)"
+        )
+        #expect(throws: BrewMDMEnrollmentBindingError.policyTrustUnavailable) {
+            _ = try fixture.binding(expectedPolicyKeyEpoch: nil).policyBootstrapAuthority()
+        }
+    }
 }
 
 private final class BindingStoreFixture {
@@ -105,7 +118,7 @@ private final class BindingStoreFixture {
             path: "brewmdm-enrollment-binding-\(UUID().uuidString)",
             directoryHint: .isDirectory
         )
-        bindingURL = directory.appending(path: "enrollment-binding.v1")
+        bindingURL = directory.appending(path: "enrollment-binding.v2")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         guard chown(directory.path, geteuid(), getegid()) == 0,
               chmod(directory.path, S_IRWXU) == 0
@@ -132,14 +145,17 @@ private final class BindingStoreFixture {
         fingerprint: Data = Data(
             repeating: 0x5a,
             count: DeviceAuthenticationV2Limits.digestBytes
-        )
+        ),
+        expectedPolicyKeyEpoch: UInt64? = 1
     ) throws -> BrewMDMEnrollmentBinding {
         try BrewMDMEnrollmentBinding(
             origin: origin,
             instanceID: "123e4567-e89b-42d3-a456-426614174000",
             deviceID: deviceID,
             keyID: "123e4567-e89b-42d3-a456-426614174003",
-            keyFingerprint: fingerprint
+            keyFingerprint: fingerprint,
+            deviceAuthorityVersion: 1,
+            expectedPolicyKeyEpoch: expectedPolicyKeyEpoch
         )
     }
 }

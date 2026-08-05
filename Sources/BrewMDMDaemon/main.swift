@@ -2,6 +2,7 @@ import BrewMDMDaemon
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMMacOSProcess
+import BrewMDMPolicy
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import Darwin
@@ -42,11 +43,12 @@ let statusListener = BrewMDMDaemonStatusListener(
     exportedObject: { _ in BrewMDMDaemonStatusService(provider: statusStore) }
 )
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
+let bindingStore = DarwinBrewMDMEnrollmentBindingStore()
 let custodian = BrewMDMEnrollmentCustodian(
     configurationReader: configurationReader,
     keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider(),
     enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
-    bindingStore: DarwinBrewMDMEnrollmentBindingStore(),
+    bindingStore: bindingStore,
     sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
     statusUpdater: statusStore
 )
@@ -71,12 +73,21 @@ Task {
     let inventoryReporter: HomebrewInventoryReportClient
     do {
         let origin = try await custodian.reportingOrigin()
-        inventoryReporter = try HomebrewInventoryReportClient(
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        let policyStore = DarwinAtomicPolicyTrustStore()
+        let authority = try bindingStore.read().policyBootstrapAuthority()
+        _ = try await PolicyRefreshClient(
+            sessionAcquirer: custodian,
+            transport: transport,
+            store: policyStore
+        ).refresh(authority: authority)
+        _ = try await PolicyTrustManager(store: policyStore).enforcementContext()
+        inventoryReporter = HomebrewInventoryReportClient(
             collect: {
                 try await inventoryCollector.collect(agentVersion: agentVersion)
             },
             sessionAcquirer: custodian,
-            transport: URLSessionAgentHTTPTransport(baseOrigin: origin)
+            transport: transport
         )
     } catch {
         statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))

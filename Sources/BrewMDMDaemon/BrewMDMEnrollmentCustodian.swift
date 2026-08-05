@@ -307,7 +307,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     instanceID: result.receipt.instanceId,
                     deviceID: result.receipt.deviceId,
                     keyID: result.receipt.keyId,
-                    keyFingerprint: fingerprint
+                    keyFingerprint: fingerprint,
+                    deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
+                    expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch
                 )
                 try await persistBinding(binding)
                 if let session = result.sessionCredential {
