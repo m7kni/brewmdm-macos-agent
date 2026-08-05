@@ -52,6 +52,7 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
 
 /usr/bin/pkgbuild \
     --root "$BREWMDM_PACKAGE_ROOT" \
+    --component-plist "$repo_root/Packaging/BrewMDM-components.plist" \
     --scripts "$repo_root/Installer" \
     --identifier uk.brewmdm.agent \
     --version "$BREWMDM_VERSION" \

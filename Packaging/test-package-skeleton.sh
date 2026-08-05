@@ -17,7 +17,16 @@ fi
 package_root="$temporary_root/root"
 expanded="$temporary_root/expanded"
 component="$temporary_root/BrewMDMAgent.pkg"
+component_plist="$repo_root/Packaging/BrewMDM-components.plist"
 mkdir -p "$package_root"
+
+/usr/bin/plutil -lint "$component_plist" >/dev/null
+test "$(/usr/libexec/PlistBuddy -c 'Print :0:RootRelativeBundlePath' "$component_plist")" = \
+    'Library/Application Support/BrewMDM/BrewMDMDaemon.app'
+test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleIsVersionChecked' "$component_plist")" = false
+test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleIsRelocatable' "$component_plist")" = false
+test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleHasStrictIdentifier' "$component_plist")" = true
+test "$(/usr/libexec/PlistBuddy -c 'Print :0:BundleOverwriteAction' "$component_plist")" = upgrade
 
 /usr/bin/swift build -c release
 release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
@@ -147,6 +156,7 @@ sign_payload "$package_root/usr/local/bin/brewmdm" uk.brewmdm.cli
 
 /usr/bin/pkgbuild \
     --root "$package_root" \
+    --component-plist "$component_plist" \
     --scripts "$repo_root/Installer" \
     --identifier uk.brewmdm.agent \
     --version 0.0.0 \
@@ -168,6 +178,15 @@ check_payload_file ./Library/LaunchDaemons/uk.brewmdm.root-helper.plist
 check_payload_file ./Library/LaunchAgents/uk.brewmdm.user-agent.plist
 
 /usr/sbin/pkgutil --expand-full "$component" "$expanded"
+package_info="$expanded/PackageInfo"
+test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/bundle-version/*)' "$package_info")" = 0
+test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/relocate/*)' "$package_info")" = 0
+test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/upgrade-bundle/bundle)' "$package_info")" = 1
+test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/upgrade-bundle/bundle/@id)' "$package_info")" = \
+    uk.brewmdm.daemon
+test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/strict-identifier/bundle)' "$package_info")" = 1
+test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/strict-identifier/bundle/@id)' "$package_info")" = \
+    uk.brewmdm.daemon
 test -f "$expanded/Scripts/preinstall"
 test -f "$expanded/Scripts/postinstall"
 check_mode "$expanded/Scripts/preinstall" 755
