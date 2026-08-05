@@ -140,6 +140,31 @@ struct PolicyRefreshClientTests {
     #expect(await transport.requests == ["bootstrap"])
   }
 
+  @Test("missing initial effective policy remains retryable after trust bootstrap")
+  func missingInitialEffectivePolicyCanRetry() async throws {
+    let fixture = try PolicyTestFixture()
+    let sessions = PolicyTestSessions()
+    let transport = PolicyTestTransport(
+      bootstrapResponse: AgentHTTPResponse(
+        statusCode: 200,
+        retryAfter: nil,
+        body: try JSONEncoder().encode(fixture.bootstrap)
+      ),
+      effectiveResponse: AgentHTTPResponse(statusCode: 404, retryAfter: nil, body: Data())
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: sessions,
+      transport: transport,
+      store: InMemoryPolicyTrustStore()
+    )
+
+    await #expect(throws: PolicyRefreshError.unavailable) {
+      _ = try await client.refresh(authority: fixture.authority)
+    }
+    #expect(await sessions.count == 1)
+    #expect(await transport.requests == ["bootstrap", "effective"])
+  }
+
   @Test("transient trust-store writes remain retryable with the leased session")
   func transientTrustStoreFailuresCanRetry() {
     typealias Client = PolicyRefreshClient<InMemoryPolicyTrustStore>

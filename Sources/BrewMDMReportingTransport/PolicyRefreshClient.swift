@@ -58,7 +58,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     }
 
     let response = try await requestEffectivePolicy(credential: credential)
-    if response.statusCode == 503 {
+    if response.statusCode == 404 || response.statusCode == 503 {
       throw PolicyRefreshError.unavailable
     }
     guard response.statusCode == 200 else {
