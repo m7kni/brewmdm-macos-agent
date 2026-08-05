@@ -153,8 +153,8 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
-    @Test("reporting acquisition remints from the retained bound device key")
-    func reportingAcquisitionRemintsSession() async throws {
+    @Test("established session remains leased until policy bootstrap releases it")
+    func reportingAcquisitionLeasesEstablishedSessionUntilRelease() async throws {
         let signingKey = SigningKeyFixture()
         let minter = SessionMinterFixture(results: [
             .success(try credential(0x55)),
@@ -171,9 +171,16 @@ struct BrewMDMEnrollmentCustodianTests {
         )
         try await custodian.establishSession()
 
+        let first = try await custodian.acquireSession()
+        let retry = try await custodian.acquireSession()
+        await custodian.releaseEstablishedSession()
         let reminted = try await custodian.acquireSession()
 
         #expect(minter.callCount == 2)
+        #expect(first.withUnsafeBytes { Data($0) }
+            == Data(repeating: 0x55, count: DeviceAuthenticationV2Limits.credentialBytes))
+        #expect(retry.withUnsafeBytes { Data($0) }
+            == Data(repeating: 0x55, count: DeviceAuthenticationV2Limits.credentialBytes))
         #expect(reminted.withUnsafeBytes { Data($0) }
             == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
     }

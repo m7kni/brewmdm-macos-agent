@@ -120,6 +120,34 @@ struct PolicyRefreshClientTests {
     }
   }
 
+  @Test("temporarily unavailable bootstrap preserves the enrollment-session retry path")
+  func unavailableBootstrapCanRetry() async throws {
+    let fixture = try PolicyTestFixture()
+    let sessions = PolicyTestSessions()
+    let transport = PolicyTestTransport(
+      bootstrapResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: sessions,
+      transport: transport,
+      store: InMemoryPolicyTrustStore()
+    )
+
+    await #expect(throws: PolicyRefreshError.unavailable) {
+      _ = try await client.refresh(authority: fixture.authority)
+    }
+    #expect(await sessions.count == 1)
+    #expect(await transport.requests == ["bootstrap"])
+  }
+
+  @Test("transient trust-store writes remain retryable with the leased session")
+  func transientTrustStoreFailuresCanRetry() {
+    typealias Client = PolicyRefreshClient<InMemoryPolicyTrustStore>
+    #expect(Client.mapManagerError(PolicyTrustManagerError.contention) == .unavailable)
+    #expect(Client.mapManagerError(PolicyTrustManagerError.persistenceFailure) == .unavailable)
+    #expect(Client.mapManagerError(PolicyTrustManagerError.stateUnavailable) == .stateUnavailable)
+  }
+
   @Test("effective policy is verified against pinned trust before last-known-good persistence")
   func effectivePolicyMustVerifyPinnedTrust() async throws {
     let fixture = try PolicyTestFixture()

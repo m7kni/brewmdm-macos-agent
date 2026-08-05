@@ -3,6 +3,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
+import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import Darwin
@@ -76,11 +77,22 @@ Task {
         let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
         let policyStore = DarwinAtomicPolicyTrustStore()
         let authority = try bindingStore.read().policyBootstrapAuthority()
-        _ = try await PolicyRefreshClient(
+        let policyRefresh = PolicyRefreshClient(
             sessionAcquirer: custodian,
             transport: transport,
             store: policyStore
-        ).refresh(authority: authority)
+        )
+        while true {
+            do {
+                _ = try await policyRefresh.refresh(authority: authority)
+                await custodian.releaseEstablishedSession()
+                break
+            } catch PolicyRefreshError.unavailable {
+                try await Task.sleep(for: .seconds(
+                    DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
+                ))
+            }
+        }
         _ = try await PolicyTrustManager(store: policyStore).enforcementContext()
         inventoryReporter = HomebrewInventoryReportClient(
             collect: {

@@ -38,6 +38,9 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
 
     if needsBootstrap {
       let response = try await requestBootstrap(credential: credential)
+      if response.statusCode == 503 {
+        throw PolicyRefreshError.unavailable
+      }
       guard response.statusCode == 200 else {
         throw PolicyRefreshError.responseRejected
       }
@@ -55,6 +58,9 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     }
 
     let response = try await requestEffectivePolicy(credential: credential)
+    if response.statusCode == 503 {
+      throw PolicyRefreshError.unavailable
+    }
     guard response.statusCode == 200 else {
       throw PolicyRefreshError.responseRejected
     }
@@ -124,10 +130,12 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     }
   }
 
-  private static func mapManagerError(_ error: any Error) -> PolicyRefreshError {
+  static func mapManagerError(_ error: any Error) -> PolicyRefreshError {
     switch error as? PolicyTrustManagerError {
-    case .stateUnavailable, .contention, .persistenceFailure:
+    case .stateUnavailable:
       .stateUnavailable
+    case .contention, .persistenceFailure:
+      .unavailable
     case .bootstrapRejected, .transitionRejected, .bundleRejected, .rollback, .equivocation:
       .responseRejected
     case nil:

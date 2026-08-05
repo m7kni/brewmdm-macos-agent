@@ -193,6 +193,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         activeSession != nil
     }
 
+    package func releaseEstablishedSession() {
+        activeSession = nil
+    }
+
     package func reportingOrigin() throws -> URL {
         guard runState == .established else {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
@@ -233,11 +237,13 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
+            if let session = activeSession {
+                return session
+            }
             let session = try await sessionMinter.mint(
                 binding: binding,
                 signingKey: signingKey
             )
-            activeSession = session
             return session
         } catch is CancellationError {
             throw DeviceSessionAcquisitionError.cancelled
