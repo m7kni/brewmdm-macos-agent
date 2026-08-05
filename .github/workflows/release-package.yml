@@ -78,7 +78,7 @@ jobs:
           mkdir -p "$signing_directory"
           printf '%s' "$BREWMDM_SIGNING_CERTIFICATES_P12_BASE64" | base64 --decode > "$signing_directory/certificates.p12"
           BREWMDM_CERTIFICATE_PASSWORD="$BREWMDM_SIGNING_CERTIFICATES_PASSWORD" \
-            openssl pkcs12 -in "$signing_directory/certificates.p12" -nodes \
+            openssl pkcs12 -legacy -in "$signing_directory/certificates.p12" -nodes \
               -passin env:BREWMDM_CERTIFICATE_PASSWORD -out "$signing_directory/certificates.pem"
           security create-keychain -p '' "$signing_keychain"
           security set-keychain-settings -lut 2700 "$signing_keychain"
