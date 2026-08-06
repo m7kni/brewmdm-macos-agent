@@ -9,6 +9,216 @@ import Testing
 
 @Suite("Homebrew containment coordinator")
 struct HomebrewContainmentCoordinatorTests {
+    @Test("outdated projection does not add a second authoritative state hash frame")
+    func outdatedProjectionPreservesAuthoritativeStateHashContinuity() throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let current = try authoritativeState([
+            stateEntry(target, marker: 0x10, isOutdated: false),
+        ])
+        let outdated = try authoritativeState([
+            stateEntry(target, marker: 0x10, isOutdated: true),
+        ])
+
+        #expect(current.digest == outdated.digest)
+    }
+
+    @Test("remote initial policy failure persists prelaunch evidence")
+    func remoteInitialPolicyFailurePersistsPrelaunchEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(failing: true),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: []),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000221",
+                target: target,
+                policy: policy
+            ),
+            committer: committer
+        )
+
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
+        #expect(await committer.prelaunchFailures == [.policyUnavailableOrChanged])
+    }
+
+    @Test("remote initial policy mismatch persists prelaunch evidence")
+    func remoteInitialPolicyMismatchPersistsPrelaunchEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let expected = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let changed = try await makePolicyContext(
+            formulae: rules(admission: .allowlist),
+            casks: rules(admission: .open)
+        )
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [changed]),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: []),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000222",
+                target: target,
+                policy: expected
+            ),
+            committer: committer
+        )
+
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
+        #expect(await committer.prelaunchFailures == [.policyUnavailableOrChanged])
+    }
+
+    @Test("remote initial state failure persists prelaunch evidence")
+    func remoteInitialStateFailurePersistsPrelaunchEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: []),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000223",
+                target: target,
+                policy: policy
+            ),
+            committer: committer
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(await committer.prelaunchFailures == [.authoritativeStateUnavailable])
+    }
+
+    @Test("remote immediate state failure persists prelaunch evidence")
+    func remoteImmediateStateFailurePersistsPrelaunchEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state]),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000224",
+                target: target,
+                policy: policy
+            ),
+            committer: committer
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(await committer.prelaunchFailures == [.authoritativeStateUnavailable])
+    }
+
+    @Test("remote second policy read failure persists prelaunch evidence")
+    func remoteSecondPolicyReadFailurePersistsPrelaunchEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: ExhaustingPolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state]),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000225",
+                target: target,
+                policy: policy
+            ),
+            committer: committer
+        )
+
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
+        #expect(await committer.prelaunchFailures == [.policyUnavailableOrChanged])
+    }
+
+    @Test("remote second policy mismatch persists prelaunch evidence")
+    func remoteSecondPolicyMismatchPersistsPrelaunchEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let expected = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let changed = try await makePolicyContext(
+            formulae: rules(admission: .allowlist),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [expected, changed]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state]),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000226",
+                target: target,
+                policy: expected
+            ),
+            committer: committer
+        )
+
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
+        #expect(await committer.prelaunchFailures == [.policyUnavailableOrChanged])
+    }
+
     @Test("a cask dependency never falls through to an admitted formula rule")
     func crossKindIdentityDoesNotFallThrough() async throws {
         let identity = "homebrew/core/shared"
@@ -736,6 +946,376 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await executor.executionCount == 0)
     }
 
+    @Test("remote formula upgrade starts only from outdated state and commits its report")
+    func remoteFormulaUpgradeUsesTypedPostcondition() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([
+            stateEntry(target, marker: 0x11, isOutdated: true),
+        ])
+        let after = try authoritativeState([
+            stateEntry(target, marker: 0x22, isOutdated: false),
+        ])
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000211")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .executedContained)
+        #expect(result.report?.operation == .upgrade)
+        #expect(await executor.executionCount == 1)
+        #expect(await committer.startCount == 1)
+        #expect(await committer.decisionCount == 1)
+    }
+
+    @Test("remote formula upgrade refuses a target that is not outdated")
+    func remoteFormulaUpgradeRequiresOutdatedPrecondition() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([
+            stateEntry(target, marker: 0x11, isOutdated: false),
+        ])
+        let predictor = PlanPredictor(plan: HomebrewDependencyPlanV2(
+            operation: .upgrade,
+            target: target,
+            references: [target]
+        ))
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: predictor,
+            stateCollector: StateCollector(states: [state]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000212")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .targetDenied)
+        #expect(await predictor.predictionCount == 0)
+        #expect(await executor.executionCount == 0)
+        #expect(await committer.startCount == 0)
+        #expect(await committer.decisionCount == 1)
+    }
+
+    @Test("a policy change after remote start acceptance prevents process launch")
+    func remotePolicyChangeAfterStartPreventsLaunch() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let admitted = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let denied = try await makePolicyContext(
+            formulae: rules(admission: .allowlist),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [admitted, admitted, denied]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state, state]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000213")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(admitted)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .predictedMemberDenied)
+        #expect(await committer.startCount == 1)
+        #expect(await executor.executionCount == 0)
+        #expect(await committer.decisionCount == 1)
+    }
+
+    @Test("authoritative state drift after remote start acceptance prevents process launch")
+    func remoteStateChangeAfterStartPreventsLaunch() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([])
+        let changed = try authoritativeState([stateEntry(target, marker: 0x33)])
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, changed]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000214")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .preStateChanged)
+        #expect(await committer.startCount == 1)
+        #expect(await executor.executionCount == 0)
+        #expect(await committer.decisionCount == 1)
+    }
+
+    @Test("post-start state failure persists explicit terminal evidence")
+    func postStartStateFailurePersistsTerminalEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000216")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.report == nil)
+        #expect(await executor.executionCount == 0)
+        #expect(await committer.terminalFailures == [.authoritativeStateUnavailable])
+    }
+
+    @Test("post-start report reservation failure persists explicit terminal evidence")
+    func postStartReservationFailurePersistsTerminalEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state, state]),
+            executor: FixedExecutor(),
+            reportSink: ReportSink(),
+            reportLatch: RetainFailingReportLatch()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000217")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.report == nil)
+        #expect(await committer.terminalFailures == [
+            .reportConstructionOrReservationUnavailable,
+        ])
+    }
+
+    @Test("post-start policy read failure persists explicit terminal evidence")
+    func postStartPolicyReadFailurePersistsTerminalEvidence() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([])
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: ExhaustingPolicyProvider(contexts: [policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state, state]),
+            executor: FixedExecutor(),
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000218")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.report == nil)
+        #expect(await committer.terminalFailures == [.policyUnavailableOrChanged])
+    }
+
+    @Test("a failed remote journal decision leaves the final report latched")
+    func failedRemoteDecisionPreservesReportLatch() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x44)])
+        let fixture = try ContainmentReportLatchDirectoryFixture()
+        let sink = ReportSink()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: FixedExecutor(),
+            reportSink: sink,
+            reportLatch: fixture.latch()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000215")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(
+            operation,
+            committer: DecisionFailingRemoteCommitter()
+        )
+
+        #expect(result.reportDeliveryPending)
+        #expect(await sink.reports.isEmpty)
+        #expect(try fixture.latch().pendingReport() == result.report)
+    }
+
     @Test("a concurrent operation fails closed while one mutation boundary is active")
     func concurrentOperationFailsClosed() async throws {
         let target = reference(.formula, "homebrew/core/git")
@@ -796,14 +1376,16 @@ struct HomebrewContainmentCoordinatorTests {
 
     private func stateEntry(
         _ reference: HomebrewPackageReferenceV1,
-        marker: UInt8
+        marker: UInt8,
+        isOutdated: Bool = false
     ) -> HomebrewAuthoritativePackageState.Entry {
         HomebrewAuthoritativePackageState.Entry(
             reference: reference,
             contentDigest: Data(
                 repeating: marker,
                 count: Int(HomebrewContainmentReportV1Limits.digestBytes)
-            )
+            ),
+            isOutdated: isOutdated
         )
     }
 
@@ -878,6 +1460,27 @@ struct HomebrewContainmentCoordinatorTests {
             prohibited: prohibited
         )
     }
+
+    private func remoteOperation(
+        id: String,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext
+    ) -> HomebrewContainmentRemoteOperation {
+        HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: id)!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .install,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+    }
 }
 
 private actor PlanPredictor: HomebrewDependencyPlanPredicting {
@@ -921,6 +1524,19 @@ private actor PolicyProvider: HomebrewPolicyEnforcementContextProviding {
         requestCount += 1
         guard !failing, !contexts.isEmpty else { throw TestBoundaryError.exhausted }
         return contexts.count == 1 ? contexts[0] : contexts.removeFirst()
+    }
+}
+
+private actor ExhaustingPolicyProvider: HomebrewPolicyEnforcementContextProviding {
+    private var contexts: [PolicyEnforcementContext]
+
+    init(contexts: [PolicyEnforcementContext]) {
+        self.contexts = contexts
+    }
+
+    func enforcementContext() throws -> PolicyEnforcementContext {
+        guard !contexts.isEmpty else { throw TestBoundaryError.exhausted }
+        return contexts.removeFirst()
     }
 }
 
@@ -993,6 +1609,104 @@ private actor ReportSink: HomebrewContainmentReportSinking {
         reports.append(report)
     }
 }
+
+private struct RetainFailingReportLatch: HomebrewContainmentReportLatching {
+    func pendingReport() -> HomebrewContainmentReportV1? { nil }
+    func retain(_ report: HomebrewContainmentReportV1) throws {
+        throw TestBoundaryError.unavailable
+    }
+    func replace(
+        _ current: HomebrewContainmentReportV1,
+        with successor: HomebrewContainmentReportV1
+    ) throws {
+        throw TestBoundaryError.unavailable
+    }
+    func clear(_ report: HomebrewContainmentReportV1) throws {}
+}
+
+private actor RecordingRemoteCommitter: HomebrewContainmentRemoteExecutionCommitting {
+    private(set) var startCount = 0
+    private(set) var decisionCount = 0
+    private(set) var terminalFailures: [HomebrewContainmentRemoteTerminalFailure] = []
+    private(set) var prelaunchFailures: [HomebrewContainmentRemotePrelaunchFailure] = []
+
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
+        startCount += 1
+    }
+
+    func journalAuthority(
+        for operationID: UUID
+    ) -> HomebrewContainmentRemoteJournalAuthority {
+        HomebrewContainmentRemoteJournalAuthority(
+            operationID: operationID,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            phase: .received
+        )
+    }
+
+    func recoverPendingReport(
+        executionID: UUID,
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) -> HomebrewContainmentRemotePendingReportRecovery {
+        .remoteDecisionDurablyCommittedOrReplayed
+    }
+
+    func persistPrelaunchFailure(
+        _ context: HomebrewContainmentRemotePrelaunchFailureContext
+    ) {
+        prelaunchFailures.append(context.failure)
+    }
+
+    func persistTerminalDecision(
+        _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) {
+        decisionCount += 1
+        if case .failure(let context) = decision {
+            terminalFailures.append(context.failure)
+        }
+    }
+}
+
+private struct DecisionFailingRemoteCommitter:
+    HomebrewContainmentRemoteExecutionCommitting
+{
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {}
+    func journalAuthority(
+        for operationID: UUID
+    ) -> HomebrewContainmentRemoteJournalAuthority {
+        HomebrewContainmentRemoteJournalAuthority(
+            operationID: operationID,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            phase: .received
+        )
+    }
+    func recoverPendingReport(
+        executionID: UUID,
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) -> HomebrewContainmentRemotePendingReportRecovery {
+        .remoteDecisionDurablyCommittedOrReplayed
+    }
+    func persistPrelaunchFailure(
+        _ context: HomebrewContainmentRemotePrelaunchFailureContext
+    ) {}
+    func persistTerminalDecision(
+        _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) throws {
+        throw TestBoundaryError.unavailable
+    }
+}
+
+private let remoteDeliveryAttemptID = UUID(
+    uuidString: "40000000-0000-4000-8000-000000000001"
+)!
+private let remoteOfferDigest = Data(
+    repeating: 0x55,
+    count: Int(HomebrewContainmentReportV1Limits.digestBytes)
+)
 
 private struct UnavailableReportSink: HomebrewContainmentReportSinking {
     func submit(_ report: HomebrewContainmentReportV1) throws {

@@ -1,0 +1,418 @@
+import BrewMDMProtocol
+import BrewMDMPolicy
+import CryptoKit
+import Foundation
+
+package struct HomebrewContainmentRemotePolicyIdentity: Equatable, Sendable {
+    package let effectiveRevision: UInt64
+    package let authenticatedEnvelopeDigest: String
+
+    package init(effectiveRevision: UInt64, authenticatedEnvelopeDigest: String) {
+        self.effectiveRevision = effectiveRevision
+        self.authenticatedEnvelopeDigest = authenticatedEnvelopeDigest
+    }
+
+    init(_ context: PolicyEnforcementContext) {
+        effectiveRevision = context.effectiveRevision
+        authenticatedEnvelopeDigest = context.authenticatedEnvelopeDigest
+    }
+}
+
+package struct HomebrewContainmentRemoteTargetBinding: Equatable, Sendable {
+    package let endpointID: String
+    package let deviceKeyID: String
+    package let deviceKeyFingerprint: String
+    package let authorityVersion: UInt64
+
+    package init(
+        endpointID: String,
+        deviceKeyID: String,
+        deviceKeyFingerprint: String,
+        authorityVersion: UInt64
+    ) {
+        self.endpointID = endpointID
+        self.deviceKeyID = deviceKeyID
+        self.deviceKeyFingerprint = deviceKeyFingerprint
+        self.authorityVersion = authorityVersion
+    }
+}
+
+package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
+    package let operationID: UUID
+    package let deliveryAttemptID: UUID
+    package let canonicalOfferDigest: Data
+    package let operation: HomebrewContainmentOperation
+    package let target: HomebrewPackageReferenceV1
+    package let targetBinding: HomebrewContainmentRemoteTargetBinding
+    package let policyIdentity: HomebrewContainmentRemotePolicyIdentity
+
+    package init(
+        operationID: UUID,
+        deliveryAttemptID: UUID,
+        canonicalOfferDigest: Data,
+        operation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1,
+        targetBinding: HomebrewContainmentRemoteTargetBinding,
+        policyIdentity: HomebrewContainmentRemotePolicyIdentity
+    ) {
+        self.operationID = operationID
+        self.deliveryAttemptID = deliveryAttemptID
+        self.canonicalOfferDigest = canonicalOfferDigest
+        self.operation = operation
+        self.target = target
+        self.targetBinding = targetBinding
+        self.policyIdentity = policyIdentity
+    }
+}
+
+package struct HomebrewContainmentRemoteStartContext: Equatable, Sendable {
+    package let operationID: UUID
+    package let deliveryAttemptID: UUID
+    package let canonicalOfferDigest: Data
+    package let operation: HomebrewContainmentOperation
+    package let target: HomebrewPackageReferenceV1
+    package let policyIdentity: HomebrewContainmentRemotePolicyIdentity
+    package let preStateDigest: Data
+}
+
+package enum HomebrewContainmentRemoteJournalPhase: Equatable, Sendable {
+    case received
+    case preflightAccepted
+    case startAccepted
+    case terminal
+}
+
+package struct HomebrewContainmentRemoteJournalAuthority: Equatable, Sendable {
+    package let operationID: UUID
+    package let deliveryAttemptID: UUID
+    package let canonicalOfferDigest: Data
+    package let phase: HomebrewContainmentRemoteJournalPhase
+
+    package init(
+        operationID: UUID,
+        deliveryAttemptID: UUID,
+        canonicalOfferDigest: Data,
+        phase: HomebrewContainmentRemoteJournalPhase
+    ) {
+        self.operationID = operationID
+        self.deliveryAttemptID = deliveryAttemptID
+        self.canonicalOfferDigest = canonicalOfferDigest
+        self.phase = phase
+    }
+}
+
+package enum HomebrewContainmentRemotePendingReportRecovery: Equatable, Sendable {
+    case localOrScheduledSafeToDeliver
+    case remoteDecisionDurablyCommittedOrReplayed
+    case unavailableOrCorrupt
+}
+
+package enum HomebrewContainmentRemotePrelaunchFailure: Equatable, Sendable {
+    case targetAuthorityChanged
+    case policyRefreshUnavailable
+    case policyChanged
+    case policyUnavailableOrChanged
+    case authoritativeStateUnavailable
+}
+
+package enum HomebrewContainmentRemoteTerminalFailure: Equatable, Sendable {
+    case targetAuthorityChanged
+    case authoritativeStateUnavailable
+    case policyUnavailableOrChanged
+    case reportConstructionOrReservationUnavailable
+}
+
+package struct HomebrewContainmentRemotePrelaunchFailureContext: Equatable, Sendable {
+    package let operationID: UUID
+    package let deliveryAttemptID: UUID
+    package let canonicalOfferDigest: Data
+    package let failure: HomebrewContainmentRemotePrelaunchFailure
+}
+
+package struct HomebrewContainmentRemoteTerminalFailureContext: Equatable, Sendable {
+    package let operationID: UUID
+    package let deliveryAttemptID: UUID
+    package let canonicalOfferDigest: Data
+    package let failure: HomebrewContainmentRemoteTerminalFailure
+}
+
+package enum HomebrewContainmentRemoteTerminalDecision: Equatable, Sendable {
+    case report(HomebrewContainmentReportV1, canonicalDigest: Data)
+    case failure(HomebrewContainmentRemoteTerminalFailureContext)
+}
+
+package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
+    func journalAuthority(
+        for operationID: UUID
+    ) async throws -> HomebrewContainmentRemoteJournalAuthority
+    func recoverPendingReport(
+        executionID: UUID,
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) async throws -> HomebrewContainmentRemotePendingReportRecovery
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws
+    func persistPrelaunchFailure(
+        _ context: HomebrewContainmentRemotePrelaunchFailureContext
+    ) async throws
+    func persistTerminalDecision(
+        _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) async throws
+}
+
+package protocol HomebrewContainmentRemoteTargetBindingProviding: Sendable {
+    func currentTargetBinding() async throws -> HomebrewContainmentRemoteTargetBinding
+}
+
+package protocol HomebrewContainmentRemotePolicyRefreshing: Sendable {
+    func refresh() async throws
+}
+
+package protocol HomebrewContainmentRemotePolicyIdentityProviding: Sendable {
+    func currentPolicyIdentity() async throws -> HomebrewContainmentRemotePolicyIdentity
+}
+
+package protocol HomebrewContainmentRemoteOperationRunning: Sendable {
+    func flushPendingReport() async throws -> HomebrewContainmentExecutionResult?
+    func executeRemote(
+        _ operation: HomebrewContainmentRemoteOperation,
+        committer: any HomebrewContainmentRemoteExecutionCommitting
+    ) async throws -> HomebrewContainmentExecutionResult
+}
+
+package enum HomebrewContainmentRemoteOperationDisposition: Equatable, Sendable {
+    case executed(HomebrewContainmentExecutionResult)
+    case recoveredPendingReport
+    case reportDeliveryPending(HomebrewContainmentExecutionResult)
+    case reportRecoveryUnavailableOrCorrupt
+    case terminalReplay
+    case journalAuthorityUnavailableOrCorrupt
+    case targetAuthorityChanged
+    case policyChanged
+}
+
+package enum HomebrewContainmentRemoteOperationError: Error, Equatable, Sendable {
+    case targetAuthorityChanged
+}
+
+package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
+    private let invocationGate: any HomebrewContainmentInvocationGating
+    private let reportLatch: any HomebrewContainmentReportLatching
+    private let targetBindingProvider: any HomebrewContainmentRemoteTargetBindingProviding
+    private let policyRefresher: any HomebrewContainmentRemotePolicyRefreshing
+    private let policyIdentityProvider: any HomebrewContainmentRemotePolicyIdentityProviding
+    private let runner: any HomebrewContainmentRemoteOperationRunning
+    private let committer: any HomebrewContainmentRemoteExecutionCommitting
+
+    package init(
+        invocationGate: any HomebrewContainmentInvocationGating,
+        reportLatch: any HomebrewContainmentReportLatching,
+        targetBindingProvider: any HomebrewContainmentRemoteTargetBindingProviding,
+        policyRefresher: any HomebrewContainmentRemotePolicyRefreshing,
+        policyIdentityProvider: any HomebrewContainmentRemotePolicyIdentityProviding,
+        runner: any HomebrewContainmentRemoteOperationRunning,
+        committer: any HomebrewContainmentRemoteExecutionCommitting
+    ) {
+        self.invocationGate = invocationGate
+        self.reportLatch = reportLatch
+        self.targetBindingProvider = targetBindingProvider
+        self.policyRefresher = policyRefresher
+        self.policyIdentityProvider = policyIdentityProvider
+        self.runner = runner
+        self.committer = committer
+    }
+
+    package func run(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition {
+        let lease = try invocationGate.acquire()
+        defer { lease.release() }
+
+        let authority: HomebrewContainmentRemoteJournalAuthority
+        do {
+            authority = try await committer.journalAuthority(for: operation.operationID)
+        } catch {
+            return .journalAuthorityUnavailableOrCorrupt
+        }
+        guard operation.canonicalOfferDigest.count
+                == Int(HomebrewContainmentReportV1Limits.digestBytes),
+              authority.operationID == operation.operationID,
+              authority.deliveryAttemptID == operation.deliveryAttemptID,
+              authority.canonicalOfferDigest == operation.canonicalOfferDigest
+        else { return .journalAuthorityUnavailableOrCorrupt }
+
+        let pendingReport: HomebrewContainmentReportV1?
+        do {
+            pendingReport = try reportLatch.pendingReport()
+        } catch {
+            return .reportRecoveryUnavailableOrCorrupt
+        }
+        if let pendingReport {
+            guard let executionID = UUID(uuidString: pendingReport.executionId),
+                  executionID.uuidString.lowercased() == pendingReport.executionId
+            else {
+                return .reportRecoveryUnavailableOrCorrupt
+            }
+            let recovery: HomebrewContainmentRemotePendingReportRecovery
+            do {
+                recovery = try await committer.recoverPendingReport(
+                    executionID: executionID,
+                    report: pendingReport,
+                    canonicalDigest: try canonicalHomebrewContainmentReportDigest(pendingReport)
+                )
+            } catch {
+                return .reportRecoveryUnavailableOrCorrupt
+            }
+            guard recovery != .unavailableOrCorrupt else {
+                return .reportRecoveryUnavailableOrCorrupt
+            }
+            if let pending = try await runner.flushPendingReport() {
+                return .reportDeliveryPending(pending)
+            }
+            return authority.phase == .terminal
+                ? .terminalReplay : .recoveredPendingReport
+        }
+        guard authority.phase != .terminal else { return .terminalReplay }
+        guard await targetBindingMatches(operation.targetBinding) else {
+            try await persistPrelaunchFailure(.targetAuthorityChanged, for: operation)
+            return .targetAuthorityChanged
+        }
+
+        do {
+            try await policyRefresher.refresh()
+        } catch {
+            try await persistPrelaunchFailure(.policyRefreshUnavailable, for: operation)
+            return .policyChanged
+        }
+        let currentPolicyIdentity: HomebrewContainmentRemotePolicyIdentity
+        do {
+            currentPolicyIdentity = try await policyIdentityProvider.currentPolicyIdentity()
+        } catch {
+            try await persistPrelaunchFailure(.policyChanged, for: operation)
+            return .policyChanged
+        }
+        guard currentPolicyIdentity == operation.policyIdentity else {
+            try await persistPrelaunchFailure(.policyChanged, for: operation)
+            return .policyChanged
+        }
+
+        guard await targetBindingMatches(operation.targetBinding) else {
+            try await persistPrelaunchFailure(.targetAuthorityChanged, for: operation)
+            return .targetAuthorityChanged
+        }
+
+        let authorityCheckingCommitter = HomebrewContainmentRemoteAuthorityCheckingCommitter(
+            targetBindingProvider: targetBindingProvider,
+            expectedTargetBinding: operation.targetBinding,
+            downstream: committer
+        )
+        return .executed(try await runner.executeRemote(
+            operation,
+            committer: authorityCheckingCommitter
+        ))
+    }
+
+    private func persistPrelaunchFailure(
+        _ failure: HomebrewContainmentRemotePrelaunchFailure,
+        for operation: HomebrewContainmentRemoteOperation
+    ) async throws {
+        try await committer.persistPrelaunchFailure(
+            HomebrewContainmentRemotePrelaunchFailureContext(
+                operationID: operation.operationID,
+                deliveryAttemptID: operation.deliveryAttemptID,
+                canonicalOfferDigest: operation.canonicalOfferDigest,
+                failure: failure
+            )
+        )
+    }
+
+    private func targetBindingMatches(
+        _ expected: HomebrewContainmentRemoteTargetBinding
+    ) async -> Bool {
+        do {
+            return try await targetBindingProvider.currentTargetBinding() == expected
+        } catch {
+            return false
+        }
+    }
+}
+
+private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
+    HomebrewContainmentRemoteExecutionCommitting
+{
+    let targetBindingProvider: any HomebrewContainmentRemoteTargetBindingProviding
+    let expectedTargetBinding: HomebrewContainmentRemoteTargetBinding
+    let downstream: any HomebrewContainmentRemoteExecutionCommitting
+
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws {
+        guard await targetBindingMatches() else {
+            try await downstream.persistPrelaunchFailure(
+                HomebrewContainmentRemotePrelaunchFailureContext(
+                    operationID: context.operationID,
+                    deliveryAttemptID: context.deliveryAttemptID,
+                    canonicalOfferDigest: context.canonicalOfferDigest,
+                    failure: .targetAuthorityChanged
+                )
+            )
+            throw HomebrewContainmentRemoteOperationError.targetAuthorityChanged
+        }
+        try await downstream.acceptStart(context)
+        guard await targetBindingMatches() else {
+            try await downstream.persistTerminalDecision(.failure(
+                HomebrewContainmentRemoteTerminalFailureContext(
+                    operationID: context.operationID,
+                    deliveryAttemptID: context.deliveryAttemptID,
+                    canonicalOfferDigest: context.canonicalOfferDigest,
+                    failure: .targetAuthorityChanged
+                )
+            ))
+            throw HomebrewContainmentRemoteOperationError.targetAuthorityChanged
+        }
+    }
+
+    func journalAuthority(
+        for operationID: UUID
+    ) async throws -> HomebrewContainmentRemoteJournalAuthority {
+        try await downstream.journalAuthority(for: operationID)
+    }
+
+    func recoverPendingReport(
+        executionID: UUID,
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) async throws -> HomebrewContainmentRemotePendingReportRecovery {
+        try await downstream.recoverPendingReport(
+            executionID: executionID,
+            report: report,
+            canonicalDigest: canonicalDigest
+        )
+    }
+
+    func persistPrelaunchFailure(
+        _ context: HomebrewContainmentRemotePrelaunchFailureContext
+    ) async throws {
+        try await downstream.persistPrelaunchFailure(context)
+    }
+
+    func persistTerminalDecision(
+        _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) async throws {
+        try await downstream.persistTerminalDecision(decision)
+    }
+
+    private func targetBindingMatches() async -> Bool {
+        do {
+            return try await targetBindingProvider.currentTargetBinding()
+                == expectedTargetBinding
+        } catch {
+            return false
+        }
+    }
+}
+
+extension HomebrewContainmentCoordinator: HomebrewContainmentRemoteOperationRunning {}
+
+package func canonicalHomebrewContainmentReportDigest(
+    _ report: HomebrewContainmentReportV1
+) throws -> Data {
+    Data(SHA256.hash(data: try buildHomebrewContainmentReportBytesV1(report)))
+}

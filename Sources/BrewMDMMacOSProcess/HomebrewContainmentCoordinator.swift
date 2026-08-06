@@ -7,10 +7,16 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
     package struct Entry: Equatable, Sendable {
         package let reference: HomebrewPackageReferenceV1
         package let contentDigest: Data
+        package let isOutdated: Bool
 
-        package init(reference: HomebrewPackageReferenceV1, contentDigest: Data) {
+        package init(
+            reference: HomebrewPackageReferenceV1,
+            contentDigest: Data,
+            isOutdated: Bool = false
+        ) {
             self.reference = reference
             self.contentDigest = contentDigest
+            self.isOutdated = isOutdated
         }
     }
 
@@ -147,11 +153,13 @@ package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
 
 package enum HomebrewContainmentOperation: Equatable, Sendable {
     case install
+    case upgrade
     case uninstall
 
     fileprivate var protocolOperation: HomebrewPolicyOperationV1 {
         switch self {
         case .install: .install
+        case .upgrade: .upgrade
         case .uninstall: .uninstall
         }
     }
@@ -166,6 +174,9 @@ package actor HomebrewContainmentCoordinator:
     HomebrewContainmentScheduledOperationRunning
 {
     private var isOperationInProgress = false
+    private var activeRemoteOperation: HomebrewContainmentRemoteOperation?
+    private var activeRemoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    private var isRemoteStartAccepted = false
     private let policyProvider: any HomebrewPolicyEnforcementContextProviding
     private let predictor: any HomebrewDependencyPlanPredicting
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
@@ -216,6 +227,28 @@ package actor HomebrewContainmentCoordinator:
         )
     }
 
+    package func executeRemote(
+        _ remoteOperation: HomebrewContainmentRemoteOperation,
+        committer: any HomebrewContainmentRemoteExecutionCommitting
+    ) async throws -> HomebrewContainmentExecutionResult {
+        guard activeRemoteOperation == nil, activeRemoteCommitter == nil else {
+            throw HomebrewContainmentCoordinatorError.operationInProgress
+        }
+        activeRemoteOperation = remoteOperation
+        activeRemoteCommitter = committer
+        defer {
+            activeRemoteOperation = nil
+            activeRemoteCommitter = nil
+            isRemoteStartAccepted = false
+        }
+        return try await execute(
+            executionID: remoteOperation.operationID,
+            operation: remoteOperation.operation,
+            target: remoteOperation.target,
+            scheduledReconciliation: false
+        )
+    }
+
     private func execute(
         executionID: UUID,
         operation requestedOperation: HomebrewContainmentOperation,
@@ -237,12 +270,35 @@ package actor HomebrewContainmentCoordinator:
         do {
             policy = try await policyProvider.enforcementContext()
         } catch {
+            if activeRemoteOperation != nil {
+                return try await persistRemotePrelaunchFailure(
+                    .policyUnavailableOrChanged,
+                    outcome: .policyUnavailableOrCorrupt
+                )
+            }
             return HomebrewContainmentExecutionResult(
                 outcome: .policyUnavailableOrCorrupt,
                 report: nil
             )
         }
-        let preState = try await stateCollector.collect()
+        guard remotePolicyMatches(policy) else {
+            return try await persistRemotePrelaunchFailure(
+                .policyUnavailableOrChanged,
+                outcome: .policyUnavailableOrCorrupt
+            )
+        }
+        let preState: HomebrewAuthoritativePackageState
+        do {
+            preState = try await stateCollector.collect()
+        } catch {
+            if activeRemoteOperation != nil {
+                return try await persistRemotePrelaunchFailure(
+                    .authoritativeStateUnavailable,
+                    outcome: .containmentUnknown
+                )
+            }
+            throw error
+        }
 
         let targetOnlyReferences = try canonicalizeHomebrewPackageReferencesV1([target])
         let targetOnlyPlanDigest = try hashHomebrewDependencyPlanV2(
@@ -327,7 +383,18 @@ package actor HomebrewContainmentCoordinator:
             )
         }
 
-        let immediatePreState = try await stateCollector.collect()
+        let immediatePreState: HomebrewAuthoritativePackageState
+        do {
+            immediatePreState = try await stateCollector.collect()
+        } catch {
+            if activeRemoteOperation != nil {
+                return try await persistRemotePrelaunchFailure(
+                    .authoritativeStateUnavailable,
+                    outcome: .containmentUnknown
+                )
+            }
+            throw error
+        }
         guard immediatePreState == preState else {
             return try await record(
                 outcome: .preStateChanged,
@@ -343,9 +410,21 @@ package actor HomebrewContainmentCoordinator:
         do {
             policy = try await policyProvider.enforcementContext()
         } catch {
+            if activeRemoteOperation != nil {
+                return try await persistRemotePrelaunchFailure(
+                    .policyUnavailableOrChanged,
+                    outcome: .policyUnavailableOrCorrupt
+                )
+            }
             return HomebrewContainmentExecutionResult(
                 outcome: .policyUnavailableOrCorrupt,
                 report: nil
+            )
+        }
+        guard remotePolicyMatches(policy) else {
+            return try await persistRemotePrelaunchFailure(
+                .policyUnavailableOrChanged,
+                outcome: .policyUnavailableOrCorrupt
             )
         }
         guard planIsAuthorized(
@@ -366,16 +445,86 @@ package actor HomebrewContainmentCoordinator:
             )
         }
 
-        let reservedReport = try makeReport(
-            outcome: .containmentUnknown,
-            executionID: executionID,
-            operation: operation,
-            target: target,
-            policy: policy,
-            planDigest: planDigest,
-            preState: preState
-        )
-        try reportLatch.retain(reservedReport)
+        if let remoteOperation = activeRemoteOperation,
+           let activeRemoteCommitter
+        {
+            try await activeRemoteCommitter.acceptStart(
+                HomebrewContainmentRemoteStartContext(
+                    operationID: remoteOperation.operationID,
+                    deliveryAttemptID: remoteOperation.deliveryAttemptID,
+                    canonicalOfferDigest: remoteOperation.canonicalOfferDigest,
+                    operation: remoteOperation.operation,
+                    target: remoteOperation.target,
+                    policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy),
+                    preStateDigest: immediatePreState.digest
+                )
+            )
+            isRemoteStartAccepted = true
+            let postStartState: HomebrewAuthoritativePackageState
+            do {
+                postStartState = try await stateCollector.collect()
+            } catch {
+                return try await persistRemoteTerminalFailure(
+                    .authoritativeStateUnavailable
+                )
+            }
+            guard postStartState == immediatePreState else {
+                return try await record(
+                    outcome: .preStateChanged,
+                    executionID: executionID,
+                    operation: operation,
+                    target: target,
+                    policy: policy,
+                    planDigest: planDigest,
+                    preState: preState
+                )
+            }
+            do {
+                policy = try await policyProvider.enforcementContext()
+            } catch {
+                return try await persistRemoteTerminalFailure(
+                    .policyUnavailableOrChanged
+                )
+            }
+            guard remotePolicyMatches(policy), planIsAuthorized(
+                plan,
+                requestedOperation: requestedOperation,
+                policy: policy,
+                state: postStartState,
+                scheduledReconciliation: false
+            ) else {
+                return try await record(
+                    outcome: .predictedMemberDenied,
+                    executionID: executionID,
+                    operation: operation,
+                    target: target,
+                    policy: policy,
+                    planDigest: planDigest,
+                    preState: preState
+                )
+            }
+        }
+
+        let reservedReport: HomebrewContainmentReportV1
+        do {
+            reservedReport = try makeReport(
+                outcome: .containmentUnknown,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState
+            )
+            try reportLatch.retain(reservedReport)
+        } catch {
+            if isRemoteStartAccepted {
+                return try await persistRemoteTerminalFailure(
+                    .reportConstructionOrReservationUnavailable
+                )
+            }
+            throw error
+        }
 
         let executionSucceeded: Bool
         do {
@@ -447,10 +596,11 @@ package actor HomebrewContainmentCoordinator:
         }
 
         let outcome: HomebrewContainmentOutcomeV1
-        let targetPostconditionSatisfied = !scheduledReconciliation
-            || Self.targetPostconditionSatisfied(
+        let targetPostconditionSatisfied = (!scheduledReconciliation
+            && activeRemoteOperation == nil) || Self.targetPostconditionSatisfied(
                 operation: operation,
                 target: target,
+                preState: preState,
                 postState: postState
             )
         if unexpectedChanges.contains(where: { $0.admission == .denied }) {
@@ -534,7 +684,14 @@ package actor HomebrewContainmentCoordinator:
         scheduledReconciliation: Bool
     ) -> Bool {
         guard scheduledReconciliation else {
-            return admission(for: target, using: policy) == .admitted
+            guard admission(for: target, using: policy) == .admitted else {
+                return false
+            }
+            if operation == .upgrade {
+                return target.kind == .formula
+                    && state.entries.first(where: { $0.reference == target })?.isOutdated == true
+            }
+            return true
         }
         let formulae = state.entries.compactMap {
             $0.reference.kind == .formula ? $0.reference.identity : nil
@@ -555,6 +712,8 @@ package actor HomebrewContainmentCoordinator:
         case (.install, .formula):
             return evaluation.missingRequiredFormulae.contains(target.identity)
         case (.install, .cask):
+            return false
+        case (.upgrade, _):
             return false
         case (.uninstall, .formula):
             return evaluation.prohibitedFormulae.contains(target.identity)
@@ -590,16 +749,21 @@ package actor HomebrewContainmentCoordinator:
     private static func targetPostconditionSatisfied(
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1,
+        preState: HomebrewAuthoritativePackageState,
         postState: HomebrewAuthoritativePackageState
     ) -> Bool {
-        let targetIsPresent = postState.entries.contains { $0.reference == target }
+        let preEntry = preState.entries.first { $0.reference == target }
+        let postEntry = postState.entries.first { $0.reference == target }
         switch operation {
         case .install:
-            return targetIsPresent
+            return postEntry != nil
         case .uninstall:
-            return !targetIsPresent
+            return postEntry == nil
         case .upgrade:
-            return false
+            return target.kind == .formula
+                && preEntry?.isOutdated == true
+                && postEntry?.isOutdated == false
+                && preEntry?.contentDigest != postEntry?.contentDigest
         }
     }
 
@@ -615,22 +779,37 @@ package actor HomebrewContainmentCoordinator:
         unexpectedChanges: [HomebrewContainmentChangeV1] = [],
         reservedReport: HomebrewContainmentReportV1? = nil
     ) async throws -> HomebrewContainmentExecutionResult {
-        let report = try makeReport(
-            outcome: outcome,
-            executionID: executionID,
-            operation: operation,
-            target: target,
-            policy: policy,
-            planDigest: planDigest,
-            preState: preState,
-            postState: postState,
-            unexpectedChanges: unexpectedChanges
-        )
+        let report: HomebrewContainmentReportV1
+        do {
+            report = try makeReport(
+                outcome: outcome,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState,
+                postState: postState,
+                unexpectedChanges: unexpectedChanges
+            )
+        } catch {
+            if isRemoteStartAccepted {
+                return try await persistRemoteTerminalFailure(
+                    .reportConstructionOrReservationUnavailable
+                )
+            }
+            throw error
+        }
         if let reservedReport {
             if report != reservedReport {
                 do {
                     try reportLatch.replace(reservedReport, with: report)
                 } catch {
+                    if isRemoteStartAccepted {
+                        _ = try await persistRemoteTerminalFailure(
+                            .reportConstructionOrReservationUnavailable
+                        )
+                    }
                     return HomebrewContainmentExecutionResult(
                         outcome: reservedReport.outcome,
                         report: reservedReport,
@@ -639,7 +818,16 @@ package actor HomebrewContainmentCoordinator:
                 }
             }
         } else {
-            try reportLatch.retain(report)
+            do {
+                try reportLatch.retain(report)
+            } catch {
+                if isRemoteStartAccepted {
+                    return try await persistRemoteTerminalFailure(
+                        .reportConstructionOrReservationUnavailable
+                    )
+                }
+                throw error
+            }
         }
         let pendingResult = HomebrewContainmentExecutionResult(
             outcome: outcome,
@@ -647,12 +835,68 @@ package actor HomebrewContainmentCoordinator:
             reportDeliveryPending: true
         )
         do {
+            if let activeRemoteCommitter {
+                try await activeRemoteCommitter.persistTerminalDecision(
+                    .report(
+                        report,
+                        canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
+                    )
+                )
+            }
             try await reportSink.submit(report)
         } catch {
             return pendingResult
         }
         try reportLatch.clear(report)
         return HomebrewContainmentExecutionResult(outcome: outcome, report: report)
+    }
+
+    private func persistRemoteTerminalFailure(
+        _ failure: HomebrewContainmentRemoteTerminalFailure
+    ) async throws -> HomebrewContainmentExecutionResult {
+        guard let operation = activeRemoteOperation,
+              let committer = activeRemoteCommitter
+        else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        try await committer.persistTerminalDecision(.failure(
+            HomebrewContainmentRemoteTerminalFailureContext(
+                operationID: operation.operationID,
+                deliveryAttemptID: operation.deliveryAttemptID,
+                canonicalOfferDigest: operation.canonicalOfferDigest,
+                failure: failure
+            )
+        ))
+        return HomebrewContainmentExecutionResult(
+            outcome: .containmentUnknown,
+            report: nil
+        )
+    }
+
+    private func persistRemotePrelaunchFailure(
+        _ failure: HomebrewContainmentRemotePrelaunchFailure,
+        outcome: HomebrewContainmentOutcomeV1
+    ) async throws -> HomebrewContainmentExecutionResult {
+        guard let operation = activeRemoteOperation,
+              let committer = activeRemoteCommitter
+        else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        try await committer.persistPrelaunchFailure(
+            HomebrewContainmentRemotePrelaunchFailureContext(
+                operationID: operation.operationID,
+                deliveryAttemptID: operation.deliveryAttemptID,
+                canonicalOfferDigest: operation.canonicalOfferDigest,
+                failure: failure
+            )
+        )
+        return HomebrewContainmentExecutionResult(outcome: outcome, report: nil)
+    }
+
+    private func remotePolicyMatches(_ policy: PolicyEnforcementContext) -> Bool {
+        guard let activeRemoteOperation else { return true }
+        return HomebrewContainmentRemotePolicyIdentity(policy)
+            == activeRemoteOperation.policyIdentity
     }
 
     private func makeReport(

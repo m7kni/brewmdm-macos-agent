@@ -8,7 +8,7 @@ enum HomebrewDependencyPlanOutput {
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
     ) throws -> HomebrewDependencyPlanV2 {
-        guard operation == .install,
+        guard operation == .install || operation == .upgrade,
               target.kind == .formula,
               let text = String(data: data, encoding: .utf8)
         else {
@@ -64,13 +64,19 @@ enum HomebrewAuthoritativeStateProjection {
         let formulaEntries = try content.installed.formulae.map { formula in
             HomebrewAuthoritativePackageState.Entry(
                 reference: reference(formula.identity),
-                contentDigest: try digest(scopedContent(content, formula: formula))
+                contentDigest: try digest(scopedContent(content, formula: formula)),
+                isOutdated: content.outdated.formulae.contains {
+                    reference($0.identity) == reference(formula.identity)
+                }
             )
         }
         let caskEntries = try content.installed.casks.map { cask in
             HomebrewAuthoritativePackageState.Entry(
                 reference: reference(cask.identity),
-                contentDigest: try digest(scopedContent(content, cask: cask))
+                contentDigest: try digest(scopedContent(content, cask: cask)),
+                isOutdated: content.outdated.casks.contains {
+                    reference($0.identity) == reference(cask.identity)
+                }
             )
         }
         return try HomebrewAuthoritativePackageState(

@@ -146,7 +146,10 @@ struct HomebrewProcessSpecification: Sendable {
             let kindArgument = target.kind == .formula ? "--formula" : "--cask"
             arguments = ["uninstall", kindArgument, target.identity]
         case .upgrade:
-            throw HomebrewMutationProcessError.unsupportedOperation
+            guard target.kind == .formula else {
+                throw HomebrewMutationProcessError.unsupportedOperation
+            }
+            arguments = ["upgrade", "--formula", "--force-bottle", target.identity]
         }
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
@@ -573,7 +576,7 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
         target: HomebrewPackageReferenceV1
     ) async throws -> HomebrewDependencyPlanV2 {
         switch operation {
-        case .install:
+        case .install, .upgrade:
             let output = try await runner.execute(
                 specification: HomebrewProcessSpecification(dependencyPlanFor: target)
             )
@@ -588,8 +591,6 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
                 target: target,
                 references: try canonicalizeHomebrewPackageReferencesV1([target])
             )
-        case .upgrade:
-            throw HomebrewMutationProcessError.unsupportedOperation
         }
     }
 }

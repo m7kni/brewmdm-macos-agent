@@ -66,17 +66,36 @@ struct HomebrewMutationProcessBoundaryTests {
         #expect(specification.arguments == arguments)
     }
 
-    @Test("upgrade is outside the Wave 2 execution surface")
-    func upgradeIsUnsupported() {
-        #expect(throws: HomebrewMutationProcessError.unsupportedOperation) {
-            try HomebrewProcessSpecification(
+    @Test("formula upgrade has one fixed native Homebrew invocation")
+    func formulaUpgradeInvocationIsFixed() throws {
+        let specification = try HomebrewProcessSpecification(
+            operation: .upgrade,
+            target: HomebrewPackageReferenceV1(
+                kind: .formula,
+                identity: "homebrew/core/git"
+            )
+        )
+
+        #expect(specification.arguments == [
+            "upgrade", "--formula", "--force-bottle", "homebrew/core/git",
+        ])
+    }
+
+    @Test("cask upgrade fails before a mutation process is launched")
+    func caskUpgradeFailsBeforeMutation() async {
+        let process = RecordingMutationProcessExecutor()
+        let executor = MacOSHomebrewFixedOperationExecutor(processExecutor: process)
+
+        await #expect(throws: HomebrewMutationProcessError.unsupportedOperation) {
+            try await executor.execute(
                 operation: .upgrade,
                 target: HomebrewPackageReferenceV1(
-                    kind: .formula,
-                    identity: "homebrew/core/git"
+                    kind: .cask,
+                    identity: "homebrew/cask/firefox"
                 )
             )
         }
+        #expect(await process.arguments.isEmpty)
     }
 
     @Test("invalid target identity is a fixed boundary error")
@@ -309,6 +328,29 @@ struct HomebrewMutationProcessBoundaryTests {
 
         let plan = try await predictor.predict(operation: .install, target: target)
 
+        #expect(plan.references == [target, HomebrewPackageReferenceV1(
+            kind: .formula,
+            identity: "homebrew/core/zlib"
+        )])
+        #expect(await process.arguments == [[
+            "deps", "--full-name", "--formula", "homebrew/core/git",
+        ]])
+    }
+
+    @Test("formula upgrade prediction uses the fixed typed dependency query")
+    func formulaUpgradePredictionUsesFixedQuery() async throws {
+        let process = RecordingMutationProcessExecutor(
+            stdout: Data("homebrew/core/zlib\n".utf8)
+        )
+        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let target = HomebrewPackageReferenceV1(
+            kind: .formula,
+            identity: "homebrew/core/git"
+        )
+
+        let plan = try await predictor.predict(operation: .upgrade, target: target)
+
+        #expect(plan.operation == .upgrade)
         #expect(plan.references == [target, HomebrewPackageReferenceV1(
             kind: .formula,
             identity: "homebrew/core/zlib"
