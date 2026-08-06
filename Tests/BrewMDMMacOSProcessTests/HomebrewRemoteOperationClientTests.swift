@@ -270,6 +270,39 @@ struct HomebrewRemoteOperationClientTests {
         }
     }
 
+    @Test("failure delivery replays exact durable request bytes and binds its receipt")
+    func failureDeliveryReplaysExactBytes() async throws {
+        let request = failureRequestBytes()
+        let seen = Bodies()
+        let client = HomebrewRemoteOperationClient(
+            ports: ports(failure: { body in
+                await seen.append(body)
+                let request = try decodeOperationFailureRequestV1(body)
+                return self.failureReceipt(for: request)
+            }),
+            now: { 1 }
+        )
+
+        _ = try await client.sendFailure(requestBytes: request)
+        #expect(await seen.values == [request])
+    }
+
+    @Test("a mismatched failure receipt fails closed")
+    func failureReceiptMismatchFailsClosed() async {
+        let request = failureRequestBytes()
+        let client = HomebrewRemoteOperationClient(
+            ports: ports(failure: { _ in
+                let value = try decodeOperationFailureRequestV1(request)
+                return Data(#"{"schemaId":"urn:brewmdm:protocol:operation-failure-receipt:v1","protocolVersion":1,"operationId":"\#(value.operationId)","deliveryAttemptId":"\#(value.deliveryAttemptId)","offerDigest":"\#(value.offerDigest)","journalDigest":"\#(self.digest(0x33))","stage":"\#(value.stage)","failureReason":"\#(value.failureReason)","targetState":"failed","acceptedAt":10}"#.utf8)
+            }),
+            now: { 1 }
+        )
+
+        await #expect(throws: HomebrewRemoteOperationClientError.invalidReceipt) {
+            _ = try await client.sendFailure(requestBytes: request)
+        }
+    }
+
     private func acknowledgementRequest() -> OperationAcknowledgementRequestV1 {
         OperationAcknowledgementRequestV1(
             operationId: "10000000-0000-4000-8000-000000000001",
@@ -285,12 +318,21 @@ struct HomebrewRemoteOperationClientTests {
         acknowledge: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         start: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         outputChunk: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
-        result: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
+        result: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
+        failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
     ) -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
             longPollOffer: longPollOffer, acknowledge: acknowledge, start: start,
-            outputChunk: outputChunk, result: result
+            outputChunk: outputChunk, result: result, failure: failure
         )
+    }
+
+    private func failureRequestBytes() -> Data {
+        Data(#"{"schemaId":"urn:brewmdm:protocol:operation-failure-request:v1","protocolVersion":1,"operationId":"10000000-0000-4000-8000-000000000001","deliveryAttemptId":"20000000-0000-4000-8000-000000000001","offerDigest":"\#(digest(0x11))","journalDigest":"\#(digest(0x22))","stage":"prelaunch","failureReason":"policy-changed","failedAt":9}"#.utf8)
+    }
+
+    private func failureReceipt(for request: OperationFailureRequestV1) -> Data {
+        Data(#"{"schemaId":"urn:brewmdm:protocol:operation-failure-receipt:v1","protocolVersion":1,"operationId":"\#(request.operationId)","deliveryAttemptId":"\#(request.deliveryAttemptId)","offerDigest":"\#(request.offerDigest)","journalDigest":"\#(request.journalDigest)","stage":"\#(request.stage)","failureReason":"\#(request.failureReason)","targetState":"failed","acceptedAt":10}"#.utf8)
     }
 
     private func receipt(

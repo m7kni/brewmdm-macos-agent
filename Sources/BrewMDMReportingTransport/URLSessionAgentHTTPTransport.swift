@@ -204,6 +204,20 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  package func sendOperationFailure(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let failure = try strictFailure(body)
+    return try await sendOperationReceipt(
+      body: body,
+      operationID: failure.operationId,
+      routeSuffix: "failures",
+      bodyLimit: Self.operationMessageBodyLimit,
+      credential: credential
+    )
+  }
+
   static func makeConfiguration(
     protocolClasses: [AnyClass]? = nil,
     requestTimeoutInterval: TimeInterval = 30,
@@ -364,6 +378,10 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
 
   private func strictResult(_ body: Data) throws -> OperationResultV1 {
     try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationResultV1)
+  }
+
+  private func strictFailure(_ body: Data) throws -> OperationFailureRequestV1 {
+    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationFailureRequestV1)
   }
 
   private func strictOperationBody<T>(

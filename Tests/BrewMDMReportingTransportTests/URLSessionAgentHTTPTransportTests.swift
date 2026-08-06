@@ -115,26 +115,29 @@ struct URLSessionAgentHTTPTransportTests {
     let start = try startBytes()
     let output = try outputChunkBytes()
     let result = try resultBytes()
+    let failure = try failureBytes()
 
     #expect(try await transport.longPollOperationOffer(credential: credential) == Data("receipt".utf8))
     _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
     _ = try await transport.startOperation(body: start, credential: credential)
     _ = try await transport.sendOperationOutputChunk(body: output, credential: credential)
     _ = try await transport.sendOperationResult(body: result, credential: credential)
+    _ = try await transport.sendOperationFailure(body: failure, credential: credential)
 
     let requests = AgentHTTPStubURLProtocol.capturedRequests()
-    #expect(requests.map(\.method) == ["POST", "POST", "POST", "POST", "POST"])
+    #expect(requests.map(\.method) == ["POST", "POST", "POST", "POST", "POST", "POST"])
     #expect(requests.map(\.path) == [
       "/agent/v1/operations/poll",
       "/agent/v1/operations/10000000-0000-4000-8000-000000000001/acknowledgements",
       "/agent/v1/operations/10000000-0000-4000-8000-000000000001/starts",
       "/agent/v1/operations/10000000-0000-4000-8000-000000000001/output-chunks",
       "/agent/v1/operations/10000000-0000-4000-8000-000000000001/results",
+      "/agent/v1/operations/10000000-0000-4000-8000-000000000001/failures",
     ])
-    #expect(requests.map(\.contentType) == [nil, "application/json", "application/json", "application/json", "application/json"])
-    #expect(requests.map(\.body) == [Data(), acknowledgement, start, output, result])
-    #expect(requests.map(\.authorization) == Array(repeating: "Bearer CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk", count: 5))
-    #expect(requests.map(\.timeout) == [30, 120, 120, 120, 120])
+    #expect(requests.map(\.contentType) == [nil, "application/json", "application/json", "application/json", "application/json", "application/json"])
+    #expect(requests.map(\.body) == [Data(), acknowledgement, start, output, result, failure])
+    #expect(requests.map(\.authorization) == Array(repeating: "Bearer CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk", count: 6))
+    #expect(requests.map(\.timeout) == [30, 120, 120, 120, 120, 120])
   }
 
   @Test("remote operation transport accepts only a bounded 200 offer or 204 empty")
@@ -582,6 +585,12 @@ struct URLSessionAgentHTTPTransportTests {
         ),
         completedAt: 1
       )
+    )
+  }
+
+  private func failureBytes() throws -> Data {
+    Data(
+      #"{"schemaId":"urn:brewmdm:protocol:operation-failure-request:v1","protocolVersion":1,"operationId":"10000000-0000-4000-8000-000000000001","deliveryAttemptId":"20000000-0000-4000-8000-000000000001","offerDigest":"\#(Self.digest)","journalDigest":"\#(Self.digest)","stage":"prelaunch","failureReason":"policy-changed","failedAt":1}"#.utf8
     )
   }
 

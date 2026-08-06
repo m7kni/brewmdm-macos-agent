@@ -27,6 +27,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
     package let resultPriorRecord: Data?
     package let result: Data?
     package let resultReceipt: Data?
+    package let failureRequest: Data?
+    package let failureReceipt: Data?
     package let integrity: Data
 
     package init(
@@ -34,7 +36,7 @@ package struct JournalEnvelopeV1: Codable, Sendable {
         acknowledgementRequest: Data? = nil, acknowledgementReceipt: Data? = nil,
         startRequest: Data? = nil, startReceipt: Data? = nil, recoveryContext: Data? = nil,
         report: Data? = nil, resultPriorRecord: Data? = nil, result: Data? = nil,
-        resultReceipt: Data? = nil
+        resultReceipt: Data? = nil, failureRequest: Data? = nil, failureReceipt: Data? = nil
     ) throws {
         schema = Self.schemaID
         version = 1
@@ -50,6 +52,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
         self.resultPriorRecord = resultPriorRecord
         self.result = result
         self.resultReceipt = resultReceipt
+        self.failureRequest = failureRequest
+        self.failureReceipt = failureReceipt
         integrity = try Self.integrity(
             schema: schema, version: version, record: record, offer: offer,
             preflightRecord: preflightRecord,
@@ -57,7 +61,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
             acknowledgementReceipt: acknowledgementReceipt, startRequest: startRequest,
             startReceipt: startReceipt, recoveryContext: recoveryContext,
             report: report, resultPriorRecord: resultPriorRecord,
-            result: result, resultReceipt: resultReceipt
+            result: result, resultReceipt: resultReceipt,
+            failureRequest: failureRequest, failureReceipt: failureReceipt
         )
         try validate()
     }
@@ -65,7 +70,7 @@ package struct JournalEnvelopeV1: Codable, Sendable {
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schema, version, record, offer, preflightRecord, acknowledgementRequest
         case acknowledgementReceipt, startRequest, startReceipt, recoveryContext
-        case report, resultPriorRecord, result, resultReceipt, integrity
+        case report, resultPriorRecord, result, resultReceipt, failureRequest, failureReceipt, integrity
     }
 
     fileprivate static func validateOuterJSON(_ data: Data) throws {
@@ -102,6 +107,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
             .resultPriorRecord: message,
             .result: message,
             .resultReceipt: message,
+            .failureRequest: message,
+            .failureReceipt: message,
             .integrity: CommandLimitsV1.digestBytes,
         ]
         func encodedDataBytes(_ rawBytes: UInt64) -> UInt64 {
@@ -149,6 +156,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
         resultPriorRecord = try Self.decodeOptionalData(container, key: .resultPriorRecord)
         result = try Self.decodeOptionalData(container, key: .result)
         resultReceipt = try Self.decodeOptionalData(container, key: .resultReceipt)
+        failureRequest = try Self.decodeOptionalData(container, key: .failureRequest)
+        failureReceipt = try Self.decodeOptionalData(container, key: .failureReceipt)
         integrity = try container.decode(Data.self, forKey: .integrity)
         try validate()
     }
@@ -171,6 +180,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
         try Self.encodeOptionalData(resultPriorRecord, &container, key: .resultPriorRecord)
         try Self.encodeOptionalData(result, &container, key: .result)
         try Self.encodeOptionalData(resultReceipt, &container, key: .resultReceipt)
+        try Self.encodeOptionalData(failureRequest, &container, key: .failureRequest)
+        try Self.encodeOptionalData(failureReceipt, &container, key: .failureReceipt)
         try container.encode(integrity, forKey: .integrity)
     }
 
@@ -181,7 +192,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
                 acknowledgementReceipt: acknowledgementReceipt, startRequest: startRequest,
                 startReceipt: startReceipt, recoveryContext: recoveryContext, report: report,
                 resultPriorRecord: resultPriorRecord, result: result,
-                resultReceipt: resultReceipt)
+                resultReceipt: resultReceipt, failureRequest: failureRequest,
+                failureReceipt: failureReceipt)
         guard schema == Self.schemaID, version == 1,
               integrity == expectedIntegrity
         else { throw HomebrewRemoteOperationJournalError.corrupt }
@@ -317,6 +329,34 @@ package struct JournalEnvelopeV1: Codable, Sendable {
                   receipt.outputManifestDigest == outputManifestDigest
             else { throw HomebrewRemoteOperationJournalError.corrupt }
         }
+        if let failureRequest {
+            let request = try decodeOperationFailureRequestV1(failureRequest)
+            let expectedStage = journal.terminalDisposition == "prelaunch-failed"
+                ? "prelaunch" : "post-start"
+            guard journal.phase == "terminal",
+                  ["prelaunch-failed", "post-start-failed"].contains(
+                    journal.terminalDisposition ?? ""
+                  ),
+                  request.operationId == journal.operationId,
+                  request.deliveryAttemptId == journal.deliveryAttemptId,
+                  request.offerDigest == journal.offerDigest,
+                  request.journalDigest == digest(.journalRecord(journal)),
+                  request.stage == expectedStage,
+                  request.failureReason == journal.failureReason
+            else { throw HomebrewRemoteOperationJournalError.corrupt }
+        }
+        if let failureReceipt {
+            guard let failureRequest else { throw HomebrewRemoteOperationJournalError.corrupt }
+            let request = try decodeOperationFailureRequestV1(failureRequest)
+            let receipt = try decodeOperationFailureReceiptV1(failureReceipt)
+            guard receipt.operationId == request.operationId,
+                  receipt.deliveryAttemptId == request.deliveryAttemptId,
+                  receipt.offerDigest == request.offerDigest,
+                  receipt.journalDigest == request.journalDigest,
+                  receipt.stage == request.stage,
+                  receipt.failureReason == request.failureReason
+            else { throw HomebrewRemoteOperationJournalError.corrupt }
+        }
         try validatePhase(journal)
     }
 
@@ -324,14 +364,14 @@ package struct JournalEnvelopeV1: Codable, Sendable {
         preflightRecord: Data?, acknowledgementRequest: Data?,
         acknowledgementReceipt: Data?, startRequest: Data?, startReceipt: Data?,
         recoveryContext: Data?, report: Data?, resultPriorRecord: Data?, result: Data?,
-        resultReceipt: Data?) throws -> Data {
+        resultReceipt: Data?, failureRequest: Data?, failureReceipt: Data?) throws -> Data {
         struct Unsigned: Encodable {
             let schema: String; let version: UInt64; let record: Data; let offer: Data
             let preflightRecord: Data?; let acknowledgementRequest: Data?
             let acknowledgementReceipt: Data?; let startRequest: Data?
             let startReceipt: Data?; let recoveryContext: Data?; let report: Data?; let resultPriorRecord: Data?
-            let result: Data?; let resultReceipt: Data?
-            enum Keys: String, CodingKey { case schema, version, record, offer, preflightRecord, acknowledgementRequest, acknowledgementReceipt, startRequest, startReceipt, recoveryContext, report, resultPriorRecord, result, resultReceipt }
+            let result: Data?; let resultReceipt: Data?; let failureRequest: Data?; let failureReceipt: Data?
+            enum Keys: String, CodingKey { case schema, version, record, offer, preflightRecord, acknowledgementRequest, acknowledgementReceipt, startRequest, startReceipt, recoveryContext, report, resultPriorRecord, result, resultReceipt, failureRequest, failureReceipt }
             func encode(to encoder: Encoder) throws {
                 var c = encoder.container(keyedBy: Keys.self)
                 try c.encode(schema, forKey: .schema); try c.encode(version, forKey: .version)
@@ -346,11 +386,13 @@ package struct JournalEnvelopeV1: Codable, Sendable {
                 try JournalEnvelopeV1.encodeOptionalData(resultPriorRecord, &c, key: .resultPriorRecord)
                 try JournalEnvelopeV1.encodeOptionalData(result, &c, key: .result)
                 try JournalEnvelopeV1.encodeOptionalData(resultReceipt, &c, key: .resultReceipt)
+                try JournalEnvelopeV1.encodeOptionalData(failureRequest, &c, key: .failureRequest)
+                try JournalEnvelopeV1.encodeOptionalData(failureReceipt, &c, key: .failureReceipt)
             }
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return Data(SHA256.hash(data: try encoder.encode(Unsigned(schema: schema, version: version, record: record, offer: offer, preflightRecord: preflightRecord, acknowledgementRequest: acknowledgementRequest, acknowledgementReceipt: acknowledgementReceipt, startRequest: startRequest, startReceipt: startReceipt, recoveryContext: recoveryContext, report: report, resultPriorRecord: resultPriorRecord, result: result, resultReceipt: resultReceipt))))
+        return Data(SHA256.hash(data: try encoder.encode(Unsigned(schema: schema, version: version, record: record, offer: offer, preflightRecord: preflightRecord, acknowledgementRequest: acknowledgementRequest, acknowledgementReceipt: acknowledgementReceipt, startRequest: startRequest, startReceipt: startReceipt, recoveryContext: recoveryContext, report: report, resultPriorRecord: resultPriorRecord, result: result, resultReceipt: resultReceipt, failureRequest: failureRequest, failureReceipt: failureReceipt))))
     }
 
     private func digest(_ message: OperationMessageV1) -> String? {
@@ -375,49 +417,76 @@ package struct JournalEnvelopeV1: Codable, Sendable {
         let hasResultPriorRecord = resultPriorRecord != nil
         let hasResult = result != nil
         let hasResultReceipt = resultReceipt != nil
+        let hasFailureRequest = failureRequest != nil
+        let hasFailureReceipt = failureReceipt != nil
         switch (journal.phase, journal.terminalDisposition) {
         case ("received", nil):
             guard !hasPreflight, !hasAcknowledgementRequest, !hasAcknowledgement,
                   !hasStartRequest, !hasStart, !hasRecoveryContext, !hasReport, !hasResultPriorRecord, !hasResult,
-                  !hasResultReceipt else { throw HomebrewRemoteOperationJournalError.corrupt }
+                  !hasResultReceipt, !hasFailureRequest, !hasFailureReceipt else { throw HomebrewRemoteOperationJournalError.corrupt }
         case ("preflight-accepted", nil):
             guard hasPreflight, hasAcknowledgementRequest,
                   hasAcknowledgement == hasStartRequest,
-                  !hasStart, hasRecoveryContext, !hasReport, !hasResultPriorRecord, !hasResult, !hasResultReceipt else {
+                  !hasStart, hasRecoveryContext, !hasReport, !hasResultPriorRecord, !hasResult, !hasResultReceipt,
+                  !hasFailureRequest, !hasFailureReceipt else {
                 throw HomebrewRemoteOperationJournalError.corrupt
             }
         case ("start-accepted", nil):
             guard hasPreflight, hasAcknowledgementRequest, hasAcknowledgement,
                   hasStartRequest, hasStart, !hasReport, !hasResultPriorRecord, !hasResult,
-                  !hasResultReceipt else { throw HomebrewRemoteOperationJournalError.corrupt }
+                  !hasResultReceipt, !hasFailureRequest, !hasFailureReceipt else { throw HomebrewRemoteOperationJournalError.corrupt }
         case ("terminal", "prelaunch-failed"):
-            guard !hasStart, !hasReport, !hasResultPriorRecord, !hasResult, !hasResultReceipt else {
+            guard !hasStart, !hasReport, !hasResultPriorRecord, !hasResult, !hasResultReceipt,
+                  hasFailureRequest else {
                 throw HomebrewRemoteOperationJournalError.corrupt
             }
         case ("terminal", "post-start-failed"):
             guard hasPreflight, hasAcknowledgementRequest, hasAcknowledgement,
                   hasStartRequest, hasStart, hasRecoveryContext, !hasReport, !hasResultPriorRecord, !hasResult,
-                  !hasResultReceipt else { throw HomebrewRemoteOperationJournalError.corrupt }
+                  !hasResultReceipt, hasFailureRequest else { throw HomebrewRemoteOperationJournalError.corrupt }
         case ("terminal", "report-pending"):
-            guard hasPreflight, hasAcknowledgementRequest, hasAcknowledgement,
-                  hasStartRequest, hasStart, hasReport, !hasResultPriorRecord, !hasResult,
-                  !hasResultReceipt else {
+            let startedPath = hasPreflight && hasAcknowledgementRequest && hasAcknowledgement
+                && hasStartRequest && hasStart
+            let noStartPath = !hasPreflight && !hasAcknowledgementRequest && !hasAcknowledgement
+                && !hasStartRequest && !hasStart && !hasRecoveryContext
+            let noStartReport = try isNoStartReportOutcome(report)
+            guard (startedPath || (noStartPath && noStartReport)), hasReport, !hasResultPriorRecord, !hasResult,
+                  !hasResultReceipt, !hasFailureRequest, !hasFailureReceipt else {
                 throw HomebrewRemoteOperationJournalError.corrupt
             }
         case ("terminal", "result-pending"):
-            guard hasPreflight, hasAcknowledgementRequest, hasAcknowledgement,
-                  hasStartRequest, hasStart, hasReport, hasResultPriorRecord, hasResult,
-                  !hasResultReceipt else {
+            let startedPath = hasPreflight && hasAcknowledgementRequest && hasAcknowledgement
+                && hasStartRequest && hasStart
+            let noStartPath = !hasPreflight && !hasAcknowledgementRequest && !hasAcknowledgement
+                && !hasStartRequest && !hasStart && !hasRecoveryContext
+            let noStartReport = try isNoStartReportOutcome(report)
+            guard (startedPath || (noStartPath && noStartReport)), hasReport, hasResultPriorRecord, hasResult,
+                  !hasResultReceipt, !hasFailureRequest, !hasFailureReceipt else {
                 throw HomebrewRemoteOperationJournalError.corrupt
             }
         case ("terminal", "completed"):
-            guard hasPreflight, hasAcknowledgementRequest, hasAcknowledgement,
-                  hasStartRequest, hasStart, hasReport, hasResultPriorRecord, hasResult,
-                  hasResultReceipt else {
+            let startedPath = hasPreflight && hasAcknowledgementRequest && hasAcknowledgement
+                && hasStartRequest && hasStart
+            let noStartPath = !hasPreflight && !hasAcknowledgementRequest && !hasAcknowledgement
+                && !hasStartRequest && !hasStart && !hasRecoveryContext
+            let noStartReport = try isNoStartReportOutcome(report)
+            guard (startedPath || (noStartPath && noStartReport)), hasReport, hasResultPriorRecord, hasResult,
+                  hasResultReceipt, !hasFailureRequest, !hasFailureReceipt else {
                 throw HomebrewRemoteOperationJournalError.corrupt
             }
         default:
             throw HomebrewRemoteOperationJournalError.corrupt
+        }
+    }
+
+    private func isNoStartReportOutcome(_ bytes: Data?) throws -> Bool {
+        guard let bytes else { return false }
+        switch try decodeHomebrewContainmentReportV1(bytes).outcome {
+        case .policyUnavailableOrCorrupt, .targetDenied, .predictionUnavailableOrAmbiguous,
+             .predictedMemberDenied, .preStateChanged:
+            return true
+        default:
+            return false
         }
     }
 
@@ -679,6 +748,10 @@ package final class HomebrewRemoteOperationJournalCommitter: HomebrewContainment
               record.targetBinding == offer.targetBinding,
               record.policyIdentity == offer.policyIdentity
         else { throw HomebrewRemoteOperationJournalError.corrupt }
+        if record.phase == "terminal",
+           ["prelaunch-failed", "post-start-failed"].contains(record.terminalDisposition ?? "") {
+            return nil
+        }
         return try remoteOperation(from: offer)
     }
 
@@ -838,12 +911,18 @@ package final class HomebrewRemoteOperationJournalCommitter: HomebrewContainment
                 else { throw HomebrewRemoteOperationJournalError.conflict }
                 return
             }
-            guard prior.phase == "start-accepted", prior.terminalDisposition == nil else {
-                throw HomebrewRemoteOperationJournalError.conflict
-            }
-            let pre = try prior.preStateDigest.map { try digestData($0) }
+            let noStartReport = isNoStartReportOutcome(report.outcome)
+            let isStarted = prior.phase == "start-accepted"
+            guard prior.terminalDisposition == nil,
+                  isStarted || (prior.phase == "received" && noStartReport)
+            else { throw HomebrewRemoteOperationJournalError.conflict }
+            let pre = isStarted
+                ? try prior.preStateDigest.map { try digestData($0) }
+                : try digestData(report.preStateDigest)
             let start: Data?
-            if let bytes = envelope.startReceipt { start = try hashOperationV1(.startReceipt(try decodeOperationStartReceiptV1(bytes))) } else { start = nil }
+            if isStarted, let bytes = envelope.startReceipt {
+                start = try hashOperationV1(.startReceipt(try decodeOperationStartReceiptV1(bytes)))
+            } else { start = nil }
             let record = try makeRecord(offer, phase: "terminal", pre: pre, start: start, report: canonicalDigest, result: nil, disposition: "report-pending", reason: nil)
             try journal.write(try JournalEnvelopeV1(record: record, offer: envelope.offer,
                 preflightRecord: envelope.preflightRecord,
@@ -910,6 +989,29 @@ package final class HomebrewRemoteOperationJournalCommitter: HomebrewContainment
             report: envelope.report, resultPriorRecord: envelope.resultPriorRecord,
             result: resultBytes, resultReceipt: receiptBytes))
     }
+    package func deliverPendingFailure() async throws {
+        guard let envelope = try journal.read(), let requestBytes = envelope.failureRequest else { return }
+        let record = try decodeOperationJournalRecordV1(envelope.record)
+        guard record.phase == "terminal",
+              ["prelaunch-failed", "post-start-failed"].contains(
+                record.terminalDisposition ?? ""
+              )
+        else { throw HomebrewRemoteOperationJournalError.corrupt }
+        guard envelope.failureReceipt == nil else { return }
+        let receipt = try await client.sendFailure(requestBytes: requestBytes)
+        let receiptBytes = try canonicalOperationBytes(receipt)
+        try journal.write(try JournalEnvelopeV1(
+            record: envelope.record, offer: envelope.offer,
+            preflightRecord: envelope.preflightRecord,
+            acknowledgementRequest: envelope.acknowledgementRequest,
+            acknowledgementReceipt: envelope.acknowledgementReceipt,
+            startRequest: envelope.startRequest, startReceipt: envelope.startReceipt,
+            recoveryContext: envelope.recoveryContext, report: envelope.report,
+            resultPriorRecord: envelope.resultPriorRecord, result: envelope.result,
+            resultReceipt: envelope.resultReceipt, failureRequest: requestBytes,
+            failureReceipt: receiptBytes
+        ))
+    }
     private func require(_ context: HomebrewContainmentRemoteStartContext) throws -> JournalEnvelopeV1 { try require(context.operationID.uuidString.lowercased()) }
     private func require(_ id: String) throws -> JournalEnvelopeV1 { guard let e = try journal.read(), (try decodeOperationJournalRecordV1(e.record)).operationId == id else { throw HomebrewRemoteOperationJournalError.conflict }; return e }
     private func terminalFailure(_ id: UUID, _ attempt: UUID, _ digest: Data, reason: String, postStart: Bool) throws {
@@ -935,13 +1037,22 @@ package final class HomebrewRemoteOperationJournalCommitter: HomebrewContainment
             start = nil
         }
         let record = try makeRecord(offer, phase: "terminal", pre: pre, start: start, report: nil, result: nil, disposition: postStart ? "post-start-failed" : "prelaunch-failed", reason: reason)
+        let failureRequest = try canonicalFailureRequestBytes(
+            operationID: offer.operationId,
+            deliveryAttemptID: offer.deliveryAttemptId,
+            offerDigest: offer.offerDigest,
+            journalDigest: try recordDigest(record),
+            stage: postStart ? "post-start" : "prelaunch",
+            reason: reason
+        )
         try journal.write(try JournalEnvelopeV1(record: record, offer: envelope.offer,
             preflightRecord: envelope.preflightRecord,
             acknowledgementRequest: envelope.acknowledgementRequest,
             acknowledgementReceipt: envelope.acknowledgementReceipt,
             startRequest: envelope.startRequest,
             startReceipt: postStart ? envelope.startReceipt : nil,
-            recoveryContext: postStart ? envelope.recoveryContext : nil))
+            recoveryContext: postStart ? envelope.recoveryContext : nil,
+            failureRequest: failureRequest))
     }
     private func makeRecord(_ o: OperationOfferV1, phase: String, pre: Data?, start: Data?, report: Data?, result: Data?, disposition: String?, reason: String?) throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -955,12 +1066,44 @@ package final class HomebrewRemoteOperationJournalCommitter: HomebrewContainment
     private func canonicalReportBytes(_ report: HomebrewContainmentReportV1) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(report)
+        let encoded = try encoder.encode(report)
+        guard var object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        else { throw HomebrewRemoteOperationJournalError.corrupt }
+        // The protocol requires the nullable field to be present. Synthesized
+        // Codable otherwise omits a nil optional and would make a no-launch
+        // denial report impossible to recover strictly.
+        if report.postStateDigest == nil { object["postStateDigest"] = NSNull() }
+        let bytes = try JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        _ = try decodeHomebrewContainmentReportV1(bytes)
+        return bytes
     }
     private func canonicalOperationBytes<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(value)
+    }
+    private func canonicalFailureRequestBytes(
+        operationID: String, deliveryAttemptID: String, offerDigest: String,
+        journalDigest: String, stage: String, reason: String
+    ) throws -> Data {
+        let object: [String: Any] = [
+            "schemaId": OperationSchemaIDsV1.operation_failure_request,
+            "protocolVersion": 1,
+            "operationId": operationID,
+            "deliveryAttemptId": deliveryAttemptID,
+            "offerDigest": offerDigest,
+            "journalDigest": journalDigest,
+            "stage": stage,
+            "failureReason": reason,
+            "failedAt": now(),
+        ]
+        let bytes = try JSONSerialization.data(
+            withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        _ = try decodeOperationFailureRequestV1(bytes)
+        return bytes
     }
     private func canonicalOfferBytes(_ offer: OperationOfferV1) throws -> Data {
         let bytes = try canonicalOperationBytes(offer)
@@ -1014,4 +1157,13 @@ package final class HomebrewRemoteOperationJournalCommitter: HomebrewContainment
     }
     private func failure(_ x: HomebrewContainmentRemotePrelaunchFailure)->String { switch x { case .targetAuthorityChanged:"target-authority-changed";case .policyRefreshUnavailable:"policy-refresh-unavailable";case .policyChanged, .policyUnavailableOrChanged:"policy-changed";case .authoritativeStateUnavailable:"authoritative-state-unavailable" } }
     private func failure(_ x: HomebrewContainmentRemoteTerminalFailure)->String { switch x { case .targetAuthorityChanged:"target-authority-changed";case .authoritativeStateUnavailable:"authoritative-state-unavailable";case .policyUnavailableOrChanged:"policy-changed";case .reportConstructionOrReservationUnavailable:"report-construction-or-reservation-unavailable" } }
+    private func isNoStartReportOutcome(_ outcome: HomebrewContainmentOutcomeV1) -> Bool {
+        switch outcome {
+        case .policyUnavailableOrCorrupt, .targetDenied, .predictionUnavailableOrAmbiguous,
+             .predictedMemberDenied, .preStateChanged:
+            return true
+        default:
+            return false
+        }
+    }
 }

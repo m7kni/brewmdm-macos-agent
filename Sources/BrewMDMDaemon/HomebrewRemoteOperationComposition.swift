@@ -107,7 +107,8 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
             acknowledge: { try await operationRequest($0, kind: .acknowledge) },
             start: { try await operationRequest($0, kind: .start) },
             outputChunk: { try await operationRequest($0, kind: .outputChunk) },
-            result: { try await operationRequest($0, kind: .result) }
+            result: { try await operationRequest($0, kind: .result) },
+            failure: { try await operationRequest($0, kind: .failure) }
         )
     }
 
@@ -131,6 +132,7 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
         case start
         case outputChunk
         case result
+        case failure
     }
 
     private func longPollOffer() async throws -> Data? {
@@ -158,6 +160,11 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
             )
         case .result:
             return try await transport.sendOperationResult(
+                body: body,
+                credential: credential
+            )
+        case .failure:
+            return try await transport.sendOperationFailure(
                 body: body,
                 credential: credential
             )

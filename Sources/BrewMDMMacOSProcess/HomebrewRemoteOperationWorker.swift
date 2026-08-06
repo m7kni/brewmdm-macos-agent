@@ -47,9 +47,19 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
         guard !Task.isCancelled else { return .cancelled }
 
+        // A terminal prelaunch/post-start failure binds the server's immutable
+        // target state. It must be received before result recovery or any poll.
+        guard await drainPendingFailure(), !Task.isCancelled else {
+            return Task.isCancelled ? .cancelled : recoveryRetry
+        }
+
         // Result receipts are the terminal replay boundary. Drain before any
         // recovery or polling so an undelivered old result cannot be overtaken.
         guard await drainPendingResult(), !Task.isCancelled else {
+            return Task.isCancelled ? .cancelled : recoveryRetry
+        }
+
+        guard await drainPendingFailure(), !Task.isCancelled else {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
@@ -61,6 +71,13 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             }
         } catch {
             return recoveryRetry
+        }
+
+        // Recovery itself may durably classify a post-start failure. Its failure
+        // receipt remains the authority boundary and cannot be overtaken by a
+        // result replay or a successor offer.
+        guard await drainPendingFailure(), !Task.isCancelled else {
+            return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
         // Running recovery may have durably produced a result. Never poll ahead
@@ -95,6 +112,15 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private func drainPendingResult() async -> Bool {
         do {
             try await committer.deliverPendingResult()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func drainPendingFailure() async -> Bool {
+        do {
+            try await committer.deliverPendingFailure()
             return true
         } catch {
             return false

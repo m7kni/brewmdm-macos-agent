@@ -59,6 +59,82 @@ struct HomebrewRemoteOperationWorkerTests {
             == .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds))
         #expect(await fixture.events.values == ["run-received"])
     }
+
+    @Test("a crash-recovered pending failure blocks the adapter and poll until delivery")
+    func pendingFailureTransportFailureBlocksPoll() async throws {
+        let fixture = try WorkerFixture(
+            poll: { Issue.record("must not poll before failure receipt"); return nil },
+            failure: { _ in throw WorkerFixtureError.unavailable }
+        )
+        try await fixture.persistPrelaunchPolicyChangedFailure()
+        let runner = WorkerRunner(
+            journal: nil, events: fixture.events, disposition: .terminalReplay
+        )
+
+        #expect(await fixture.worker(runner: runner).runCycle()
+            == .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds))
+        let events = await fixture.events.values
+        #expect(events == Array(
+            repeating: "failure", count: Int(OperationTransportLimitsV1.maximumDeliveryAttempts)
+        ))
+    }
+
+    @Test("a durable failure receipt is delivered before the next poll")
+    func failureReceiptPrecedesNextPoll() async throws {
+        let fixture = try WorkerFixture(
+            poll: { nil },
+            failure: { try workerFailureReceipt(for: $0) }
+        )
+        try await fixture.persistPrelaunchPolicyChangedFailure()
+
+        #expect(await fixture.worker(runner: WorkerRunner(
+            journal: nil, events: fixture.events, disposition: .terminalReplay
+        )).runCycle() == .immediateRepoll)
+        #expect(await fixture.events.values == ["failure", "poll"])
+    }
+
+    @Test("a post-recovery terminal failure blocks a successor offer before polling")
+    func recoveredPostStartFailureBlocksPoll() async throws {
+        let fixture = try WorkerFixture(
+            poll: { Issue.record("must not poll unresolved post-start failure"); return nil },
+            failure: { _ in throw WorkerFixtureError.unavailable }
+        )
+        try await fixture.persistStartAccepted()
+        let runner = PostStartFailureRunner(
+            committer: fixture.committer, offer: fixture.offer, events: fixture.events
+        )
+
+        #expect(await fixture.worker(runner: runner).runCycle()
+            == .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds))
+        let events = await fixture.events.values
+        #expect(events.first == "run-start")
+        #expect(events.dropFirst().allSatisfy { $0 == "failure" })
+        let envelope = try #require(try fixture.journal.read())
+        #expect(try decodeOperationJournalRecordV1(envelope.record).terminalDisposition
+            == "post-start-failed")
+        #expect(envelope.failureReceipt == nil)
+
+        // A new client/committer represents restart recovery and must replay
+        // the durable bytes rather than reconstructing a failure message.
+        let bodies = WorkerBodies()
+        let restartedClient = HomebrewRemoteOperationClient(
+            ports: HomebrewRemoteOperationHTTPPorts(
+                longPollOffer: { nil }, acknowledge: { _ in Data() }, start: { _ in Data() },
+                outputChunk: { _ in Data() }, result: { _ in Data() }, failure: { bytes in
+                    await bodies.append(bytes)
+                    return try workerFailureReceipt(for: bytes)
+                }
+            ),
+            now: { 100 }, wait: { _ in }
+        )
+        let restarted = HomebrewRemoteOperationJournalCommitter(
+            journal: fixture.journal, client: restartedClient, now: { 100 }
+        )
+        let durableRequest = try #require(envelope.failureRequest)
+        try await restarted.deliverPendingFailure()
+        #expect(await bodies.values == [durableRequest])
+        #expect(try #require(try fixture.journal.read()).failureReceipt != nil)
+    }
 }
 
 private final class WorkerFixture: @unchecked Sendable {
@@ -69,7 +145,10 @@ private final class WorkerFixture: @unchecked Sendable {
     let offer: OperationOfferV1
     let events = WorkerEvents()
 
-    init(poll: @escaping @Sendable () async throws -> OperationOfferV1?) throws {
+    init(
+        poll: @escaping @Sendable () async throws -> OperationOfferV1?,
+        failure: @escaping @Sendable (Data) async throws -> Data = { try workerFailureReceipt(for: $0) }
+    ) throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appending(path: "brewmdm-worker-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -82,7 +161,11 @@ private final class WorkerFixture: @unchecked Sendable {
                 return try await poll().map { try JSONEncoder().encode($0) }
             },
             acknowledge: { _ in Data() }, start: { _ in Data() },
-            outputChunk: { _ in Data() }, result: { _ in Data() }
+            outputChunk: { _ in Data() }, result: { _ in Data() },
+            failure: { [events] bytes in
+                await events.append("failure")
+                return try await failure(bytes)
+            }
         )
         client = HomebrewRemoteOperationClient(ports: ports, now: { 100 }, wait: { _ in })
         committer = HomebrewRemoteOperationJournalCommitter(
@@ -96,6 +179,52 @@ private final class WorkerFixture: @unchecked Sendable {
         runner: any HomebrewRemoteOperationWorkerRunning
     ) -> HomebrewRemoteOperationWorker {
         HomebrewRemoteOperationWorker(client: client, committer: committer, runner: runner)
+    }
+
+    func persistPrelaunchPolicyChangedFailure() async throws {
+        _ = try committer.persistReceivedOffer(offer)
+        try await committer.persistPrelaunchFailure(.init(
+            operationID: UUID(uuidString: offer.operationId)!,
+            deliveryAttemptID: UUID(uuidString: offer.deliveryAttemptId)!,
+            canonicalOfferDigest: try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                offer.offerDigest, expectedByteCount: Int(CommandLimitsV1.digestBytes)
+            ),
+            failure: .policyChanged
+        ))
+    }
+
+    func persistStartAccepted() async throws {
+        _ = try committer.persistReceivedOffer(offer)
+        let setupClient = HomebrewRemoteOperationClient(
+            ports: HomebrewRemoteOperationHTTPPorts(
+                longPollOffer: { nil },
+                acknowledge: { try workerAcknowledgementReceipt(for: $0) },
+                start: { try workerStartReceipt(for: $0) },
+                outputChunk: { _ in Data() }, result: { _ in Data() }
+            ),
+            now: { 100 }, wait: { _ in }
+        )
+        let setup = HomebrewRemoteOperationJournalCommitter(
+            journal: journal, client: setupClient, now: { 100 }
+        )
+        let target = offer.target
+        let context = try HomebrewContainmentRemoteRecoveryContext(
+            plan: .init(operation: offer.operation, target: target, references: [target]),
+            preState: HomebrewAuthoritativePackageState(entries: [])
+        )
+        try await setup.acceptStart(.init(
+            operationID: UUID(uuidString: offer.operationId)!,
+            deliveryAttemptID: UUID(uuidString: offer.deliveryAttemptId)!,
+            canonicalOfferDigest: try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                offer.offerDigest, expectedByteCount: Int(CommandLimitsV1.digestBytes)
+            ),
+            operation: .install, target: target,
+            policyIdentity: .init(
+                effectiveRevision: offer.policyIdentity.effectiveRevision,
+                authenticatedEnvelopeDigest: offer.policyIdentity.authenticatedEnvelopeDigest
+            ),
+            preStateDigest: context.preStateDigest, recoveryContext: context
+        ))
     }
 }
 
@@ -118,12 +247,74 @@ private struct WorkerRunner: HomebrewRemoteOperationWorkerRunning {
     }
 }
 
+private struct PostStartFailureRunner: HomebrewRemoteOperationWorkerRunning {
+    let committer: HomebrewRemoteOperationJournalCommitter
+    let offer: OperationOfferV1
+    let events: WorkerEvents
+
+    func run(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition {
+        await events.append("run-start")
+        try await committer.persistTerminalDecision(.failure(.init(
+            operationID: operation.operationID, deliveryAttemptID: operation.deliveryAttemptID,
+            canonicalOfferDigest: operation.canonicalOfferDigest,
+            failure: .reportConstructionOrReservationUnavailable
+        )))
+        return .terminalReplay
+    }
+}
+
 private actor WorkerEvents {
     private(set) var values: [String] = []
     func append(_ value: String) { values.append(value) }
 }
 
+private actor WorkerBodies {
+    private(set) var values: [Data] = []
+    func append(_ value: Data) { values.append(value) }
+}
+
 private enum WorkerFixtureError: Error { case unavailable }
+
+private func workerFailureReceipt(for bytes: Data) throws -> Data {
+    let request = try decodeOperationFailureRequestV1(bytes)
+    return try JSONSerialization.data(withJSONObject: [
+        "schemaId": OperationSchemaIDsV1.operation_failure_receipt,
+        "protocolVersion": 1,
+        "operationId": request.operationId,
+        "deliveryAttemptId": request.deliveryAttemptId,
+        "offerDigest": request.offerDigest,
+        "journalDigest": request.journalDigest,
+        "stage": request.stage,
+        "failureReason": request.failureReason,
+        "targetState": "failed",
+        "acceptedAt": 101,
+    ], options: [.sortedKeys])
+}
+
+private func workerAcknowledgementReceipt(for bytes: Data) throws -> Data {
+    let request = try decodeOperationAcknowledgementRequestV1(bytes)
+    return try JSONSerialization.data(withJSONObject: [
+        "schemaId": OperationSchemaIDsV1.operation_acknowledgement_receipt,
+        "protocolVersion": 1, "operationId": request.operationId,
+        "deliveryAttemptId": request.deliveryAttemptId, "offerDigest": request.offerDigest,
+        "journalDigest": request.journalDigest, "state": "acknowledged", "acceptedAt": 100,
+    ], options: [.sortedKeys])
+}
+
+private func workerStartReceipt(for bytes: Data) throws -> Data {
+    let request = try decodeOperationStartRequestV1(bytes)
+    return try JSONSerialization.data(withJSONObject: [
+        "schemaId": OperationSchemaIDsV1.operation_start_receipt,
+        "protocolVersion": 1, "operationId": request.operationId,
+        "deliveryAttemptId": request.deliveryAttemptId, "offerDigest": request.offerDigest,
+        "state": "running", "policyIdentity": [
+            "effectiveRevision": request.policyIdentity.effectiveRevision,
+            "authenticatedEnvelopeDigest": request.policyIdentity.authenticatedEnvelopeDigest,
+        ], "acceptedAt": 100,
+    ], options: [.sortedKeys])
+}
 
 private func fixtureOffer() throws -> OperationOfferV1 {
     try buildOperationOfferV1(OperationOfferDraftV1(

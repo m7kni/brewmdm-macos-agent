@@ -12,7 +12,7 @@ packager=$2
 test -f "$workflow" || fail
 test -f "$packager" || fail
 
-protocol_revision='a00423ea42bdc776b1bb02bf8224f40987fb9d5f'
+protocol_revision='2215bdeaba0ffa51078f7195a46cab755931f3c8'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 

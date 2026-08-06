@@ -68,6 +68,123 @@ struct HomebrewRemoteOperationJournalTests {
         #expect(after.integrity == before.integrity)
     }
 
+    @Test("a prelaunch policy change becomes a durable protocol failure request")
+    func prelaunchFailureIsDurableAndBoundToTerminalRecord() async throws {
+        let fixture = try JournalFixture()
+        try fixture.persistReceived()
+
+        try await fixture.committer.persistPrelaunchFailure(
+            fixture.prelaunchFailure(.policyChanged)
+        )
+
+        let envelope = try #require(try fixture.journal.read())
+        let record = try decodeOperationJournalRecordV1(envelope.record)
+        let request = try decodeOperationFailureRequestV1(try #require(envelope.failureRequest))
+        let journalDigest = try fixture.recordDigest(envelope.record)
+        #expect(record.terminalDisposition == "prelaunch-failed")
+        #expect(record.failureReason == "policy-changed")
+        #expect(request.stage == "prelaunch")
+        #expect(request.failureReason == "policy-changed")
+        #expect(request.journalDigest == journalDigest)
+        #expect(envelope.failureReceipt == nil)
+        #expect(try fixture.committer.recoverOperation() == nil)
+    }
+
+    @Test("a post-start report-construction failure retains start evidence and failure request")
+    func postStartFailureIsDurableAndBoundToTerminalRecord() async throws {
+        let fixture = try JournalFixture()
+        try fixture.persistReceived()
+        let committer = fixture.makeCommitter(ports: fixture.ports(
+            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
+            start: { try JournalFixture.startReceipt(for: $0) }
+        ))
+        try await committer.acceptStart(fixture.startContext())
+
+        try await committer.persistTerminalDecision(.failure(
+            fixture.terminalFailure(.reportConstructionOrReservationUnavailable)
+        ))
+
+        let envelope = try #require(try fixture.journal.read())
+        let record = try decodeOperationJournalRecordV1(envelope.record)
+        let request = try decodeOperationFailureRequestV1(try #require(envelope.failureRequest))
+        #expect(record.terminalDisposition == "post-start-failed")
+        #expect(request.stage == "post-start")
+        #expect(request.failureReason == "report-construction-or-reservation-unavailable")
+        #expect(envelope.startReceipt != nil)
+        #expect(envelope.report == nil)
+        #expect(envelope.result == nil)
+    }
+
+    @Test("a pending failure replays durable bytes and only then permits a next offer")
+    func failureReceiptPersistsBeforeNextOffer() async throws {
+        let fixture = try JournalFixture()
+        try fixture.persistReceived()
+        let requests = JournalBodies()
+        let committer = fixture.makeCommitter(ports: fixture.ports(failure: { bytes in
+            await requests.append(bytes)
+            return try JournalFixture.failureReceipt(for: bytes)
+        }))
+        try await committer.persistPrelaunchFailure(fixture.prelaunchFailure(.policyChanged))
+        let before = try #require(try fixture.journal.read())
+
+        try await committer.deliverPendingFailure()
+        let after = try #require(try fixture.journal.read())
+        #expect(await requests.values == [try #require(before.failureRequest)])
+        #expect(after.record == before.record)
+        #expect(after.failureRequest == before.failureRequest)
+        #expect(after.failureReceipt != nil)
+        _ = try committer.persistReceivedOffer(fixture.offer)
+    }
+
+    @Test("each admitted no-start outcome persists report and result without fabricated start evidence")
+    func admittedNoStartOutcomesPersistReportAndResult() async throws {
+        let outcomes: [HomebrewContainmentOutcomeV1] = [
+            .policyUnavailableOrCorrupt, .targetDenied, .predictionUnavailableOrAmbiguous,
+            .predictedMemberDenied, .preStateChanged,
+        ]
+        for outcome in outcomes {
+            let fixture = try JournalFixture()
+            try fixture.persistReceived()
+            let report = fixture.deniedReport(outcome)
+            let digest = try canonicalHomebrewContainmentReportDigest(report)
+
+            try await fixture.committer.persistTerminalDecision(.report(report, canonicalDigest: digest))
+            let pending = try #require(try fixture.journal.read())
+            let record = try decodeOperationJournalRecordV1(pending.record)
+            #expect(record.terminalDisposition == "report-pending")
+            #expect(record.preStateDigest == report.preStateDigest)
+            #expect(pending.preflightRecord == nil)
+            #expect(pending.acknowledgementRequest == nil)
+            #expect(pending.startRequest == nil)
+            #expect(pending.startReceipt == nil)
+            #expect(pending.report != nil)
+            #expect(try await fixture.committer.recoverPendingReport(
+                executionID: UUID(uuidString: report.executionId)!, report: report,
+                canonicalDigest: digest
+            ) == .remoteDecisionDurablyCommittedOrReplayed)
+
+            try await fixture.committer.persistReportDelivery(report: report, canonicalDigest: digest)
+            let resultPending = try #require(try fixture.journal.read())
+            #expect(try decodeOperationJournalRecordV1(resultPending.record).terminalDisposition
+                == "result-pending")
+            #expect(resultPending.startReceipt == nil)
+            #expect(resultPending.result != nil)
+        }
+    }
+
+    @Test("an executed outcome cannot enter the no-start report path")
+    func executedOutcomeCannotEnterNoStartReportPath() async throws {
+        let fixture = try JournalFixture()
+        try fixture.persistReceived()
+        let report = fixture.deniedReport(.executedContained)
+
+        await #expect(throws: HomebrewRemoteOperationJournalError.conflict) {
+            try await fixture.committer.persistTerminalDecision(.report(
+                report, canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
+            ))
+        }
+    }
+
     @Test("report delivery advances report-pending to result-pending")
     func reportDeliveryAdvancesJournal() async throws {
         let fixture = try JournalFixture()
@@ -516,11 +633,59 @@ private final class JournalFixture {
 
     func ports(
         acknowledge: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
-        start: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
+        start: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
+        failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
     ) -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
             longPollOffer: { nil }, acknowledge: acknowledge, start: start,
-            outputChunk: { _ in Data() }, result: { _ in Data() }
+            outputChunk: { _ in Data() }, result: { _ in Data() }, failure: failure
+        )
+    }
+
+    func prelaunchFailure(
+        _ failure: HomebrewContainmentRemotePrelaunchFailure
+    ) -> HomebrewContainmentRemotePrelaunchFailureContext {
+        .init(
+            operationID: UUID(uuidString: offer.operationId)!,
+            deliveryAttemptID: UUID(uuidString: offer.deliveryAttemptId)!,
+            canonicalOfferDigest: try! DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                offer.offerDigest, expectedByteCount: Int(CommandLimitsV1.digestBytes)
+            ),
+            failure: failure
+        )
+    }
+
+    func terminalFailure(
+        _ failure: HomebrewContainmentRemoteTerminalFailure
+    ) -> HomebrewContainmentRemoteTerminalFailureContext {
+        .init(
+            operationID: UUID(uuidString: offer.operationId)!,
+            deliveryAttemptID: UUID(uuidString: offer.deliveryAttemptId)!,
+            canonicalOfferDigest: try! DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                offer.offerDigest, expectedByteCount: Int(CommandLimitsV1.digestBytes)
+            ),
+            failure: failure
+        )
+    }
+
+    func deniedReport(_ outcome: HomebrewContainmentOutcomeV1) -> HomebrewContainmentReportV1 {
+        .init(
+            executionId: offer.operationId,
+            operation: .install,
+            target: offer.target,
+            effectiveRevision: offer.policyIdentity.effectiveRevision,
+            authenticatedEnvelopeDigest: offer.policyIdentity.authenticatedEnvelopeDigest,
+            planDigest: Self.digestText(0x40),
+            preStateDigest: Self.digestText(0x50),
+            postStateDigest: nil,
+            outcome: outcome,
+            unexpectedChanges: []
+        )
+    }
+
+    func recordDigest(_ bytes: Data) throws -> String {
+        DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            try hashOperationV1(.journalRecord(try decodeOperationJournalRecordV1(bytes)))
         )
     }
 
@@ -552,6 +717,22 @@ private final class JournalFixture {
                 "authenticatedEnvelopeDigest":
                     request.policyIdentity.authenticatedEnvelopeDigest,
             ],
+            "acceptedAt": 100,
+        ], options: [.sortedKeys])
+    }
+
+    static func failureReceipt(for bytes: Data) throws -> Data {
+        let request = try decodeOperationFailureRequestV1(bytes)
+        return try JSONSerialization.data(withJSONObject: [
+            "schemaId": OperationSchemaIDsV1.operation_failure_receipt,
+            "protocolVersion": 1,
+            "operationId": request.operationId,
+            "deliveryAttemptId": request.deliveryAttemptId,
+            "offerDigest": request.offerDigest,
+            "journalDigest": request.journalDigest,
+            "stage": request.stage,
+            "failureReason": request.failureReason,
+            "targetState": "failed",
             "acceptedAt": 100,
         ], options: [.sortedKeys])
     }

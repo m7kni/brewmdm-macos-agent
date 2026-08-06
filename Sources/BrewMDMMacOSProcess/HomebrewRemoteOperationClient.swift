@@ -9,19 +9,24 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
     package let start: @Sendable (Data) async throws -> Data
     package let outputChunk: @Sendable (Data) async throws -> Data
     package let result: @Sendable (Data) async throws -> Data
+    package let failure: @Sendable (Data) async throws -> Data
 
     package init(
         longPollOffer: @escaping @Sendable () async throws -> Data?,
         acknowledge: @escaping @Sendable (Data) async throws -> Data,
         start: @escaping @Sendable (Data) async throws -> Data,
         outputChunk: @escaping @Sendable (Data) async throws -> Data,
-        result: @escaping @Sendable (Data) async throws -> Data
+        result: @escaping @Sendable (Data) async throws -> Data,
+        failure: @escaping @Sendable (Data) async throws -> Data = { _ in
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
     ) {
         self.longPollOffer = longPollOffer
         self.acknowledge = acknowledge
         self.start = start
         self.outputChunk = outputChunk
         self.result = result
+        self.failure = failure
     }
 }
 
@@ -155,6 +160,26 @@ package struct HomebrewRemoteOperationClient: Sendable {
                   receipt.offerDigest == result.offerDigest,
                   receipt.containmentReportDigest == result.containmentReportDigest,
                   receipt.outputManifestDigest == manifestDigest
+            else { throw HomebrewRemoteOperationClientError.invalidReceipt }
+            return receipt
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidReceipt
+        }
+    }
+
+    package func sendFailure(requestBytes: Data) async throws -> OperationFailureReceiptV1 {
+        let request: OperationFailureRequestV1
+        do { request = try decodeOperationFailureRequestV1(requestBytes) }
+        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+        let response = try await retry { try await ports.failure(requestBytes) }
+        do {
+            let receipt = try decodeOperationFailureReceiptV1(response)
+            guard receipt.operationId == request.operationId,
+                  receipt.deliveryAttemptId == request.deliveryAttemptId,
+                  receipt.offerDigest == request.offerDigest,
+                  receipt.journalDigest == request.journalDigest,
+                  receipt.stage == request.stage,
+                  receipt.failureReason == request.failureReason
             else { throw HomebrewRemoteOperationClientError.invalidReceipt }
             return receipt
         } catch {
