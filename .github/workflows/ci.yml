@@ -49,7 +49,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: arc-arm64
+    runs-on: macos-mbp14
     timeout-minutes: 5
     steps:
       - name: Check out repository

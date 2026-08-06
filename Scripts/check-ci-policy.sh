@@ -18,8 +18,8 @@ swiftpm_release_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runn
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 4 || fail
-test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 5 || fail
+test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 8 || fail
 test "$(grep -Fc "uses: $cache_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail
