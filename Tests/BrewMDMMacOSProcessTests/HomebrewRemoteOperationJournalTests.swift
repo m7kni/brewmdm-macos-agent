@@ -266,22 +266,6 @@ struct HomebrewRemoteOperationJournalTests {
         }
     }
 
-    @Test("a stored result cannot substitute a different output manifest")
-    func mismatchedStoredResultOutputManifestFailsClosed() async throws {
-        let fixture = try JournalFixture()
-        try await fixture.persistResultPending()
-
-        #expect(throws: HomebrewRemoteOperationJournalError.corrupt) {
-            try fixture.replaceStoredResultOutputManifest(with: OperationOutputManifestV1(
-                disposition: "captured",
-                chunkDigests: [JournalFixture.digestText(0x99)],
-                aggregateDigest: JournalFixture.digestText(0x99),
-                redactedBytes: 1,
-                truncated: false
-            ))
-        }
-    }
-
     @Test("completed state without result receipt fails closed")
     func completedWithoutReceiptFailsClosed() async throws {
         let fixture = try JournalFixture()
@@ -426,8 +410,7 @@ struct HomebrewRemoteOperationJournalTests {
         try fixture.persistReceived()
         let committer = fixture.makeCommitter(ports: fixture.ports(
             acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) },
-            outputChunk: { try JournalFixture.outputChunkReceipt(for: $0) }
+            start: { try JournalFixture.startReceipt(for: $0) }
         ))
 
         try await committer.acceptStart(fixture.startContext())
@@ -439,209 +422,6 @@ struct HomebrewRemoteOperationJournalTests {
         #expect(recovered.plan.references == [fixture.offer.target])
         #expect(recovered.preState.entries.isEmpty)
         #expect(recovered.preStateDigest == fixture.startContext().preStateDigest)
-    }
-
-    @Test("started execution persists a captured output manifest before result construction")
-    func startedExecutionPersistsCapturedOutputBeforeResultConstruction() async throws {
-        let fixture = try JournalFixture()
-        try fixture.persistReceived()
-        let committer = fixture.makeCommitter(ports: fixture.ports(
-            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) },
-            outputChunk: { try JournalFixture.outputChunkReceipt(for: $0) }
-        ))
-        let start = fixture.startContext()
-        try await committer.acceptStart(start)
-        try await committer.beginOutputCapture()
-        var report = fixture.report
-        report.preStateDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-            start.preStateDigest
-        )
-        let reportDigest = try canonicalHomebrewContainmentReportDigest(report)
-        try await committer.persistTerminalDecision(.report(
-            report, canonicalDigest: reportDigest
-        ))
-        let capture = HomebrewOperationOutputCapture(
-            summary: OperationOutputSummaryV1(
-                stdoutCategories: ["progress-install"], stderrCategories: [],
-                termination: "succeeded"
-            ),
-            truncated: false,
-            succeeded: true
-        )
-
-        try await committer.persistOutputCapture(capture)
-
-        let captured = try #require(try fixture.journal.read())
-        let manifest = try decodeOperationOutputManifestV1(
-            try #require(captured.outputManifest)
-        )
-        #expect(manifest.disposition == "captured")
-        #expect(captured.outputChunk != nil)
-        #expect(captured.result == nil)
-
-        try await committer.deliverPendingOutput()
-        let delivered = try #require(try fixture.journal.read())
-        #expect(delivered.outputChunkReceipt != nil)
-        #expect(try decodeOperationJournalRecordV1(delivered.record).nextOutputOrdinal == 1)
-
-        try await committer.persistReportDelivery(
-            report: report, canonicalDigest: reportDigest
-        )
-        let terminal = try #require(try fixture.journal.read())
-        let result = try decodeOperationResultV1(try #require(terminal.result))
-        #expect(result.outputManifest == manifest)
-    }
-
-    @Test("captured output receipt is required before result construction")
-    func capturedOutputReceiptIsRequiredBeforeResultConstruction() async throws {
-        let fixture = try JournalFixture()
-        try fixture.persistReceived()
-        let committer = fixture.makeCommitter(ports: fixture.ports(
-            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) }
-        ))
-        let start = fixture.startContext()
-        try await committer.acceptStart(start)
-        try await committer.beginOutputCapture()
-        var report = fixture.report
-        report.preStateDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-            start.preStateDigest
-        )
-        let reportDigest = try canonicalHomebrewContainmentReportDigest(report)
-        try await committer.persistTerminalDecision(.report(
-            report, canonicalDigest: reportDigest
-        ))
-        try await committer.persistOutputCapture(HomebrewOperationOutputCapture(
-            summary: OperationOutputSummaryV1(
-                stdoutCategories: ["progress-install"], stderrCategories: [],
-                termination: "succeeded"
-            ), truncated: false, succeeded: true
-        ))
-
-        await #expect(throws: HomebrewRemoteOperationJournalError.corrupt) {
-            try await committer.persistReportDelivery(
-                report: report, canonicalDigest: reportDigest
-            )
-        }
-
-        let pending = try #require(try fixture.journal.read())
-        let record = try decodeOperationJournalRecordV1(pending.record)
-        #expect(record.terminalDisposition == "report-pending")
-        #expect(pending.result == nil)
-        #expect(pending.outputChunkReceipt == nil)
-    }
-
-    @Test("output capture replay requires the exact retained manifest")
-    func outputCaptureReplayRequiresExactManifest() async throws {
-        let fixture = try JournalFixture()
-        try fixture.persistReceived()
-        let committer = fixture.makeCommitter(ports: fixture.ports(
-            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) }
-        ))
-        let start = fixture.startContext()
-        try await committer.acceptStart(start)
-        try await committer.beginOutputCapture()
-        var report = fixture.report
-        report.preStateDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-            start.preStateDigest
-        )
-        try await committer.persistTerminalDecision(.report(
-            report, canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
-        ))
-        try await committer.persistOutputCapture(HomebrewOperationOutputCapture(
-            summary: OperationOutputSummaryV1(
-                stdoutCategories: ["progress-install"], stderrCategories: [],
-                termination: "succeeded"
-            ), truncated: false, succeeded: true
-        ))
-
-        await #expect(throws: HomebrewRemoteOperationJournalError.corrupt) {
-            try await committer.persistOutputCapture(HomebrewOperationOutputCapture(
-                summary: OperationOutputSummaryV1(
-                    stdoutCategories: ["warning"], stderrCategories: [],
-                    termination: "succeeded"
-                ), truncated: false, succeeded: true
-            ))
-        }
-    }
-
-    @Test("accepted start can durably mark output capture before process execution")
-    func acceptedStartCanDurablyMarkOutputCapture() async throws {
-        let fixture = try JournalFixture()
-        try fixture.persistReceived()
-        let committer = fixture.makeCommitter(ports: fixture.ports(
-            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) }
-        ))
-        try await committer.acceptStart(fixture.startContext())
-
-        try await committer.beginOutputCapture()
-
-        let record = try decodeOperationJournalRecordV1(
-            try #require(try fixture.journal.read()).record
-        )
-        #expect(record.outputCaptureStarted)
-    }
-
-    @Test("marked output capture survives the terminal containment report")
-    func markedOutputCaptureSurvivesTerminalContainmentReport() async throws {
-        let fixture = try JournalFixture()
-        try fixture.persistReceived()
-        let committer = fixture.makeCommitter(ports: fixture.ports(
-            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) }
-        ))
-        let start = fixture.startContext()
-        try await committer.acceptStart(start)
-        try await committer.beginOutputCapture()
-        var report = fixture.report
-        report.preStateDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-            start.preStateDigest
-        )
-
-        try await committer.persistTerminalDecision(.report(
-            report, canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
-        ))
-
-        let record = try decodeOperationJournalRecordV1(
-            try #require(try fixture.journal.read()).record
-        )
-        #expect(record.terminalDisposition == "report-pending")
-        #expect(record.outputCaptureStarted)
-    }
-
-    @Test("terminal report recovery replaces an interrupted capture with a truncated safe summary")
-    func terminalReportRecoveryReplacesInterruptedCapture() async throws {
-        let fixture = try JournalFixture()
-        try fixture.persistReceived()
-        let committer = fixture.makeCommitter(ports: fixture.ports(
-            acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
-            start: { try JournalFixture.startReceipt(for: $0) }
-        ))
-        let start = fixture.startContext()
-        try await committer.acceptStart(start)
-        try await committer.beginOutputCapture()
-        var report = fixture.report
-        report.preStateDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-            start.preStateDigest
-        )
-        let reportDigest = try canonicalHomebrewContainmentReportDigest(report)
-        try await committer.persistTerminalDecision(.report(
-            report, canonicalDigest: reportDigest
-        ))
-
-        let recovered = try #require(try await committer.recoverInterruptedOutputCapture())
-
-        #expect(recovered.truncated)
-        #expect(recovered.summary.termination == "io-failed")
-        try await committer.persistOutputCapture(recovered)
-        let envelope = try #require(try fixture.journal.read())
-        let manifest = try decodeOperationOutputManifestV1(
-            try #require(envelope.outputManifest)
-        )
-        #expect(manifest.disposition == "truncated")
     }
 
     @Test("corrupt accepted-start recovery evidence is never reconstructed")
@@ -854,13 +634,11 @@ private final class JournalFixture {
     func ports(
         acknowledge: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         start: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
-        outputChunk: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
-        result: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
     ) -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
             longPollOffer: { nil }, acknowledge: acknowledge, start: start,
-            outputChunk: outputChunk, result: result, failure: failure
+            outputChunk: { _ in Data() }, result: { _ in Data() }, failure: failure
         )
     }
 
@@ -943,20 +721,6 @@ private final class JournalFixture {
         ], options: [.sortedKeys])
     }
 
-    static func outputChunkReceipt(for bytes: Data) throws -> Data {
-        let chunk = try decodeOperationOutputChunkV1(bytes)
-        return try JSONSerialization.data(withJSONObject: [
-            "schemaId": OperationSchemaIDsV1.operation_output_chunk_receipt,
-            "protocolVersion": 1,
-            "operationId": chunk.operationId,
-            "deliveryAttemptId": chunk.deliveryAttemptId,
-            "offerDigest": chunk.offerDigest,
-            "ordinal": chunk.ordinal,
-            "payloadDigest": chunk.payloadDigest,
-            "acceptedAt": 100,
-        ], options: [.sortedKeys])
-    }
-
     static func failureReceipt(for bytes: Data) throws -> Data {
         let request = try decodeOperationFailureRequestV1(bytes)
         return try JSONSerialization.data(withJSONObject: [
@@ -1013,40 +777,6 @@ private final class JournalFixture {
             postStateDigest: stored.postStateDigest,
             containmentReportDigest: digest,
             outputManifest: stored.outputManifest,
-            completedAt: stored.completedAt
-        )
-        let resultBytes = try JSONEncoder().encode(replacement)
-        let record = try replacingRecordFields(current.record, with: [
-            "resultDigest": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-                try hashOperationV1(.result(replacement))
-            ),
-        ])
-        try journal.write(try JournalEnvelopeV1(
-            record: record,
-            offer: current.offer,
-            preflightRecord: current.preflightRecord,
-            acknowledgementRequest: current.acknowledgementRequest,
-            acknowledgementReceipt: current.acknowledgementReceipt,
-            startRequest: current.startRequest,
-            startReceipt: current.startReceipt,
-            report: current.report,
-            resultPriorRecord: current.resultPriorRecord,
-            result: resultBytes,
-            resultReceipt: current.resultReceipt
-        ))
-    }
-
-    func replaceStoredResultOutputManifest(with manifest: OperationOutputManifestV1) throws {
-        let current = try #require(try journal.read())
-        let stored = try decodeOperationResultV1(try #require(current.result))
-        let replacement = OperationResultV1(
-            operationId: stored.operationId,
-            deliveryAttemptId: stored.deliveryAttemptId,
-            offerDigest: stored.offerDigest,
-            journalDigest: stored.journalDigest,
-            postStateDigest: stored.postStateDigest,
-            containmentReportDigest: stored.containmentReportDigest,
-            outputManifest: manifest,
             completedAt: stored.completedAt
         )
         let resultBytes = try JSONEncoder().encode(replacement)
@@ -1186,7 +916,6 @@ private final class JournalFixture {
             "resultDigest": NSNull(),
             "terminalDisposition": "report-pending",
             "failureReason": NSNull(),
-            "outputCaptureStarted": false,
             "nextOutputOrdinal": 0,
             "updatedAt": 3,
         ], options: [.sortedKeys])
@@ -1228,7 +957,6 @@ private final class JournalFixture {
             "resultDigest": NSNull(),
             "terminalDisposition": NSNull(),
             "failureReason": NSNull(),
-            "outputCaptureStarted": false,
             "nextOutputOrdinal": 0,
             "updatedAt": 2,
         ], options: [.sortedKeys])
@@ -1259,7 +987,6 @@ private final class JournalFixture {
             "resultDigest": NSNull(),
             "terminalDisposition": NSNull(),
             "failureReason": NSNull(),
-            "outputCaptureStarted": false,
             "nextOutputOrdinal": 0,
             "updatedAt": 1,
         ], options: [.sortedKeys])

@@ -388,7 +388,6 @@ package actor HomebrewContainmentCoordinator:
     private var isOperationInProgress = false
     private var activeRemoteOperation: HomebrewContainmentRemoteOperation?
     private var activeRemoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
-    private var activeRemoteOutputCapture: HomebrewOperationOutputCapture?
     private var isRemoteStartAccepted = false
     private let policyProvider: any HomebrewPolicyEnforcementContextProviding
     private let predictor: any HomebrewDependencyPlanPredicting
@@ -452,7 +451,6 @@ package actor HomebrewContainmentCoordinator:
         defer {
             activeRemoteOperation = nil
             activeRemoteCommitter = nil
-            activeRemoteOutputCapture = nil
             isRemoteStartAccepted = false
         }
         return try await execute(
@@ -487,13 +485,11 @@ package actor HomebrewContainmentCoordinator:
         else { throw HomebrewContainmentCoordinatorError.invalidState }
         activeRemoteOperation = remoteOperation
         activeRemoteCommitter = committer
-        activeRemoteOutputCapture = try await committer.recoverInterruptedOutputCapture()
         isRemoteStartAccepted = true
         isOperationInProgress = true
         defer {
             activeRemoteOperation = nil
             activeRemoteCommitter = nil
-            activeRemoteOutputCapture = nil
             isRemoteStartAccepted = false
             isOperationInProgress = false
         }
@@ -855,124 +851,11 @@ package actor HomebrewContainmentCoordinator:
         }
 
         let executionSucceeded: Bool
-        if let activeRemoteCommitter,
-           let captureExecutor = executor as? any HomebrewFixedOperationOutputCapturing
-        {
-            // The start receipt authorizes only this exact launch. Re-read both
-            // authority inputs at the last reversible point; the report is
-            // already latched, so any rejection below must take the durable
-            // report/result path rather than strand that latch behind a
-            // post-start failure record.
-            let launchState: HomebrewAuthoritativePackageState
-            do {
-                launchState = try await stateCollector.collect()
-            } catch {
-                return try await record(
-                    outcome: .containmentUnknown,
-                    executionID: executionID,
-                    operation: operation,
-                    target: target,
-                    policy: policy,
-                    planDigest: planDigest,
-                    preState: preState,
-                    reservedReport: reservedReport
-                )
-            }
-            guard launchState == preState else {
-                return try await record(
-                    outcome: .containmentUnknown,
-                    executionID: executionID,
-                    operation: operation,
-                    target: target,
-                    policy: policy,
-                    planDigest: planDigest,
-                    preState: preState,
-                    reservedReport: reservedReport
-                )
-            }
-            let launchPolicy: PolicyEnforcementContext
-            do {
-                launchPolicy = try await policyProvider.enforcementContext()
-            } catch {
-                return try await record(
-                    outcome: .containmentUnknown,
-                    executionID: executionID,
-                    operation: operation,
-                    target: target,
-                    policy: policy,
-                    planDigest: planDigest,
-                    preState: preState,
-                    reservedReport: reservedReport
-                )
-            }
-            let launchPlan: HomebrewDependencyPlanV2
-            do {
-                launchPlan = try await predictor.predict(operation: operation, target: target)
-            } catch {
-                return try await record(
-                    outcome: .containmentUnknown,
-                    executionID: executionID,
-                    operation: operation,
-                    target: target,
-                    policy: policy,
-                    planDigest: planDigest,
-                    preState: preState,
-                    reservedReport: reservedReport
-                )
-            }
-            guard launchPlan == plan,
-                  remotePolicyMatches(launchPolicy),
-                  planIsAuthorized(
-                    launchPlan,
-                    requestedOperation: requestedOperation,
-                    policy: launchPolicy,
-                    state: launchState,
-                    scheduledReconciliation: false
-                  )
-            else {
-                return try await record(
-                    outcome: .containmentUnknown,
-                    executionID: executionID,
-                    operation: operation,
-                    target: target,
-                    policy: policy,
-                    planDigest: planDigest,
-                    preState: preState,
-                    reservedReport: reservedReport
-                )
-            }
-            policy = launchPolicy
-            // This is the irreversible boundary: the journal marker is fsynced
-            // before the child can emit output, and capture returns a safe
-            // terminal summary even for cancellation, timeout, or I/O failure.
-            do {
-                try await activeRemoteCommitter.beginOutputCapture()
-            } catch {
-                activeRemoteOutputCapture = try? await activeRemoteCommitter.recoverInterruptedOutputCapture()
-                return try await record(
-                    outcome: .containmentUnknown,
-                    executionID: executionID,
-                    operation: operation,
-                    target: target,
-                    policy: policy,
-                    planDigest: planDigest,
-                    preState: preState,
-                    reservedReport: reservedReport
-                )
-            }
-            let capture = await captureExecutor.executeCapturing(
-                operation: operation,
-                target: target
-            )
-            activeRemoteOutputCapture = capture
-            executionSucceeded = capture.succeeded
-        } else {
         do {
             try await executor.execute(operation: operation, target: target)
             executionSucceeded = true
         } catch {
             executionSucceeded = false
-        }
         }
 
         let postState: HomebrewAuthoritativePackageState
@@ -1310,27 +1193,18 @@ package actor HomebrewContainmentCoordinator:
         do {
             if let activeRemoteCommitter {
                 let canonicalDigest = try canonicalHomebrewContainmentReportDigest(report)
-                let sink = reportSink
-                let capture = activeRemoteOutputCapture
-                // A cancellation after start cannot abandon durable evidence.
-                // The detached task is intentionally not a new mutation path:
-                // it only finishes the already-authorized report/chunk/result
-                // sequence against the same immutable journal record.
-                try await Task.detached {
-                    try await activeRemoteCommitter.persistTerminalDecision(
-                        .report(report, canonicalDigest: canonicalDigest)
-                    )
-                    try await sink.submit(report)
-                    if let capture {
-                        try await activeRemoteCommitter.persistOutputCapture(capture)
-                        try await activeRemoteCommitter.deliverPendingOutput()
-                    }
-                    try await activeRemoteCommitter.persistReportDelivery(
-                        report: report,
+                try await activeRemoteCommitter.persistTerminalDecision(
+                    .report(
+                        report,
                         canonicalDigest: canonicalDigest
                     )
-                    try await activeRemoteCommitter.deliverPendingResult()
-                }.value
+                )
+                try await reportSink.submit(report)
+                try await activeRemoteCommitter.persistReportDelivery(
+                    report: report,
+                    canonicalDigest: canonicalDigest
+                )
+                try await activeRemoteCommitter.deliverPendingResult()
             } else {
                 try await reportSink.submit(report)
             }

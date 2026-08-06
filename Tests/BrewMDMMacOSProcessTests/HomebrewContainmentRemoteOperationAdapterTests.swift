@@ -80,7 +80,7 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(events.values == [
             "gate-acquire", "journal", "latch",
             "decision-\(operation.operationID.uuidString.lowercased())",
-            "recover-output", "persist-output", "deliver-output", "flush-remote", "gate-release",
+            "flush-remote", "gate-release",
         ])
     }
 
@@ -110,7 +110,7 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(events.values == [
             "gate-acquire", "journal", "latch",
             "decision-\(operationA.uuidString.lowercased())",
-            "recover-output", "persist-output", "deliver-output", "flush-remote", "gate-release",
+            "flush-remote", "gate-release",
         ])
     }
 
@@ -281,45 +281,6 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         }
         #expect(await committer.startCount == 1)
         #expect(await committer.terminalFailures == [.targetAuthorityChanged])
-        #expect(!events.values.contains("launch"))
-    }
-
-    @Test("target authority loss before the output-capture marker leaves report journalling to the coordinator")
-    func captureMarkerAuthorityLossDoesNotBypassReservedReport() async throws {
-        let events = RemoteEventLog()
-        let operation = remoteOperation()
-        let changed = HomebrewContainmentRemoteTargetBinding(
-            endpointID: operation.targetBinding.endpointID,
-            deviceKeyID: operation.targetBinding.deviceKeyID,
-            deviceKeyFingerprint: operation.targetBinding.deviceKeyFingerprint,
-            authorityVersion: operation.targetBinding.authorityVersion + 1
-        )
-        let bindings = SequencedRemoteBindingProvider(
-            events: events,
-            bindings: [
-                operation.targetBinding, operation.targetBinding, operation.targetBinding,
-                operation.targetBinding, changed,
-            ]
-        )
-        let committer = RecordingPrelaunchCommitter(events: events)
-        let adapter = HomebrewContainmentRemoteOperationAdapter(
-            invocationGate: RemoteGate(events: events),
-            reportLatch: EmptyRemoteLatch(events: events),
-            targetBindingProvider: bindings,
-            policyRefresher: RemotePolicyRefresher(events: events),
-            policyIdentityProvider: RemotePolicyIdentityProvider(
-                events: events,
-                identity: operation.policyIdentity
-            ),
-            runner: CapturingRemoteRunner(events: events),
-            committer: committer
-        )
-
-        await #expect(throws: HomebrewContainmentRemoteOperationError.targetAuthorityChanged) {
-            try await adapter.run(operation)
-        }
-        #expect(await committer.startCount == 1)
-        #expect(await committer.terminalFailures.isEmpty)
         #expect(!events.values.contains("launch"))
     }
 
@@ -686,38 +647,6 @@ private struct PendingRemoteRunner: HomebrewContainmentRemoteOperationRunning {
     }
 }
 
-private struct CapturingRemoteRunner: HomebrewContainmentRemoteOperationRunning {
-    let events: RemoteEventLog
-
-    func flushPendingReport(
-        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
-    ) -> HomebrewContainmentExecutionResult? { nil }
-
-    func executeRemote(
-        _ operation: HomebrewContainmentRemoteOperation,
-        committer: any HomebrewContainmentRemoteExecutionCommitting
-    ) async throws -> HomebrewContainmentExecutionResult {
-        try await committer.acceptStart(HomebrewContainmentRemoteStartContext(
-            operationID: operation.operationID,
-            deliveryAttemptID: operation.deliveryAttemptID,
-            canonicalOfferDigest: operation.canonicalOfferDigest,
-            operation: operation.operation,
-            target: operation.target,
-            policyIdentity: operation.policyIdentity,
-            preStateDigest: Data(
-                repeating: 0x44,
-                count: Int(HomebrewContainmentReportV1Limits.digestBytes)
-            )
-        ))
-        try await committer.beginOutputCapture()
-        events.append("launch")
-        return HomebrewContainmentExecutionResult(
-            outcome: .executedContained,
-            report: nil
-        )
-    }
-}
-
 private struct RemoteCommitter: HomebrewContainmentRemoteExecutionCommitting {
     let events: RemoteEventLog
     let phase: HomebrewContainmentRemoteJournalPhase
@@ -898,22 +827,6 @@ private struct RecordingPendingCommitter: HomebrewContainmentRemoteExecutionComm
     ) -> HomebrewContainmentRemotePendingReportRecovery {
         events.append("decision-\(executionID.uuidString.lowercased())")
         return .remoteDecisionDurablyCommittedOrReplayed
-    }
-    func recoverInterruptedOutputCapture() -> HomebrewOperationOutputCapture? {
-        events.append("recover-output")
-        return HomebrewOperationOutputCapture(
-            summary: OperationOutputSummaryV1(
-                stdoutCategories: [], stderrCategories: [], termination: "io-failed"
-            ),
-            truncated: true,
-            succeeded: false
-        )
-    }
-    func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) {
-        events.append("persist-output")
-    }
-    func deliverPendingOutput() {
-        events.append("deliver-output")
     }
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
         Issue.record("pending report must not start")

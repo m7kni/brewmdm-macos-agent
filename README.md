@@ -80,7 +80,7 @@ Scripts/check.sh
 
 The package consumes
 [`brewmdm/protocol`](https://github.com/brewmdm/protocol) at exact commit
-`2171e281f80a544e38f0e351c844ac5fbf9c8dae`. Tags, branches and semantic
+`2215bdeaba0ffa51078f7195a46cab755931f3c8`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `brewmdm/protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.
