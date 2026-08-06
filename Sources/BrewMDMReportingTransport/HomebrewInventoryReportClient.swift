@@ -153,7 +153,10 @@ public struct HomebrewInventoryReportClient: Sendable {
             return bytes
         } catch let error as HomebrewInventoryReportError {
             throw error
+        } catch is CancellationError {
+            throw HomebrewInventoryReportError.cancelled
         } catch {
+            if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
             throw HomebrewInventoryReportError.invalidReport
         }
     }

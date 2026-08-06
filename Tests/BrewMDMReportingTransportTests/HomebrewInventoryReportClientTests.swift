@@ -6,6 +6,24 @@ import Testing
 
 @Suite("Homebrew inventory report client")
 struct HomebrewInventoryReportClientTests {
+    @Test("collection cancellation is surfaced before session acquisition or upload")
+    func collectionCancellationIsSurfaced() async {
+        let sessions = ReportTestSessions()
+        let transport = ReportTestTransport(inventoryResults: [])
+        let client = HomebrewInventoryReportClient(
+            collect: { throw CancellationError() },
+            sessionAcquirer: sessions,
+            transport: transport,
+            sleep: { _ in }
+        )
+
+        await #expect(throws: HomebrewInventoryReportError.cancelled) {
+            _ = try await client.report()
+        }
+        #expect(await sessions.count == 0)
+        #expect(await transport.inventoryBodies.isEmpty)
+    }
+
     @Test("collects and verifies once then retries the exact retained bytes")
     func retainsExactBytesAcrossRetry() async throws {
         let collection = ReportTestCollection(snapshot: try reportSnapshot())
