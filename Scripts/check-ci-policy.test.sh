@@ -76,6 +76,18 @@ perl -0pi -e 's#\"\$RUNNER_TEMP/actionlint/actionlint\" \.github/workflows/\*\.y
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's#actions/cache\@5a3ec84eff668545956fd18022155c47e93e2684#actions/cache\@main#' "$temporary_root/ci.yml"
+expect_failure mutable-swiftpm-cache-action "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/path: \.build/path: .swiftpm/' "$temporary_root/ci.yml"
+expect_failure changed-swiftpm-cache-path "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/swiftpm-v1/swiftpm-v2/' "$temporary_root/ci.yml"
+expect_failure changed-swiftpm-cache-key "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
 expect_failure unpinned-extra-action "$temporary_root/ci.yml"
 

@@ -15,10 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  policy:
-    name: Policy, packaging and installer checks
+  actionlint:
+    name: Workflow lint
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,21 +41,66 @@ jobs:
           tar -xzf "$actionlint_archive" -C "$actionlint_directory"
           "$actionlint_directory/actionlint" -version
 
-      - name: Run action, policy, packaging and installer checks
+      - name: Lint GitHub Actions workflows
         shell: bash
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/*.yml
+
+  policy:
+    name: Policy checks
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run policy checks
+        shell: bash
+        run: |
+          set -euo pipefail
           Scripts/check-package-policy.test.sh
           Scripts/check-ci-policy.test.sh
           Scripts/check-release-workflow-policy.test.sh
           Scripts/check-containment-composition.test.sh
           Scripts/check-license.sh
+          git diff --check
+
+  installer:
+    name: Installer checks
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run installer checks
+        shell: bash
+        run: |
+          set -euo pipefail
           Installer/test-brewmdm-uninstall.sh
           Installer/test-service-bootstrap.sh
+
+  packaging:
+    name: Packaging checks
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run packaging checks
+        shell: bash
+        run: |
+          set -euo pipefail
           Packaging/test-package-skeleton.sh
           Packaging/test-release-metadata.sh
-          git diff --check
 
   swift-test:
     name: Swift tests
@@ -84,6 +129,12 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
+
+      - name: Restore SwiftPM build cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .build
+          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ hashFiles('Package.swift', 'Package.resolved') }}
 
       - name: Record toolchain and platform
         run: |
@@ -122,6 +173,12 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
+
+      - name: Restore SwiftPM build cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .build
+          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('Package.swift', 'Package.resolved') }}
 
       - name: Record toolchain and platform
         run: |
