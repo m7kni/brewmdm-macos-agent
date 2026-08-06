@@ -1,6 +1,22 @@
 import Darwin
 import Foundation
 
+/// Reads one entry from a Homebrew ownership traversal directory.
+package enum HomebrewOwnershipDirectoryEntryReader {
+    package static func nextEntry(
+        _ readDirectory: () -> UnsafeMutablePointer<dirent>?
+    ) throws -> UnsafeMutablePointer<dirent>? {
+        errno = 0
+        guard let entry = readDirectory() else {
+            guard errno == 0 else {
+                throw HomebrewOwnershipMigrationError.preflightFailed
+            }
+            return nil
+        }
+        return entry
+    }
+}
+
 /// Descriptor-relative implementation for the one fixed Homebrew prefix.
 ///
 /// The only pathname passed to `open` is the fixed prefix root. Every child
@@ -100,7 +116,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         }
         defer { _ = closedir(directory) }
 
-        while let rawEntry = readdir(directory) {
+        while let rawEntry = try HomebrewOwnershipDirectoryEntryReader.nextEntry({ readdir(directory) }) {
             guard let name = directoryEntryName(rawEntry) else {
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }

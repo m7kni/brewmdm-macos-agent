@@ -1,8 +1,26 @@
 import Testing
+import Darwin
 @testable import BrewMDMHomebrewOwnership
 
 @Suite("Homebrew ownership migration")
 struct HomebrewOwnershipMigrationTests {
+    @Test("a readdir error fails the ownership preflight")
+    func readdirErrorFailsPreflight() {
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            _ = try HomebrewOwnershipDirectoryEntryReader.nextEntry {
+                errno = EIO
+                return nil
+            }
+        }
+    }
+
+    @Test("a nil readdir result with no errno is EOF")
+    func readdirEOFIsAccepted() throws {
+        let entry = try HomebrewOwnershipDirectoryEntryReader.nextEntry { nil }
+
+        #expect(entry == nil)
+    }
+
     @Test("the exact Homebrew targets migrate and are independently read back")
     func migratesExactTargets() throws {
         let before = validSnapshot(owner: "installer", group: "staff")
