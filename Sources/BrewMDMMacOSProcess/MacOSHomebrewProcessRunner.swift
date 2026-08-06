@@ -576,7 +576,26 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
         target: HomebrewPackageReferenceV1
     ) async throws -> HomebrewDependencyPlanV2 {
         switch operation {
-        case .install, .upgrade:
+        case .install:
+            // Cask install remains deliberately unsupported: Homebrew has no
+            // typed, execution-binding cask dependency plan, and execution
+            // recomputes dependencies. Never substitute --ignore-dependencies.
+            guard target.kind == .formula else {
+                throw HomebrewMutationProcessError.invalidDependencyPlan
+            }
+            let output = try await runner.execute(
+                specification: HomebrewProcessSpecification(dependencyPlanFor: target)
+            )
+            return try HomebrewDependencyPlanOutput.decode(
+                output,
+                operation: operation,
+                target: target
+            )
+        case .upgrade:
+            // Cask upgrade is outside the fixed formula-only command vocabulary.
+            guard target.kind == .formula else {
+                throw HomebrewMutationProcessError.unsupportedOperation
+            }
             let output = try await runner.execute(
                 specification: HomebrewProcessSpecification(dependencyPlanFor: target)
             )

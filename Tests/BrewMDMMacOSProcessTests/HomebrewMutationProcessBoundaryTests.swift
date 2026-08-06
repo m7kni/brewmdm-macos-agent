@@ -377,6 +377,21 @@ struct HomebrewMutationProcessBoundaryTests {
         #expect(await process.arguments.isEmpty)
     }
 
+    @Test("cask upgrade is unsupported before a dependency query")
+    func caskUpgradePredictionFailsBeforeDependencyQuery() async {
+        let process = RecordingMutationProcessExecutor()
+        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let target = HomebrewPackageReferenceV1(
+            kind: .cask,
+            identity: "homebrew/cask/firefox"
+        )
+
+        await #expect(throws: HomebrewMutationProcessError.unsupportedOperation) {
+            try await predictor.predict(operation: .upgrade, target: target)
+        }
+        #expect(await process.arguments.isEmpty)
+    }
+
     @Test("uninstall prediction is target-only and executes no planning process")
     func uninstallPredictionIsTargetOnly() async throws {
         let process = RecordingMutationProcessExecutor()
