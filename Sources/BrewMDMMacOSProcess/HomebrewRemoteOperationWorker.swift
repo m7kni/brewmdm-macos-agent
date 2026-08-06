@@ -53,12 +53,6 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
-    // Output receipt is a strict predecessor of a result receipt. A
-    // restarted worker replays only the exact durable chunk bytes.
-    guard await drainPendingOutput(), !Task.isCancelled else {
-      return Task.isCancelled ? .cancelled : recoveryRetry
-    }
-
         // Result receipts are the terminal replay boundary. Drain before any
         // recovery or polling so an undelivered old result cannot be overtaken.
         guard await drainPendingResult(), !Task.isCancelled else {
@@ -68,10 +62,6 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         guard await drainPendingFailure(), !Task.isCancelled else {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
-
-    guard await drainPendingOutput(), !Task.isCancelled else {
-      return Task.isCancelled ? .cancelled : recoveryRetry
-    }
 
         do {
             if let recovered = try committer.recoverOperation() {
@@ -127,15 +117,6 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             return false
         }
     }
-
-  private func drainPendingOutput() async -> Bool {
-    do {
-      try await committer.deliverPendingOutput()
-      return true
-    } catch {
-      return false
-    }
-  }
 
     private func drainPendingFailure() async -> Bool {
         do {

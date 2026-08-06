@@ -1333,46 +1333,6 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await committer.decisionCount == 1)
     }
 
-    @Test("last-moment remote policy revalidation prevents output capture and launch")
-    func lastMomentRemotePolicyChangePreventsOutputCapture() async throws {
-        let target = reference(.formula, "homebrew/core/git")
-        let admitted = try await makePolicyContext(
-            formulae: rules(admission: .open), casks: rules(admission: .open)
-        )
-        let state = try authoritativeState([])
-        let executor = CapturingFixedExecutor()
-        let committer = RecordingRemoteCommitter()
-        let coordinator = HomebrewContainmentCoordinator(
-            policyProvider: ExhaustingPolicyProvider(contexts: [admitted, admitted, admitted]),
-            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
-                operation: .install, target: target, references: [target]
-            )),
-            stateCollector: StateCollector(states: [state, state, state, state]),
-            executor: executor,
-            reportSink: ReportSink()
-        )
-        let operation = HomebrewContainmentRemoteOperation(
-            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000219")!,
-            deliveryAttemptID: remoteDeliveryAttemptID,
-            canonicalOfferDigest: remoteOfferDigest,
-            operation: .install,
-            target: target,
-            targetBinding: HomebrewContainmentRemoteTargetBinding(
-                endpointID: "20000000-0000-4000-8000-000000000001",
-                deviceKeyID: "30000000-0000-4000-8000-000000000001",
-                deviceKeyFingerprint: "fingerprint",
-                authorityVersion: 1
-            ),
-            policyIdentity: HomebrewContainmentRemotePolicyIdentity(admitted)
-        )
-
-        let result = try await coordinator.executeRemote(operation, committer: committer)
-
-        #expect(result.outcome == .containmentUnknown)
-        #expect(await executor.executionCount == 0)
-        #expect(await committer.terminalFailures.isEmpty)
-    }
-
     @Test("authoritative state drift after remote start acceptance prevents process launch")
     func remoteStateChangeAfterStartPreventsLaunch() async throws {
         let target = reference(.formula, "homebrew/core/git")
@@ -1880,31 +1840,6 @@ private actor FixedExecutor: HomebrewFixedOperationExecuting {
         if failing {
             throw TestBoundaryError.unavailable
         }
-    }
-}
-
-private actor CapturingFixedExecutor: HomebrewFixedOperationOutputCapturing {
-    private(set) var executionCount = 0
-
-    func execute(
-        operation: HomebrewPolicyOperationV1,
-        target: HomebrewPackageReferenceV1
-    ) throws {
-        executionCount += 1
-    }
-
-    func executeCapturing(
-        operation: HomebrewPolicyOperationV1,
-        target: HomebrewPackageReferenceV1
-    ) -> HomebrewOperationOutputCapture {
-        executionCount += 1
-        return HomebrewOperationOutputCapture(
-            summary: OperationOutputSummaryV1(
-                stdoutCategories: [], stderrCategories: [], termination: "succeeded"
-            ),
-            truncated: false,
-            succeeded: true
-        )
     }
 }
 
