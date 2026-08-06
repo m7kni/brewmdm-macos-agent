@@ -1,0 +1,9 @@
+# actionlint does not know about self-hosted runner labels and errors with
+# `label "..." is unknown` unless they are declared here. These are the two
+# self-hosted pools brewmdm CI runs on:
+#   macos-mbp14 - 3 ephemeral runners on an M1 Pro, runner group macos-mbp14
+#   arc-arm64   - Actions Runner Controller pool on EKS, runner group eks-robknight
+self-hosted-runner:
+  labels:
+    - macos-mbp14
+    - arc-arm64
