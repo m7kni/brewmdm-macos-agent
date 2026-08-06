@@ -84,6 +84,19 @@ struct ServiceAccountLifecycleTests {
         #expect(system.createCalls == 0)
     }
 
+    @Test("a conflict detected while creating remains a conflicting-account failure")
+    func createTimeConflictRemainsDistinct() {
+        let system = ServiceAccountSystemFixture(
+            states: [.absent],
+            createError: .conflictingAccount
+        )
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try BrewMDMServiceAccountLifecycle(system: system).ensure()
+        }
+        #expect(system.createCalls == 1)
+    }
+
     @Test("a successful create without exact read-back fails")
     func createRequiresExactReadBack() {
         let system = ServiceAccountSystemFixture(states: [.absent, .absent])
@@ -144,11 +157,16 @@ struct ServiceAccountLifecycleTests {
 
 private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
     private var states: [BrewMDMServiceAccountState]
+    private let createError: BrewMDMServiceAccountLifecycleError?
     private(set) var createCalls = 0
     private(set) var inspectCalls = 0
 
-    init(states: [BrewMDMServiceAccountState]) {
+    init(
+        states: [BrewMDMServiceAccountState],
+        createError: BrewMDMServiceAccountLifecycleError? = nil
+    ) {
         self.states = states
+        self.createError = createError
     }
 
     func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState {
@@ -159,6 +177,7 @@ private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @u
 
     func createBrewMDMServiceAccount() throws {
         createCalls += 1
+        if let createError { throw createError }
     }
 
     func removeBrewMDMServiceAccountIfExact() throws {}

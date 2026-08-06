@@ -41,6 +41,8 @@ package struct BrewMDMServiceAccountLifecycle: Sendable {
         case .absent:
             do {
                 try system.createBrewMDMServiceAccount()
+            } catch let error as BrewMDMServiceAccountLifecycleError {
+                throw error
             } catch {
                 throw BrewMDMServiceAccountLifecycleError.creationFailed
             }
