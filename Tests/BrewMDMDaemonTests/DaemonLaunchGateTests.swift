@@ -73,6 +73,25 @@ struct DaemonLaunchGateTests {
         #expect(events.values == ["read-state", "create-account", "migrate-homebrew", "write-state"])
     }
 
+    @Test("installation recreates the fixed identity before resolving orphaned managed ownership")
+    func installationRecoversOrphanedManagedOwnershipAfterAccountRecreation() throws {
+        let events = LifecycleEvents()
+        let service = ServiceSystemFixture(events: events)
+        let ownership = OrphanedManagedOwnershipFixture(serviceAccountIsExact: {
+            service.isExact
+        })
+        let state = InstallStateFixture(events: events)
+
+        try BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state
+        ).install()
+
+        #expect(events.values == ["read-state", "create-account", "write-state"])
+        #expect(ownership.applyCalls == 0)
+    }
+
     @Test("an account lifecycle failure prevents any ownership operation")
     func accountFailurePreventsOwnershipMigration() {
         let events = LifecycleEvents()
@@ -249,6 +268,52 @@ private final class ServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecke
         removalCount += 1
         state = .absent
     }
+
+    var isExact: Bool { state == .exact }
+}
+
+/// Models the post-wipe state where the fixed Homebrew tree is still owned by
+/// the former BrewMDM UID/GID. The Darwin inspector intentionally cannot map
+/// that pair until the exact fixed account has been recreated.
+private final class OrphanedManagedOwnershipFixture: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
+    private let serviceAccountIsExact: @Sendable () -> Bool
+    private(set) var applyCalls = 0
+
+    init(serviceAccountIsExact: @escaping @Sendable () -> Bool) {
+        self.serviceAccountIsExact = serviceAccountIsExact
+    }
+
+    func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
+        guard serviceAccountIsExact() else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        return HomebrewOwnershipSnapshot(entries: [
+            .init(
+                path: "/opt/homebrew",
+                kind: .directory,
+                owner: "brewmdm",
+                group: "brewmdm",
+                ownerID: 502,
+                groupID: 502,
+                stableIdentity: .init(deviceID: 1, inode: 1)
+            ),
+            .init(
+                path: "/opt/homebrew/bin/brew",
+                kind: .regularFile,
+                owner: "brewmdm",
+                group: "brewmdm",
+                ownerID: 502,
+                groupID: 502,
+                stableIdentity: .init(deviceID: 1, inode: 2)
+            ),
+        ])
+    }
+
+    func applyBrewMDMHomebrewOwnership(from snapshot: HomebrewOwnershipSnapshot) throws {
+        applyCalls += 1
+    }
+
+    func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws {}
 }
 
 private final class OwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @unchecked Sendable {

@@ -38,8 +38,16 @@ package struct BrewMDMInstallLifecycle: Sendable {
             _ = try stateStore.read()
             return
         } catch BrewMDMInstallStateError.absent {}
-        let originalOwnership = try ownershipSystem.inspectHomebrewOwnership()
         let accountOutcome = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
+        let originalOwnership: HomebrewOwnershipSnapshot
+        do {
+            originalOwnership = try ownershipSystem.inspectHomebrewOwnership()
+        } catch {
+            if accountOutcome == .created {
+                try serviceSystem.removeBrewMDMServiceAccountIfExact()
+            }
+            throw error
+        }
         do {
             _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate()
             try stateStore.write(.init(createdAccount: accountOutcome == .created, ownership: originalOwnership))
