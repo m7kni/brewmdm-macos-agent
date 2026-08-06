@@ -268,6 +268,67 @@ struct BoundedOutputCapture {
     }
 }
 
+private protocol HomebrewProcessOutputAccumulating {
+  associatedtype Output
+
+  mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) throws
+  func complete(status: Int32) throws -> Output
+  func complete(error: MacOSHomebrewProcessError) -> Output
+}
+
+private struct HomebrewLegacyOutputAccumulator: HomebrewProcessOutputAccumulating {
+  private var stdout: BoundedOutputCapture
+  private var stderr: BoundedOutputCapture
+
+  init(specification: HomebrewProcessSpecification) {
+    stdout = BoundedOutputCapture(limit: specification.stdoutLimit, stream: .stdout)
+    stderr = BoundedOutputCapture(limit: specification.stderrLimit, stream: .stderr)
+  }
+
+  mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) throws {
+    let chunk = Data(bytes)
+    switch stream {
+    case .stdout: try stdout.append(chunk)
+    case .stderr: try stderr.append(chunk)
+    }
+  }
+
+  func complete(status: Int32) throws -> Data {
+    try HomebrewWaitStatus.result(stdout: stdout.data, status: status)
+  }
+
+  func complete(error: MacOSHomebrewProcessError) -> Data {
+    Data()
+  }
+}
+
+private struct HomebrewSafeOutputAccumulator: HomebrewProcessOutputAccumulating {
+  private var gateway = HomebrewOperationOutputGateway()
+
+  mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) {
+    gateway.consume(bytes, stream: stream)
+  }
+
+  func complete(status: Int32) -> HomebrewOperationOutputCapture {
+    let signal = status & 0x7f
+    if signal != 0 { return gateway.finish(termination: .terminated) }
+    return gateway.finish(termination: ((status >> 8) & 0xff) == 0 ? .succeeded : .exitedNonZero)
+  }
+
+  func complete(error: MacOSHomebrewProcessError) -> HomebrewOperationOutputCapture {
+    let termination: HomebrewProcessTermination
+    switch error {
+    case .cancelled: termination = .cancelled
+    case .timedOut: termination = .timedOut
+    case .exitedNonZero: termination = .exitedNonZero
+    case .terminatedBySignal: termination = .terminated
+    case .unsupportedPlatform, .launchFailed, .stdoutLimitExceeded, .stderrLimitExceeded:
+      termination = .ioFailed
+    }
+    return gateway.finish(termination: termination)
+  }
+}
+
 enum HomebrewSpawnAttributes {
     static func withConfigured<Result>(
         _ body: (inout posix_spawnattr_t?) -> Result
@@ -351,7 +412,12 @@ enum HomebrewProcessCleanup {
 
     private static func drain(descriptor: inout Int32) {
         guard descriptor >= 0 else { return }
-        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        var buffer = [UInt8](repeating: 0, count: Int(OperationOutputLimitsV1.chunkBytes))
+        defer {
+            _ = buffer.withUnsafeMutableBytes { rawBuffer in
+                rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
+            }
+        }
         var budget = HomebrewDrainBudget()
         while budget.takeRead() {
             let byteCount = buffer.withUnsafeMutableBytes {
@@ -389,6 +455,13 @@ protocol HomebrewProcessExecuting: Sendable {
         specification: HomebrewProcessSpecification,
         environment: [String: String]
     ) async throws -> Data
+}
+
+private protocol HomebrewProcessOutputCapturing: HomebrewProcessExecuting {
+  func executeCapturing(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String]
+  ) async -> HomebrewOperationOutputCapture
 }
 
 struct HomebrewSpawnedProcess: Sendable {
@@ -445,7 +518,8 @@ private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
 
         var processIdentifier: pid_t = 0
         let arguments = [HomebrewProcessSpecification.executablePath] + specification.arguments
-        let environmentVariables = environment
+    let environmentVariables =
+      environment
             .map { "\($0.key)=\($0.value)" }
             .sorted()
         let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
@@ -533,7 +607,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
 }
 
 package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecuting,
-    Sendable
+  HomebrewFixedOperationOutputCapturing, Sendable
 {
     private let runner: MacOSHomebrewProcessRunner
 
@@ -556,6 +630,42 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
             )
         )
     }
+
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1
+  ) async -> HomebrewOperationOutputCapture {
+    let specification: HomebrewProcessSpecification
+    do {
+      specification = try HomebrewProcessSpecification(operation: operation, target: target)
+      let context = try CurrentMacOSHost.context()
+      try MacOSHostSupport.validate(
+        effectiveUserID: context.effectiveUserID,
+        architecture: context.architecture,
+        operatingSystemMajor: context.operatingSystemMajor
+      )
+      let environment = HomebrewProcessEnvironment.make(
+        accountName: context.accountName,
+        homeDirectory: context.homeDirectory,
+        temporaryDirectory: context.temporaryDirectory
+      )
+      guard let capturing = runner.outputCapturingExecutor else {
+        return HomebrewSafeOutputAccumulator().complete(error: .launchFailed)
+      }
+      return await capturing.executeCapturing(
+        specification: specification,
+        environment: environment
+      )
+    } catch {
+      return HomebrewSafeOutputAccumulator().complete(error: .launchFailed)
+    }
+  }
+}
+
+extension MacOSHomebrewProcessRunner {
+  fileprivate var outputCapturingExecutor: (any HomebrewProcessOutputCapturing)? {
+    executor as? any HomebrewProcessOutputCapturing
+  }
 }
 
 package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredicting,
@@ -614,7 +724,7 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
     }
 }
 
-struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
+struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing {
     private let spawner: any HomebrewProcessSpawning
 
     init() {
@@ -633,10 +743,9 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
             throw MacOSHomebrewProcessError.cancelled
         }
         let worker = Task.detached {
-            try Self.executeSynchronously(
-                specification: specification,
-                environment: environment,
-                spawner: spawner
+      var output = HomebrewLegacyOutputAccumulator(specification: specification)
+      return try Self.executeSynchronously(
+        specification: specification, environment: environment, spawner: spawner, output: &output
             )
         }
         return try await withTaskCancellationHandler {
@@ -646,11 +755,35 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
         }
     }
 
-    private static func executeSynchronously(
+  func executeCapturing(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String]
+  ) async -> HomebrewOperationOutputCapture {
+    let worker = Task.detached { () -> HomebrewOperationOutputCapture in
+      var output = HomebrewSafeOutputAccumulator()
+      do {
+        return try Self.executeSynchronously(
+          specification: specification, environment: environment, spawner: spawner, output: &output
+        )
+      } catch let error as MacOSHomebrewProcessError {
+        return output.complete(error: error)
+      } catch {
+        return output.complete(error: .launchFailed)
+      }
+    }
+    return await withTaskCancellationHandler {
+      await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
+  }
+
+  private static func executeSynchronously<Output: HomebrewProcessOutputAccumulating>(
         specification: HomebrewProcessSpecification,
         environment: [String: String],
-        spawner: any HomebrewProcessSpawning
-    ) throws -> Data {
+    spawner: any HomebrewProcessSpawning,
+    output: inout Output
+  ) throws -> Output.Output {
         guard !Task.isCancelled else {
             throw MacOSHomebrewProcessError.cancelled
         }
@@ -687,14 +820,6 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
             throw MacOSHomebrewProcessError.launchFailed
         }
 
-        var stdoutCapture = BoundedOutputCapture(
-            limit: specification.stdoutLimit,
-            stream: .stdout
-        )
-        var stderrCapture = BoundedOutputCapture(
-            limit: specification.stderrLimit,
-            stream: .stderr
-        )
         let deadline: HomebrewProcessDeadline
         do {
             deadline = try HomebrewProcessDeadline(
@@ -724,11 +849,13 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
             do {
                 try drain(
                     descriptor: &descriptors.stdoutRead,
-                    into: &stdoutCapture
+          into: &output,
+          stream: .stdout
                 )
                 try drain(
                     descriptor: &descriptors.stderrRead,
-                    into: &stderrCapture
+          into: &output,
+          stream: .stderr
                 )
             } catch let error as MacOSHomebrewProcessError {
                 HomebrewProcessCleanup.terminateAndReap(
@@ -751,11 +878,9 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
             }
             if let status,
                descriptors.stdoutRead < 0,
-               descriptors.stderrRead < 0 {
-                return try HomebrewWaitStatus.result(
-                    stdout: stdoutCapture.data,
-                    status: status
-                )
+        descriptors.stderrRead < 0
+      {
+        return try output.complete(status: status)
             }
             if deadline.hasExpired(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) {
                 HomebrewProcessCleanup.terminateAndReap(
@@ -773,29 +898,36 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessExecuting {
         }
     }
 
-    private static func drain(
+  private static func drain<Output: HomebrewProcessOutputAccumulating>(
         descriptor: inout Int32,
-        into capture: inout BoundedOutputCapture
+    into output: inout Output,
+    stream: HomebrewOutputStream
     ) throws {
         guard descriptor >= 0 else { return }
-        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
-        var budget = HomebrewDrainBudget()
-        while budget.takeRead() {
+        var buffer = [UInt8](
+            repeating: 0,
+            count: Int(OperationOutputLimitsV1.chunkBytes)
+        )
+        while true {
             let byteCount = buffer.withUnsafeMutableBytes {
                 Darwin.read(descriptor, $0.baseAddress, $0.count)
             }
             if byteCount > 0 {
-                try capture.append(Data(buffer.prefix(byteCount)))
-            } else if byteCount == 0 {
+                try buffer.withUnsafeMutableBytes { rawBuffer in
+                    let chunk = UnsafeRawBufferPointer(rebasing: rawBuffer[..<byteCount])
+                    defer { memset(rawBuffer.baseAddress, 0, rawBuffer.count) }
+                    try output.append(chunk, stream: stream)
+                }
+                // Yield to the sibling descriptor after every successful read.
+                return
+            }
+            if byteCount == 0 {
                 closeDescriptor(&descriptor)
                 return
-            } else if errno == EINTR {
-                continue
-            } else if errno == EAGAIN || errno == EWOULDBLOCK {
-                return
-            } else {
-                throw MacOSHomebrewProcessError.launchFailed
             }
+            if errno == EINTR { continue }
+            if errno == EAGAIN || errno == EWOULDBLOCK { return }
+            throw MacOSHomebrewProcessError.launchFailed
         }
     }
 
