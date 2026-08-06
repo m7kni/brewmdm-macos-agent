@@ -40,7 +40,7 @@ do {
 let statusStore = BrewMDMDaemonStatusStore()
 let statusListener = BrewMDMDaemonStatusListener(
     machServiceName: statusConfiguration.machServiceName,
-    clientIdentity: statusConfiguration.clientIdentity,
+    clientIdentities: statusConfiguration.clientIdentities,
     exportedObject: { _ in BrewMDMDaemonStatusService(provider: statusStore) }
 )
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()

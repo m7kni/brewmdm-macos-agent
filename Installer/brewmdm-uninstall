@@ -61,6 +61,14 @@ remove_containment_bundle_and_prove_absent() {
     fi
 }
 
+remove_app_bundle_and_prove_absent() {
+    asset="/Applications/BrewMDM.app"
+    /bin/rm -rf -- "$asset"
+    if [ -e "$asset" ] || [ -L "$asset" ]; then
+        exit 74
+    fi
+}
+
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.daemon.plist"
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.containment.plist"
@@ -68,6 +76,7 @@ remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"
 remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"
 remove_daemon_bundle_and_prove_absent
 remove_containment_bundle_and_prove_absent
+remove_app_bundle_and_prove_absent
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
 remove_and_prove_absent "/usr/local/bin/brewmdm"

@@ -12,7 +12,7 @@ package enum BrewMDMDaemonStatusLaunchError: Error, Equatable, Sendable {
 
 package struct BrewMDMDaemonStatusLaunchConfiguration: Sendable {
     package let machServiceName: BrewMDMDaemonStatusMachServiceName
-    package let clientIdentity: BrewMDMCodeSigningIdentity
+    package let clientIdentities: BrewMDMCodeSigningIdentitySet
 
     package static func make(
         signingInfo: any BrewMDMSelfSigningInfoProviding
@@ -26,9 +26,12 @@ package struct BrewMDMDaemonStatusLaunchConfiguration: Sendable {
             machServiceName: BrewMDMDaemonStatusMachServiceName(
                 BrewMDMDaemonStatusContract.machServiceName
             ),
-            clientIdentity: BrewMDMCodeSigningIdentity(
+            clientIdentities: BrewMDMCodeSigningIdentitySet(
                 teamIdentifier: selfIdentity.teamIdentifier,
-                bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier
+                bundleIdentifiers: [
+                    BrewMDMExecutableContract.cliBundleIdentifier,
+                    BrewMDMExecutableContract.appBundleIdentifier,
+                ]
             )
         )
     }

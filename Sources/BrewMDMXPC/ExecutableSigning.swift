@@ -6,6 +6,7 @@ public enum BrewMDMExecutableContract {
     public static let rootHelperBundleIdentifier = "uk.brewmdm.root-helper"
     public static let daemonBundleIdentifier = "uk.brewmdm.daemon"
     public static let cliBundleIdentifier = "uk.brewmdm.cli"
+    public static let appBundleIdentifier = "uk.brewmdm.app"
 }
 
 public struct BrewMDMSelfSigningInfo: Equatable, Sendable {

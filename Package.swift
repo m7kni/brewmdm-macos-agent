@@ -24,6 +24,7 @@ let package = Package(
         .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
         .executable(name: "uk.brewmdm.root-helper", targets: ["BrewMDMRootHelper"]),
         .executable(name: "brewmdm", targets: ["BrewMDMCLI"]),
+        .executable(name: "BrewMDM", targets: ["BrewMDMApp"]),
     ],
     dependencies: [
         .package(
@@ -182,6 +183,7 @@ let package = Package(
         ),
         .executableTarget(name: "BrewMDMRootHelper", dependencies: ["BrewMDMXPC"]),
         .executableTarget(name: "BrewMDMCLI", dependencies: ["BrewMDMXPC"]),
+        .executableTarget(name: "BrewMDMApp", dependencies: ["BrewMDMXPC"]),
         .testTarget(
             name: "BrewMDMInventoryCoreTests",
             dependencies: [
@@ -274,5 +276,6 @@ let package = Package(
         ),
         .testTarget(name: "BrewMDMRootHelperTests", dependencies: ["BrewMDMRootHelper", "BrewMDMXPC"]),
         .testTarget(name: "BrewMDMCLITests", dependencies: ["BrewMDMCLI", "BrewMDMXPC"]),
+        .testTarget(name: "BrewMDMAppTests", dependencies: ["BrewMDMApp", "BrewMDMXPC"]),
     ]
 )

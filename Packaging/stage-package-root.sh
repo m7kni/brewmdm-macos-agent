@@ -46,6 +46,7 @@ stage_bundle_plist() {
 application_support="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM"
 daemon_bundle="$application_support/BrewMDMDaemon.app"
 containment_bundle="$application_support/BrewMDMContainment.app"
+app_bundle="$BREWMDM_PACKAGE_ROOT/Applications/BrewMDM.app"
 privileged_helpers="$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools"
 launch_daemons="$BREWMDM_PACKAGE_ROOT/Library/LaunchDaemons"
 launch_agents="$BREWMDM_PACKAGE_ROOT/Library/LaunchAgents"
@@ -54,6 +55,7 @@ cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
 /bin/mkdir -p \
     "$daemon_bundle/Contents/MacOS" \
     "$containment_bundle/Contents/MacOS" \
+    "$app_bundle/Contents/MacOS" \
     "$privileged_helpers" \
     "$launch_daemons" \
     "$launch_agents" \
@@ -63,6 +65,8 @@ stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdmd" "$daemon_bundle/Contents/
 stage_bundle_plist "$repo_root/Packaging/BrewMDMDaemon-Info.plist" "$daemon_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-containment" "$containment_bundle/Contents/MacOS/brewmdm-containment"
 stage_bundle_plist "$repo_root/Packaging/BrewMDMContainment-Info.plist" "$containment_bundle/Contents/Info.plist"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/BrewMDM" "$app_bundle/Contents/MacOS/BrewMDM"
+stage_bundle_plist "$repo_root/Packaging/BrewMDMApp-Info.plist" "$app_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
 stage_executable "$repo_root/Installer/brewmdm-uninstall" "$application_support/brewmdm-uninstall"

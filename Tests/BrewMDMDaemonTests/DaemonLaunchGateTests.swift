@@ -25,7 +25,7 @@ struct DaemonLaunchGateTests {
         )
     }
 
-    @Test("daemon status derives only the fixed CLI identity from its own Team ID")
+    @Test("daemon status derives exactly the fixed CLI and app identities from its own Team ID")
     func daemonStatusLaunchConfigurationIsFixed() throws {
         let configuration = try BrewMDMDaemonStatusLaunchConfiguration.make(
             signingInfo: DaemonSigningInfoFixture(.init(
@@ -35,7 +35,14 @@ struct DaemonLaunchGateTests {
         )
 
         #expect(configuration.machServiceName.rawValue == BrewMDMDaemonStatusContract.machServiceName)
-        #expect(configuration.clientIdentity.bundleIdentifier == BrewMDMExecutableContract.cliBundleIdentifier)
+        #expect(configuration.clientIdentities.bundleIdentifiers == [
+            BrewMDMExecutableContract.cliBundleIdentifier,
+            BrewMDMExecutableContract.appBundleIdentifier,
+        ])
+        #expect(
+            configuration.clientIdentities.designatedRequirement
+                == "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and (identifier \"uk.brewmdm.cli\" or identifier \"uk.brewmdm.app\")"
+        )
         #expect(throws: BrewMDMDaemonStatusLaunchError.unexpectedSelfIdentifier) {
             try BrewMDMDaemonStatusLaunchConfiguration.make(
                 signingInfo: DaemonSigningInfoFixture(.init(

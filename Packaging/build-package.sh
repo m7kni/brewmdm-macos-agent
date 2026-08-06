@@ -41,11 +41,29 @@ sign_payload() {
     test "$(/usr/bin/codesign -d --verbose=4 "$executable" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = "$identifier"
 }
 
+sign_app_bundle() {
+    bundle=$1
+    test -d "$bundle"
+    test -f "$bundle/Contents/MacOS/BrewMDM"
+    test ! -e "$bundle/Contents/embedded.provisionprofile"
+    /usr/bin/codesign --force --options runtime --timestamp \
+        --identifier uk.brewmdm.app \
+        --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$bundle"
+    /usr/bin/codesign --verify --strict --verbose=4 "$bundle"
+    test "$(/usr/bin/codesign -d --verbose=4 "$bundle" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = uk.brewmdm.app
+    signed_entitlements="$BREWMDM_PACKAGE_OUTPUT/BrewMDMApp-entitlements.plist"
+    /usr/bin/codesign -d --xml --entitlements "$signed_entitlements" "$bundle"
+    if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups' "$signed_entitlements" >/dev/null 2>&1; then
+        exit 1
+    fi
+}
+
 BREWMDM_APPLICATION_SIGNING_IDENTITY="$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
 BREWMDM_DAEMON_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
 BREWMDM_CONTAINMENT_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMContainment.app" \
 BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
     "$repo_root/Packaging/sign-daemon-bundle.sh"
+sign_app_bundle "$BREWMDM_PACKAGE_ROOT/Applications/BrewMDM.app"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/uk.brewmdm.root-helper" uk.brewmdm.root-helper

@@ -24,12 +24,12 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
 
     public convenience init(
         machServiceName: BrewMDMDaemonStatusMachServiceName,
-        clientIdentity: BrewMDMCodeSigningIdentity,
+        clientIdentities: BrewMDMCodeSigningIdentitySet,
         exportedObject: @escaping @Sendable (BrewMDMTrustedPeerIdentity) -> AnyObject
     ) {
         self.init(
             machServiceName: machServiceName,
-            clientIdentity: clientIdentity,
+            clientIdentities: clientIdentities,
             peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
             exportedObject: exportedObject
         )
@@ -37,7 +37,7 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
 
     init(
         machServiceName: BrewMDMDaemonStatusMachServiceName,
-        clientIdentity: BrewMDMCodeSigningIdentity,
+        clientIdentities: BrewMDMCodeSigningIdentitySet,
         peerIdentitySource: any BrewMDMDaemonStatusPeerIdentitySourcing,
         exportedObject: @escaping @Sendable (BrewMDMTrustedPeerIdentity) -> AnyObject
     ) {
@@ -45,7 +45,7 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
         self.peerIdentitySource = peerIdentitySource
         self.exportedObject = exportedObject
         super.init()
-        listener.setConnectionCodeSigningRequirement(clientIdentity.designatedRequirement)
+        listener.setConnectionCodeSigningRequirement(clientIdentities.designatedRequirement)
         listener.delegate = self
     }
 

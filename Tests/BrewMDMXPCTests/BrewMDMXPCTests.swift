@@ -73,6 +73,31 @@ struct BrewMDMXPCTests {
         }
     }
 
+    @Test("a signing identity set admits only its exact unique identifiers")
+    func signingIdentitySetIsClosed() throws {
+        let valid = try BrewMDMCodeSigningIdentitySet(
+            teamIdentifier: "ABCDE12345",
+            bundleIdentifiers: ["uk.brewmdm.cli", "uk.brewmdm.app"]
+        )
+        #expect(valid.bundleIdentifiers == ["uk.brewmdm.cli", "uk.brewmdm.app"])
+        #expect(
+            valid.designatedRequirement
+                == "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and (identifier \"uk.brewmdm.cli\" or identifier \"uk.brewmdm.app\")"
+        )
+        #expect(throws: BrewMDMRootHelperConfigurationError.invalidBundleIdentifier) {
+            try BrewMDMCodeSigningIdentitySet(
+                teamIdentifier: "ABCDE12345",
+                bundleIdentifiers: ["uk.brewmdm.app", "uk.brewmdm.app"]
+            )
+        }
+        #expect(throws: BrewMDMRootHelperConfigurationError.invalidBundleIdentifier) {
+            try BrewMDMCodeSigningIdentitySet(
+                teamIdentifier: "ABCDE12345",
+                bundleIdentifiers: ["uk.brewmdm.cli", "uk.brewmdm.*"]
+            )
+        }
+    }
+
     @Test("self-signing inspection requests the certificate-backed team identifier")
     func selfSigningInspectionRequestsSigningInformation() {
         #expect(
