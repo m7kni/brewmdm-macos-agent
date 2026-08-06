@@ -17,7 +17,7 @@ concurrency:
 jobs:
   actionlint:
     name: Workflow lint
-    runs-on: macos-26
+    runs-on: arc-arm64
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -30,12 +30,12 @@ jobs:
         run: |
           set -euo pipefail
           actionlint_version='1.7.12'
-          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"
+          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_linux_arm64.tar.gz"
           actionlint_directory="$RUNNER_TEMP/actionlint"
           curl --fail --location --silent --show-error \
-            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_darwin_arm64.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_linux_arm64.tar.gz" \
             --output "$actionlint_archive"
-          printf '%s  %s\n' 'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f' \
+          printf '%s  %s\n' '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6' \
             "$actionlint_archive" | shasum -a 256 --check
           mkdir -p "$actionlint_directory"
           tar -xzf "$actionlint_archive" -C "$actionlint_directory"
@@ -49,7 +49,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: macos-26
+    runs-on: arc-arm64
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -70,7 +70,7 @@ jobs:
 
   installer:
     name: Installer checks
-    runs-on: macos-26
+    runs-on: macos-mbp14
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -87,7 +87,7 @@ jobs:
 
   packaging:
     name: Packaging checks
-    runs-on: macos-26
+    runs-on: macos-mbp14
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -104,7 +104,7 @@ jobs:
 
   swift-test:
     name: Swift tests
-    runs-on: macos-26
+    runs-on: macos-mbp14
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -148,7 +148,7 @@ jobs:
 
   swift-release-build:
     name: Swift release build
-    runs-on: macos-26
+    runs-on: macos-mbp14
     timeout-minutes: 20
     steps:
       - name: Check out repository
