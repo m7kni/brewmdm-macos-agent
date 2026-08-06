@@ -46,6 +46,35 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
     }
 }
 
+/// Runs the fixed service-account creation transaction and its rollback.
+///
+/// The home-directory operation is kept separate so its creation can be
+/// recorded before later ownership or validation work runs.
+package enum BrewMDMServiceAccountCreation {
+    package static func perform(
+        createRecords: (_ registerRollback: (@escaping () -> Void) -> Void) throws -> Void,
+        createHomeDirectory: (_ createdHomeDirectory: inout Bool) throws -> Void,
+        removeHomeDirectory: () -> Void,
+        verify: () throws -> Void
+    ) throws {
+        var recordRollbacks: [() -> Void] = []
+        var createdHomeDirectory = false
+        do {
+            try createRecords { recordRollbacks.append($0) }
+            try createHomeDirectory(&createdHomeDirectory)
+            try verify()
+        } catch {
+            if createdHomeDirectory {
+                removeHomeDirectory()
+            }
+            for rollback in recordRollbacks.reversed() {
+                rollback()
+            }
+            throw error
+        }
+    }
+}
+
 /// Descriptor-relative verifier for the one fixed service home directory.
 ///
 /// The caller supplies only an already-open parent descriptor; the child name
@@ -341,45 +370,52 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             throw BrewMDMServiceAccountLifecycleError.conflictingAccount
         }
         let identifiers = try allocateIdentifiers()
-
-        let group = try node.createRecord(
-            withRecordType: kODRecordTypeGroups,
-            name: Self.accountName,
-            attributes: BrewMDMServiceDirectoryRecordAttributes.group(groupID: identifiers.groupID)
-        )
-        var createdUser: ODRecord?
-        var createdHomeDirectory = false
-        do {
-            createdUser = try node.createRecord(
-                withRecordType: kODRecordTypeUsers,
-                name: Self.accountName,
-                attributes: BrewMDMServiceDirectoryRecordAttributes.user(
-                    userID: identifiers.userID,
-                    groupID: identifiers.groupID
+        var userID: uid_t?
+        var groupID: gid_t?
+        try BrewMDMServiceAccountCreation.perform(
+            createRecords: { registerRollback in
+                let group = try node.createRecord(
+                    withRecordType: kODRecordTypeGroups,
+                    name: Self.accountName,
+                    attributes: BrewMDMServiceDirectoryRecordAttributes.group(groupID: identifiers.groupID)
                 )
-            )
-            try createdUser?.setValue("1", forAttribute: "dsAttrTypeNative:IsHidden")
-            guard let groupEntry = getgrnam(Self.accountName),
-                  groupEntry.pointee.gr_gid == identifiers.groupID,
-                  let userEntry = getpwnam(Self.accountName)
-            else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                registerRollback { try? group.delete() }
+                let user = try node.createRecord(
+                    withRecordType: kODRecordTypeUsers,
+                    name: Self.accountName,
+                    attributes: BrewMDMServiceDirectoryRecordAttributes.user(
+                        userID: identifiers.userID,
+                        groupID: identifiers.groupID
+                    )
+                )
+                registerRollback { try? user.delete() }
+                try user.setValue("1", forAttribute: "dsAttrTypeNative:IsHidden")
+                guard let groupEntry = getgrnam(Self.accountName),
+                      groupEntry.pointee.gr_gid == identifiers.groupID,
+                      let userEntry = getpwnam(Self.accountName)
+                else {
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                }
+                userID = userEntry.pointee.pw_uid
+                groupID = groupEntry.pointee.gr_gid
+            },
+            createHomeDirectory: { createdHomeDirectory in
+                guard let userID, let groupID else {
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                }
+                try createHomeDirectory(
+                    userID: userID,
+                    groupID: groupID,
+                    createdHomeDirectory: &createdHomeDirectory
+                )
+            },
+            removeHomeDirectory: { _ = rmdir(Self.homeDirectory) },
+            verify: {
+                guard try inspectBrewMDMServiceAccount() == .exact else {
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                }
             }
-            createdHomeDirectory = try createHomeDirectory(
-                userID: userEntry.pointee.pw_uid,
-                groupID: groupEntry.pointee.gr_gid
-            )
-            guard try inspectBrewMDMServiceAccount() == .exact else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
-            }
-        } catch {
-            if createdHomeDirectory {
-                _ = rmdir(Self.homeDirectory)
-            }
-            try? createdUser?.delete()
-            try? group.delete()
-            throw error
-        }
+        )
     }
 
     package func removeBrewMDMServiceAccountIfExact() throws {
@@ -466,7 +502,11 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         return try BrewMDMServiceIdentifierAllocator.allocate(userIDs: userIDs, groupIDs: groupIDs)
     }
 
-    private func createHomeDirectory(userID: uid_t, groupID: gid_t) throws -> Bool {
+    private func createHomeDirectory(
+        userID: uid_t,
+        groupID: gid_t,
+        createdHomeDirectory: inout Bool
+    ) throws {
         var status = stat()
         if lstat(Self.homeDirectory, &status) == 0 {
             throw BrewMDMServiceAccountLifecycleError.conflictingAccount
@@ -474,8 +514,11 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         guard errno == ENOENT else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
-        guard mkdir(Self.homeDirectory, S_IRWXU) == 0,
-              lchown(Self.homeDirectory, userID, groupID) == 0,
+        guard mkdir(Self.homeDirectory, S_IRWXU) == 0 else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+        createdHomeDirectory = true
+        guard lchown(Self.homeDirectory, userID, groupID) == 0,
               lstat(Self.homeDirectory, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFDIR,
               status.st_uid == userID,
@@ -484,7 +527,6 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
-        return true
     }
 
     private func hasExactHomeDirectory(userID: uid_t, groupID: gid_t) -> Bool {

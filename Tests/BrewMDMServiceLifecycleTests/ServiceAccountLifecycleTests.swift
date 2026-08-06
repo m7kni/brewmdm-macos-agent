@@ -1,5 +1,6 @@
 import Testing
 import Darwin
+import Foundation
 import OpenDirectory
 @testable import BrewMDMServiceLifecycle
 
@@ -91,6 +92,54 @@ struct ServiceAccountLifecycleTests {
             try BrewMDMServiceAccountLifecycle(system: system).ensure()
         }
     }
+
+    @Test("a post-mkdir failure removes the new home and rolls back account records")
+    func postMkdirFailureRollsBackHomeAndRecords() throws {
+        let fixture = try ServiceAccountCreationFixture()
+
+        #expect(throws: ServiceAccountCreationFixtureError.postMkdir) {
+            try BrewMDMServiceAccountCreation.perform(
+                createRecords: { registerRollback in
+                    fixture.createRecords(registerRollback: registerRollback)
+                },
+                createHomeDirectory: { createdHomeDirectory in
+                    try fixture.createHomeThenFail(createdHomeDirectory: &createdHomeDirectory)
+                },
+                removeHomeDirectory: { fixture.removeHomeDirectory() },
+                verify: {}
+            )
+        }
+
+        #expect(fixture.homeDirectoryIsAbsent())
+        #expect(!fixture.recordsArePresent)
+    }
+
+    @Test("a failure before mkdir preserves a pre-existing home")
+    func preMkdirFailurePreservesExistingHome() throws {
+        let fixture = try ServiceAccountCreationFixture()
+        try fixture.createExistingHomeDirectory()
+        var removeHomeDirectoryCalled = false
+
+        #expect(throws: ServiceAccountCreationFixtureError.preMkdir) {
+            try BrewMDMServiceAccountCreation.perform(
+                createRecords: { registerRollback in
+                    fixture.createRecords(registerRollback: registerRollback)
+                },
+                createHomeDirectory: { _ in
+                    throw ServiceAccountCreationFixtureError.preMkdir
+                },
+                removeHomeDirectory: {
+                    removeHomeDirectoryCalled = true
+                    fixture.removeHomeDirectory()
+                },
+                verify: {}
+            )
+        }
+
+        #expect(!removeHomeDirectoryCalled)
+        #expect(fixture.homeDirectoryExists())
+        #expect(!fixture.recordsArePresent)
+    }
 }
 
 private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
@@ -117,4 +166,64 @@ private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @u
 
 private enum FixtureError: Error {
     case exhausted
+}
+
+private final class ServiceAccountCreationFixture {
+    private let parentURL: URL
+    private let homeURL: URL
+    private var groupRecordPresent = false
+    private var userRecordPresent = false
+
+    var recordsArePresent: Bool { groupRecordPresent || userRecordPresent }
+
+    init() throws {
+        parentURL = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-service-account-\(UUID().uuidString)", directoryHint: .isDirectory)
+        homeURL = parentURL.appending(path: "brewmdm", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: parentURL, withIntermediateDirectories: false)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: parentURL) }
+
+    func createRecords(registerRollback: (@escaping () -> Void) -> Void) {
+        groupRecordPresent = true
+        registerRollback { self.groupRecordPresent = false }
+        userRecordPresent = true
+        registerRollback { self.userRecordPresent = false }
+    }
+
+    func createHomeThenFail(createdHomeDirectory: inout Bool) throws {
+        guard mkdir(homeURL.path, S_IRWXU) == 0 else {
+            throw ServiceAccountCreationFixtureError.mkdir
+        }
+        createdHomeDirectory = true
+        throw ServiceAccountCreationFixtureError.postMkdir
+    }
+
+    func createExistingHomeDirectory() throws {
+        guard mkdir(homeURL.path, S_IRWXU) == 0 else {
+            throw ServiceAccountCreationFixtureError.mkdir
+        }
+    }
+
+    func removeHomeDirectory() {
+        _ = rmdir(homeURL.path)
+    }
+
+    func homeDirectoryIsAbsent() -> Bool {
+        var status = stat()
+        if lstat(homeURL.path, &status) == 0 { return false }
+        return errno == ENOENT
+    }
+
+    func homeDirectoryExists() -> Bool {
+        var status = stat()
+        return lstat(homeURL.path, &status) == 0
+    }
+}
+
+private enum ServiceAccountCreationFixtureError: Error {
+    case mkdir
+    case preMkdir
+    case postMkdir
 }
