@@ -27,7 +27,7 @@ expect_failure() {
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
 
-perl -0pi -e 's/b943d86c7dcf477c608248471c3415e30b4c3e1e/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
+perl -0pi -e 's/a00423ea42bdc776b1bb02bf8224f40987fb9d5f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
 expect_failure changed-manifest-revision "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
@@ -51,7 +51,7 @@ perl -0pi -e 's/revision: protocolRevision/from: "0.1.0"/' "$temporary_root/Pack
 expect_failure mutable-semantic-range "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
-perl -0pi -e 's/b943d86c7dcf477c608248471c3415e30b4c3e1e/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$temporary_root/Package.resolved"
+perl -0pi -e 's/a00423ea42bdc776b1bb02bf8224f40987fb9d5f/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$temporary_root/Package.resolved"
 expect_failure changed-resolution "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 : >"$temporary_root/Package.resolved"

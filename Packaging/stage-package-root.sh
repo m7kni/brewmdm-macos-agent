@@ -71,7 +71,7 @@ stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_s
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
 stage_executable "$repo_root/Installer/brewmdm-uninstall" "$application_support/brewmdm-uninstall"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/uk.brewmdm.root-helper" "$privileged_helpers/uk.brewmdm.root-helper"
-stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm" "$cli_directory/brewmdm"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-cli" "$cli_directory/brewmdm"
 
 stage_plist "$repo_root/Launchd/uk.brewmdm.daemon.plist" "$launch_daemons/uk.brewmdm.daemon.plist"
 containment_plist="$launch_daemons/uk.brewmdm.containment.plist"

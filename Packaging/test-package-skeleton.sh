@@ -42,7 +42,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_
 
 /usr/bin/swift build -c release
 release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
-for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm BrewMDM
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm-cli BrewMDM
 do
     test -f "$release_artifacts/$executable"
 done

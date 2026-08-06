@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "b943d86c7dcf477c608248471c3415e30b4c3e1e"
+let protocolRevision = "a00423ea42bdc776b1bb02bf8224f40987fb9d5f"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -23,7 +23,7 @@ let package = Package(
         .executable(name: "brewmdm-user-agent", targets: ["BrewMDMUserAgent"]),
         .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
         .executable(name: "uk.brewmdm.root-helper", targets: ["BrewMDMRootHelper"]),
-        .executable(name: "brewmdm", targets: ["BrewMDMCLI"]),
+        .executable(name: "brewmdm-cli", targets: ["BrewMDMCLI"]),
         .executable(name: "BrewMDM", targets: ["BrewMDMApp"]),
     ],
     dependencies: [
