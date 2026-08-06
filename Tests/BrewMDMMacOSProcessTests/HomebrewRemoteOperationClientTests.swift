@@ -358,7 +358,11 @@ struct HomebrewRemoteOperationClientTests {
     }
 
     private func outputChunk() -> OperationOutputChunkV1 {
-        let payload = Data([0x04])
+        let payload = try! buildOperationOutputSummaryBytesV1(
+            OperationOutputSummaryV1(
+                stdoutCategories: [], stderrCategories: [], termination: "succeeded"
+            )
+        )
         return .init(
             operationId: "10000000-0000-4000-8000-000000000001",
             deliveryAttemptId: "20000000-0000-4000-8000-000000000001",

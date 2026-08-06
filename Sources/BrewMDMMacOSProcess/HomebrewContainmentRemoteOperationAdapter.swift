@@ -1,5 +1,5 @@
-import BrewMDMProtocol
 import BrewMDMPolicy
+import BrewMDMProtocol
 import CryptoKit
 import Foundation
 
@@ -174,7 +174,9 @@ package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
     func recoverStartAccepted(
         for operationID: UUID
     ) async throws -> HomebrewContainmentRemoteRecoveryContext
+    func recoverInterruptedOutputCapture() async throws -> HomebrewOperationOutputCapture?
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws
+  func beginOutputCapture() async throws
     func persistPrelaunchFailure(
         _ context: HomebrewContainmentRemotePrelaunchFailureContext
     ) async throws
@@ -185,19 +187,29 @@ package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
         report: HomebrewContainmentReportV1,
         canonicalDigest: Data
     ) async throws
+  func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) async throws
+  func deliverPendingOutput() async throws
     func deliverPendingResult() async throws
 }
 
-package extension HomebrewContainmentRemoteExecutionCommitting {
-    func recoverStartAccepted(
+extension HomebrewContainmentRemoteExecutionCommitting {
+  package func recoverStartAccepted(
         for operationID: UUID
     ) async throws -> HomebrewContainmentRemoteRecoveryContext {
         throw HomebrewRemoteOperationJournalError.unavailable
     }
 
+  package func recoverInterruptedOutputCapture() async throws -> HomebrewOperationOutputCapture? {
+    nil
+  }
+
     // Test-only committers may model an already acknowledged result boundary.
     // The concrete disk committer always overrides this with exact replay.
-    func deliverPendingResult() async throws {}
+  package func deliverPendingResult() async throws {}
+
+  package func beginOutputCapture() async throws {}
+  package func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) async throws {}
+  package func deliverPendingOutput() async throws {}
 }
 
 package protocol HomebrewContainmentRemoteTargetBindingProviding: Sendable {
@@ -227,8 +239,8 @@ package protocol HomebrewContainmentRemoteOperationRunning: Sendable {
     ) async throws -> HomebrewContainmentExecutionResult
 }
 
-package extension HomebrewContainmentRemoteOperationRunning {
-    func recoverRemoteStartAccepted(
+extension HomebrewContainmentRemoteOperationRunning {
+  package func recoverRemoteStartAccepted(
         _ operation: HomebrewContainmentRemoteOperation,
         recoveryContext: HomebrewContainmentRemoteRecoveryContext,
         committer: any HomebrewContainmentRemoteExecutionCommitting
@@ -292,7 +304,8 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         } catch {
             return .journalAuthorityUnavailableOrCorrupt
         }
-        guard operation.canonicalOfferDigest.count
+    guard
+      operation.canonicalOfferDigest.count
                 == Int(HomebrewContainmentReportV1Limits.digestBytes),
               authority.operationID == operation.operationID,
               authority.deliveryAttemptID == operation.deliveryAttemptID,
@@ -328,6 +341,16 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
                 recovery == .remoteDecisionDurablyCommittedOrReplayed
                     ? committer
                     : nil
+            if recovery == .remoteDecisionDurablyCommittedOrReplayed {
+                do {
+                    if let capture = try await committer.recoverInterruptedOutputCapture() {
+                        try await committer.persistOutputCapture(capture)
+                        try await committer.deliverPendingOutput()
+                    }
+                } catch {
+                    return .reportRecoveryUnavailableOrCorrupt
+                }
+            }
             if let pending = try await runner.flushPendingReport(
                 remoteCommitter: remoteCommitter
             ) {
@@ -337,8 +360,9 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
                 ? .terminalReplay : .recoveredPendingReport
         }
         if authority.phase == .terminal {
-            do { try await committer.deliverPendingResult() }
-            catch { return .journalAuthorityUnavailableOrCorrupt }
+      do { try await committer.deliverPendingResult() } catch {
+        return .journalAuthorityUnavailableOrCorrupt
+      }
             return .terminalReplay
         }
         if authority.phase == .startAccepted {
@@ -346,12 +370,12 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
                 try await persistTerminalFailure(.targetAuthorityChanged, for: operation)
                 return .targetAuthorityChanged
             }
-            do { try await policyRefresher.refresh() }
-            catch {
+      do { try await policyRefresher.refresh() } catch {
                 try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
                 return .policyChanged
             }
-            guard (try? await policyIdentityProvider.currentPolicyIdentity())
+      guard
+        (try? await policyIdentityProvider.currentPolicyIdentity())
                 == operation.policyIdentity,
                 await targetBindingMatches(operation.targetBinding)
             else {
@@ -359,9 +383,11 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
                 return .policyChanged
             }
             let recovery: HomebrewContainmentRemoteRecoveryContext
-            do { recovery = try await committer.recoverStartAccepted(for: operation.operationID) }
-            catch { return .journalAuthorityUnavailableOrCorrupt }
-            return .executed(try await runner.recoverRemoteStartAccepted(
+      do { recovery = try await committer.recoverStartAccepted(for: operation.operationID) } catch {
+        return .journalAuthorityUnavailableOrCorrupt
+      }
+      return .executed(
+        try await runner.recoverRemoteStartAccepted(
                 operation, recoveryContext: recovery, committer: committer
             ))
         }
@@ -396,9 +422,13 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         let authorityCheckingCommitter = HomebrewContainmentRemoteAuthorityCheckingCommitter(
             targetBindingProvider: targetBindingProvider,
             expectedTargetBinding: operation.targetBinding,
+            operationID: operation.operationID,
+            deliveryAttemptID: operation.deliveryAttemptID,
+            canonicalOfferDigest: operation.canonicalOfferDigest,
             downstream: committer
         )
-        return .executed(try await runner.executeRemote(
+    return .executed(
+      try await runner.executeRemote(
             operation,
             committer: authorityCheckingCommitter
         ))
@@ -422,7 +452,8 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         _ failure: HomebrewContainmentRemoteTerminalFailure,
         for operation: HomebrewContainmentRemoteOperation
     ) async throws {
-        try await committer.persistTerminalDecision(.failure(
+    try await committer.persistTerminalDecision(
+      .failure(
             HomebrewContainmentRemoteTerminalFailureContext(
                 operationID: operation.operationID,
                 deliveryAttemptID: operation.deliveryAttemptID,
@@ -448,6 +479,9 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
 {
     let targetBindingProvider: any HomebrewContainmentRemoteTargetBindingProviding
     let expectedTargetBinding: HomebrewContainmentRemoteTargetBinding
+    let operationID: UUID
+    let deliveryAttemptID: UUID
+    let canonicalOfferDigest: Data
     let downstream: any HomebrewContainmentRemoteExecutionCommitting
 
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws {
@@ -464,7 +498,8 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
         }
         try await downstream.acceptStart(context)
         guard await targetBindingMatches() else {
-            try await downstream.persistTerminalDecision(.failure(
+      try await downstream.persistTerminalDecision(
+        .failure(
                 HomebrewContainmentRemoteTerminalFailureContext(
                     operationID: context.operationID,
                     deliveryAttemptID: context.deliveryAttemptID,
@@ -476,12 +511,23 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
         }
     }
 
+  func beginOutputCapture() async throws {
+    guard await targetBindingMatches() else {
+      // The coordinator has already retained its terminal report at this
+      // boundary. It must journal that report before any failure disposition,
+      // otherwise a durable latch can never be recovered and cleared.
+      throw HomebrewContainmentRemoteOperationError.targetAuthorityChanged
+    }
+    try await downstream.beginOutputCapture()
+  }
+
     func journalAuthority(
         for operationID: UUID
     ) async throws -> HomebrewContainmentRemoteJournalAuthority {
         let authority = try await downstream.journalAuthority(for: operationID)
         guard await targetBindingMatches() else {
-            try await downstream.persistTerminalDecision(.failure(
+      try await downstream.persistTerminalDecision(
+        .failure(
                 HomebrewContainmentRemoteTerminalFailureContext(
                     operationID: authority.operationID,
                     deliveryAttemptID: authority.deliveryAttemptID,
@@ -512,6 +558,10 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
         try await downstream.recoverStartAccepted(for: operationID)
     }
 
+    func recoverInterruptedOutputCapture() async throws -> HomebrewOperationOutputCapture? {
+        try await downstream.recoverInterruptedOutputCapture()
+    }
+
     func persistPrelaunchFailure(
         _ context: HomebrewContainmentRemotePrelaunchFailureContext
     ) async throws {
@@ -533,6 +583,14 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
             canonicalDigest: canonicalDigest
         )
     }
+
+  func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) async throws {
+    try await downstream.persistOutputCapture(capture)
+  }
+
+  func deliverPendingOutput() async throws {
+    try await downstream.deliverPendingOutput()
+  }
 
     func deliverPendingResult() async throws {
         try await downstream.deliverPendingResult()

@@ -84,8 +84,9 @@ package struct HomebrewRemoteOperationClient: Sendable {
         requestBytes: Data
     ) async throws -> OperationAcknowledgementReceiptV1 {
         let request: OperationAcknowledgementRequestV1
-        do { request = try decodeOperationAcknowledgementRequestV1(requestBytes) }
-        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+    do { request = try decodeOperationAcknowledgementRequestV1(requestBytes) } catch {
+      throw HomebrewRemoteOperationClientError.deliveryFailed
+    }
         let response = try await retry { try await ports.acknowledge(requestBytes) }
         do {
             let receipt = try decodeOperationAcknowledgementReceiptV1(response)
@@ -107,8 +108,9 @@ package struct HomebrewRemoteOperationClient: Sendable {
 
     package func start(requestBytes: Data) async throws -> OperationStartReceiptV1 {
         let request: OperationStartRequestV1
-        do { request = try decodeOperationStartRequestV1(requestBytes) }
-        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+    do { request = try decodeOperationStartRequestV1(requestBytes) } catch {
+      throw HomebrewRemoteOperationClientError.deliveryFailed
+    }
         let response = try await retry { try await ports.start(requestBytes) }
         do {
             let receipt = try decodeOperationStartReceiptV1(response)
@@ -127,7 +129,17 @@ package struct HomebrewRemoteOperationClient: Sendable {
         _ chunk: OperationOutputChunkV1
     ) async throws -> OperationOutputChunkReceiptV1 {
         let bytes = try outputChunkBytes(chunk)
-        let response = try await retry { try await ports.outputChunk(bytes) }
+    return try await sendOutputChunk(chunkBytes: bytes)
+  }
+
+  package func sendOutputChunk(
+    chunkBytes: Data
+  ) async throws -> OperationOutputChunkReceiptV1 {
+    let chunk: OperationOutputChunkV1
+    do { chunk = try decodeOperationOutputChunkV1(chunkBytes) } catch {
+      throw HomebrewRemoteOperationClientError.deliveryFailed
+    }
+    let response = try await retry { try await ports.outputChunk(chunkBytes) }
         do {
             let receipt = try decodeOperationOutputChunkReceiptV1(response)
             guard receipt.operationId == chunk.operationId,
@@ -149,8 +161,9 @@ package struct HomebrewRemoteOperationClient: Sendable {
 
     package func sendResult(resultBytes: Data) async throws -> OperationResultReceiptV1 {
         let result: OperationResultV1
-        do { result = try decodeOperationResultV1(resultBytes) }
-        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+    do { result = try decodeOperationResultV1(resultBytes) } catch {
+      throw HomebrewRemoteOperationClientError.deliveryFailed
+    }
         let response = try await retry { try await ports.result(resultBytes) }
         do {
             let receipt = try decodeOperationResultReceiptV1(response)
@@ -169,8 +182,9 @@ package struct HomebrewRemoteOperationClient: Sendable {
 
     package func sendFailure(requestBytes: Data) async throws -> OperationFailureReceiptV1 {
         let request: OperationFailureRequestV1
-        do { request = try decodeOperationFailureRequestV1(requestBytes) }
-        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+    do { request = try decodeOperationFailureRequestV1(requestBytes) } catch {
+      throw HomebrewRemoteOperationClientError.deliveryFailed
+    }
         let response = try await retry { try await ports.failure(requestBytes) }
         do {
             let receipt = try decodeOperationFailureReceiptV1(response)
@@ -238,7 +252,9 @@ package struct HomebrewRemoteOperationClient: Sendable {
     }
 
     private func digestText(_ message: OperationMessageV1) throws -> String {
-        do { return DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(try hashOperationV1(message)) } catch {
+    do {
+      return DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(try hashOperationV1(message))
+    } catch {
             throw HomebrewRemoteOperationClientError.deliveryFailed
         }
     }
