@@ -1,0 +1,373 @@
+import BrewMDMProtocol
+import CryptoKit
+import Darwin
+import Foundation
+
+package enum EndpointUpdateStoreError: Error, Equatable, Sendable {
+    case persistence
+}
+
+package final class InMemoryEndpointUpdateStore: EndpointUpdateStagingStore, @unchecked Sendable {
+    private var staged: EndpointUpdateStagedPackage?
+    private let lock = NSLock()
+
+    package init() {}
+
+    package func replace(_ staged: EndpointUpdateStagedPackage) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        self.staged = staged
+    }
+
+    package func read() throws -> EndpointUpdateStagedPackage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return staged
+    }
+}
+
+package final class InMemoryEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, @unchecked Sendable {
+    private var floor: UInt64?
+    private let lock = NSLock()
+
+    package init() {}
+
+    package func advance(to candidate: UInt64) throws -> EndpointUpdateRollbackFloorAcceptance {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let floor else {
+            self.floor = candidate
+            return .advanced
+        }
+        guard candidate >= floor else { return .rejected }
+        guard candidate != floor else { return .unchanged }
+        self.floor = candidate
+        return .advanced
+    }
+
+    package func current() throws -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return floor
+    }
+}
+
+package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unchecked Sendable {
+    private static let packageName = "endpoint-update-stage-v1.pkg"
+    private static let packageTemporaryName = ".endpoint-update-stage-v1.pkg.tmp"
+    private static let recordName = "endpoint-update-stage-v1.json"
+    private static let recordTemporaryName = ".endpoint-update-stage-v1.json.tmp"
+    private static let lockName = ".endpoint-update-stage-v1.lock"
+    private static let processLock = NSLock()
+
+    private let directory: String
+    private let expectedOwnerID: uid_t
+    private let expectedGroupID: gid_t
+
+    package init() {
+        directory = "/private/var/db/brewmdm"
+        expectedOwnerID = geteuid()
+        expectedGroupID = getegid()
+    }
+
+    package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+    }
+
+    package func replace(_ staged: EndpointUpdateStagedPackage) throws {
+        try withExclusiveDirectoryLock { directoryDescriptor in
+            guard staged.packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            let manifestTransport = try JSONEncoder().encode(staged.manifest)
+            guard manifestTransport.count <= EndpointUpdateLimitsV1.outerIngressBytes,
+                  staged.packageData.count == staged.manifest.packageSizeBytes,
+                  DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+                      Data(SHA256.hash(data: staged.packageData))
+                  ) == staged.manifest.packageSha256
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            try writeAtomically(
+                staged.packageData,
+                directoryDescriptor: directoryDescriptor,
+                temporaryName: Self.packageTemporaryName,
+                finalName: Self.packageName
+            )
+            try writeAtomically(
+                try JSONEncoder().encode(Record(manifestTransport: manifestTransport)),
+                directoryDescriptor: directoryDescriptor,
+                temporaryName: Self.recordTemporaryName,
+                finalName: Self.recordName
+            )
+        }
+    }
+
+    package func read() throws -> EndpointUpdateStagedPackage? {
+        try withExclusiveDirectoryLock { directoryDescriptor in
+            guard let recordData = try readFile(
+                directoryDescriptor: directoryDescriptor,
+                named: Self.recordName,
+                maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes
+            ) else {
+                return nil
+            }
+            guard let packageData = try readFile(
+                directoryDescriptor: directoryDescriptor,
+                named: Self.packageName,
+                maximumBytes: EndpointUpdateLimitsV1.maximumPackageSizeBytes
+            ),
+                  let record = try? JSONDecoder().decode(Record.self, from: recordData),
+                  let manifest = try? EndpointUpdateProtocolV1.decodeManifest(record.manifestTransport),
+                  packageData.count == manifest.packageSizeBytes,
+                  DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+                      Data(SHA256.hash(data: packageData))
+                  ) == manifest.packageSha256
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            return EndpointUpdateStagedPackage(manifest: manifest, packageData: packageData)
+        }
+    }
+
+    private func withExclusiveDirectoryLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
+        let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+        defer { _ = close(directoryDescriptor) }
+        var status = stat()
+        guard fstat(directoryDescriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFDIR,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        let lockDescriptor = openat(
+            directoryDescriptor,
+            Self.lockName,
+            O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            S_IRUSR | S_IWUSR
+        )
+        guard lockDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+        defer { _ = close(lockDescriptor) }
+        guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
+              fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
+              flock(lockDescriptor, LOCK_EX) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        defer { _ = flock(lockDescriptor, LOCK_UN) }
+        return try body(directoryDescriptor)
+    }
+
+    private func readFile(directoryDescriptor: Int32, named name: String, maximumBytes: Int) throws -> Data? {
+        let descriptor = openat(directoryDescriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH)
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw EndpointUpdateStoreError.persistence
+        }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              status.st_size > 0,
+              status.st_size <= maximumBytes
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: min(maximumBytes, EndpointUpdateLimitsV1.outerIngressBytes))
+        while true {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            guard count >= 0 else { throw EndpointUpdateStoreError.persistence }
+            if count == 0 { break }
+            guard bytes.count <= maximumBytes - count else { throw EndpointUpdateStoreError.persistence }
+            bytes.append(buffer, count: count)
+        }
+        return bytes
+    }
+
+    private func writeAtomically(
+        _ data: Data,
+        directoryDescriptor: Int32,
+        temporaryName: String,
+        finalName: String
+    ) throws {
+        let descriptor = openat(
+            directoryDescriptor,
+            temporaryName,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            S_IRUSR | S_IWUSR
+        )
+        guard descriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+        var published = false
+        defer {
+            _ = close(descriptor)
+            if !published { _ = unlinkat(directoryDescriptor, temporaryName, 0) }
+        }
+        guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+              fchmod(descriptor, S_IRUSR | S_IWUSR) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        try writeAll(data, to: descriptor)
+        guard fsync(descriptor) == 0,
+              renameat(directoryDescriptor, temporaryName, directoryDescriptor, finalName) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        published = true
+    }
+
+    private func writeAll(_ data: Data, to descriptor: Int32) throws {
+        var remaining = data
+        while !remaining.isEmpty {
+            let count = remaining.withUnsafeBytes { bytes in
+                Darwin.write(descriptor, bytes.baseAddress, bytes.count)
+            }
+            guard count > 0 else { throw EndpointUpdateStoreError.persistence }
+            remaining.removeFirst(count)
+        }
+    }
+
+    private struct Record: Codable {
+        let manifestTransport: Data
+    }
+}
+
+package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, @unchecked Sendable {
+    private static let recordName = "endpoint-update-rollback-floor-v1"
+    private static let temporaryName = ".endpoint-update-rollback-floor-v1.tmp"
+    private static let lockName = ".endpoint-update-rollback-floor-v1.lock"
+    private static let processLock = NSLock()
+
+    private let directory: String
+    private let expectedOwnerID: uid_t
+    private let expectedGroupID: gid_t
+
+    package init() {
+        directory = "/private/var/db/brewmdm"
+        expectedOwnerID = geteuid()
+        expectedGroupID = getegid()
+    }
+
+    package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+    }
+
+    package func advance(to candidate: UInt64) throws -> EndpointUpdateRollbackFloorAcceptance {
+        try withExclusiveLock { directoryDescriptor in
+            guard let existing = try currentUnlocked(directoryDescriptor: directoryDescriptor) else {
+                try write(candidate, directoryDescriptor: directoryDescriptor)
+                return .advanced
+            }
+            guard candidate >= existing else { return .rejected }
+            guard candidate != existing else { return .unchanged }
+            try write(candidate, directoryDescriptor: directoryDescriptor)
+            return .advanced
+        }
+    }
+
+    package func current() throws -> UInt64? {
+        try withExclusiveLock { try currentUnlocked(directoryDescriptor: $0) }
+    }
+
+    private func withExclusiveLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
+        let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+        defer { _ = close(directoryDescriptor) }
+        var status = stat()
+        guard fstat(directoryDescriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFDIR,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        let lockDescriptor = openat(directoryDescriptor, Self.lockName, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
+        guard lockDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+        defer { _ = close(lockDescriptor) }
+        guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
+              fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
+              flock(lockDescriptor, LOCK_EX) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        defer { _ = flock(lockDescriptor, LOCK_UN) }
+        return try body(directoryDescriptor)
+    }
+
+    private func currentUnlocked(directoryDescriptor: Int32) throws -> UInt64? {
+        let descriptor = openat(
+            directoryDescriptor,
+            Self.recordName,
+            O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw EndpointUpdateStoreError.persistence
+        }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              status.st_size > 0,
+              status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        var bytes = Data(count: Int(status.st_size))
+        let count = bytes.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+        guard count == bytes.count,
+              let text = String(data: bytes, encoding: .utf8),
+              let floor = UInt64(text),
+              String(floor) == text
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        return floor
+    }
+
+    private func write(_ floor: UInt64, directoryDescriptor: Int32) throws {
+        let descriptor = openat(
+            directoryDescriptor,
+            Self.temporaryName,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            S_IRUSR | S_IWUSR
+        )
+        guard descriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+        var published = false
+        defer {
+            _ = close(descriptor)
+            if !published { _ = unlinkat(directoryDescriptor, Self.temporaryName, 0) }
+        }
+        guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+              fchmod(descriptor, S_IRUSR | S_IWUSR) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        let data = Data(String(floor).utf8)
+        let count = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+        guard count == data.count,
+              fsync(descriptor) == 0,
+              renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        published = true
+    }
+}

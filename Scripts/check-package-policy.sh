@@ -19,7 +19,7 @@ url='https://github.com/brewmdm/protocol.git'
 test "$(grep -Fxc "let protocolRevision = \"$revision\"" "$manifest")" -eq 1 || fail
 test "$(grep -Fc "url: \"$url\"" "$manifest")" -eq 1 || fail
 test "$(grep -Fc 'revision: protocolRevision' "$manifest")" -eq 1 || fail
-test "$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest")" -eq 18 || fail
+test "$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest")" -eq 20 || fail
 test "$(grep -Fc '.package(' "$manifest")" -eq 1 || fail
 if grep -Eq 'branch:|from:|exact:|\.upToNext|\.range' "$manifest"; then fail; fi
 

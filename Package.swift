@@ -83,6 +83,12 @@ let package = Package(
             ]
         ),
         .target(
+            name: "BrewMDMEndpointUpdate",
+            dependencies: [
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .target(
             name: "BrewMDMServiceLifecycle",
             path: "Sources/BrewMDMServiceLifecycle",
             exclude: ["BrewMDMUserAgentMain.swift"]
@@ -241,6 +247,13 @@ let package = Package(
             name: "BrewMDMPolicyTests",
             dependencies: [
                 "BrewMDMPolicy",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .testTarget(
+            name: "BrewMDMEndpointUpdateTests",
+            dependencies: [
+                "BrewMDMEndpointUpdate",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
         ),
