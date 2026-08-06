@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -529,7 +530,7 @@ struct URLSessionAgentHTTPTransportTests {
   }
 
   private func acknowledgementBytes() throws -> Data {
-    try JSONEncoder().encode(
+    return try JSONEncoder().encode(
       OperationAcknowledgementRequestV1(
         operationId: "10000000-0000-4000-8000-000000000001",
         deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
@@ -555,14 +556,21 @@ struct URLSessionAgentHTTPTransportTests {
   }
 
   private func outputChunkBytes() throws -> Data {
-    try JSONEncoder().encode(
+    let payload = try buildOperationOutputSummaryBytesV1(
+      OperationOutputSummaryV1(
+        stdoutCategories: [], stderrCategories: [], termination: "succeeded"
+      )
+    )
+    return try JSONEncoder().encode(
       OperationOutputChunkV1(
         operationId: "10000000-0000-4000-8000-000000000001",
         deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
         offerDigest: Self.digest,
         ordinal: 0,
-        payloadDigest: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
-        payload: ""
+        payloadDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+          Data(SHA256.hash(data: payload))
+        ),
+        payload: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(payload)
       )
     )
   }

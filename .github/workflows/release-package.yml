@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: brewmdm/protocol
-          ref: 2215bdeaba0ffa51078f7195a46cab755931f3c8
+          ref: 2171e281f80a544e38f0e351c844ac5fbf9c8dae
           path: .private-dependencies/protocol
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
@@ -45,7 +45,7 @@ jobs:
       - name: Configure immutable protocol mirror
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol" rev-parse HEAD)" = \
-            '2215bdeaba0ffa51078f7195a46cab755931f3c8'
+            '2171e281f80a544e38f0e351c844ac5fbf9c8dae'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
