@@ -112,24 +112,6 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
-          # SwiftPM keeps a bare clone of the mirror under $HOME, which persists
-          # between jobs on the self-hosted runner. That cached clone is made from
-          # a fetch-depth:1 checkout, so it is shallow with no refs and cannot
-          # advance to a newer protocol commit: the next ref bump fails with
-          # "fatal: unable to read tree". Drop this workspace's entry before
-          # resolving. Match on remote.origin.url rather than clearing the whole
-          # cache - the three runners share $HOME, so a blanket delete would race
-          # concurrently running jobs.
-          cache_root="$HOME/Library/Caches/org.swift.swiftpm/repositories"
-          mirror="file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
-          if [ -d "$cache_root" ]; then
-            for entry in "$cache_root"/*; do
-              [ -d "$entry" ] || continue
-              if [ "$(git -C "$entry" config --get remote.origin.url 2>/dev/null)" = "$mirror" ]; then
-                rm -rf "$entry"
-              fi
-            done
-          fi
 
       - name: Run packaging checks
         shell: bash
@@ -165,24 +147,6 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
-          # SwiftPM keeps a bare clone of the mirror under $HOME, which persists
-          # between jobs on the self-hosted runner. That cached clone is made from
-          # a fetch-depth:1 checkout, so it is shallow with no refs and cannot
-          # advance to a newer protocol commit: the next ref bump fails with
-          # "fatal: unable to read tree". Drop this workspace's entry before
-          # resolving. Match on remote.origin.url rather than clearing the whole
-          # cache - the three runners share $HOME, so a blanket delete would race
-          # concurrently running jobs.
-          cache_root="$HOME/Library/Caches/org.swift.swiftpm/repositories"
-          mirror="file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
-          if [ -d "$cache_root" ]; then
-            for entry in "$cache_root"/*; do
-              [ -d "$entry" ] || continue
-              if [ "$(git -C "$entry" config --get remote.origin.url 2>/dev/null)" = "$mirror" ]; then
-                rm -rf "$entry"
-              fi
-            done
-          fi
 
       - name: Restore SwiftPM build cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -227,24 +191,6 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
-          # SwiftPM keeps a bare clone of the mirror under $HOME, which persists
-          # between jobs on the self-hosted runner. That cached clone is made from
-          # a fetch-depth:1 checkout, so it is shallow with no refs and cannot
-          # advance to a newer protocol commit: the next ref bump fails with
-          # "fatal: unable to read tree". Drop this workspace's entry before
-          # resolving. Match on remote.origin.url rather than clearing the whole
-          # cache - the three runners share $HOME, so a blanket delete would race
-          # concurrently running jobs.
-          cache_root="$HOME/Library/Caches/org.swift.swiftpm/repositories"
-          mirror="file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
-          if [ -d "$cache_root" ]; then
-            for entry in "$cache_root"/*; do
-              [ -d "$entry" ] || continue
-              if [ "$(git -C "$entry" config --get remote.origin.url 2>/dev/null)" = "$mirror" ]; then
-                rm -rf "$entry"
-              fi
-            done
-          fi
 
       - name: Restore SwiftPM build cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
