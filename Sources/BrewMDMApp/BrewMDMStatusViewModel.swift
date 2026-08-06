@@ -49,19 +49,26 @@ final class BrewMDMStatusViewModel: ObservableObject {
     @Published private(set) var isRefreshing = false
 
     private let client: any BrewMDMDaemonStatusRequesting
+    private var refreshGeneration = 0
 
     init(client: any BrewMDMDaemonStatusRequesting) {
         self.client = client
     }
 
     func refresh() async {
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
         isRefreshing = true
-        defer { isRefreshing = false }
         do {
-            status = BrewMDMAppStatus(snapshot: try await client.status())
+            let snapshot = try await client.status()
+            guard generation == refreshGeneration else { return }
+            status = BrewMDMAppStatus(snapshot: snapshot)
         } catch {
+            guard generation == refreshGeneration else { return }
             status = .unavailable
         }
+        guard generation == refreshGeneration else { return }
+        isRefreshing = false
     }
 }
 
