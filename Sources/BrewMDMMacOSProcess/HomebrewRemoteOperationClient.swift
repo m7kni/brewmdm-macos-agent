@@ -1,0 +1,247 @@
+import BrewMDMProtocol
+import Foundation
+
+// The operation protocol intentionally owns message bytes but not HTTP routes or
+// device authentication. The daemon supplies authenticated, route-bound closures.
+package struct HomebrewRemoteOperationHTTPPorts: Sendable {
+    package let longPollOffer: @Sendable () async throws -> Data?
+    package let acknowledge: @Sendable (Data) async throws -> Data
+    package let start: @Sendable (Data) async throws -> Data
+    package let outputChunk: @Sendable (Data) async throws -> Data
+    package let result: @Sendable (Data) async throws -> Data
+
+    package init(
+        longPollOffer: @escaping @Sendable () async throws -> Data?,
+        acknowledge: @escaping @Sendable (Data) async throws -> Data,
+        start: @escaping @Sendable (Data) async throws -> Data,
+        outputChunk: @escaping @Sendable (Data) async throws -> Data,
+        result: @escaping @Sendable (Data) async throws -> Data
+    ) {
+        self.longPollOffer = longPollOffer
+        self.acknowledge = acknowledge
+        self.start = start
+        self.outputChunk = outputChunk
+        self.result = result
+    }
+}
+
+package enum HomebrewRemoteOperationClientError: Error, Equatable, Sendable {
+    case invalidOffer
+    case invalidReceipt
+    case deliveryFailed
+    case cancelled
+}
+
+// This client has no URL, credential, logging, or process-launch responsibility.
+// It only replays exact typed protocol messages through authenticated HTTP ports.
+package struct HomebrewRemoteOperationClient: Sendable {
+    private let ports: HomebrewRemoteOperationHTTPPorts
+    private let now: @Sendable () -> UInt64
+    private let wait: @Sendable (UInt64) async -> Void
+
+    package init(
+        ports: HomebrewRemoteOperationHTTPPorts,
+        now: @escaping @Sendable () -> UInt64,
+        wait: @escaping @Sendable (UInt64) async -> Void = { seconds in
+            // Task.sleep observes cancellation. retry checks cancellation again after
+            // the injected wait so test doubles may remain non-throwing.
+            try? await Task.sleep(for: .seconds(Int64(seconds)))
+        }
+    ) {
+        self.ports = ports
+        self.now = now
+        self.wait = wait
+    }
+
+    package func pollOffer() async throws -> OperationOfferV1? {
+        guard let bytes = try await retry(ports.longPollOffer) else { return nil }
+        do {
+            let offer = try decodeOperationOfferV1(bytes)
+            guard offer.leaseExpiresAt > now() else {
+                throw HomebrewRemoteOperationClientError.invalidOffer
+            }
+            return offer
+        } catch let error as HomebrewRemoteOperationClientError {
+            throw error
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidOffer
+        }
+    }
+
+    package func acknowledge(
+        _ request: OperationAcknowledgementRequestV1
+    ) async throws -> OperationAcknowledgementReceiptV1 {
+        let bytes = try acknowledgementBytes(request)
+        return try await acknowledge(requestBytes: bytes)
+    }
+
+    package func acknowledge(
+        requestBytes: Data
+    ) async throws -> OperationAcknowledgementReceiptV1 {
+        let request: OperationAcknowledgementRequestV1
+        do { request = try decodeOperationAcknowledgementRequestV1(requestBytes) }
+        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+        let response = try await retry { try await ports.acknowledge(requestBytes) }
+        do {
+            let receipt = try decodeOperationAcknowledgementReceiptV1(response)
+            guard receipt.operationId == request.operationId,
+                  receipt.deliveryAttemptId == request.deliveryAttemptId,
+                  receipt.offerDigest == request.offerDigest,
+                  receipt.journalDigest == request.journalDigest
+            else { throw HomebrewRemoteOperationClientError.invalidReceipt }
+            return receipt
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidReceipt
+        }
+    }
+
+    package func start(_ request: OperationStartRequestV1) async throws -> OperationStartReceiptV1 {
+        let bytes = try startBytes(request)
+        return try await start(requestBytes: bytes)
+    }
+
+    package func start(requestBytes: Data) async throws -> OperationStartReceiptV1 {
+        let request: OperationStartRequestV1
+        do { request = try decodeOperationStartRequestV1(requestBytes) }
+        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+        let response = try await retry { try await ports.start(requestBytes) }
+        do {
+            let receipt = try decodeOperationStartReceiptV1(response)
+            guard receipt.operationId == request.operationId,
+                  receipt.deliveryAttemptId == request.deliveryAttemptId,
+                  receipt.offerDigest == request.offerDigest,
+                  receipt.policyIdentity == request.policyIdentity
+            else { throw HomebrewRemoteOperationClientError.invalidReceipt }
+            return receipt
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidReceipt
+        }
+    }
+
+    package func sendOutputChunk(
+        _ chunk: OperationOutputChunkV1
+    ) async throws -> OperationOutputChunkReceiptV1 {
+        let bytes = try outputChunkBytes(chunk)
+        let response = try await retry { try await ports.outputChunk(bytes) }
+        do {
+            let receipt = try decodeOperationOutputChunkReceiptV1(response)
+            guard receipt.operationId == chunk.operationId,
+                  receipt.deliveryAttemptId == chunk.deliveryAttemptId,
+                  receipt.offerDigest == chunk.offerDigest,
+                  receipt.ordinal == chunk.ordinal,
+                  receipt.payloadDigest == chunk.payloadDigest
+            else { throw HomebrewRemoteOperationClientError.invalidReceipt }
+            return receipt
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidReceipt
+        }
+    }
+
+    package func sendResult(_ result: OperationResultV1) async throws -> OperationResultReceiptV1 {
+        let bytes = try resultBytes(result)
+        return try await sendResult(resultBytes: bytes)
+    }
+
+    package func sendResult(resultBytes: Data) async throws -> OperationResultReceiptV1 {
+        let result: OperationResultV1
+        do { result = try decodeOperationResultV1(resultBytes) }
+        catch { throw HomebrewRemoteOperationClientError.deliveryFailed }
+        let response = try await retry { try await ports.result(resultBytes) }
+        do {
+            let receipt = try decodeOperationResultReceiptV1(response)
+            let manifestDigest = try digestText(.outputManifest(result.outputManifest))
+            guard receipt.operationId == result.operationId,
+                  receipt.deliveryAttemptId == result.deliveryAttemptId,
+                  receipt.offerDigest == result.offerDigest,
+                  receipt.containmentReportDigest == result.containmentReportDigest,
+                  receipt.outputManifestDigest == manifestDigest
+            else { throw HomebrewRemoteOperationClientError.invalidReceipt }
+            return receipt
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidReceipt
+        }
+    }
+
+    // Outbound JSON is untrusted until it has passed the protocol's concrete strict
+    // decoder. This keeps malformed typed values from reaching a transport port.
+    private func acknowledgementBytes(_ request: OperationAcknowledgementRequestV1) throws -> Data {
+        do {
+            let bytes = try JSONEncoder().encode(request)
+            guard try decodeOperationAcknowledgementRequestV1(bytes) == request else {
+                throw HomebrewRemoteOperationClientError.deliveryFailed
+            }
+            return bytes
+        } catch {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
+    }
+
+    private func startBytes(_ request: OperationStartRequestV1) throws -> Data {
+        do {
+            let bytes = try JSONEncoder().encode(request)
+            guard try decodeOperationStartRequestV1(bytes) == request else {
+                throw HomebrewRemoteOperationClientError.deliveryFailed
+            }
+            return bytes
+        } catch {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
+    }
+
+    private func outputChunkBytes(_ chunk: OperationOutputChunkV1) throws -> Data {
+        do {
+            let bytes = try JSONEncoder().encode(chunk)
+            guard try decodeOperationOutputChunkV1(bytes) == chunk else {
+                throw HomebrewRemoteOperationClientError.deliveryFailed
+            }
+            return bytes
+        } catch {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
+    }
+
+    private func resultBytes(_ result: OperationResultV1) throws -> Data {
+        do {
+            let bytes = try JSONEncoder().encode(result)
+            guard try decodeOperationResultV1(bytes) == result else {
+                throw HomebrewRemoteOperationClientError.deliveryFailed
+            }
+            return bytes
+        } catch {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
+    }
+
+    private func digestText(_ message: OperationMessageV1) throws -> String {
+        do { return DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(try hashOperationV1(message)) } catch {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
+    }
+
+    private func retry<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let maximum = OperationTransportLimitsV1.maximumDeliveryAttempts
+        for attempt in 0 ..< maximum {
+            guard !Task.isCancelled else { throw HomebrewRemoteOperationClientError.cancelled }
+            do { return try await operation() } catch {
+                if Task.isCancelled { throw HomebrewRemoteOperationClientError.cancelled }
+                guard attempt + 1 < maximum else {
+                    throw HomebrewRemoteOperationClientError.deliveryFailed
+                }
+                let multiplier = UInt64(1) << min(attempt, 63)
+                let proposed = OperationTransportLimitsV1.retryBaseSeconds
+                    .multipliedReportingOverflow(by: multiplier)
+                let delay = min(
+                    OperationTransportLimitsV1.retryMaximumSeconds,
+                    proposed.overflow ? OperationTransportLimitsV1.retryMaximumSeconds : proposed.partialValue
+                )
+                await wait(delay)
+                guard !Task.isCancelled else {
+                    throw HomebrewRemoteOperationClientError.cancelled
+                }
+            }
+        }
+        throw HomebrewRemoteOperationClientError.deliveryFailed
+    }
+}

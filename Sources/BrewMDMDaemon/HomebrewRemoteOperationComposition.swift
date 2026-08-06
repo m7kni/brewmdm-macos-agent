@@ -1,0 +1,253 @@
+import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
+import BrewMDMMacOSProcess
+import BrewMDMPolicy
+import BrewMDMProtocol
+import BrewMDMReportingTransport
+import CryptoKit
+import Foundation
+
+package enum HomebrewRemoteOperationCompositionError: Error, Equatable, Sendable {
+    case unavailable
+}
+
+package struct HomebrewRemoteOperationComposition: Sendable {
+    private let worker: HomebrewRemoteOperationWorker
+
+    package init(
+        agentVersion: String,
+        custodian: BrewMDMEnrollmentCustodian,
+        bindingStore: any BrewMDMEnrollmentBindingStoring,
+        keyProvider: any DeviceIdentityKeyProvider,
+        policyStore: DarwinAtomicPolicyTrustStore,
+        inventoryCollector: HomebrewInventoryCollector
+    ) {
+        let authenticatedTransport = HomebrewRemoteAuthenticatedTransport(
+            custodian: custodian
+        )
+        let client = HomebrewRemoteOperationClient(
+            ports: authenticatedTransport.operationPorts(),
+            now: Self.unixSeconds
+        )
+        let journal = DarwinHomebrewRemoteOperationJournal()
+        let committer = HomebrewRemoteOperationJournalCommitter(
+            journal: journal,
+            client: client,
+            now: Self.unixSeconds
+        )
+        let policyProvider = HomebrewRemotePolicyProvider(store: policyStore)
+        let targetBindingProvider = HomebrewRemoteTargetBindingProvider(
+            bindingStore: bindingStore,
+            keyProvider: keyProvider
+        )
+        let reportLatch = DarwinHomebrewContainmentReportLatch()
+        let invocationGate = DarwinHomebrewContainmentInvocationGate()
+        let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
+            try await inventoryCollector.collect(agentVersion: agentVersion).content
+        }
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: policyProvider,
+            predictor: MacOSHomebrewDependencyPlanPredictor(),
+            stateCollector: stateCollector,
+            executor: MacOSHomebrewFixedOperationExecutor(),
+            reportSink: HomebrewContainmentReportSink { report in
+                try await authenticatedTransport.submitContainmentReport(report)
+            },
+            reportLatch: reportLatch
+        )
+        let adapter = HomebrewContainmentRemoteOperationAdapter(
+            invocationGate: invocationGate,
+            reportLatch: reportLatch,
+            targetBindingProvider: targetBindingProvider,
+            policyRefresher: HomebrewRemotePolicyRefresher(
+                custodian: custodian,
+                bindingStore: bindingStore,
+                store: policyStore
+            ),
+            policyIdentityProvider: policyProvider,
+            runner: coordinator,
+            committer: committer
+        )
+        worker = HomebrewRemoteOperationWorker(
+            client: client,
+            committer: committer,
+            adapter: adapter
+        )
+    }
+
+    package func run() async {
+        while !Task.isCancelled {
+            switch await worker.runCycle() {
+            case .cancelled:
+                return
+            case .immediateRepoll, .operationProcessed:
+                continue
+            case .recoveryRetry(let afterSeconds):
+                do {
+                    try await Task.sleep(for: .seconds(Int64(afterSeconds)))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private static func unixSeconds() -> UInt64 {
+        let seconds = Date().timeIntervalSince1970
+        return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
+    }
+}
+
+private struct HomebrewRemoteAuthenticatedTransport: Sendable {
+    let custodian: BrewMDMEnrollmentCustodian
+
+    func operationPorts() -> HomebrewRemoteOperationHTTPPorts {
+        HomebrewRemoteOperationHTTPPorts(
+            longPollOffer: { try await longPollOffer() },
+            acknowledge: { try await operationRequest($0, kind: .acknowledge) },
+            start: { try await operationRequest($0, kind: .start) },
+            outputChunk: { try await operationRequest($0, kind: .outputChunk) },
+            result: { try await operationRequest($0, kind: .result) }
+        )
+    }
+
+    func submitContainmentReport(_ report: HomebrewContainmentReportV1) async throws {
+        let (transport, credential) = try await authenticatedRequestContext()
+        let response = try await transport.containment(
+            body: try encodeHomebrewContainmentReportTransportV1(report),
+            credential: credential
+        )
+        guard response.statusCode == 200 else {
+            throw HomebrewRemoteOperationCompositionError.unavailable
+        }
+        try validateHomebrewContainmentReportReceiptV1(
+            response.body,
+            executionID: report.executionId
+        )
+    }
+
+    private enum OperationRequestKind {
+        case acknowledge
+        case start
+        case outputChunk
+        case result
+    }
+
+    private func longPollOffer() async throws -> Data? {
+        let (transport, credential) = try await authenticatedRequestContext()
+        return try await transport.longPollOperationOffer(credential: credential)
+    }
+
+    private func operationRequest(
+        _ body: Data,
+        kind: OperationRequestKind
+    ) async throws -> Data {
+        let (transport, credential) = try await authenticatedRequestContext()
+        switch kind {
+        case .acknowledge:
+            return try await transport.acknowledgeOperation(
+                body: body,
+                credential: credential
+            )
+        case .start:
+            return try await transport.startOperation(body: body, credential: credential)
+        case .outputChunk:
+            return try await transport.sendOperationOutputChunk(
+                body: body,
+                credential: credential
+            )
+        case .result:
+            return try await transport.sendOperationResult(
+                body: body,
+                credential: credential
+            )
+        }
+    }
+
+    private func authenticatedRequestContext() async throws
+        -> (URLSessionAgentHTTPTransport, DeviceSessionCredential)
+    {
+        let origin = try await custodian.reportingOrigin()
+        let credential = try await custodian.acquireSession()
+        return (try URLSessionAgentHTTPTransport(baseOrigin: origin), credential)
+    }
+}
+
+package struct HomebrewRemoteTargetBindingProvider:
+    HomebrewContainmentRemoteTargetBindingProviding, Sendable
+{
+    private let bindingStore: any BrewMDMEnrollmentBindingStoring
+    private let keyProvider: any DeviceIdentityKeyProvider
+
+    package init(
+        bindingStore: any BrewMDMEnrollmentBindingStoring,
+        keyProvider: any DeviceIdentityKeyProvider
+    ) {
+        self.bindingStore = bindingStore
+        self.keyProvider = keyProvider
+    }
+
+    package func currentTargetBinding() async throws
+        -> HomebrewContainmentRemoteTargetBinding
+    {
+        let binding = try bindingStore.read()
+        let signingKey = try await keyProvider.loadOrCreateSigningKey()
+        let publicKey = try await signingKey.publicKeyX963()
+        guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
+              publicKey.first == 0x04,
+              (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil
+        else {
+            throw HomebrewRemoteOperationCompositionError.unavailable
+        }
+        let fingerprint = Data(SHA256.hash(data: publicKey))
+        guard fingerprint == binding.keyFingerprint else {
+            throw HomebrewRemoteOperationCompositionError.unavailable
+        }
+        return HomebrewContainmentRemoteTargetBinding(
+            endpointID: binding.deviceID,
+            deviceKeyID: binding.keyID,
+            deviceKeyFingerprint: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                fingerprint
+            ),
+            authorityVersion: binding.deviceAuthorityVersion
+        )
+    }
+}
+
+private struct HomebrewRemotePolicyProvider:
+    HomebrewContainmentRemotePolicyIdentityProviding,
+    HomebrewPolicyEnforcementContextProviding,
+    Sendable
+{
+    let store: DarwinAtomicPolicyTrustStore
+
+    func currentPolicyIdentity() async throws -> HomebrewContainmentRemotePolicyIdentity {
+        let context = try await enforcementContext()
+        return HomebrewContainmentRemotePolicyIdentity(
+            effectiveRevision: context.effectiveRevision,
+            authenticatedEnvelopeDigest: context.authenticatedEnvelopeDigest
+        )
+    }
+
+    func enforcementContext() async throws -> PolicyEnforcementContext {
+        try await PolicyTrustManager(store: store).enforcementContext()
+    }
+}
+
+private struct HomebrewRemotePolicyRefresher:
+    HomebrewContainmentRemotePolicyRefreshing, Sendable
+{
+    let custodian: BrewMDMEnrollmentCustodian
+    let bindingStore: any BrewMDMEnrollmentBindingStoring
+    let store: DarwinAtomicPolicyTrustStore
+
+    func refresh() async throws {
+        let binding = try bindingStore.read()
+        let origin = try await custodian.reportingOrigin()
+        _ = try await PolicyRefreshClient(
+            sessionAcquirer: custodian,
+            transport: URLSessionAgentHTTPTransport(baseOrigin: origin),
+            store: store
+        ).refresh(authority: try binding.policyBootstrapAuthority())
+    }
+}

@@ -50,7 +50,8 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         )))
         #expect(events.values == [
             "gate-acquire", "journal", "latch", "binding", "refresh", "policy", "binding",
-            "execute", "binding", "start", "binding", "launch", "gate-release",
+            "execute", "binding", "start", "binding", "journal", "binding", "launch",
+            "gate-release",
         ])
     }
 
@@ -79,7 +80,7 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(events.values == [
             "gate-acquire", "journal", "latch",
             "decision-\(operation.operationID.uuidString.lowercased())",
-            "flush", "gate-release",
+            "flush-remote", "gate-release",
         ])
     }
 
@@ -109,7 +110,35 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(events.values == [
             "gate-acquire", "journal", "latch",
             "decision-\(operationA.uuidString.lowercased())",
-            "flush", "gate-release",
+            "flush-remote", "gate-release",
+        ])
+    }
+
+    @Test("local pending report recovery flushes without a remote committer")
+    func localPendingReportRecoveryDoesNotJournalRemoteDelivery() async throws {
+        let events = RemoteEventLog()
+        let operation = remoteOperation()
+        let pending = try remoteReport(executionID: operation.operationID)
+        let adapter = HomebrewContainmentRemoteOperationAdapter(
+            invocationGate: RemoteGate(events: events),
+            reportLatch: PendingRemoteLatch(events: events, report: pending),
+            targetBindingProvider: RemoteBindingProvider(
+                events: events,
+                binding: operation.targetBinding
+            ),
+            policyRefresher: RemotePolicyRefresher(events: events),
+            policyIdentityProvider: RemotePolicyIdentityProvider(
+                events: events,
+                identity: operation.policyIdentity
+            ),
+            runner: PendingRemoteRunner(events: events),
+            committer: LocalPendingCommitter(events: events)
+        )
+
+        #expect(try await adapter.run(operation) == .recoveredPendingReport)
+        #expect(events.values == [
+            "gate-acquire", "journal", "latch", "decision-local",
+            "flush-local", "gate-release",
         ])
     }
 
@@ -216,7 +245,7 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(await committer.failures == [.policyChanged])
     }
 
-    @Test("target authority loss after accepted start is terminal before launch")
+    @Test("target authority is revalidated after post-start work immediately before launch")
     func postStartTargetAuthorityLossPersistsTerminalFailure() async throws {
         let events = RemoteEventLog()
         let operation = remoteOperation()
@@ -230,7 +259,7 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
             events: events,
             bindings: [
                 operation.targetBinding, operation.targetBinding,
-                operation.targetBinding, changed,
+                operation.targetBinding, operation.targetBinding, changed,
             ]
         )
         let committer = RecordingPrelaunchCommitter(events: events)
@@ -304,17 +333,12 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
 
         #expect(try await adapter.run(operation) == .terminalReplay)
         #expect(events.values == [
-            "gate-acquire", "journal", "latch", "flush", "gate-release",
+            "gate-acquire", "journal", "latch", "flush-remote", "gate-release",
         ])
     }
 
-    @Test(arguments: [
-        HomebrewContainmentRemoteJournalPhase.preflightAccepted,
-        HomebrewContainmentRemoteJournalPhase.startAccepted,
-    ])
-    func resumableJournalPhasesExactReplayStartAndExecute(
-        _ phase: HomebrewContainmentRemoteJournalPhase
-    ) async throws {
+    @Test("preflight-accepted resumes exact start delivery and execution")
+    func preflightAcceptedResumesStartAndExecution() async throws {
         let events = RemoteEventLog()
         let operation = remoteOperation()
         let adapter = HomebrewContainmentRemoteOperationAdapter(
@@ -330,7 +354,7 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
                 identity: operation.policyIdentity
             ),
             runner: RemoteRunner(events: events),
-            committer: RemoteCommitter(events: events, phase: phase)
+            committer: RemoteCommitter(events: events, phase: .preflightAccepted)
         )
 
         guard case .executed = try await adapter.run(operation) else {
@@ -341,8 +365,8 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(events.values.contains("launch"))
     }
 
-    @Test("restart from accepted start executes once then replays terminal")
-    func acceptedStartRestartExecutesExactlyOnce() async throws {
+    @Test("restart from accepted start never relaunches an operation")
+    func acceptedStartRestartDoesNotRelaunch() async throws {
         let events = RemoteEventLog()
         let operation = remoteOperation()
         let committer = RepeatRunCommitter(
@@ -367,13 +391,11 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
             committer: committer
         )
 
-        guard case .executed = try await adapter.run(operation) else {
-            Issue.record("accepted-start restart did not execute")
-            return
-        }
-        #expect(try await adapter.run(operation) == .terminalReplay)
-        #expect(await runner.launchCount == 1)
-        #expect(await committer.terminalDecisionCount == 1)
+        #expect(
+            try await adapter.run(operation) == .journalAuthorityUnavailableOrCorrupt
+        )
+        #expect(await runner.launchCount == 0)
+        #expect(await committer.terminalDecisionCount == 0)
     }
 
     @Test("unproven pending report authority prevents delivery and clearance")
@@ -579,7 +601,9 @@ private struct UnavailableRemotePolicyIdentityProvider:
 
 private struct RemoteRunner: HomebrewContainmentRemoteOperationRunning {
     let events: RemoteEventLog
-    func flushPendingReport() -> HomebrewContainmentExecutionResult? { nil }
+    func flushPendingReport(
+        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    ) -> HomebrewContainmentExecutionResult? { nil }
     func executeRemote(
         _ operation: HomebrewContainmentRemoteOperation,
         committer: any HomebrewContainmentRemoteExecutionCommitting
@@ -597,6 +621,7 @@ private struct RemoteRunner: HomebrewContainmentRemoteOperationRunning {
                 count: Int(HomebrewContainmentReportV1Limits.digestBytes)
             )
         ))
+        _ = try await committer.journalAuthority(for: operation.operationID)
         events.append("launch")
         return HomebrewContainmentExecutionResult(
             outcome: .executedContained,
@@ -607,8 +632,10 @@ private struct RemoteRunner: HomebrewContainmentRemoteOperationRunning {
 
 private struct PendingRemoteRunner: HomebrewContainmentRemoteOperationRunning {
     let events: RemoteEventLog
-    func flushPendingReport() -> HomebrewContainmentExecutionResult? {
-        events.append("flush")
+    func flushPendingReport(
+        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    ) -> HomebrewContainmentExecutionResult? {
+        events.append(remoteCommitter == nil ? "flush-local" : "flush-remote")
         return nil
     }
     func executeRemote(
@@ -652,6 +679,10 @@ private struct RemoteCommitter: HomebrewContainmentRemoteExecutionCommitting {
     ) {}
     func persistTerminalDecision(
         _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) {}
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
     ) {}
 }
 
@@ -703,6 +734,10 @@ private actor RepeatRunCommitter: HomebrewContainmentRemoteExecutionCommitting {
         terminalDecisionCount += 1
         phase = .terminal
     }
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {}
 }
 
 private actor TerminalDecidingRemoteRunner: HomebrewContainmentRemoteOperationRunning {
@@ -713,7 +748,9 @@ private actor TerminalDecidingRemoteRunner: HomebrewContainmentRemoteOperationRu
         self.events = events
     }
 
-    func flushPendingReport() -> HomebrewContainmentExecutionResult? { nil }
+    func flushPendingReport(
+        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    ) -> HomebrewContainmentExecutionResult? { nil }
     func executeRemote(
         _ operation: HomebrewContainmentRemoteOperation,
         committer: any HomebrewContainmentRemoteExecutionCommitting
@@ -769,6 +806,10 @@ private struct UnavailableRecoveryCommitter:
     func persistTerminalDecision(
         _ decision: HomebrewContainmentRemoteTerminalDecision
     ) {}
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {}
 }
 
 private struct RecordingPendingCommitter: HomebrewContainmentRemoteExecutionCommitting {
@@ -796,6 +837,42 @@ private struct RecordingPendingCommitter: HomebrewContainmentRemoteExecutionComm
     func persistTerminalDecision(
         _ decision: HomebrewContainmentRemoteTerminalDecision
     ) {}
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {}
+}
+
+private struct LocalPendingCommitter: HomebrewContainmentRemoteExecutionCommitting {
+    let events: RemoteEventLog
+
+    func journalAuthority(
+        for operationID: UUID
+    ) -> HomebrewContainmentRemoteJournalAuthority {
+        events.append("journal")
+        return remoteJournalAuthority(operationID: operationID, phase: .startAccepted)
+    }
+    func recoverPendingReport(
+        executionID: UUID,
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) -> HomebrewContainmentRemotePendingReportRecovery {
+        events.append("decision-local")
+        return .localOrScheduledSafeToDeliver
+    }
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {}
+    func persistPrelaunchFailure(
+        _ context: HomebrewContainmentRemotePrelaunchFailureContext
+    ) {}
+    func persistTerminalDecision(
+        _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) {}
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {
+        Issue.record("local report recovery must not journal remote delivery")
+    }
 }
 
 enum RemoteJournalMismatch: CaseIterable, Equatable, Sendable {
@@ -838,6 +915,10 @@ private struct MismatchedJournalCommitter:
     ) {}
     func persistTerminalDecision(
         _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) {}
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
     ) {}
 }
 
@@ -884,6 +965,10 @@ private actor RecordingPrelaunchCommitter:
             terminalFailures.append(context.failure)
         }
     }
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {}
 }
 
 private enum RemoteTestError: Error {

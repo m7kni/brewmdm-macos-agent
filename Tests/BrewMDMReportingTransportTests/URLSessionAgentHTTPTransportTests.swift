@@ -103,6 +103,155 @@ struct URLSessionAgentHTTPTransportTests {
       ])
   }
 
+  @Test("remote operation transport uses fixed authenticated routes and timeouts")
+  func remoteOperationRoutes() async throws {
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: [Data("receipt".utf8)])
+    )
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 9, count: 32))
+    let acknowledgement = try acknowledgementBytes()
+    let start = try startBytes()
+    let output = try outputChunkBytes()
+    let result = try resultBytes()
+
+    #expect(try await transport.longPollOperationOffer(credential: credential) == Data("receipt".utf8))
+    _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
+    _ = try await transport.startOperation(body: start, credential: credential)
+    _ = try await transport.sendOperationOutputChunk(body: output, credential: credential)
+    _ = try await transport.sendOperationResult(body: result, credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.method) == ["POST", "POST", "POST", "POST", "POST"])
+    #expect(requests.map(\.path) == [
+      "/agent/v1/operations/poll",
+      "/agent/v1/operations/10000000-0000-4000-8000-000000000001/acknowledgements",
+      "/agent/v1/operations/10000000-0000-4000-8000-000000000001/starts",
+      "/agent/v1/operations/10000000-0000-4000-8000-000000000001/output-chunks",
+      "/agent/v1/operations/10000000-0000-4000-8000-000000000001/results",
+    ])
+    #expect(requests.map(\.contentType) == [nil, "application/json", "application/json", "application/json", "application/json"])
+    #expect(requests.map(\.body) == [Data(), acknowledgement, start, output, result])
+    #expect(requests.map(\.authorization) == Array(repeating: "Bearer CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk", count: 5))
+    #expect(requests.map(\.timeout) == [30, 120, 120, 120, 120])
+  }
+
+  @Test("remote operation transport accepts only a bounded 200 offer or 204 empty")
+  func remoteOperationPollResponses() async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+    let atLimit = Data(repeating: 1, count: Int(OperationTransportLimitsV1.offerIngressBytes))
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, bodyChunks: []))
+    #expect(try await transport.longPollOperationOffer(credential: credential) == nil)
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: [atLimit]))
+    #expect(try await transport.longPollOperationOffer(credential: credential) == atLimit)
+
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: [atLimit, Data([2])])
+    )
+    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+      _ = try await transport.longPollOperationOffer(credential: credential)
+    }
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 202, bodyChunks: []))
+    await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      _ = try await transport.longPollOperationOffer(credential: credential)
+    }
+  }
+
+  @Test("remote operation poll cancellation invalidates the URLSession with a fixed error")
+  func remoteOperationPollCancellation() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 4, count: 32))
+    let task = Task {
+      try await transport.longPollOperationOffer(credential: credential)
+    }
+    while AgentHTTPStubURLProtocol.capturedRequests().isEmpty {
+      await Task.yield()
+    }
+    task.cancel()
+
+    do {
+      _ = try await task.value
+      Issue.record("expected cancellation")
+    } catch {
+      #expect(error as? AgentHTTPTransportError == .cancelled)
+      #expect(String(describing: error) == "cancelled")
+    }
+    await AgentHTTPStubURLProtocol.waitForStop()
+    #expect(AgentHTTPStubURLProtocol.stopCount() == 1)
+  }
+
+  @Test("remote operation bodies are bounded and strictly decoded before a route exists")
+  func remoteOperationRequestValidation() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 6, count: 32))
+    let commandLimit = min(
+      Int(CommandLimitsV1.ingressBytes), Int(OperationTransportLimitsV1.messageIngressBytes)
+    )
+
+    await #expect(throws: AgentHTTPTransportError.invalidRequest) {
+      _ = try await transport.acknowledgeOperation(body: Data("{}".utf8), credential: credential)
+    }
+    let uppercaseOperationID = Data(
+      String(decoding: try acknowledgementBytes(), as: UTF8.self)
+        .replacingOccurrences(
+          of: "10000000-0000-4000-8000-000000000001",
+          with: "A0000000-0000-4000-8000-000000000001"
+        ).utf8
+    )
+    await #expect(throws: AgentHTTPTransportError.invalidRequest) {
+      _ = try await transport.acknowledgeOperation(body: uppercaseOperationID, credential: credential)
+    }
+    await #expect(throws: AgentHTTPTransportError.invalidRequest) {
+      _ = try await transport.startOperation(
+        body: Data(repeating: 0, count: commandLimit), credential: credential)
+    }
+    await #expect(throws: AgentHTTPTransportError.requestTooLarge) {
+      _ = try await transport.sendOperationResult(
+        body: Data(repeating: 0, count: commandLimit + 1), credential: credential)
+    }
+    await #expect(throws: AgentHTTPTransportError.requestTooLarge) {
+      _ = try await transport.sendOperationOutputChunk(
+        body: Data(repeating: 0, count: Int(OperationOutputLimitsV1.ingressBytes) + 1),
+        credential: credential)
+    }
+    #expect(AgentHTTPStubURLProtocol.capturedRequests().isEmpty)
+  }
+
+  @Test("remote operation receipts require bounded 200 responses and fixed errors")
+  func remoteOperationReceiptResponses() async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 5, count: 32))
+    let acknowledgement = try acknowledgementBytes()
+    let commandLimit = min(
+      Int(CommandLimitsV1.ingressBytes), Int(OperationTransportLimitsV1.messageIngressBytes)
+    )
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 201, bodyChunks: []))
+    await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
+    }
+    let atLimit = Data(repeating: 3, count: commandLimit)
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: [atLimit]))
+    #expect(try await transport.acknowledgeOperation(body: acknowledgement, credential: credential) == atLimit)
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: [atLimit, Data([4])])
+    )
+    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+      _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
+    }
+  }
+
   @Test("request bounds reject one byte over the generated control limit locally")
   func requestBounds() async throws {
     AgentHTTPStubURLProtocol.reset(
@@ -375,6 +524,68 @@ struct URLSessionAgentHTTPTransportTests {
       protocolClasses: [AgentHTTPStubURLProtocol.self]
     )
   }
+
+  private func acknowledgementBytes() throws -> Data {
+    try JSONEncoder().encode(
+      OperationAcknowledgementRequestV1(
+        operationId: "10000000-0000-4000-8000-000000000001",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+        offerDigest: Self.digest,
+        journalDigest: Self.digest,
+        acknowledgedAt: 1
+      )
+    )
+  }
+
+  private func startBytes() throws -> Data {
+    try JSONEncoder().encode(
+      OperationStartRequestV1(
+        operationId: "10000000-0000-4000-8000-000000000001",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+        offerDigest: Self.digest,
+        journalDigest: Self.digest,
+        policyIdentity: PolicyIdentityV1(effectiveRevision: 1, authenticatedEnvelopeDigest: Self.digest),
+        preStateDigest: Self.digest,
+        requestedAt: 1
+      )
+    )
+  }
+
+  private func outputChunkBytes() throws -> Data {
+    try JSONEncoder().encode(
+      OperationOutputChunkV1(
+        operationId: "10000000-0000-4000-8000-000000000001",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+        offerDigest: Self.digest,
+        ordinal: 0,
+        payloadDigest: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+        payload: ""
+      )
+    )
+  }
+
+  private func resultBytes() throws -> Data {
+    try JSONEncoder().encode(
+      OperationResultV1(
+        operationId: "10000000-0000-4000-8000-000000000001",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+        offerDigest: Self.digest,
+        journalDigest: Self.digest,
+        postStateDigest: nil,
+        containmentReportDigest: Self.digest,
+        outputManifest: OperationOutputManifestV1(
+          disposition: "not-captured",
+          chunkDigests: [],
+          aggregateDigest: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+          redactedBytes: 0,
+          truncated: false
+        ),
+        completedAt: 1
+      )
+    )
+  }
+
+  private static let digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 }
 
 extension String {

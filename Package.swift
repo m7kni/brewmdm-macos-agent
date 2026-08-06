@@ -95,6 +95,8 @@ let package = Package(
                 "BrewMDMHomebrewOwnership",
                 "BrewMDMDeviceIdentity",
                 "BrewMDMEnrollmentTransport",
+                "BrewMDMInventoryCollector",
+                "BrewMDMMacOSProcess",
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
                 "BrewMDMXPC",
@@ -111,6 +113,7 @@ let package = Package(
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
+                "HomebrewRemoteOperationComposition.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
@@ -136,6 +139,7 @@ let package = Package(
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
+                "HomebrewRemoteOperationComposition.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -152,6 +156,7 @@ let package = Package(
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
+                "HomebrewRemoteOperationComposition.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
@@ -261,6 +266,7 @@ let package = Package(
                 "BrewMDMHomebrewOwnership",
                 "BrewMDMDeviceIdentity",
                 "BrewMDMEnrollmentTransport",
+                "BrewMDMMacOSProcess",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]

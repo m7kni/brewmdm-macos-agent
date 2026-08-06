@@ -64,9 +64,37 @@ struct PolicyRefreshClientTests {
     let result = try await client.refresh(authority: fixture.authority)
 
     #expect(result == .accepted)
-    #expect(await sessions.count == 1)
+    #expect(await sessions.count == 2)
     #expect(await transport.requests == ["bootstrap", "effective"])
     #expect(try await PolicyTrustManager(store: store).enforcementContext().effectiveRevision == 11)
+  }
+
+  @Test("second session acquisition after bootstrap fails closed without fetching effective policy")
+  func secondSessionAcquisitionFailureStopsBeforeEffectivePolicy() async throws {
+    let fixture = try PolicyTestFixture()
+    let sessions = PolicyTestRetryingSessions(results: [
+      .success(try DeviceSessionCredential(bytes: Data(0 ..< 32))),
+      .failure(.terminal),
+    ])
+    let transport = PolicyTestTransport(
+      bootstrapResponse: AgentHTTPResponse(
+        statusCode: 200,
+        retryAfter: nil,
+        body: try JSONEncoder().encode(fixture.bootstrap)
+      )
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: sessions,
+      transport: transport,
+      store: InMemoryPolicyTrustStore()
+    )
+
+    await #expect(throws: PolicyRefreshError.unavailable) {
+      _ = try await client.refresh(authority: fixture.authority)
+    }
+
+    #expect(await sessions.count == 2)
+    #expect(await transport.requests == ["bootstrap"])
   }
 
   @Test("corrupt local trust fails closed before session or network acquisition")
@@ -161,7 +189,7 @@ struct PolicyRefreshClientTests {
     await #expect(throws: PolicyRefreshError.unavailable) {
       _ = try await client.refresh(authority: fixture.authority)
     }
-    #expect(await sessions.count == 1)
+    #expect(await sessions.count == 2)
     #expect(await transport.requests == ["bootstrap", "effective"])
   }
 
@@ -212,6 +240,20 @@ private actor PolicyTestSessions: DeviceSessionAcquiring {
   func acquireSession() throws -> DeviceSessionCredential {
     count += 1
     return try DeviceSessionCredential(bytes: Data(0..<32))
+  }
+}
+
+private actor PolicyTestRetryingSessions: DeviceSessionAcquiring {
+  private var results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]
+  private(set) var count = 0
+
+  init(results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]) {
+    self.results = results
+  }
+
+  func acquireSession() throws -> DeviceSessionCredential {
+    count += 1
+    return try results.removeFirst().get()
   }
 }
 

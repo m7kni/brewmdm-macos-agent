@@ -78,10 +78,10 @@ Task {
         return
     }
     let inventoryReporter: HomebrewInventoryReportClient
+    let policyStore = DarwinAtomicPolicyTrustStore()
     do {
         let origin = try await custodian.reportingOrigin()
         let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-        let policyStore = DarwinAtomicPolicyTrustStore()
         let authority = try bindingStore.read().policyBootstrapAuthority()
         let policyRefresh = PolicyRefreshClient(
             sessionAcquirer: custodian,
@@ -112,6 +112,14 @@ Task {
         return
     }
     _ = try? await inventoryReporter.report()
+    await HomebrewRemoteOperationComposition(
+        agentVersion: agentVersion,
+        custodian: custodian,
+        bindingStore: bindingStore,
+        keyProvider: deviceIdentityKeyProvider,
+        policyStore: policyStore,
+        inventoryCollector: inventoryCollector
+    ).run()
 }
 withExtendedLifetime((statusListener, statusStore, custodian, inventoryCollector)) {
     dispatchMain()

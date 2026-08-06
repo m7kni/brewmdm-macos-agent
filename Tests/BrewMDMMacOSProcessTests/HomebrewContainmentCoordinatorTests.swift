@@ -9,8 +9,8 @@ import Testing
 
 @Suite("Homebrew containment coordinator")
 struct HomebrewContainmentCoordinatorTests {
-    @Test("outdated projection does not add a second authoritative state hash frame")
-    func outdatedProjectionPreservesAuthoritativeStateHashContinuity() throws {
+    @Test("outdated state contributes to the authoritative state digest")
+    func outdatedStateContributesToAuthoritativeStateDigest() throws {
         let target = reference(.formula, "homebrew/core/git")
         let current = try authoritativeState([
             stateEntry(target, marker: 0x10, isOutdated: false),
@@ -19,7 +19,7 @@ struct HomebrewContainmentCoordinatorTests {
             stateEntry(target, marker: 0x10, isOutdated: true),
         ])
 
-        #expect(current.digest == outdated.digest)
+        #expect(current.digest != outdated.digest)
     }
 
     @Test("remote initial policy failure persists prelaunch evidence")
@@ -708,8 +708,8 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await executor.executionCount == 1)
     }
 
-    @Test("a successful replay clears the pending report before the next mutation")
-    func successfulReplayClearsPendingReport() async throws {
+    @Test("a later local invocation cannot infer retained report provenance")
+    func laterLocalInvocationCannotInferRetainedReportProvenance() async throws {
         let target = reference(.formula, "homebrew/core/git")
         let policy = try await makePolicyContext(
             formulae: rules(admission: .open),
@@ -746,10 +746,10 @@ struct HomebrewContainmentCoordinatorTests {
         )
 
         #expect(first.reportDeliveryPending)
-        #expect(!second.reportDeliveryPending)
-        #expect(latch.pendingReport() == nil)
-        #expect(await sink.submissionCount == 3)
-        #expect(await executor.executionCount == 2)
+        #expect(second == first)
+        #expect(latch.pendingReport() == first.report)
+        #expect(await sink.submissionCount == 1)
+        #expect(await executor.executionCount == 1)
     }
 
     @Test("failed post-mutation refinement preserves durable unknown evidence")
@@ -994,6 +994,247 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await executor.executionCount == 1)
         #expect(await committer.startCount == 1)
         #expect(await committer.decisionCount == 1)
+        #expect(await committer.reportDeliveryCount == 1)
+    }
+
+    @Test("remote report receipt is journalled before latch clearance")
+    func remoteReportDeliveryOrderingIsDurable() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x61)])
+        let events = CoordinatorEventLog()
+        let latch = OrderingReportLatch(events: events)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: FixedExecutor(),
+            reportSink: OrderingReportSink(events: events),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000231",
+                target: target,
+                policy: policy
+            ),
+            committer: OrderingRemoteCommitter(events: events)
+        )
+
+        #expect(!result.reportDeliveryPending)
+        #expect(events.values == [
+            "retain", "replace", "terminal", "submit", "delivery", "clear",
+        ])
+        #expect(latch.current == nil)
+    }
+
+    @Test("remote report delivery persistence failure keeps the latch")
+    func remoteReportDeliveryPersistenceFailureKeepsLatch() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x62)])
+        let events = CoordinatorEventLog()
+        let latch = OrderingReportLatch(events: events)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: FixedExecutor(),
+            reportSink: OrderingReportSink(events: events),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000232",
+                target: target,
+                policy: policy
+            ),
+            committer: OrderingRemoteCommitter(events: events, failDelivery: true)
+        )
+
+        #expect(result.reportDeliveryPending)
+        #expect(latch.current == result.report)
+        #expect(events.values == [
+            "retain", "replace", "terminal", "submit", "delivery",
+        ])
+    }
+
+    @Test("remote report submission failure never advances or clears the journal")
+    func remoteReportSubmissionFailureKeepsLatch() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x63)])
+        let events = CoordinatorEventLog()
+        let latch = OrderingReportLatch(events: events)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: FixedExecutor(),
+            reportSink: OrderingReportSink(events: events, failing: true),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(
+                id: "10000000-0000-4000-8000-000000000233",
+                target: target,
+                policy: policy
+            ),
+            committer: OrderingRemoteCommitter(events: events)
+        )
+
+        #expect(result.reportDeliveryPending)
+        #expect(latch.current == result.report)
+        #expect(events.values == ["retain", "replace", "terminal", "submit"])
+    }
+
+    @Test("remote restart journals report delivery before latch clearance")
+    func remoteRestartJournalsDeliveryBeforeClearance() async throws {
+        let events = CoordinatorEventLog()
+        let pending = try containmentReport(
+            executionID: UUID(
+                uuidString: "10000000-0000-4000-8000-000000000234"
+            )!
+        )
+        let latch = OrderingReportLatch(events: events, report: pending)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(failing: true),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: []),
+            executor: FixedExecutor(),
+            reportSink: OrderingReportSink(events: events),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.flushPendingReport(
+            remoteCommitter: OrderingRemoteCommitter(events: events)
+        )
+
+        #expect(result == nil)
+        #expect(events.values == ["submit", "delivery", "clear"])
+        #expect(latch.current == nil)
+    }
+
+    @Test("accepted-start recovery never invokes a predictor or executor")
+    func acceptedStartRecoveryNeverLaunchesAgain() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x78)])
+        let committer = RecordingRemoteCommitter()
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: [after]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = remoteOperation(
+            id: "10000000-0000-4000-8000-000000000244",
+            target: target,
+            policy: policy
+        )
+        let recovery = try HomebrewContainmentRemoteRecoveryContext(
+            plan: HomebrewDependencyPlanV2(
+                operation: .install, target: target, references: [target]
+            ),
+            preState: before
+        )
+
+        let result = try await coordinator.recoverRemoteStartAccepted(
+            operation, recoveryContext: recovery, committer: committer
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(await executor.executionCount == 0)
+        #expect(await committer.decisionCount == 1)
+    }
+
+    @Test("remote restart keeps the latch when delivery journalling fails")
+    func remoteRestartDeliveryJournalFailureKeepsLatch() async throws {
+        let events = CoordinatorEventLog()
+        let pending = try containmentReport(
+            executionID: UUID(
+                uuidString: "10000000-0000-4000-8000-000000000235"
+            )!
+        )
+        let latch = OrderingReportLatch(events: events, report: pending)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(failing: true),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: []),
+            executor: FixedExecutor(),
+            reportSink: OrderingReportSink(events: events),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.flushPendingReport(
+            remoteCommitter: OrderingRemoteCommitter(
+                events: events,
+                failDelivery: true
+            )
+        )
+
+        #expect(result?.reportDeliveryPending == true)
+        #expect(result?.report == pending)
+        #expect(events.values == ["submit", "delivery"])
+        #expect(latch.current == pending)
+    }
+
+    @Test("unproven restart provenance cannot submit or clear a retained report")
+    func unprovenRestartProvenanceFailsClosed() async throws {
+        let events = CoordinatorEventLog()
+        let pending = try containmentReport(
+            executionID: UUID(
+                uuidString: "10000000-0000-4000-8000-000000000236"
+            )!
+        )
+        let latch = OrderingReportLatch(events: events, report: pending)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(failing: true),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: []),
+            executor: FixedExecutor(),
+            reportSink: OrderingReportSink(events: events),
+            reportLatch: latch
+        )
+
+        let result = try await coordinator.flushPendingReport()
+
+        #expect(result?.reportDeliveryPending == true)
+        #expect(result?.report == pending)
+        #expect(events.values.isEmpty)
+        #expect(latch.current == pending)
     }
 
     @Test("remote formula upgrade refuses a target that is not outdated")
@@ -1610,6 +1851,109 @@ private actor ReportSink: HomebrewContainmentReportSinking {
     }
 }
 
+private final class CoordinatorEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    var values: [String] { lock.withLock { storage } }
+    func append(_ value: String) { lock.withLock { storage.append(value) } }
+}
+
+private struct OrderingReportSink: HomebrewContainmentReportSinking {
+    let events: CoordinatorEventLog
+    let failing: Bool
+
+    init(events: CoordinatorEventLog, failing: Bool = false) {
+        self.events = events
+        self.failing = failing
+    }
+
+    func submit(_ report: HomebrewContainmentReportV1) throws {
+        events.append("submit")
+        if failing { throw TestBoundaryError.unavailable }
+    }
+}
+
+private final class OrderingReportLatch:
+    HomebrewContainmentReportLatching, @unchecked Sendable
+{
+    private let lock = NSLock()
+    private let events: CoordinatorEventLog
+    private var report: HomebrewContainmentReportV1?
+
+    init(
+        events: CoordinatorEventLog,
+        report: HomebrewContainmentReportV1? = nil
+    ) {
+        self.events = events
+        self.report = report
+    }
+
+    var current: HomebrewContainmentReportV1? { lock.withLock { report } }
+    func pendingReport() -> HomebrewContainmentReportV1? { current }
+    func retain(_ report: HomebrewContainmentReportV1) {
+        lock.withLock { self.report = report }
+        events.append("retain")
+    }
+    func replace(
+        _ current: HomebrewContainmentReportV1,
+        with successor: HomebrewContainmentReportV1
+    ) {
+        lock.withLock { report = successor }
+        events.append("replace")
+    }
+    func clear(_ report: HomebrewContainmentReportV1) {
+        lock.withLock { self.report = nil }
+        events.append("clear")
+    }
+}
+
+private struct OrderingRemoteCommitter:
+    HomebrewContainmentRemoteExecutionCommitting
+{
+    let events: CoordinatorEventLog
+    let failDelivery: Bool
+
+    init(events: CoordinatorEventLog, failDelivery: Bool = false) {
+        self.events = events
+        self.failDelivery = failDelivery
+    }
+
+    func journalAuthority(
+        for operationID: UUID
+    ) -> HomebrewContainmentRemoteJournalAuthority {
+        HomebrewContainmentRemoteJournalAuthority(
+            operationID: operationID,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            phase: .startAccepted
+        )
+    }
+    func recoverPendingReport(
+        executionID: UUID,
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) -> HomebrewContainmentRemotePendingReportRecovery {
+        .remoteDecisionDurablyCommittedOrReplayed
+    }
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {}
+    func persistPrelaunchFailure(
+        _ context: HomebrewContainmentRemotePrelaunchFailureContext
+    ) {}
+    func persistTerminalDecision(
+        _ decision: HomebrewContainmentRemoteTerminalDecision
+    ) {
+        events.append("terminal")
+    }
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) throws {
+        events.append("delivery")
+        if failDelivery { throw TestBoundaryError.unavailable }
+    }
+}
+
 private struct RetainFailingReportLatch: HomebrewContainmentReportLatching {
     func pendingReport() -> HomebrewContainmentReportV1? { nil }
     func retain(_ report: HomebrewContainmentReportV1) throws {
@@ -1629,6 +1973,7 @@ private actor RecordingRemoteCommitter: HomebrewContainmentRemoteExecutionCommit
     private(set) var decisionCount = 0
     private(set) var terminalFailures: [HomebrewContainmentRemoteTerminalFailure] = []
     private(set) var prelaunchFailures: [HomebrewContainmentRemotePrelaunchFailure] = []
+    private(set) var reportDeliveryCount = 0
 
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
         startCount += 1
@@ -1641,7 +1986,7 @@ private actor RecordingRemoteCommitter: HomebrewContainmentRemoteExecutionCommit
             operationID: operationID,
             deliveryAttemptID: remoteDeliveryAttemptID,
             canonicalOfferDigest: remoteOfferDigest,
-            phase: .received
+            phase: .startAccepted
         )
     }
 
@@ -1667,6 +2012,13 @@ private actor RecordingRemoteCommitter: HomebrewContainmentRemoteExecutionCommit
             terminalFailures.append(context.failure)
         }
     }
+
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {
+        reportDeliveryCount += 1
+    }
 }
 
 private struct DecisionFailingRemoteCommitter:
@@ -1680,7 +2032,7 @@ private struct DecisionFailingRemoteCommitter:
             operationID: operationID,
             deliveryAttemptID: remoteDeliveryAttemptID,
             canonicalOfferDigest: remoteOfferDigest,
-            phase: .received
+            phase: .startAccepted
         )
     }
     func recoverPendingReport(
@@ -1698,6 +2050,10 @@ private struct DecisionFailingRemoteCommitter:
     ) throws {
         throw TestBoundaryError.unavailable
     }
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) {}
 }
 
 private let remoteDeliveryAttemptID = UUID(
@@ -1707,6 +2063,34 @@ private let remoteOfferDigest = Data(
     repeating: 0x55,
     count: Int(HomebrewContainmentReportV1Limits.digestBytes)
 )
+
+private func containmentReport(
+    executionID: UUID
+) throws -> HomebrewContainmentReportV1 {
+    let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+        Data(
+            repeating: 0x66,
+            count: Int(HomebrewContainmentReportV1Limits.digestBytes)
+        )
+    )
+    let report = HomebrewContainmentReportV1(
+        executionId: executionID.uuidString.lowercased(),
+        operation: .install,
+        target: HomebrewPackageReferenceV1(
+            kind: .formula,
+            identity: "homebrew/core/git"
+        ),
+        effectiveRevision: 7,
+        authenticatedEnvelopeDigest: digest,
+        planDigest: digest,
+        preStateDigest: digest,
+        postStateDigest: nil,
+        outcome: .containmentUnknown,
+        unexpectedChanges: []
+    )
+    _ = try buildHomebrewContainmentReportBytesV1(report)
+    return report
+}
 
 private struct UnavailableReportSink: HomebrewContainmentReportSinking {
     func submit(_ report: HomebrewContainmentReportV1) throws {

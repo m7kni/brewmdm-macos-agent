@@ -33,10 +33,10 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     authority: PolicyBootstrapAuthority
   ) async throws -> PolicyTrustAcceptance {
     let needsBootstrap = try await bootstrapRequirement()
-    let credential = try await acquireSession()
     let manager = PolicyTrustManager(store: store)
 
     if needsBootstrap {
+      let credential = try await acquireSession()
       let response = try await requestBootstrap(credential: credential)
       if response.statusCode == 503 {
         throw PolicyRefreshError.unavailable
@@ -57,6 +57,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       }
     }
 
+    let credential = try await acquireSession()
     let response = try await requestEffectivePolicy(credential: credential)
     if response.statusCode == 404 || response.statusCode == 503 {
       throw PolicyRefreshError.unavailable

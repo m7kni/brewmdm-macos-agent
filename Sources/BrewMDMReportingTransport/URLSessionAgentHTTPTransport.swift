@@ -9,11 +9,21 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
+  private static let operationPollPath = "/agent/v1/operations/poll"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
+  private static let operationOfferBodyLimit = Int(OperationTransportLimitsV1.offerIngressBytes)
+  private static let operationMessageBodyLimit = min(
+    Int(CommandLimitsV1.ingressBytes), Int(OperationTransportLimitsV1.messageIngressBytes)
+  )
+  private static let operationOutputBodyLimit = Int(OperationOutputLimitsV1.ingressBytes)
+  private static let operationPollTimeout = TimeInterval(
+    OperationTransportLimitsV1.longPollWaitSeconds + OperationTransportLimitsV1.recoveryPollSeconds
+  )
+  private static let operationMessageTimeout = TimeInterval(OperationTransportLimitsV1.offerLeaseSeconds)
 
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?
@@ -114,8 +124,90 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  package func longPollOperationOffer(
+    credential: DeviceSessionCredential
+  ) async throws -> Data? {
+    let response = try await send(
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Self.operationOfferBodyLimit,
+      path: Self.operationPollPath,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential,
+      timeoutInterval: Self.operationPollTimeout,
+      resourceTimeoutInterval: Self.operationPollTimeout
+    )
+    switch response.statusCode {
+    case 200:
+      return response.body
+    case 204 where response.body.isEmpty:
+      return nil
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  package func acknowledgeOperation(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let request = try strictAcknowledgementRequest(body)
+    return try await sendOperationReceipt(
+      body: body,
+      operationID: request.operationId,
+      routeSuffix: "acknowledgements",
+      bodyLimit: Self.operationMessageBodyLimit,
+      credential: credential
+    )
+  }
+
+  package func startOperation(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let request = try strictStartRequest(body)
+    return try await sendOperationReceipt(
+      body: body,
+      operationID: request.operationId,
+      routeSuffix: "starts",
+      bodyLimit: Self.operationMessageBodyLimit,
+      credential: credential
+    )
+  }
+
+  package func sendOperationOutputChunk(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let chunk = try strictOutputChunk(body)
+    return try await sendOperationReceipt(
+      body: body,
+      operationID: chunk.operationId,
+      routeSuffix: "output-chunks",
+      bodyLimit: Self.operationOutputBodyLimit,
+      credential: credential
+    )
+  }
+
+  package func sendOperationResult(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let result = try strictResult(body)
+    return try await sendOperationReceipt(
+      body: body,
+      operationID: result.operationId,
+      routeSuffix: "results",
+      bodyLimit: Self.operationMessageBodyLimit,
+      credential: credential
+    )
+  }
+
   static func makeConfiguration(
-    protocolClasses: [AnyClass]? = nil
+    protocolClasses: [AnyClass]? = nil,
+    requestTimeoutInterval: TimeInterval = 30,
+    resourceTimeoutInterval: TimeInterval = 60
   ) -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -124,8 +216,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.urlCredentialStorage = nil
-    configuration.timeoutIntervalForRequest = 30
-    configuration.timeoutIntervalForResource = 60
+    configuration.timeoutIntervalForRequest = requestTimeoutInterval
+    configuration.timeoutIntervalForResource = resourceTimeoutInterval
     configuration.protocolClasses = protocolClasses
     return configuration
   }
@@ -138,7 +230,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     path: String,
     sendsJSON: Bool = true,
     idempotencyKey: String?,
-    credential: DeviceSessionCredential?
+    credential: DeviceSessionCredential?,
+    timeoutInterval: TimeInterval = 30,
+    resourceTimeoutInterval: TimeInterval = 60
   ) async throws -> AgentHTTPResponse {
     guard body.map({ data in bodyLimit.map { data.count <= $0 } ?? false }) ?? true else {
       throw AgentHTTPTransportError.requestTooLarge
@@ -150,7 +244,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     var request = URLRequest(url: endpoint(path: path))
     request.httpMethod = method
     request.cachePolicy = .reloadIgnoringLocalCacheData
-    request.timeoutInterval = 30
+    request.timeoutInterval = timeoutInterval
     if sendsJSON {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
@@ -172,7 +266,11 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
 
     let delegate = AgentHTTPRedirectDenyingDelegate()
     let session = URLSession(
-      configuration: Self.makeConfiguration(protocolClasses: protocolClasses),
+      configuration: Self.makeConfiguration(
+        protocolClasses: protocolClasses,
+        requestTimeoutInterval: timeoutInterval,
+        resourceTimeoutInterval: resourceTimeoutInterval
+      ),
       delegate: delegate,
       delegateQueue: nil
     )
@@ -225,6 +323,62 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )!
     components.percentEncodedPath = path
     return components.url!
+  }
+
+  private func sendOperationReceipt(
+    body: Data,
+    operationID: String,
+    routeSuffix: String,
+    bodyLimit: Int,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let response = try await send(
+      body: body,
+      bodyLimit: bodyLimit,
+      responseBodyLimit: bodyLimit,
+      path: "/agent/v1/operations/\(operationID)/\(routeSuffix)",
+      idempotencyKey: nil,
+      credential: credential,
+      timeoutInterval: Self.operationMessageTimeout,
+      resourceTimeoutInterval: Self.operationMessageTimeout
+    )
+    guard response.statusCode == 200 else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    return response.body
+  }
+
+  private func strictAcknowledgementRequest(
+    _ body: Data
+  ) throws -> OperationAcknowledgementRequestV1 {
+    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationAcknowledgementRequestV1)
+  }
+
+  private func strictStartRequest(_ body: Data) throws -> OperationStartRequestV1 {
+    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationStartRequestV1)
+  }
+
+  private func strictOutputChunk(_ body: Data) throws -> OperationOutputChunkV1 {
+    try strictOperationBody(body, limit: Self.operationOutputBodyLimit, decodeOperationOutputChunkV1)
+  }
+
+  private func strictResult(_ body: Data) throws -> OperationResultV1 {
+    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationResultV1)
+  }
+
+  private func strictOperationBody<T>(
+    _ body: Data,
+    limit: Int,
+    _ decode: (Data) throws -> T
+  ) throws -> T {
+    guard body.count <= limit else {
+      throw AgentHTTPTransportError.requestTooLarge
+    }
+    do {
+      return try decode(body)
+    } catch {
+      throw AgentHTTPTransportError.invalidRequest
+    }
   }
 
   private static func isExactHTTPSOrigin(_ url: URL) -> Bool {

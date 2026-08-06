@@ -20,6 +20,56 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
         }
     }
 
+    fileprivate func canonicalRecoveryBytes() throws -> Data {
+        var output = Data()
+        try Self.appendRecoveryFrame(
+            Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8),
+            to: &output
+        )
+        for entry in entries {
+            try Self.appendRecoveryFrame(Data(entry.reference.kind.rawValue.utf8), to: &output)
+            try Self.appendRecoveryFrame(Data(entry.reference.identity.utf8), to: &output)
+            try Self.appendRecoveryFrame(entry.contentDigest, to: &output)
+            try Self.appendRecoveryFrame(Data([entry.isOutdated ? 1 : 0]), to: &output)
+        }
+        guard UInt64(output.count) <= OperationTransportLimitsV1.messageIngressBytes else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        return output
+    }
+
+    fileprivate init(canonicalRecoveryBytes bytes: Data) throws {
+        guard UInt64(bytes.count) <= OperationTransportLimitsV1.messageIngressBytes else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        var cursor = bytes.startIndex
+        guard try Self.readRecoveryFrame(bytes, cursor: &cursor)
+            == Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        var parsed: [Entry] = []
+        while cursor != bytes.endIndex {
+            let kindBytes = try Self.readRecoveryFrame(bytes, cursor: &cursor)
+            let identityBytes = try Self.readRecoveryFrame(bytes, cursor: &cursor)
+            let contentDigest = try Self.readRecoveryFrame(bytes, cursor: &cursor)
+            let outdated = try Self.readRecoveryFrame(bytes, cursor: &cursor)
+            guard let kind = String(data: kindBytes, encoding: .utf8),
+                  let identity = String(data: identityBytes, encoding: .utf8),
+                  let packageKind = HomebrewPackageKindV1(rawValue: kind),
+                  contentDigest.count == Int(HomebrewContainmentReportV1Limits.digestBytes),
+                  outdated == Data([0]) || outdated == Data([1])
+            else { throw HomebrewContainmentCoordinatorError.invalidState }
+            parsed.append(Entry(
+                reference: HomebrewPackageReferenceV1(kind: packageKind, identity: identity),
+                contentDigest: contentDigest,
+                isOutdated: outdated == Data([1])
+            ))
+        }
+        try self.init(entries: parsed)
+        guard try canonicalRecoveryBytes() == bytes else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+    }
+
     package let entries: [Entry]
     package let digest: Data
 
@@ -45,12 +95,16 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
 
     private static func hash(_ entries: [Entry]) throws -> Data {
         var bytes = Data()
-        for frame in [Data("brewmdm.homebrew-authoritative-state/v1".utf8)]
+        // v2 is a replacement commitment. `isOutdated` is execution authority for
+        // upgrades, so omitting it would allow the same digest to represent two
+        // materially different preconditions.
+        for frame in [Data("brewmdm.homebrew-authoritative-state/v2".utf8)]
             + entries.flatMap({ entry in
                 [
                     Data(entry.reference.kind.rawValue.utf8),
                     Data(entry.reference.identity.utf8),
                     entry.contentDigest,
+                    Data([entry.isOutdated ? 1 : 0]),
                 ]
             })
         {
@@ -74,6 +128,164 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
         }
         output.append(encodedLength)
         output.append(frame)
+    }
+
+    private static func appendRecoveryFrame(_ frame: Data, to output: inout Data) throws {
+        try appendFrame(frame, to: &output)
+    }
+
+    private static func readRecoveryFrame(_ bytes: Data, cursor: inout Data.Index) throws -> Data {
+        let lengthBytes = Int(HomebrewContainmentReportV1Limits.frameLengthBytes)
+        guard bytes.distance(from: cursor, to: bytes.endIndex) >= lengthBytes else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        var count = 0
+        for _ in 0 ..< lengthBytes {
+            count = (count << UInt8.bitWidth) | Int(bytes[cursor])
+            cursor = bytes.index(after: cursor)
+        }
+        guard count <= bytes.distance(from: cursor, to: bytes.endIndex) else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let end = bytes.index(cursor, offsetBy: count)
+        defer { cursor = end }
+        return Data(bytes[cursor ..< end])
+    }
+}
+
+package struct HomebrewContainmentRemoteRecoveryContext: Equatable, Sendable {
+    package let plan: HomebrewDependencyPlanV2
+    package let preState: HomebrewAuthoritativePackageState
+    package let planDigest: Data
+    package let preStateDigest: Data
+
+    package init(plan: HomebrewDependencyPlanV2, preState: HomebrewAuthoritativePackageState) throws {
+        let canonical = try canonicalizeHomebrewPackageReferencesV1(plan.references)
+        guard plan.references == canonical else { throw HomebrewContainmentCoordinatorError.invalidState }
+        self.plan = plan
+        self.preState = preState
+        planDigest = try hashHomebrewDependencyPlanV2(
+            operation: plan.operation, target: plan.target, references: plan.references
+        )
+        preStateDigest = preState.digest
+        _ = try canonicalBytes()
+    }
+
+    package init(canonicalBytes bytes: Data) throws {
+        guard UInt64(bytes.count) <= OperationTransportLimitsV1.messageIngressBytes else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        var cursor = bytes.startIndex
+        func frame() throws -> Data {
+            let lengthBytes = Int(HomebrewContainmentReportV1Limits.frameLengthBytes)
+            guard bytes.distance(from: cursor, to: bytes.endIndex) >= lengthBytes else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            var count = 0
+            for _ in 0 ..< lengthBytes {
+                count = (count << UInt8.bitWidth) | Int(bytes[cursor])
+                cursor = bytes.index(after: cursor)
+            }
+            guard count <= bytes.distance(from: cursor, to: bytes.endIndex) else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            let end = bytes.index(cursor, offsetBy: count)
+            defer { cursor = end }
+            return Data(bytes[cursor ..< end])
+        }
+        guard try frame() == Data("brewmdm.remote-start-recovery-context/v1".utf8) else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let planBytes = try frame()
+        let stateBytes = try frame()
+        let expectedPlanDigest = try frame()
+        let expectedStateDigest = try frame()
+        guard cursor == bytes.endIndex,
+              expectedPlanDigest.count == Int(HomebrewContainmentReportV1Limits.digestBytes),
+              expectedStateDigest.count == Int(HomebrewContainmentReportV1Limits.digestBytes)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        let decodedPlan = try Self.decodeCanonicalPlan(planBytes)
+        guard try buildHomebrewDependencyPlanBytesV2(
+            operation: decodedPlan.operation,
+            target: decodedPlan.target,
+            references: decodedPlan.references
+        ) == planBytes else { throw HomebrewContainmentCoordinatorError.invalidState }
+        let decodedState = try HomebrewAuthoritativePackageState(canonicalRecoveryBytes: stateBytes)
+        let rebuilt = try Self(plan: decodedPlan, preState: decodedState)
+        guard rebuilt.planDigest == expectedPlanDigest,
+              rebuilt.preStateDigest == expectedStateDigest,
+              try rebuilt.canonicalBytes() == bytes
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        self = rebuilt
+    }
+
+    package func canonicalBytes() throws -> Data {
+        var output = Data()
+        func append(_ frame: Data) throws {
+            var count = frame.count
+            var encoded = Data(repeating: 0, count: Int(HomebrewContainmentReportV1Limits.frameLengthBytes))
+            for index in encoded.indices.reversed() {
+                encoded[index] = UInt8(truncatingIfNeeded: count)
+                count >>= UInt8.bitWidth
+            }
+            guard count == 0 else { throw HomebrewContainmentCoordinatorError.invalidState }
+            output.append(encoded); output.append(frame)
+        }
+        try append(Data("brewmdm.remote-start-recovery-context/v1".utf8))
+        try append(try buildHomebrewDependencyPlanBytesV2(
+            operation: plan.operation, target: plan.target, references: plan.references
+        ))
+        try append(try preState.canonicalRecoveryBytes())
+        try append(planDigest)
+        try append(preStateDigest)
+        guard UInt64(output.count) <= OperationTransportLimitsV1.messageIngressBytes else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        return output
+    }
+
+    private static func decodeCanonicalPlan(_ bytes: Data) throws -> HomebrewDependencyPlanV2 {
+        var cursor = bytes.startIndex
+        func frame() throws -> Data {
+            let width = Int(HomebrewContainmentReportV1Limits.frameLengthBytes)
+            guard bytes.distance(from: cursor, to: bytes.endIndex) >= width else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            var count = 0
+            for _ in 0 ..< width {
+                count = (count << UInt8.bitWidth) | Int(bytes[cursor])
+                cursor = bytes.index(after: cursor)
+            }
+            guard count <= bytes.distance(from: cursor, to: bytes.endIndex) else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            let end = bytes.index(cursor, offsetBy: count)
+            defer { cursor = end }
+            return Data(bytes[cursor ..< end])
+        }
+        guard try frame() == Data(HomebrewDependencyPlanProtocolV1.domain.utf8),
+              try frame() == Data([HomebrewDependencyPlanProtocolV1.protocolVersionV2]),
+              let operationText = String(data: try frame(), encoding: .utf8),
+              let operation = HomebrewPolicyOperationV1(rawValue: operationText),
+              let targetKindText = String(data: try frame(), encoding: .utf8),
+              let targetKind = HomebrewPackageKindV1(rawValue: targetKindText),
+              let targetIdentity = String(data: try frame(), encoding: .utf8)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        let target = HomebrewPackageReferenceV1(kind: targetKind, identity: targetIdentity)
+        var references: [HomebrewPackageReferenceV1] = []
+        while cursor != bytes.endIndex {
+            guard let kindText = String(data: try frame(), encoding: .utf8),
+                  let kind = HomebrewPackageKindV1(rawValue: kindText),
+                  let identity = String(data: try frame(), encoding: .utf8)
+            else { throw HomebrewContainmentCoordinatorError.invalidState }
+            references.append(HomebrewPackageReferenceV1(kind: kind, identity: identity))
+        }
+        guard try buildHomebrewDependencyPlanBytesV2(
+            operation: operation, target: target, references: references
+        ) == bytes else { throw HomebrewContainmentCoordinatorError.invalidState }
+        return HomebrewDependencyPlanV2(
+            operation: operation, target: target, references: references
+        )
     }
 }
 
@@ -246,6 +458,89 @@ package actor HomebrewContainmentCoordinator:
             operation: remoteOperation.operation,
             target: remoteOperation.target,
             scheduledReconciliation: false
+        )
+    }
+
+    // A start receipt is irrevocable launch authority for the original live
+    // process only. After a crash we classify the saved before/after evidence;
+    // we never reconstruct a launch path from it.
+    package func recoverRemoteStartAccepted(
+        _ remoteOperation: HomebrewContainmentRemoteOperation,
+        recoveryContext: HomebrewContainmentRemoteRecoveryContext,
+        committer: any HomebrewContainmentRemoteExecutionCommitting
+    ) async throws -> HomebrewContainmentExecutionResult {
+        guard activeRemoteOperation == nil, activeRemoteCommitter == nil,
+              !isOperationInProgress else {
+            throw HomebrewContainmentCoordinatorError.operationInProgress
+        }
+        let computedPlanDigest = try hashHomebrewDependencyPlanV2(
+            operation: recoveryContext.plan.operation,
+            target: recoveryContext.plan.target,
+            references: recoveryContext.plan.references
+        )
+        guard recoveryContext.plan.operation == remoteOperation.operation.protocolOperation,
+              recoveryContext.plan.target == remoteOperation.target,
+              recoveryContext.planDigest == computedPlanDigest,
+              recoveryContext.preStateDigest == recoveryContext.preState.digest
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        activeRemoteOperation = remoteOperation
+        activeRemoteCommitter = committer
+        isRemoteStartAccepted = true
+        isOperationInProgress = true
+        defer {
+            activeRemoteOperation = nil
+            activeRemoteCommitter = nil
+            isRemoteStartAccepted = false
+            isOperationInProgress = false
+        }
+
+        let policy: PolicyEnforcementContext
+        do {
+            policy = try await policyProvider.enforcementContext()
+        } catch {
+            return try await persistRemoteTerminalFailure(.policyUnavailableOrChanged)
+        }
+        guard remotePolicyMatches(policy) else {
+            return try await persistRemoteTerminalFailure(.policyUnavailableOrChanged)
+        }
+        let currentState: HomebrewAuthoritativePackageState
+        do {
+            currentState = try await stateCollector.collect()
+        } catch {
+            return try await persistRemoteTerminalFailure(.authoritativeStateUnavailable)
+        }
+        let changes: [HomebrewStateChange]
+        do {
+            changes = try Self.diff(preState: recoveryContext.preState, postState: currentState)
+        } catch {
+            return try await persistRemoteTerminalFailure(.authoritativeStateUnavailable)
+        }
+        let predicted = Set(recoveryContext.plan.references.map(StateKey.init))
+        let unexpected = changes.compactMap { change -> HomebrewContainmentChangeV1? in
+            guard !predicted.contains(StateKey(change.reference)) else { return nil }
+            return HomebrewContainmentChangeV1(
+                reference: change.reference,
+                change: change.change,
+                admission: admission(for: change.reference, using: policy) == .admitted
+                    ? .admitted : .denied
+            )
+        }
+        guard UInt64(unexpected.count) <= HomebrewContainmentReportV1Limits.unexpectedChanges else {
+            return try await persistRemoteTerminalFailure(.authoritativeStateUnavailable)
+        }
+        // This calls the same report/latch/result ordering used after a live
+        // execution, but intentionally records unknown: state alone cannot
+        // prove whether the interrupted process completed.
+        return try await record(
+            outcome: .containmentUnknown,
+            executionID: remoteOperation.operationID,
+            operation: recoveryContext.plan.operation,
+            target: remoteOperation.target,
+            policy: policy,
+            planDigest: recoveryContext.planDigest,
+            preState: recoveryContext.preState,
+            postState: currentState,
+            unexpectedChanges: unexpected
         )
     }
 
@@ -456,7 +751,11 @@ package actor HomebrewContainmentCoordinator:
                     operation: remoteOperation.operation,
                     target: remoteOperation.target,
                     policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy),
-                    preStateDigest: immediatePreState.digest
+                    preStateDigest: immediatePreState.digest,
+                    recoveryContext: try HomebrewContainmentRemoteRecoveryContext(
+                        plan: plan,
+                        preState: immediatePreState
+                    )
                 )
             )
             isRemoteStartAccepted = true
@@ -501,6 +800,31 @@ package actor HomebrewContainmentCoordinator:
                     policy: policy,
                     planDigest: planDigest,
                     preState: preState
+                )
+            }
+            do {
+                let launchAuthority = try await activeRemoteCommitter.journalAuthority(
+                    for: remoteOperation.operationID
+                )
+                guard launchAuthority.operationID == remoteOperation.operationID,
+                      launchAuthority.deliveryAttemptID
+                        == remoteOperation.deliveryAttemptID,
+                      launchAuthority.canonicalOfferDigest
+                        == remoteOperation.canonicalOfferDigest,
+                      launchAuthority.phase == .startAccepted
+                else {
+                    return try await persistRemoteTerminalFailure(
+                        .authoritativeStateUnavailable
+                    )
+                }
+            } catch HomebrewContainmentRemoteOperationError.targetAuthorityChanged {
+                return HomebrewContainmentExecutionResult(
+                    outcome: .targetDenied,
+                    report: nil
+                )
+            } catch {
+                return try await persistRemoteTerminalFailure(
+                    .authoritativeStateUnavailable
                 )
             }
         }
@@ -638,8 +962,28 @@ package actor HomebrewContainmentCoordinator:
         return try await flushPendingReportWithoutLease()
     }
 
+    package func flushPendingReport(
+        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    ) async throws -> HomebrewContainmentExecutionResult? {
+        guard !isOperationInProgress else {
+            throw HomebrewContainmentCoordinatorError.operationInProgress
+        }
+        isOperationInProgress = true
+        defer { isOperationInProgress = false }
+        return try await flushPendingReportWithoutLease(
+            remoteCommitter: remoteCommitter
+        )
+    }
+
     private func flushPendingReportWithoutLease()
         async throws -> HomebrewContainmentExecutionResult?
+    {
+        try await flushPendingReportWithoutLease(remoteCommitter: nil)
+    }
+
+    private func flushPendingReportWithoutLease(
+        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    ) async throws -> HomebrewContainmentExecutionResult?
     {
         guard let pendingReport = try reportLatch.pendingReport() else { return nil }
         let pendingResult = HomebrewContainmentExecutionResult(
@@ -647,8 +991,20 @@ package actor HomebrewContainmentCoordinator:
             report: pendingReport,
             reportDeliveryPending: true
         )
+        // A retained report does not encode whether it came from local/scheduled
+        // work or from a remote operation. Without a remote journal witness its
+        // provenance is unknown, so submitting and clearing it would be able to
+        // bypass the remote result-commit ordering contract.
+        guard let remoteCommitter else { return pendingResult }
         do {
             try await reportSink.submit(pendingReport)
+            try await remoteCommitter.persistReportDelivery(
+                report: pendingReport,
+                canonicalDigest: try canonicalHomebrewContainmentReportDigest(
+                    pendingReport
+                )
+            )
+            try await remoteCommitter.deliverPendingResult()
         } catch {
             return pendingResult
         }
@@ -836,14 +1192,22 @@ package actor HomebrewContainmentCoordinator:
         )
         do {
             if let activeRemoteCommitter {
+                let canonicalDigest = try canonicalHomebrewContainmentReportDigest(report)
                 try await activeRemoteCommitter.persistTerminalDecision(
                     .report(
                         report,
-                        canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
+                        canonicalDigest: canonicalDigest
                     )
                 )
+                try await reportSink.submit(report)
+                try await activeRemoteCommitter.persistReportDelivery(
+                    report: report,
+                    canonicalDigest: canonicalDigest
+                )
+                try await activeRemoteCommitter.deliverPendingResult()
+            } else {
+                try await reportSink.submit(report)
             }
-            try await reportSink.submit(report)
         } catch {
             return pendingResult
         }

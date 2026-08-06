@@ -73,6 +73,27 @@ package struct HomebrewContainmentRemoteStartContext: Equatable, Sendable {
     package let target: HomebrewPackageReferenceV1
     package let policyIdentity: HomebrewContainmentRemotePolicyIdentity
     package let preStateDigest: Data
+    package let recoveryContext: HomebrewContainmentRemoteRecoveryContext?
+
+    package init(
+        operationID: UUID,
+        deliveryAttemptID: UUID,
+        canonicalOfferDigest: Data,
+        operation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1,
+        policyIdentity: HomebrewContainmentRemotePolicyIdentity,
+        preStateDigest: Data,
+        recoveryContext: HomebrewContainmentRemoteRecoveryContext? = nil
+    ) {
+        self.operationID = operationID
+        self.deliveryAttemptID = deliveryAttemptID
+        self.canonicalOfferDigest = canonicalOfferDigest
+        self.operation = operation
+        self.target = target
+        self.policyIdentity = policyIdentity
+        self.preStateDigest = preStateDigest
+        self.recoveryContext = recoveryContext
+    }
 }
 
 package enum HomebrewContainmentRemoteJournalPhase: Equatable, Sendable {
@@ -150,6 +171,9 @@ package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
         report: HomebrewContainmentReportV1,
         canonicalDigest: Data
     ) async throws -> HomebrewContainmentRemotePendingReportRecovery
+    func recoverStartAccepted(
+        for operationID: UUID
+    ) async throws -> HomebrewContainmentRemoteRecoveryContext
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws
     func persistPrelaunchFailure(
         _ context: HomebrewContainmentRemotePrelaunchFailureContext
@@ -157,6 +181,23 @@ package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
     func persistTerminalDecision(
         _ decision: HomebrewContainmentRemoteTerminalDecision
     ) async throws
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) async throws
+    func deliverPendingResult() async throws
+}
+
+package extension HomebrewContainmentRemoteExecutionCommitting {
+    func recoverStartAccepted(
+        for operationID: UUID
+    ) async throws -> HomebrewContainmentRemoteRecoveryContext {
+        throw HomebrewRemoteOperationJournalError.unavailable
+    }
+
+    // Test-only committers may model an already acknowledged result boundary.
+    // The concrete disk committer always overrides this with exact replay.
+    func deliverPendingResult() async throws {}
 }
 
 package protocol HomebrewContainmentRemoteTargetBindingProviding: Sendable {
@@ -172,11 +213,28 @@ package protocol HomebrewContainmentRemotePolicyIdentityProviding: Sendable {
 }
 
 package protocol HomebrewContainmentRemoteOperationRunning: Sendable {
-    func flushPendingReport() async throws -> HomebrewContainmentExecutionResult?
+    func flushPendingReport(
+        remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+    ) async throws -> HomebrewContainmentExecutionResult?
     func executeRemote(
         _ operation: HomebrewContainmentRemoteOperation,
         committer: any HomebrewContainmentRemoteExecutionCommitting
     ) async throws -> HomebrewContainmentExecutionResult
+    func recoverRemoteStartAccepted(
+        _ operation: HomebrewContainmentRemoteOperation,
+        recoveryContext: HomebrewContainmentRemoteRecoveryContext,
+        committer: any HomebrewContainmentRemoteExecutionCommitting
+    ) async throws -> HomebrewContainmentExecutionResult
+}
+
+package extension HomebrewContainmentRemoteOperationRunning {
+    func recoverRemoteStartAccepted(
+        _ operation: HomebrewContainmentRemoteOperation,
+        recoveryContext: HomebrewContainmentRemoteRecoveryContext,
+        committer: any HomebrewContainmentRemoteExecutionCommitting
+    ) async throws -> HomebrewContainmentExecutionResult {
+        throw HomebrewContainmentCoordinatorError.invalidState
+    }
 }
 
 package enum HomebrewContainmentRemoteOperationDisposition: Equatable, Sendable {
@@ -185,6 +243,7 @@ package enum HomebrewContainmentRemoteOperationDisposition: Equatable, Sendable 
     case reportDeliveryPending(HomebrewContainmentExecutionResult)
     case reportRecoveryUnavailableOrCorrupt
     case terminalReplay
+    case startOutcomeUnknown
     case journalAuthorityUnavailableOrCorrupt
     case targetAuthorityChanged
     case policyChanged
@@ -265,13 +324,47 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             guard recovery != .unavailableOrCorrupt else {
                 return .reportRecoveryUnavailableOrCorrupt
             }
-            if let pending = try await runner.flushPendingReport() {
+            let remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)? =
+                recovery == .remoteDecisionDurablyCommittedOrReplayed
+                    ? committer
+                    : nil
+            if let pending = try await runner.flushPendingReport(
+                remoteCommitter: remoteCommitter
+            ) {
                 return .reportDeliveryPending(pending)
             }
             return authority.phase == .terminal
                 ? .terminalReplay : .recoveredPendingReport
         }
-        guard authority.phase != .terminal else { return .terminalReplay }
+        if authority.phase == .terminal {
+            do { try await committer.deliverPendingResult() }
+            catch { return .journalAuthorityUnavailableOrCorrupt }
+            return .terminalReplay
+        }
+        if authority.phase == .startAccepted {
+            guard await targetBindingMatches(operation.targetBinding) else {
+                try await persistTerminalFailure(.targetAuthorityChanged, for: operation)
+                return .targetAuthorityChanged
+            }
+            do { try await policyRefresher.refresh() }
+            catch {
+                try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
+                return .policyChanged
+            }
+            guard (try? await policyIdentityProvider.currentPolicyIdentity())
+                == operation.policyIdentity,
+                await targetBindingMatches(operation.targetBinding)
+            else {
+                try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
+                return .policyChanged
+            }
+            let recovery: HomebrewContainmentRemoteRecoveryContext
+            do { recovery = try await committer.recoverStartAccepted(for: operation.operationID) }
+            catch { return .journalAuthorityUnavailableOrCorrupt }
+            return .executed(try await runner.recoverRemoteStartAccepted(
+                operation, recoveryContext: recovery, committer: committer
+            ))
+        }
         guard await targetBindingMatches(operation.targetBinding) else {
             try await persistPrelaunchFailure(.targetAuthorityChanged, for: operation)
             return .targetAuthorityChanged
@@ -325,6 +418,20 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         )
     }
 
+    private func persistTerminalFailure(
+        _ failure: HomebrewContainmentRemoteTerminalFailure,
+        for operation: HomebrewContainmentRemoteOperation
+    ) async throws {
+        try await committer.persistTerminalDecision(.failure(
+            HomebrewContainmentRemoteTerminalFailureContext(
+                operationID: operation.operationID,
+                deliveryAttemptID: operation.deliveryAttemptID,
+                canonicalOfferDigest: operation.canonicalOfferDigest,
+                failure: failure
+            )
+        ))
+    }
+
     private func targetBindingMatches(
         _ expected: HomebrewContainmentRemoteTargetBinding
     ) async -> Bool {
@@ -372,7 +479,19 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
     func journalAuthority(
         for operationID: UUID
     ) async throws -> HomebrewContainmentRemoteJournalAuthority {
-        try await downstream.journalAuthority(for: operationID)
+        let authority = try await downstream.journalAuthority(for: operationID)
+        guard await targetBindingMatches() else {
+            try await downstream.persistTerminalDecision(.failure(
+                HomebrewContainmentRemoteTerminalFailureContext(
+                    operationID: authority.operationID,
+                    deliveryAttemptID: authority.deliveryAttemptID,
+                    canonicalOfferDigest: authority.canonicalOfferDigest,
+                    failure: .targetAuthorityChanged
+                )
+            ))
+            throw HomebrewContainmentRemoteOperationError.targetAuthorityChanged
+        }
+        return authority
     }
 
     func recoverPendingReport(
@@ -387,6 +506,12 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
         )
     }
 
+    func recoverStartAccepted(
+        for operationID: UUID
+    ) async throws -> HomebrewContainmentRemoteRecoveryContext {
+        try await downstream.recoverStartAccepted(for: operationID)
+    }
+
     func persistPrelaunchFailure(
         _ context: HomebrewContainmentRemotePrelaunchFailureContext
     ) async throws {
@@ -397,6 +522,20 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
         _ decision: HomebrewContainmentRemoteTerminalDecision
     ) async throws {
         try await downstream.persistTerminalDecision(decision)
+    }
+
+    func persistReportDelivery(
+        report: HomebrewContainmentReportV1,
+        canonicalDigest: Data
+    ) async throws {
+        try await downstream.persistReportDelivery(
+            report: report,
+            canonicalDigest: canonicalDigest
+        )
+    }
+
+    func deliverPendingResult() async throws {
+        try await downstream.deliverPendingResult()
     }
 
     private func targetBindingMatches() async -> Bool {
