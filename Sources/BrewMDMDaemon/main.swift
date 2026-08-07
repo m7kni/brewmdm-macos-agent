@@ -137,16 +137,12 @@ Task {
     statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
     return
   }
-  do {
-    _ = try await inventoryReporter.report()
-    try? statusStore.recordCheckIn(at: currentUnixSeconds())
-  } catch {
-    if let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
-      reason: .inventoryPublicationUnavailable
-    ) {
-      statusStore.update(snapshot)
-    }
-  }
+  let inventoryPublisher = HomebrewInventoryPublicationPublisher(
+    report: { _ = try await inventoryReporter.report() },
+    statusStore: statusStore,
+    now: currentUnixSeconds
+  )
+  await inventoryPublisher.publish()
   await HomebrewRemoteOperationComposition(
     agentVersion: agentVersion,
     custodian: custodian,
@@ -154,7 +150,8 @@ Task {
     keyProvider: deviceIdentityKeyProvider,
     policyStore: policyStore,
     inventoryCollector: inventoryCollector,
-    statusStore: statusStore
+    statusStore: statusStore,
+    inventoryPublisher: inventoryPublisher
   ).run()
 }
 withExtendedLifetime(

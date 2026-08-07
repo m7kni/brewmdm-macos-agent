@@ -4,11 +4,86 @@ import BrewMDMMacOSProcess
 import BrewMDMPolicy
 import BrewMDMProtocol
 import BrewMDMReportingTransport
+import BrewMDMXPC
 import CryptoKit
 import Foundation
 
 package enum HomebrewRemoteOperationCompositionError: Error, Equatable, Sendable {
     case unavailable
+}
+
+package actor HomebrewInventoryPublicationPublisher {
+    package typealias Reporter = @Sendable () async throws -> Void
+
+    private let report: Reporter
+    private let statusStore: BrewMDMDaemonStatusStore
+    private let now: @Sendable () -> UInt64
+    private var pending = 0
+    private var draining = false
+
+    package init(
+        report: @escaping Reporter,
+        statusStore: BrewMDMDaemonStatusStore,
+        now: @escaping @Sendable () -> UInt64
+    ) {
+        self.report = report
+        self.statusStore = statusStore
+        self.now = now
+    }
+
+    // Enqueueing is deliberately non-blocking: result receipt handling must not wait for
+    // collection or its bounded reporting retries.
+    package func publish() {
+        pending += 1
+        guard !draining else { return }
+        draining = true
+        Task { await drain() }
+    }
+
+    private func drain() async {
+        while pending > 0 {
+            pending -= 1
+            do {
+                try await report()
+                try statusStore.recordCheckIn(at: now())
+            } catch {
+                if let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
+                    reason: .inventoryPublicationUnavailable
+                ) {
+                    statusStore.update(snapshot)
+                }
+            }
+        }
+        draining = false
+    }
+}
+
+package struct HomebrewInventoryPublicationTrigger: Sendable {
+    private let publisher: HomebrewInventoryPublicationPublisher
+
+    package init(publisher: HomebrewInventoryPublicationPublisher) {
+        self.publisher = publisher
+    }
+
+    package func resultAccepted(request: Data, receipt: Data) async {
+        guard let result = try? decodeOperationResultV1(request),
+              let response = try? decodeOperationResultReceiptV1(receipt),
+              let outputManifestDigest = try? digestText(.outputManifest(result.outputManifest)),
+              response.operationId == result.operationId,
+              response.deliveryAttemptId == result.deliveryAttemptId,
+              response.offerDigest == result.offerDigest,
+              response.containmentReportDigest == result.containmentReportDigest,
+              response.outputManifestDigest == outputManifestDigest,
+              response.targetState == "succeeded"
+        else {
+            return
+        }
+        await publisher.publish()
+    }
+
+    private func digestText(_ message: OperationMessageV1) throws -> String {
+        DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(try hashOperationV1(message))
+    }
 }
 
 package struct HomebrewRemoteOperationComposition: Sendable {
@@ -21,11 +96,15 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         keyProvider: any DeviceIdentityKeyProvider,
         policyStore: DarwinAtomicPolicyTrustStore,
         inventoryCollector: HomebrewInventoryCollector,
-        statusStore: BrewMDMDaemonStatusStore
+        statusStore: BrewMDMDaemonStatusStore,
+        inventoryPublisher: HomebrewInventoryPublicationPublisher
     ) {
         let authenticatedTransport = HomebrewRemoteAuthenticatedTransport(
             custodian: custodian,
             statusStore: statusStore,
+            inventoryPublicationTrigger: HomebrewInventoryPublicationTrigger(
+                publisher: inventoryPublisher
+            ),
             now: Self.unixSeconds
         )
         let client = HomebrewRemoteOperationClient(
@@ -109,9 +188,10 @@ package struct HomebrewRemoteOperationComposition: Sendable {
     }
 }
 
-private struct HomebrewRemoteAuthenticatedTransport: Sendable {
+package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     let custodian: BrewMDMEnrollmentCustodian
     let statusStore: BrewMDMDaemonStatusStore
+    let inventoryPublicationTrigger: HomebrewInventoryPublicationTrigger
     let now: @Sendable () -> UInt64
 
     func operationPorts() -> HomebrewRemoteOperationHTTPPorts {
@@ -188,6 +268,9 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
                 body: body,
                 credential: credential
             )
+        }
+        if case .result = kind {
+            await inventoryPublicationTrigger.resultAccepted(request: body, receipt: receipt)
         }
         try statusStore.recordCheckIn(at: now())
         return receipt
