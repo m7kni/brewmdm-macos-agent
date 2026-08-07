@@ -309,9 +309,39 @@ struct BrewMDMStatusViewModelTests {
         )])
         #expect(
             model.catalogueActionMessage
-                == "Install requested as operation \(operationID.uuidString.lowercased())."
+                == BrewMDMCatalogueActionPresentation(
+                    action: .selfInstall,
+                    outcome: .success,
+                    message: "Install requested as operation \(operationID.uuidString.lowercased())."
+                )
         )
         #expect(!model.isCatalogueActionRunning)
+    }
+
+    @Test("keeps a self-install failure visible until the user dismisses it")
+    @MainActor
+    func persistsSelfInstallFailureUntilDismissed() async {
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            selfInstallClient: SelfInstallClientRecorder(error: .connectionUnavailable)
+        )
+
+        await model.install(Self.catalogueEntry())
+
+        let failure = BrewMDMCatalogueActionPresentation(
+            action: .selfInstall,
+            outcome: .failure,
+            message: "The install request could not be completed through the local daemon."
+        )
+        #expect(model.catalogueActionMessage == failure)
+
+        await model.refresh()
+
+        #expect(model.catalogueActionMessage == failure)
+        model.dismissCatalogueActionMessage()
+        #expect(model.catalogueActionMessage == nil)
     }
 
     @Test("surfaces the catalogue daemon's bounded HTTP failure reason")
@@ -363,7 +393,11 @@ struct BrewMDMStatusViewModelTests {
         await model.install(cask)
 
         #expect(await installs.values.isEmpty)
-        #expect(model.catalogueActionMessage == "Cask self-install is unavailable.")
+        #expect(model.catalogueActionMessage == BrewMDMCatalogueActionPresentation(
+            action: .selfInstall,
+            outcome: .failure,
+            message: "Cask self-install is unavailable."
+        ))
     }
 
     @Test("submits a software request and notifies on its server-owned outcome")
@@ -428,10 +462,50 @@ struct BrewMDMStatusViewModelTests {
             identity: "homebrew/core/jq",
             justification: "Needed to process JSON."
         )])
-        #expect(model.catalogueActionMessage == "Request submitted.")
+        #expect(model.catalogueActionMessage == BrewMDMCatalogueActionPresentation(
+            action: .softwareRequest,
+            outcome: .success,
+            message: "Request submitted."
+        ))
         #expect(model.cataloguePresentation == .available(
             entries: [entry],
             requests: [created, approved]
+        ))
+    }
+
+    @Test("presents a catalogue request failure with its cause and a failure outcome")
+    @MainActor
+    func presentsCatalogueRequestFailureCause() async throws {
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [],
+                requests: [],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(
+                requestID: "20000000-0000-4000-8000-000000000002",
+                state: .pending
+            ),
+            requestError: .denied
+        )
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            catalogueClient: catalogue
+        )
+
+        await model.requestCatalogueItem(
+            kind: .formula,
+            identity: "homebrew/core/jq",
+            justification: "Needed to process JSON."
+        )
+
+        #expect(model.catalogueActionMessage == BrewMDMCatalogueActionPresentation(
+            action: .softwareRequest,
+            outcome: .failure,
+            message: "The software request was denied before it was submitted."
         ))
     }
 
@@ -527,16 +601,19 @@ private actor CatalogueClientFixture: BrewMDMDaemonCatalogueRequesting {
     private var snapshot: BrewMDMDaemonCatalogueSnapshot
     private let createdRequest: CatalogueRequestV1
     private let catalogueError: BrewMDMDaemonCatalogueClientError?
+    private let requestError: BrewMDMDaemonCatalogueClientError?
     private var intents: [CatalogueRequestIntent] = []
 
     init(
         snapshot: BrewMDMDaemonCatalogueSnapshot,
         createdRequest: CatalogueRequestV1,
-        catalogueError: BrewMDMDaemonCatalogueClientError? = nil
+        catalogueError: BrewMDMDaemonCatalogueClientError? = nil,
+        requestError: BrewMDMDaemonCatalogueClientError? = nil
     ) {
         self.snapshot = snapshot
         self.createdRequest = createdRequest
         self.catalogueError = catalogueError
+        self.requestError = requestError
     }
 
     func catalogue() async throws -> BrewMDMDaemonCatalogueSnapshot {
@@ -554,6 +631,7 @@ private actor CatalogueClientFixture: BrewMDMDaemonCatalogueRequesting {
             identity: packageIdentity,
             justification: justification
         ))
+        if let requestError { throw requestError }
         return createdRequest
     }
 
@@ -571,11 +649,15 @@ private struct CatalogueRequestIntent: Equatable, Sendable {
 }
 
 private actor SelfInstallClientRecorder: BrewMDMDaemonSelfInstallRequesting {
-    private let result: UUID
+    private let result: Result<UUID, BrewMDMDaemonSelfInstallClientError>
     private(set) var values: [SelfInstallIntent] = []
 
     init(result: UUID) {
-        self.result = result
+        self.result = .success(result)
+    }
+
+    init(error: BrewMDMDaemonSelfInstallClientError) {
+        self.result = .failure(error)
     }
 
     func selfInstall(
@@ -586,7 +668,7 @@ private actor SelfInstallClientRecorder: BrewMDMDaemonSelfInstallRequesting {
             packageKind: packageKind,
             packageIdentity: packageIdentity
         ))
-        return result
+        return try result.get()
     }
 }
 

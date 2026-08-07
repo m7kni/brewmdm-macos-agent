@@ -3,21 +3,10 @@ import BrewMDMProtocol
 import BrewMDMXPC
 import SwiftUI
 
-struct BrewMDMStatusView: View {
+struct BrewMDMMainView: View {
   @ObservedObject var viewModel: BrewMDMStatusViewModel
   @Environment(\.openURL) private var openURL
   @State private var catalogueSearch = ""
-  /// `MenuBarExtra(.window)` sizes its window to the content's ideal size, and a `ScrollView` has
-  /// no intrinsic ideal height. Without an explicit frame the popover collapses to a few points
-  /// tall: every section is present and scrollable, but nothing is reachable. These are
-  /// presentation dimensions for one window, not protocol bounds, so they are not read from a
-  /// limits file.
-  /// Sized against the rendered content on the lab display: status, enrolment, catalogue and
-  /// operations all visible at once without trailing dead space. macOS clamps a menu bar popover
-  /// to the available screen height, so a shorter display scrolls rather than clips.
-  private static let popoverWidth: CGFloat = 420
-  private static let popoverHeight: CGFloat = 900
-
   @State private var pendingInstall: CatalogueEntryV1?
   @State private var requestKind = CataloguePackageKindV1.formula
   @State private var requestIdentity = ""
@@ -27,6 +16,9 @@ struct BrewMDMStatusView: View {
     ScrollView {
       VStack(alignment: .leading) {
         header
+        if let presentation = viewModel.catalogueActionMessage {
+          catalogueActionBanner(presentation)
+        }
         Divider()
         statusSection
         enrollmentSection
@@ -37,9 +29,8 @@ struct BrewMDMStatusView: View {
       }
       .padding()
     }
-    .frame(width: Self.popoverWidth, height: Self.popoverHeight)
     .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("brewmdm-companion")
+    .accessibilityIdentifier("brewmdm-main-window")
     .confirmationDialog(
       "Request this install?",
       isPresented: Binding(
@@ -72,7 +63,7 @@ struct BrewMDMStatusView: View {
   }
 
   private var statusSection: some View {
-    GroupBox("Status") {
+    GroupBox("Health and compliance") {
       VStack(alignment: .leading) {
         LabeledContent(
           "Daemon",
@@ -93,7 +84,7 @@ struct BrewMDMStatusView: View {
           .foregroundStyle(.secondary)
         }
       }
-      .accessibilityIdentifier("brewmdm-status")
+      .accessibilityIdentifier("brewmdm-compliance-detail")
     }
   }
 
@@ -106,7 +97,7 @@ struct BrewMDMStatusView: View {
         case .available(let entries, let requests):
           TextField("Search permitted software", text: $catalogueSearch)
           if filteredEntries(entries).isEmpty {
-            Text("No permitted, uninstalled formula matches this search.")
+            Text("No authorised software matches this search.")
               .foregroundStyle(.secondary)
           } else {
             ForEach(filteredEntries(entries), id: \.identity) { entry in
@@ -126,13 +117,48 @@ struct BrewMDMStatusView: View {
         LabeledContent("Cask install", value: "Unavailable")
         Text("Cask install and upgrade remain fail-closed in the companion app.")
           .foregroundStyle(.secondary)
-        if let message = viewModel.catalogueActionMessage {
-          Text(message)
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier("brewmdm-catalogue-action-status")
-        }
       }
     }
+  }
+
+  private func catalogueActionBanner(
+    _ presentation: BrewMDMCatalogueActionPresentation
+  ) -> some View {
+    HStack(alignment: .top) {
+      Image(
+        systemName: presentation.outcome == .failure
+          ? "xmark.octagon.fill"
+          : "checkmark.circle.fill"
+      )
+      .foregroundStyle(presentation.outcome == .failure ? .red : .green)
+      VStack(alignment: .leading) {
+        Text(presentation.title)
+          .font(.headline)
+        Text(presentation.message)
+          .textSelection(.enabled)
+      }
+      Spacer()
+      Button {
+        viewModel.dismissCatalogueActionMessage()
+      } label: {
+        Label("Dismiss action result", systemImage: "xmark")
+          .labelStyle(.iconOnly)
+      }
+      .buttonStyle(.plain)
+    }
+    .padding()
+    .background(
+      presentation.outcome == .failure
+        ? Color.red.opacity(0.12)
+        : Color.green.opacity(0.12),
+      in: RoundedRectangle(cornerRadius: 8)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier(
+      presentation.outcome == .failure
+        ? "brewmdm-catalogue-action-failure"
+        : "brewmdm-catalogue-action-success"
+    )
   }
 
   private func catalogueEntry(_ entry: CatalogueEntryV1) -> some View {
@@ -358,11 +384,13 @@ struct BrewMDMStatusView: View {
     case .notConverging(let reason):
       switch reason {
       case .policyTrustUnavailable:
-        return "This Mac is enrolled but policy trust is not converging. Contact your administrator."
+        return
+          "This Mac is enrolled but policy trust is not converging. Contact your administrator."
       case .policyAuthorityChanged:
         return "This Mac is enrolled under a different control-plane authority. Re-enroll this Mac."
       case .inventoryPublicationUnavailable:
-        return "This Mac is enrolled but inventory publication is blocked. Contact your administrator."
+        return
+          "This Mac is enrolled but inventory publication is blocked. Contact your administrator."
       }
     case .failedClosed:
       return "Enrollment is blocked. Contact your administrator."

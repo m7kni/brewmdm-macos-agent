@@ -72,6 +72,35 @@ enum BrewMDMCataloguePresentation: Equatable, Sendable {
   case unavailable(reason: String)
 }
 
+enum BrewMDMCatalogueAction: Equatable, Sendable {
+  case selfInstall
+  case softwareRequest
+}
+
+enum BrewMDMCatalogueActionOutcome: Equatable, Sendable {
+  case success
+  case failure
+}
+
+struct BrewMDMCatalogueActionPresentation: Equatable, Sendable {
+  let action: BrewMDMCatalogueAction
+  let outcome: BrewMDMCatalogueActionOutcome
+  let message: String
+
+  var title: String {
+    switch (action, outcome) {
+    case (.selfInstall, .success):
+      "Install requested"
+    case (.selfInstall, .failure):
+      "Install request failed"
+    case (.softwareRequest, .success):
+      "Software request submitted"
+    case (.softwareRequest, .failure):
+      "Software request failed"
+    }
+  }
+}
+
 @MainActor
 final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var status: BrewMDMAppStatus = .unavailable
@@ -79,7 +108,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var isRefreshing = false
   @Published private(set) var cataloguePresentation: BrewMDMCataloguePresentation =
     .unavailable(reason: "The daemon did not provide a policy-derived catalogue.")
-  @Published private(set) var catalogueActionMessage: String?
+  @Published private(set) var catalogueActionMessage: BrewMDMCatalogueActionPresentation?
   @Published private(set) var isCatalogueActionRunning = false
 
   private let client: any BrewMDMDaemonStatusRequesting
@@ -229,15 +258,30 @@ final class BrewMDMStatusViewModel: ObservableObject {
   }
 
   func install(_ entry: CatalogueEntryV1) async {
-    guard !isCatalogueActionRunning,
-      entry.selfInstallable,
-      entry.kind == .formula,
-      let selfInstallClient,
-      let packageKind = HomebrewPackageKindV1(rawValue: entry.kind.rawValue)
-    else {
-      catalogueActionMessage =
-        entry.selfInstallUnavailableReason
-        ?? "This package is unavailable for self-install."
+    guard !isCatalogueActionRunning else { return }
+    guard entry.selfInstallable, entry.kind == .formula else {
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .selfInstall,
+        outcome: .failure,
+        message: entry.selfInstallUnavailableReason
+          ?? "This package is unavailable for self-install."
+      )
+      return
+    }
+    guard let selfInstallClient else {
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .selfInstall,
+        outcome: .failure,
+        message: "Self-install is unavailable because the companion cannot reach the local daemon."
+      )
+      return
+    }
+    guard let packageKind = HomebrewPackageKindV1(rawValue: entry.kind.rawValue) else {
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .selfInstall,
+        outcome: .failure,
+        message: "This package kind is unavailable for self-install."
+      )
       return
     }
     isCatalogueActionRunning = true
@@ -247,11 +291,24 @@ final class BrewMDMStatusViewModel: ObservableObject {
         packageKind: packageKind,
         packageIdentity: entry.identity
       )
-      catalogueActionMessage =
-        "Install requested as operation \(operationID.uuidString.lowercased())."
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .selfInstall,
+        outcome: .success,
+        message: "Install requested as operation \(operationID.uuidString.lowercased())."
+      )
       await refresh()
+    } catch let error as BrewMDMDaemonSelfInstallClientError {
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .selfInstall,
+        outcome: .failure,
+        message: Self.selfInstallFailurePresentation(error)
+      )
     } catch {
-      catalogueActionMessage = "The server did not authorise this install."
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .selfInstall,
+        outcome: .failure,
+        message: "The install request failed before the server accepted it."
+      )
     }
   }
 
@@ -260,8 +317,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
     identity: String,
     justification: String
   ) async {
-    guard !isCatalogueActionRunning, let catalogueClient else {
-      catalogueActionMessage = "Software requests are unavailable."
+    guard !isCatalogueActionRunning else { return }
+    guard let catalogueClient else {
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .softwareRequest,
+        outcome: .failure,
+        message: "Software requests are unavailable because the local daemon cannot be reached."
+      )
       return
     }
     isCatalogueActionRunning = true
@@ -272,16 +334,34 @@ final class BrewMDMStatusViewModel: ObservableObject {
         packageIdentity: identity,
         justification: justification
       )
-      catalogueActionMessage = "Request submitted."
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .softwareRequest,
+        outcome: .success,
+        message: "Request submitted."
+      )
       if case .available(let entries, let requests) = cataloguePresentation {
         cataloguePresentation = .available(
           entries: entries,
           requests: [request] + requests.filter { $0.requestId != request.requestId }
         )
       }
+    } catch let error as BrewMDMDaemonCatalogueClientError {
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .softwareRequest,
+        outcome: .failure,
+        message: Self.catalogueRequestFailurePresentation(error)
+      )
     } catch {
-      catalogueActionMessage = "The software request was not accepted."
+      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
+        action: .softwareRequest,
+        outcome: .failure,
+        message: "The software request failed before the server accepted it."
+      )
     }
+  }
+
+  func dismissCatalogueActionMessage() {
+    catalogueActionMessage = nil
   }
 
   private func refreshCatalogue(generation: Int) async {
@@ -328,6 +408,42 @@ final class BrewMDMStatusViewModel: ObservableObject {
       "The authorised catalogue could not be loaded: the server returned an invalid response."
     case .connectionUnavailable, .replyMismatch, .invalidReply, .denied:
       "The authorised catalogue could not be loaded."
+    }
+  }
+
+  private static func selfInstallFailurePresentation(
+    _ error: BrewMDMDaemonSelfInstallClientError
+  ) -> String {
+    switch error {
+    case .connectionUnavailable:
+      "The install request could not be completed through the local daemon."
+    case .replyMismatch, .invalidReply:
+      "The local daemon returned an invalid install response."
+    case .denied:
+      "The install request was denied before an operation was created."
+    case .conflict:
+      "The server reported a conflict for this install request."
+    case .rateLimited:
+      "The server is rate limiting install requests. Try again later."
+    }
+  }
+
+  private static func catalogueRequestFailurePresentation(
+    _ error: BrewMDMDaemonCatalogueClientError
+  ) -> String {
+    switch error {
+    case .connectionUnavailable:
+      "The software request could not reach the local daemon."
+    case .replyMismatch, .invalidReply:
+      "The local daemon returned an invalid software request response."
+    case .denied:
+      "The software request was denied before it was submitted."
+    case .unavailable(.httpStatus(let statusCode)):
+      "The software request was not accepted: the server returned HTTP status \(statusCode)."
+    case .unavailable(.transportFailure):
+      "The software request was not accepted because the daemon could not complete the server request."
+    case .unavailable(.invalidResponse):
+      "The software request was not accepted because the server returned an invalid response."
     }
   }
 
