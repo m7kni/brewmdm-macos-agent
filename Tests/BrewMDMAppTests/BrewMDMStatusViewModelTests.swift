@@ -21,6 +21,20 @@ struct BrewMDMStatusViewModelTests {
         }
     }
 
+    @Test("presents enrolled non-convergence with its closed blocking reason")
+    @MainActor
+    func rendersNonConvergence() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.notConverging(
+            reason: .inventoryPublicationUnavailable
+        )
+        let model = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: snapshot))
+
+        await model.refresh()
+
+        #expect(model.status == .notConverging(.inventoryPublicationUnavailable))
+        #expect(model.statusLabel == "Needs attention")
+    }
+
     @Test("the refresh loop consumes the generated companion runtime cadence")
     @MainActor
     func refreshLoopUsesGeneratedCadence() async {

@@ -101,19 +101,25 @@ Task {
       transport: transport,
       store: policyStore
     )
-    while true {
+    let convergence = BrewMDMDaemonPolicyConvergence(statusUpdater: statusStore)
+    let convergenceOutcome = await convergence.run {
       do {
         _ = try await policyRefresh.refresh(authority: authority)
-        try statusStore.recordCheckIn(at: currentUnixSeconds())
-        await custodian.releaseEstablishedSession()
-        break
+        return .converged
       } catch PolicyRefreshError.unavailable {
-        try await Task.sleep(
-          for: .seconds(
-            DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
-          ))
+        return .retryableFailure
+      } catch PolicyRefreshError.cancelled, is CancellationError {
+        return .cancelled
+      } catch {
+        return .terminalFailure
       }
     }
+    guard convergenceOutcome == .converged else {
+      await custodian.releaseEstablishedSession()
+      return
+    }
+    try statusStore.recordCheckIn(at: currentUnixSeconds())
+    await custodian.releaseEstablishedSession()
     let enforcementContext = try await PolicyTrustManager(
       store: policyStore
     ).enforcementContext()
@@ -131,8 +137,15 @@ Task {
     statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
     return
   }
-  if (try? await inventoryReporter.report()) != nil {
+  do {
+    _ = try await inventoryReporter.report()
     try? statusStore.recordCheckIn(at: currentUnixSeconds())
+  } catch {
+    if let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
+      reason: .inventoryPublicationUnavailable
+    ) {
+      statusStore.update(snapshot)
+    }
   }
   await HomebrewRemoteOperationComposition(
     agentVersion: agentVersion,

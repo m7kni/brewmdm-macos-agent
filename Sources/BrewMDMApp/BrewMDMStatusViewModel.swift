@@ -6,6 +6,7 @@ enum BrewMDMAppStatus: Equatable, Sendable {
   case starting
   case awaitingApproval(BrewMDMEnrollmentPresentation)
   case enrolled
+  case notConverging(BrewMDMDaemonBlockingReason)
   case failedClosed
   case unavailable
 
@@ -15,6 +16,12 @@ enum BrewMDMAppStatus: Equatable, Sendable {
       self = .starting
     case .enrolled:
       self = .enrolled
+    case .enrolledNotConverging:
+      guard let reason = snapshot.blockingReason else {
+        self = .unavailable
+        return
+      }
+      self = .notConverging(reason)
     case .failedClosed:
       self = .failedClosed
     case .awaitingApproval:
@@ -141,6 +148,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
       "checkmark.shield.trianglebadge.exclamationmark"
     case .enrolled:
       "checkmark.shield"
+    case .notConverging:
+      "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
     case .awaitingApproval:
       "person.badge.clock"
     case .starting:
@@ -158,6 +167,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
       "Approval needed"
     case .enrolled:
       "Enrolled"
+    case .notConverging:
+      "Needs attention"
     case .failedClosed:
       "Blocked"
     case .unavailable:

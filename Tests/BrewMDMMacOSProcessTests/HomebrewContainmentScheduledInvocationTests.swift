@@ -153,8 +153,11 @@ struct HomebrewContainmentScheduledInvocationTests {
 
         for result in HomebrewContainmentScheduledResult.allFailureCases {
             let presentation = HomebrewContainmentScheduledPresentation(result: result)
-            #expect(presentation.standardOutput == "scheduled-failed-closed\n")
-            #expect(presentation.exitStatus != 0)
+            #expect(
+                presentation.standardOutput
+                    == "scheduled-failed-closed: \(result.rawValue)\n"
+            )
+            #expect(presentation.exitStatus == 0)
         }
     }
 }

@@ -84,6 +84,17 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
                 standardOutput: "enrolled\n",
                 exitStatus: EXIT_SUCCESS
             )
+        case .enrolledNotConverging:
+            guard let reason = snapshot.blockingReason else {
+                return BrewMDMEnrollmentStatusCLIResult(
+                    standardOutput: "unavailable\n",
+                    exitStatus: EXIT_FAILURE
+                )
+            }
+            return BrewMDMEnrollmentStatusCLIResult(
+                standardOutput: "enrolled but not converging: \(reason.rawValue)\n",
+                exitStatus: EXIT_FAILURE
+            )
         case .failedClosed:
             return BrewMDMEnrollmentStatusCLIResult(
                 standardOutput: "enrollment blocked\n",

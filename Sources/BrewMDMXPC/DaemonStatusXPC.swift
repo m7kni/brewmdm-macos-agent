@@ -5,7 +5,13 @@ public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
   case starting
   case awaitingApproval = "awaiting-approval"
   case enrolled
+  case enrolledNotConverging = "enrolled-not-converging"
   case failedClosed = "failed-closed"
+}
+
+public enum BrewMDMDaemonBlockingReason: String, Equatable, Sendable {
+  case policyTrustUnavailable = "policy-trust-unavailable"
+  case inventoryPublicationUnavailable = "inventory-publication-unavailable"
 }
 
 public enum BrewMDMDaemonStatusError: Error, Equatable, Sendable {
@@ -74,6 +80,7 @@ public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
 
 public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let state: BrewMDMDaemonStatusState
+  public let blockingReason: BrewMDMDaemonBlockingReason?
   public let verificationURI: String?
   public let locatorCode: String?
   public let expiresAt: UInt64?
@@ -84,8 +91,9 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let recentOperation: BrewMDMDaemonOperationSummary?
 
   public init(state: BrewMDMDaemonStatusState) {
-    precondition(state != .awaitingApproval)
+    precondition(state != .awaitingApproval && state != .enrolledNotConverging)
     self.state = state
+    blockingReason = nil
     verificationURI = nil
     locatorCode = nil
     expiresAt = nil
@@ -111,14 +119,29 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     )
   }
 
+  public static func notConverging(
+    reason: BrewMDMDaemonBlockingReason
+  ) throws -> Self {
+    try status(
+      state: .enrolledNotConverging,
+      blockingReason: reason,
+      lastCheckInAt: nil,
+      compliance: .notEvaluated,
+      activeOperation: nil,
+      recentOperation: nil
+    )
+  }
+
   public static func status(
     state: BrewMDMDaemonStatusState,
+    blockingReason: BrewMDMDaemonBlockingReason? = nil,
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
     activeOperation: BrewMDMDaemonOperationSummary?,
     recentOperation: BrewMDMDaemonOperationSummary?
   ) throws -> Self {
     guard state != .awaitingApproval,
+      (state == .enrolledNotConverging) == (blockingReason != nil),
       lastCheckInAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
         ?? true,
       activeOperation?.state.isTerminal != true,
@@ -130,6 +153,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     }
     return Self(
       state: state,
+      blockingReason: blockingReason,
       lastCheckInAt: lastCheckInAt,
       compliance: compliance,
       activeOperation: activeOperation,
@@ -182,6 +206,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     locatorRotated: Bool
   ) {
     self.state = state
+    blockingReason = nil
     self.verificationURI = verificationURI
     self.locatorCode = locatorCode
     self.expiresAt = expiresAt
@@ -194,12 +219,14 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
 
   private init(
     state: BrewMDMDaemonStatusState,
+    blockingReason: BrewMDMDaemonBlockingReason?,
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
     activeOperation: BrewMDMDaemonOperationSummary?,
     recentOperation: BrewMDMDaemonOperationSummary?
   ) {
     self.state = state
+    self.blockingReason = blockingReason
     verificationURI = nil
     locatorCode = nil
     expiresAt = nil
@@ -537,6 +564,12 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       of: NSNumber.self,
       forKey: "lastCheckInAt"
     )?.uint64Value
+    let rawBlockingReason = coder.decodeObject(
+      of: NSString.self,
+      forKey: "blockingReason"
+    ) as String?
+    let blockingReason = rawBlockingReason.flatMap(BrewMDMDaemonBlockingReason.init(rawValue:))
+    guard rawBlockingReason == nil || blockingReason != nil else { return nil }
     let decoded: BrewMDMDaemonStatusSnapshot
     if state == .awaitingApproval {
       guard
@@ -550,6 +583,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         ) as String?,
         let expiry = coder.decodeObject(of: NSNumber.self, forKey: "expiresAt"),
         lastCheckInAt == nil,
+        blockingReason == nil,
         compliance == .notEvaluated,
         activeOperation == nil,
         recentOperation == nil
@@ -574,6 +608,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         !coder.decodeBool(forKey: "locatorRotated"),
         let snapshot = try? BrewMDMDaemonStatusSnapshot.status(
           state: state,
+          blockingReason: blockingReason,
           lastCheckInAt: lastCheckInAt,
           compliance: compliance,
           activeOperation: activeOperation,
@@ -591,6 +626,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   public func encode(with coder: NSCoder) {
     coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
     coder.encode(snapshot.state.rawValue as NSString, forKey: "state")
+    coder.encode(snapshot.blockingReason?.rawValue as NSString?, forKey: "blockingReason")
     coder.encode(snapshot.compliance.rawValue as NSString, forKey: "compliance")
     coder.encode(snapshot.lastCheckInAt.map(NSNumber.init(value:)), forKey: "lastCheckInAt")
     Self.encodeOperation(snapshot.activeOperation, coder: coder, prefix: "activeOperation")

@@ -62,13 +62,13 @@ package protocol HomebrewContainmentScheduledOperationRunning: Sendable {
     ) async throws -> HomebrewContainmentExecutionResult
 }
 
-package enum HomebrewContainmentScheduledResult: Equatable, Sendable {
+package enum HomebrewContainmentScheduledResult: String, Equatable, Sendable {
     case contained
-    case policyUnavailableOrStale
-    case stateUnavailable
-    case requiredCaskInstallUnavailable
-    case reportDeliveryPending
-    case operationFailedClosed
+    case policyUnavailableOrStale = "policy-unavailable-or-stale"
+    case stateUnavailable = "state-unavailable"
+    case requiredCaskInstallUnavailable = "required-cask-install-unavailable"
+    case reportDeliveryPending = "report-delivery-pending"
+    case operationFailedClosed = "operation-failed-closed"
 
     package static let allFailureCases: [Self] = [
         .policyUnavailableOrStale,
@@ -88,8 +88,8 @@ package struct HomebrewContainmentScheduledPresentation: Equatable, Sendable {
             standardOutput = "scheduled-contained\n"
             exitStatus = EXIT_SUCCESS
         } else {
-            standardOutput = "scheduled-failed-closed\n"
-            exitStatus = EXIT_FAILURE
+            standardOutput = "scheduled-failed-closed: \(result.rawValue)\n"
+            exitStatus = EXIT_SUCCESS
         }
     }
 }

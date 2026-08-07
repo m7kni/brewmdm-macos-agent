@@ -343,6 +343,13 @@ struct BrewMDMStatusView: View {
       return "Approval is required to finish enrollment."
     case .enrolled:
       return "This Mac is enrolled."
+    case .notConverging(let reason):
+      switch reason {
+      case .policyTrustUnavailable:
+        return "This Mac is enrolled but policy trust is not converging. Contact your administrator."
+      case .inventoryPublicationUnavailable:
+        return "This Mac is enrolled but inventory publication is blocked. Contact your administrator."
+      }
     case .failedClosed:
       return "Enrollment is blocked. Contact your administrator."
     case .unavailable:

@@ -110,6 +110,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                   snapshot.recentOperation == nil,
                   let merged = try? BrewMDMDaemonStatusSnapshot.status(
                     state: snapshot.state,
+                    blockingReason: snapshot.blockingReason,
                     lastCheckInAt: self.snapshot.lastCheckInAt,
                     compliance: self.snapshot.compliance,
                     activeOperation: self.snapshot.activeOperation,
@@ -127,6 +128,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
         try replace { snapshot in
             try BrewMDMDaemonStatusSnapshot.status(
                 state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
                 lastCheckInAt: timestamp,
                 compliance: snapshot.compliance,
                 activeOperation: snapshot.activeOperation,
@@ -139,6 +141,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
         try replace { snapshot in
             try BrewMDMDaemonStatusSnapshot.status(
                 state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
                 lastCheckInAt: snapshot.lastCheckInAt,
                 compliance: compliance,
                 activeOperation: snapshot.activeOperation,
@@ -154,6 +157,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
         try replace { snapshot in
             try BrewMDMDaemonStatusSnapshot.status(
                 state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
                 lastCheckInAt: snapshot.lastCheckInAt,
                 compliance: snapshot.compliance,
                 activeOperation: active,
@@ -168,6 +172,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
               let operations = operationProjection(),
               let projected = try? BrewMDMDaemonStatusSnapshot.status(
                 state: stored.state,
+                blockingReason: stored.blockingReason,
                 lastCheckInAt: [stored.lastCheckInAt, operations.lastCheckInAt]
                     .compactMap { $0 }
                     .max(),
