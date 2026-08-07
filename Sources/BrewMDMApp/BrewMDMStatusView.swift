@@ -7,6 +7,14 @@ struct BrewMDMStatusView: View {
   @ObservedObject var viewModel: BrewMDMStatusViewModel
   @Environment(\.openURL) private var openURL
   @State private var catalogueSearch = ""
+  /// `MenuBarExtra(.window)` sizes its window to the content's ideal size, and a `ScrollView` has
+  /// no intrinsic ideal height. Without an explicit frame the popover collapses to a few points
+  /// tall: every section is present and scrollable, but nothing is reachable. These are
+  /// presentation dimensions for one window, not protocol bounds, so they are not read from a
+  /// limits file.
+  private static let popoverWidth: CGFloat = 380
+  private static let popoverHeight: CGFloat = 520
+
   @State private var pendingInstall: CatalogueEntryV1?
   @State private var requestKind = CataloguePackageKindV1.formula
   @State private var requestIdentity = ""
@@ -26,6 +34,7 @@ struct BrewMDMStatusView: View {
       }
       .padding()
     }
+    .frame(width: Self.popoverWidth, height: Self.popoverHeight)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("brewmdm-companion")
     .confirmationDialog(
