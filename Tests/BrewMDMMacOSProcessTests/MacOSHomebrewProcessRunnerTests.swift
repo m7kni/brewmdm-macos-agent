@@ -16,6 +16,19 @@ func runnerReturnsExecutorStdout() async throws {
     #expect(await executor.environments[0]["PATH"] == "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 }
 
+@Test("runner rejects noncanonical formula metadata identities before process execution")
+func runnerRejectsInvalidFormulaMetadataIdentities() async throws {
+    let executor = RecordingHomebrewProcessExecutor(stdout: Data())
+    let runner = MacOSHomebrewProcessRunner(executor: executor)
+
+    await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        try await runner.run(.formulaMetadata(["--installed"]))
+    }
+
+    let arguments = await executor.arguments
+    #expect(arguments.isEmpty)
+}
+
 @Test(
     "native fixed Homebrew version command succeeds",
     .enabled(if: ProcessInfo.processInfo.environment["BREWMDM_RUN_NATIVE_HOMEBREW_TEST"] == "1")

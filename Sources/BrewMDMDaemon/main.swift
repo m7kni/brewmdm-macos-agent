@@ -114,10 +114,15 @@ Task {
           ))
       }
     }
-    _ = try await PolicyTrustManager(store: policyStore).enforcementContext()
+    let enforcementContext = try await PolicyTrustManager(
+      store: policyStore
+    ).enforcementContext()
     inventoryReporter = HomebrewInventoryReportClient(
       collect: {
-        try await inventoryCollector.collect(agentVersion: agentVersion)
+        try await inventoryCollector.collect(
+          agentVersion: agentVersion,
+          catalogueFormulaIdentities: enforcementContext.catalogueFormulaIdentities
+        )
       },
       sessionAcquirer: custodian,
       transport: transport

@@ -12,6 +12,23 @@ func inventoryInvocationIsFixed() {
     #expect(specification.timeout == .seconds(120))
 }
 
+@Test("formula metadata invocation is formula-only and reuses inventory bounds")
+func formulaMetadataInvocationIsBounded() {
+    let inventory = HomebrewProcessSpecification(command: .inventory)
+    let specification = HomebrewProcessSpecification(
+        command: .formulaMetadata(["homebrew/core/hello"])
+    )
+
+    #expect(HomebrewProcessSpecification.executablePath == "/opt/homebrew/bin/brew")
+    #expect(
+        specification.arguments
+            == ["info", "--json=v2", "--formula", "homebrew/core/hello"]
+    )
+    #expect(specification.stdoutLimit == inventory.stdoutLimit)
+    #expect(specification.stderrLimit == inventory.stderrLimit)
+    #expect(specification.timeout == inventory.timeout)
+}
+
 @Test("version invocation has fixed executable arguments bounds and timeout")
 func versionInvocationIsFixed() {
     let specification = HomebrewProcessSpecification(command: .version)

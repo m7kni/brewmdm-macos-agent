@@ -303,12 +303,26 @@ struct PolicyTrustManagerTests {
       try await manager.enforcementContext()
     }
 
-    let bundle = try fixture.bundle()
+    let bundle = try fixture.bundle(payload: EffectivePolicyPayloadV2(
+      formulae: EffectivePolicyRulesV2(
+        admission: .allowlist,
+        allowed: ["homebrew/core/curl", "homebrew/core/git", "homebrew/core/wget"],
+        required: ["homebrew/core/git"],
+        prohibited: ["homebrew/core/wget"]
+      ),
+      casks: EffectivePolicyRulesV2(
+        admission: .open,
+        allowed: [],
+        required: [],
+        prohibited: []
+      )
+    ))
     #expect(try await manager.accept(bundle) == .accepted)
     let context = try await manager.enforcementContext()
 
     #expect(context.effectiveRevision == bundle.effectiveRevision)
     #expect(context.authenticatedEnvelopeDigest == (await store.validState())?.lastKnownGood?.authenticatedEnvelopeDigest)
+    #expect(context.catalogueFormulaIdentities == ["homebrew/core/curl", "homebrew/core/git"])
     #expect(context.evaluator.admission(for: PolicyPackageEvaluationInputV2(
       kind: .formula,
       identity: "homebrew/core/git",

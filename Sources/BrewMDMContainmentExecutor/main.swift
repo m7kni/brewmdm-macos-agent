@@ -44,7 +44,13 @@ enum BrewMDMContainmentExecutorMain {
             }
         )
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
-            try await inventory.collect(agentVersion: agentVersion).content
+            let policy = try await PolicyTrustManager(
+                store: policyStore
+            ).enforcementContext()
+            return try await inventory.collect(
+                agentVersion: agentVersion,
+                catalogueFormulaIdentities: policy.catalogueFormulaIdentities
+            ).content
         }
         let reportSink = HomebrewContainmentOneShotReportSink { report in
             let identity = try await validatedIdentity()

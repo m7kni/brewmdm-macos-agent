@@ -4,6 +4,7 @@ import Foundation
 
 public enum HomebrewCommand: Sendable {
     case inventory
+    case formulaMetadata([String])
     case outdated
     case version
 }
@@ -26,8 +27,10 @@ public protocol HomebrewInventoryClock: Sendable {
 
 public enum HomebrewInventoryCollectorError: Error, Equatable, Sendable {
     case inventoryCommandFailed
+    case formulaMetadataCommandFailed
     case outdatedCommandFailed
     case versionCommandFailed
+    case invalidCatalogueFormulaIdentities
     case invalidInventorySource
     case invalidVersionOutput
     case invalidSnapshot
@@ -38,10 +41,14 @@ extension HomebrewInventoryCollectorError: CustomStringConvertible {
         switch self {
         case .inventoryCommandFailed:
             "Homebrew inventory command failed"
+        case .formulaMetadataCommandFailed:
+            "Homebrew formula metadata command failed"
         case .outdatedCommandFailed:
             "Homebrew outdated command failed"
         case .versionCommandFailed:
             "Homebrew version command failed"
+        case .invalidCatalogueFormulaIdentities:
+            "Homebrew catalogue formula identities are invalid"
         case .invalidInventorySource:
             "Homebrew inventory source is invalid"
         case .invalidVersionOutput:
@@ -64,12 +71,37 @@ public struct HomebrewInventoryCollector: Sendable {
         self.clock = clock
     }
 
-    public func collect(agentVersion: String) async throws -> HomebrewInventorySnapshotV2 {
+    public func collect(
+        agentVersion: String,
+        catalogueFormulaIdentities: [String]
+    ) async throws -> HomebrewInventorySnapshotV2 {
+        let formulaReferences = catalogueFormulaIdentities.map {
+            HomebrewPackageReferenceV1(kind: .formula, identity: $0)
+        }
+        guard (try? canonicalizeHomebrewPackageReferencesV1(formulaReferences))
+            == formulaReferences
+        else {
+            throw HomebrewInventoryCollectorError.invalidCatalogueFormulaIdentities
+        }
+
         let inventoryOutput: HomebrewCommandOutput
         do {
             inventoryOutput = try await runner.run(.inventory)
         } catch {
             throw HomebrewInventoryCollectorError.inventoryCommandFailed
+        }
+
+        let formulaMetadataOutput: HomebrewCommandOutput?
+        if catalogueFormulaIdentities.isEmpty {
+            formulaMetadataOutput = nil
+        } else {
+            do {
+                formulaMetadataOutput = try await runner.run(
+                    .formulaMetadata(catalogueFormulaIdentities)
+                )
+            } catch {
+                throw HomebrewInventoryCollectorError.formulaMetadataCommandFailed
+            }
         }
 
         let outdatedOutput: HomebrewCommandOutput
@@ -90,9 +122,18 @@ public struct HomebrewInventoryCollector: Sendable {
         let catalogueMetadata: [HomebrewInventoryCatalogueMetadataEntryV2]
         do {
             installed = try HomebrewInventorySourceV2.decodeAndProject(inventoryOutput.stdout)
-            catalogueMetadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(
-                inventoryOutput.stdout
-            )
+            if let formulaMetadataOutput {
+                catalogueMetadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(
+                    formulaMetadataOutput.stdout
+                )
+                guard catalogueMetadata.allSatisfy({ $0.kind == .formula }),
+                      catalogueMetadata.map(\.identity) == catalogueFormulaIdentities
+                else {
+                    throw HomebrewInventoryCollectorError.invalidInventorySource
+                }
+            } else {
+                catalogueMetadata = []
+            }
         } catch {
             throw HomebrewInventoryCollectorError.invalidInventorySource
         }

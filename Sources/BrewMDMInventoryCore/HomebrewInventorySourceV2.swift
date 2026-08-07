@@ -72,8 +72,8 @@ public enum HomebrewInventorySourceV2 {
     return content
   }
 
-  /// Projects endpoint-owned presentation metadata from the same local `brew info` JSON as the
-  /// installed inventory. It intentionally makes no request beyond that captured command output.
+  /// Projects endpoint-owned presentation metadata from captured local `brew info --json=v2`
+  /// output. It intentionally makes no server-side metadata request.
   public static func decodeCatalogueMetadata(
     _ data: Data
   ) throws -> [HomebrewInventoryCatalogueMetadataEntryV2] {

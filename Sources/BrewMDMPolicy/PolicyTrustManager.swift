@@ -43,6 +43,7 @@ package struct PolicyEnforcementContext: Sendable {
   package let evaluator: OfflinePolicyEvaluator
   package let effectiveRevision: UInt64
   package let authenticatedEnvelopeDigest: String
+  package let catalogueFormulaIdentities: [String]
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
@@ -187,11 +188,23 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         return .noChange(PolicyEnforcementContext(
           evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
           effectiveRevision: lastKnownGood.effectiveRevision,
-          authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest
+          authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,
+          catalogueFormulaIdentities: Self.catalogueFormulaIdentities(
+            lastKnownGood.payload.formulae
+          )
         ))
       }
     } catch {
       throw Self.mapStoreError(error, fallback: .stateUnavailable)
+    }
+  }
+
+  private static func catalogueFormulaIdentities(
+    _ rules: EffectivePolicyRulesV2
+  ) -> [String] {
+    let prohibited = Set(rules.prohibited)
+    return Array(Set(rules.allowed + rules.required).subtracting(prohibited)).sorted {
+      $0.utf8.lexicographicallyPrecedes($1.utf8)
     }
   }
 

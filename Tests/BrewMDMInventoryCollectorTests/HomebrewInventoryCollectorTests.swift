@@ -15,7 +15,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let clock = RecordingClock(date: try XCTUnwrap(iso8601Date("2026-08-02T14:15:16.123Z")))
         let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
 
-        let snapshot = try await collector.collect(agentVersion: "1.0.0")
+        let snapshot = try await collector.collect(
+            agentVersion: "1.0.0",
+            catalogueFormulaIdentities: []
+        )
 
         let commandNames = await runner.commandNames
         let runnerCallCount = await runner.callCount
@@ -33,6 +36,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         XCTAssertEqual(snapshot.content.installed.casks, [])
         XCTAssertEqual(snapshot.content.outdated.formulae, [])
         XCTAssertEqual(snapshot.content.outdated.casks, [])
+        XCTAssertEqual(snapshot.content.catalogueMetadata, [])
         XCTAssertEqual(
             snapshot.contentHash,
             try HomebrewInventoryConformance.contentHash(for: snapshot.content)
@@ -40,7 +44,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
     }
 
-    func testCollectMapsProjectedContentAndWorkbrewVersion() async throws {
+    func testCollectMapsInstalledContentAndWorkbrewVersion() async throws {
         let inventory = #"""
         {"formulae":[{"name":"wget","tap":"homebrew/core","full_name":"homebrew/core/wget","desc":"Internet file retriever","homepage":"https://www.gnu.org/software/wget/","versions":{"stable":"1.21.5"},"installed":[{"version":"1.21.4","installed_on_request":true}],"linked_keg":"1.21.4","keg_only":false,"pinned":false,"outdated":true}],"casks":[]}
         """#
@@ -59,7 +63,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
             clock: RecordingClock(date: try XCTUnwrap(iso8601Date("2026-08-02T14:15:16.000Z")))
         )
 
-        let snapshot = try await collector.collect(agentVersion: "1.0.0")
+        let snapshot = try await collector.collect(
+            agentVersion: "1.0.0",
+            catalogueFormulaIdentities: []
+        )
 
         XCTAssertEqual(
             snapshot.content.installed.formulae,
@@ -87,22 +94,55 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
             ]
         )
         XCTAssertEqual(snapshot.sourceVersions.workbrewVersion, "1.2.3")
+        XCTAssertEqual(snapshot.content.catalogueMetadata, [])
+        let commandNames = await runner.commandNames
+        XCTAssertEqual(commandNames, ["inventory", "outdated", "version"])
+        XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
+    }
+
+    func testCollectKeepsInstalledInventorySeparateFromPolicyEligibleFormulaMetadata() async throws {
+        let installed = #"""
+        {"formulae":[{"name":"wget","tap":"homebrew/core","full_name":"homebrew/core/wget","desc":"Internet file retriever","homepage":"https://www.gnu.org/software/wget/","versions":{"stable":"1.21.5"},"installed":[{"version":"1.21.4","installed_on_request":true}],"linked_keg":"1.21.4","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}
+        """#
+        let formulaMetadata = #"""
+        {"formulae":[{"name":"hello","tap":"homebrew/core","full_name":"homebrew/core/hello","desc":"Program providing model for GNU coding standards and practices","homepage":"https://www.gnu.org/software/hello/","versions":{"stable":"2.12.2"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false}],"casks":[]}
+        """#
+        let runner = CatalogueRecordingRunner(
+            inventory: Data(installed.utf8),
+            formulaMetadata: Data(formulaMetadata.utf8)
+        )
+        let collector = HomebrewInventoryCollector(
+            runner: runner,
+            clock: RecordingClock(date: try XCTUnwrap(iso8601Date("2026-08-02T14:15:16.000Z")))
+        )
+
+        let snapshot = try await collector.collect(
+            agentVersion: "1.0.0",
+            catalogueFormulaIdentities: ["homebrew/core/hello"]
+        )
+
+        XCTAssertEqual(
+            snapshot.content.installed.formulae.map { $0.identity.token },
+            ["wget"]
+        )
+        XCTAssertEqual(snapshot.content.installed.casks, [])
         XCTAssertEqual(
             snapshot.content.catalogueMetadata,
             [
                 .init(
                     kind: .formula,
-                    identity: "homebrew/core/wget",
-                    displayName: "wget",
-                    description: "Internet file retriever",
-                    homepage: "https://www.gnu.org/software/wget/",
-                    availableVersion: "1.21.5"
+                    identity: "homebrew/core/hello",
+                    displayName: "hello",
+                    description: "Program providing model for GNU coding standards and practices",
+                    homepage: "https://www.gnu.org/software/hello/",
+                    availableVersion: "2.12.2"
                 ),
             ]
         )
+        let formulaMetadataIdentities = await runner.formulaMetadataIdentities
         let commandNames = await runner.commandNames
-        XCTAssertEqual(commandNames, ["inventory", "outdated", "version"])
-        XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
+        XCTAssertEqual(formulaMetadataIdentities, [["homebrew/core/hello"]])
+        XCTAssertEqual(commandNames, ["inventory", "formula-metadata", "outdated", "version"])
     }
 
     func testCollectFailsFastOnInventoryCommandFailureWithoutReadingClockOrVersion() async {
@@ -111,12 +151,41 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
 
         await assertCollectorError(.inventoryCommandFailed, excluding: "raw inventory secret") {
-            _ = try await collector.collect(agentVersion: "1.0.0")
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
         }
 
         let commandNames = await runner.commandNames
         let clockCallCount = await clock.callCount
         XCTAssertEqual(commandNames, ["inventory"])
+        XCTAssertEqual(clockCallCount, 0)
+    }
+
+    func testCollectFailsFastOnFormulaMetadataCommandFailureWithoutReadingClockOrLaterCommands() async {
+        let runner = RecordingRunner(
+            results: [
+                .success(.init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))),
+                .failure(LeakingRunnerError("raw formula metadata secret")),
+            ]
+        )
+        let clock = RecordingClock(date: .distantPast)
+        let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
+
+        await assertCollectorError(
+            .formulaMetadataCommandFailed,
+            excluding: "raw formula metadata secret"
+        ) {
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: ["homebrew/core/hello"]
+            )
+        }
+
+        let commandNames = await runner.commandNames
+        let clockCallCount = await clock.callCount
+        XCTAssertEqual(commandNames, ["inventory", "formula-metadata"])
         XCTAssertEqual(clockCallCount, 0)
     }
 
@@ -132,7 +201,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
 
         await assertCollectorError(.versionCommandFailed, excluding: "raw version secret") {
-            _ = try await collector.collect(agentVersion: "1.0.0")
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
         }
 
         let commandNames = await runner.commandNames
@@ -152,7 +224,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
 
         await assertCollectorError(.outdatedCommandFailed, excluding: "raw outdated secret") {
-            _ = try await collector.collect(agentVersion: "1.0.0")
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
         }
 
         let commandNames = await runner.commandNames
@@ -176,7 +251,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         )
 
         do {
-            _ = try await collector.collect(agentVersion: "1.0.0")
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
             XCTFail("Expected invalid inventory source")
         } catch let error as HomebrewInventoryCollectorError {
             XCTAssertEqual(error, .invalidInventorySource)
@@ -201,7 +279,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         )
 
         await assertCollectorError(.invalidInventorySource, excluding: rawOutput) {
-            _ = try await collector.collect(agentVersion: "1.0.0")
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
         }
     }
 
@@ -220,7 +301,10 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         )
 
         do {
-            _ = try await collector.collect(agentVersion: "1.0.0")
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
             XCTFail("Expected invalid version output")
         } catch let error as HomebrewInventoryCollectorError {
             XCTAssertEqual(error, .invalidVersionOutput)
@@ -246,6 +330,8 @@ private actor RecordingRunner: HomebrewCommandRunning {
             switch command {
             case .inventory:
                 "inventory"
+            case .formulaMetadata:
+                "formula-metadata"
             case .outdated:
                 "outdated"
             case .version:
@@ -260,6 +346,53 @@ private actor RecordingRunner: HomebrewCommandRunning {
             throw LeakingRunnerError("unexpected command")
         }
         return try nextResults.removeFirst().get()
+    }
+}
+
+private actor CatalogueRecordingRunner: HomebrewCommandRunning {
+    private let inventory: Data
+    private let formulaMetadata: Data
+    private(set) var commands: [HomebrewCommand] = []
+
+    init(inventory: Data, formulaMetadata: Data) {
+        self.inventory = inventory
+        self.formulaMetadata = formulaMetadata
+    }
+
+    var commandNames: [String] {
+        commands.map { command in
+            switch command {
+            case .inventory:
+                "inventory"
+            case .formulaMetadata:
+                "formula-metadata"
+            case .outdated:
+                "outdated"
+            case .version:
+                "version"
+            }
+        }
+    }
+
+    var formulaMetadataIdentities: [[String]] {
+        commands.compactMap { command in
+            guard case .formulaMetadata(let identities) = command else { return nil }
+            return identities
+        }
+    }
+
+    func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
+        commands.append(command)
+        switch command {
+        case .inventory:
+            return .init(stdout: inventory)
+        case .formulaMetadata:
+            return .init(stdout: formulaMetadata)
+        case .outdated:
+            return .init(stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8))
+        case .version:
+            return .init(stdout: Data("Homebrew 6.0.14\n".utf8))
+        }
     }
 }
 

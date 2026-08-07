@@ -116,13 +116,15 @@ struct HomebrewProcessSpecification: Sendable {
         switch command {
         case .inventory:
             arguments = ["info", "--json=v2", "--installed"]
+        case .formulaMetadata(let identities):
+            arguments = ["info", "--json=v2", "--formula"] + identities
         case .outdated:
             arguments = ["outdated", "--json=v2"]
         case .version:
             arguments = ["--version"]
         }
         switch command {
-        case .inventory, .outdated:
+        case .inventory, .formulaMetadata, .outdated:
             stdoutLimit = 64 * 1024 * 1024
             timeout = .seconds(120)
         case .version:
@@ -581,6 +583,16 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
     }
 
     public func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
+        if case .formulaMetadata(let identities) = command {
+            let references = identities.map {
+                HomebrewPackageReferenceV1(kind: .formula, identity: $0)
+            }
+            guard !references.isEmpty,
+                  (try? canonicalizeHomebrewPackageReferencesV1(references)) == references
+            else {
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+        }
         let stdout = try await execute(
             specification: HomebrewProcessSpecification(command: command)
         )

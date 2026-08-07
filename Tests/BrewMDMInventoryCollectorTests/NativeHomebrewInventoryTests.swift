@@ -15,7 +15,10 @@ final class NativeHomebrewInventoryTests: XCTestCase {
             runner: MacOSHomebrewProcessRunner(),
             clock: NativeValidationClock()
         )
-        let snapshot = try await collector.collect(agentVersion: "native-validation")
+        let snapshot = try await collector.collect(
+            agentVersion: "native-validation",
+            catalogueFormulaIdentities: []
+        )
 
         XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
         XCTAssertLessThanOrEqual(

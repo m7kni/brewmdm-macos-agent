@@ -46,7 +46,13 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         let reportLatch = DarwinHomebrewContainmentReportLatch()
         let invocationGate = DarwinHomebrewContainmentInvocationGate()
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
-            try await inventoryCollector.collect(agentVersion: agentVersion).content
+            let policy = try await PolicyTrustManager(
+                store: policyStore
+            ).enforcementContext()
+            return try await inventoryCollector.collect(
+                agentVersion: agentVersion,
+                catalogueFormulaIdentities: policy.catalogueFormulaIdentities
+            ).content
         }
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
