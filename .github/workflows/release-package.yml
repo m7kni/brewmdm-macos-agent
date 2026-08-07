@@ -36,7 +36,8 @@ on:
         type: choice
         options:
           - canary
-          - general
+          - early
+          - broad
       rollback_floor:
         description: Monotonic rollback floor
         required: true
@@ -77,7 +78,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: brewmdm/protocol
-          ref: aa6b760181b3b2c74d362f7d1515d95854467a72
+          ref: 4e2a82435568e641d254467054db777024baa0ce
           path: .private-dependencies/protocol
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
@@ -86,7 +87,7 @@ jobs:
       - name: Configure immutable protocol mirror
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol" rev-parse HEAD)" = \
-            'aa6b760181b3b2c74d362f7d1515d95854467a72'
+            '4e2a82435568e641d254467054db777024baa0ce'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"

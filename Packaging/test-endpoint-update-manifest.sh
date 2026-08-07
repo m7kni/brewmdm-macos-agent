@@ -51,7 +51,7 @@ run_signer() {
     BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION=27.99 \
     BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER=D3CJ67Z95V \
     BREWMDM_ENDPOINT_UPDATE_CHANNEL=stable \
-    BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING=canary \
+    BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING="${test_rollout_ring:-canary}" \
     BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR=300 \
     BREWMDM_VERSION=0.3.0 \
         /usr/bin/xcrun swift "$signer"
@@ -66,6 +66,14 @@ test "$(cat "$temporary_directory/default.stderr")" = \
     'endpoint update manifest generation failed'
 test ! -e "$temporary_directory/manifest.json"
 
+for test_rollout_ring in canary early broad; do
+    export test_rollout_ring
+    BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
+    test "$(/usr/bin/plutil -extract rolloutRing raw -o - "$temporary_directory/manifest.json")" = \
+        "$test_rollout_ring"
+    /bin/rm -f "$temporary_directory/manifest.json"
+done
+unset test_rollout_ring
 BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
 test "$(/usr/bin/plutil -extract projectTrustRootId raw -o - "$temporary_directory/manifest.json")" = \
     "$(/usr/bin/plutil -extract official.projectRelease.active.id raw -o - "$roots")"

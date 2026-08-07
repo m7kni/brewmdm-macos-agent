@@ -12,7 +12,7 @@ packager=$2
 test -f "$workflow" || fail
 test -f "$packager" || fail
 
-protocol_revision='aa6b760181b3b2c74d362f7d1515d95854467a72'
+protocol_revision='4e2a82435568e641d254467054db777024baa0ce'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 
@@ -86,6 +86,12 @@ do
     variable=$(printf '%s' "$input" | tr '[:lower:]' '[:upper:]')
     test "$(grep -Fxc "      BREWMDM_ENDPOINT_UPDATE_$variable: \${{ inputs.$input }}" "$workflow")" -eq 1 || fail
 done
+test "$(grep -Fxc '          - canary' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          - early' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          - broad' "$workflow")" -eq 1 || fail
+if grep -Fq '          - general' "$workflow"; then
+    fail
+fi
 test "$(grep -Fxc '          test -n "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          printf '\''%s'\'' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \' "$workflow")" -eq 1 || fail

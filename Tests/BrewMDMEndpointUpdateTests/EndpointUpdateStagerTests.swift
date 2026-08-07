@@ -105,7 +105,7 @@ struct EndpointUpdateStagerTests {
                 agentVersion: fixture.target.agentVersion,
                 macOSVersion: fixture.target.macOSVersion,
                 channel: fixture.target.channel,
-                rolloutRing: .general
+                rolloutRing: .early
             ),
         ]
 

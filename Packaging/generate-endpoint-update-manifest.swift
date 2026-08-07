@@ -341,7 +341,7 @@ private func generate() throws {
                   )
               }),
           channel == "stable" || channel == "beta",
-          rolloutRing == "canary" || rolloutRing == "general",
+          rolloutRing == "canary" || rolloutRing == "early" || rolloutRing == "broad",
           rollbackFloor <= limits.maximumSafeInteger,
           roots.official.projectRelease.active.id.lengthOfBytes(using: .ascii)
               <= limits.trustRootIdAsciiBytes,
