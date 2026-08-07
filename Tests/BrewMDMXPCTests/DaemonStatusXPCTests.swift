@@ -211,4 +211,149 @@ struct DaemonStatusXPCTests {
             try BrewMDMDaemonStatusReplyValidator.validate(reply, for: second)
         }
     }
+
+    @Test("self-install XPC carries package intent but no caller-supplied requester authority")
+    func selfInstallRequestIsIntentOnly() throws {
+        let identifier = UUID()
+        let request = BrewMDMDaemonSelfInstallXPCRequest(
+            requestIdentifier: identifier,
+            packageKind: .formula,
+            packageIdentity: "homebrew/core/tree"
+        )
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: request,
+            requiringSecureCoding: true
+        )
+        let unarchived = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonSelfInstallXPCRequest.self,
+            from: archived
+        )
+        let decoded = try #require(unarchived)
+
+        #expect(decoded.requestIdentifier == identifier)
+        #expect(decoded.packageKind == .formula)
+        #expect(decoded.packageIdentity == "homebrew/core/tree")
+        #expect(Mirror(reflecting: decoded).children.map(\.label).compactMap { $0 }.sorted() == [
+            "packageIdentity", "packageKind", "requestIdentifier",
+        ])
+    }
+
+    @Test("only a mutation-authorized companion request reaches the server submitter")
+    func selfInstallRequiresCompanionIdentityAndDerivesRequester() async throws {
+        let operationIdentifier = UUID()
+        let submitter = RecordingSelfInstallSubmitter(
+            result: .accepted(operationIdentifier: operationIdentifier)
+        )
+        let peer = BrewMDMTrustedPeerIdentity(
+            effectiveUserIdentifier: 502,
+            effectiveGroupIdentifier: 20,
+            processIdentifier: 123,
+            auditSessionIdentifier: 77
+        )
+        let request = BrewMDMDaemonSelfInstallXPCRequest(
+            requestIdentifier: UUID(),
+            packageKind: .formula,
+            packageIdentity: "homebrew/core/tree"
+        )
+
+        let denied = BrewMDMDaemonStatusService(
+            provider: FixedDaemonStatusProvider(),
+            selfInstallSubmitter: submitter,
+            peer: peer,
+            permitsSelfInstall: false
+        )
+        let deniedReply = await selfInstallReply(from: denied, request: request)
+        #expect(deniedReply.outcome == .denied)
+        #expect(await submitter.recorded().isEmpty)
+
+        let permitted = BrewMDMDaemonStatusService(
+            provider: FixedDaemonStatusProvider(),
+            selfInstallSubmitter: submitter,
+            peer: peer,
+            permitsSelfInstall: true
+        )
+        let acceptedReply = await selfInstallReply(from: permitted, request: request)
+        #expect(acceptedReply.outcome == .accepted)
+        #expect(acceptedReply.operationIdentifier == operationIdentifier)
+        let submissions = await submitter.recorded()
+        #expect(submissions.count == 1)
+        #expect(submissions.first?.requestIdentifier == request.requestIdentifier)
+        #expect(submissions.first?.packageKind == .formula)
+        #expect(submissions.first?.packageIdentity == "homebrew/core/tree")
+        #expect(submissions.first?.localUser == BrewMDMLocalMacOSUser(
+            uid: 502,
+            auditSessionID: 77
+        ))
+    }
+
+    @Test("self-install reply correlation and closed outcomes fail closed")
+    func selfInstallReplyValidation() throws {
+        let requestIdentifier = UUID()
+        let operationIdentifier = UUID()
+        let accepted = BrewMDMDaemonSelfInstallXPCReply(
+            requestIdentifier: requestIdentifier,
+            outcome: .accepted,
+            operationIdentifier: operationIdentifier
+        )
+        #expect(
+            try BrewMDMDaemonSelfInstallReplyValidator.validate(
+                accepted,
+                for: requestIdentifier
+            ) == operationIdentifier
+        )
+        #expect(throws: BrewMDMDaemonSelfInstallClientError.replyMismatch) {
+            try BrewMDMDaemonSelfInstallReplyValidator.validate(accepted, for: UUID())
+        }
+        let denied = BrewMDMDaemonSelfInstallXPCReply(
+            requestIdentifier: requestIdentifier,
+            outcome: .denied,
+            operationIdentifier: nil
+        )
+        #expect(throws: BrewMDMDaemonSelfInstallClientError.denied) {
+            try BrewMDMDaemonSelfInstallReplyValidator.validate(denied, for: requestIdentifier)
+        }
+    }
+}
+
+private struct FixedDaemonStatusProvider: BrewMDMDaemonStatusProviding {
+    func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
+        BrewMDMDaemonStatusSnapshot(state: .enrolled)
+    }
+}
+
+private actor RecordingSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmitting {
+    private let result: BrewMDMDaemonSelfInstallResult
+    private var submissions: [BrewMDMDaemonSelfInstallSubmission] = []
+
+    init(result: BrewMDMDaemonSelfInstallResult) {
+        self.result = result
+    }
+
+    func submitSelfInstall(
+        _ submission: BrewMDMDaemonSelfInstallSubmission
+    ) async -> BrewMDMDaemonSelfInstallResult {
+        submissions.append(submission)
+        return result
+    }
+
+    func recorded() -> [BrewMDMDaemonSelfInstallSubmission] { submissions }
+}
+
+private func selfInstallReply(
+    from service: BrewMDMDaemonStatusService,
+    request: BrewMDMDaemonSelfInstallXPCRequest
+) async -> SelfInstallReplyValue {
+    await withCheckedContinuation { continuation in
+        service.selfInstall(request) { reply in
+            continuation.resume(returning: SelfInstallReplyValue(
+                outcome: reply.outcome,
+                operationIdentifier: reply.operationIdentifier
+            ))
+        }
+    }
+}
+
+private struct SelfInstallReplyValue: Sendable {
+    let outcome: BrewMDMDaemonSelfInstallXPCOutcome
+    let operationIdentifier: UUID?
 }

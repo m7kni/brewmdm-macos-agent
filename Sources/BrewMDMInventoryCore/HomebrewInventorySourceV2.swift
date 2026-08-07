@@ -27,15 +27,7 @@ extension HomebrewInventorySourceError: CustomStringConvertible {
 
 public enum HomebrewInventorySourceV2 {
   public static func decodeAndProject(_ data: Data) throws -> HomebrewInventoryContentV1 {
-    try SourceJSONPreflight.validate(data)
-
-    let source: RawSource
-    do {
-      source = try JSONDecoder().decode(RawSource.self, from: data)
-    } catch {
-      throw HomebrewInventorySourceError.invalidSource
-    }
-    try preflightCounts(source)
+    let source = try decodeSource(data)
 
     let formulae = source.formulae.map { formula in
       HomebrewInventoryFormulaV1(
@@ -80,6 +72,47 @@ public enum HomebrewInventorySourceV2 {
     return content
   }
 
+  /// Projects endpoint-owned presentation metadata from the same local `brew info` JSON as the
+  /// installed inventory. It intentionally makes no request beyond that captured command output.
+  public static func decodeCatalogueMetadata(
+    _ data: Data
+  ) throws -> [HomebrewInventoryCatalogueMetadataEntryV2] {
+    let source = try decodeSource(data)
+
+    let formulae = source.formulae.compactMap { formula in
+      catalogueMetadata(
+        kind: .formula,
+        identity: catalogueIdentity(
+          fullIdentity: formula.fullName,
+          tap: formula.tap,
+          token: formula.name
+        ),
+        displayName: formula.name,
+        description: formula.description,
+        homepage: formula.homepage,
+        availableVersion: formula.versions?.stable
+      )
+    }
+    let casks = source.casks.compactMap { cask in
+      catalogueMetadata(
+        kind: .cask,
+        identity: catalogueIdentity(
+          fullIdentity: cask.fullToken,
+          tap: cask.tap,
+          token: cask.token
+        ),
+        displayName: cask.names.first ?? cask.token,
+        description: cask.description,
+        homepage: cask.homepage,
+        availableVersion: cask.version
+      )
+    }
+
+    return (formulae + casks).sorted {
+      compareUTF8($0.kind.rawValue + "\u{0}" + $0.identity, $1.kind.rawValue + "\u{0}" + $1.identity) < 0
+    }
+  }
+
   public static func decodeOutdatedAndProject(
     _ data: Data,
     installed: HomebrewInventoryContentV1
@@ -118,7 +151,8 @@ public enum HomebrewInventorySourceV2 {
         HomebrewInventoryContentV2(
           hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
           installed: installed,
-          outdated: projection
+          outdated: projection,
+          catalogueMetadata: []
         )
       )
     } catch {
@@ -204,6 +238,46 @@ public enum HomebrewInventorySourceV2 {
     return compareUTF8(left.token, right.token)
   }
 
+  private static func decodeSource(_ data: Data) throws -> RawSource {
+    try SourceJSONPreflight.validate(data)
+
+    let source: RawSource
+    do {
+      source = try JSONDecoder().decode(RawSource.self, from: data)
+    } catch {
+      throw HomebrewInventorySourceError.invalidSource
+    }
+    try preflightCounts(source)
+    return source
+  }
+
+  private static func catalogueIdentity(
+    fullIdentity: String?,
+    tap: String?,
+    token: String
+  ) -> String? {
+    fullIdentity ?? tap.map { "\($0)/\(token)" }
+  }
+
+  private static func catalogueMetadata(
+    kind: HomebrewInventoryPackageKindV1,
+    identity: String?,
+    displayName: String,
+    description: String?,
+    homepage: String?,
+    availableVersion: String?
+  ) -> HomebrewInventoryCatalogueMetadataEntryV2? {
+    guard let identity else { return nil }
+    return HomebrewInventoryCatalogueMetadataEntryV2(
+      kind: kind,
+      identity: identity,
+      displayName: displayName,
+      description: description,
+      homepage: homepage,
+      availableVersion: availableVersion
+    )
+  }
+
   private static func preflightCounts(_ source: RawSource) throws {
     guard source.formulae.count <= HomebrewInventoryLimits.maximumPackageRecords,
       source.casks.count <= HomebrewInventoryLimits.maximumPackageRecords
@@ -285,6 +359,10 @@ private struct RawInstalledVersion: Decodable {
 private struct RawFormula: Decodable {
   let name: String
   let tap: String?
+  let fullName: String?
+  let description: String?
+  let homepage: String?
+  let versions: RawFormulaVersions?
   let installed: [RawInstalledVersion]
   let linkedKeg: String?
   let kegOnly: Bool
@@ -294,6 +372,10 @@ private struct RawFormula: Decodable {
   private enum CodingKeys: String, CodingKey {
     case name
     case tap
+    case fullName = "full_name"
+    case description = "desc"
+    case homepage
+    case versions
     case installed
     case linkedKeg = "linked_keg"
     case kegOnly = "keg_only"
@@ -305,6 +387,10 @@ private struct RawFormula: Decodable {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     name = try values.decode(String.self, forKey: .name)
     tap = try values.decode(String?.self, forKey: .tap)
+    fullName = try values.decodeIfPresent(String.self, forKey: .fullName)
+    description = try values.decodeIfPresent(String.self, forKey: .description)
+    homepage = try values.decodeIfPresent(String.self, forKey: .homepage)
+    versions = try values.decodeIfPresent(RawFormulaVersions.self, forKey: .versions)
     installed = try values.decode([RawInstalledVersion].self, forKey: .installed)
     linkedKeg = try values.decode(String?.self, forKey: .linkedKeg)
     kegOnly = try values.decode(Bool.self, forKey: .kegOnly)
@@ -313,9 +399,18 @@ private struct RawFormula: Decodable {
   }
 }
 
+private struct RawFormulaVersions: Decodable {
+  let stable: String?
+}
+
 private struct RawCask: Decodable {
   let token: String
   let tap: String?
+  let fullToken: String?
+  let names: [String]
+  let description: String?
+  let homepage: String?
+  let version: String?
   let installed: String
   let pinned: Bool
   let pinnedVersion: String?
@@ -325,6 +420,11 @@ private struct RawCask: Decodable {
   private enum CodingKeys: String, CodingKey {
     case token
     case tap
+    case fullToken = "full_token"
+    case names = "name"
+    case description = "desc"
+    case homepage
+    case version
     case installed
     case pinned
     case pinnedVersion = "pinned_version"
@@ -336,6 +436,11 @@ private struct RawCask: Decodable {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     token = try values.decode(String.self, forKey: .token)
     tap = try values.decode(String?.self, forKey: .tap)
+    fullToken = try values.decodeIfPresent(String.self, forKey: .fullToken)
+    names = try values.decodeIfPresent([String].self, forKey: .names) ?? []
+    description = try values.decodeIfPresent(String.self, forKey: .description)
+    homepage = try values.decodeIfPresent(String.self, forKey: .homepage)
+    version = try values.decodeIfPresent(String.self, forKey: .version)
     installed = try values.decode(String.self, forKey: .installed)
     pinned = try values.decode(Bool.self, forKey: .pinned)
     pinnedVersion = try values.decode(String?.self, forKey: .pinnedVersion)

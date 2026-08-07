@@ -102,7 +102,10 @@ enum HomebrewAuthoritativeStateProjection {
                     $0.identity == formula.identity
                 },
                 casks: []
-            )
+            ),
+            catalogueMetadata: content.catalogueMetadata.filter {
+                $0.kind == .formula && $0.identity == reference(formula.identity).identity
+            }
         )
     }
 
@@ -124,7 +127,10 @@ enum HomebrewAuthoritativeStateProjection {
                 casks: content.outdated.casks.filter {
                     $0.identity == cask.identity
                 }
-            )
+            ),
+            catalogueMetadata: content.catalogueMetadata.filter {
+                $0.kind == .cask && $0.identity == reference(cask.identity).identity
+            }
         )
     }
 

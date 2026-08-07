@@ -65,6 +65,79 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
     )
   }
 
+  func testDecodeCatalogueMetadataProjectsOnlyLocalHomebrewInfoFields() throws {
+    let source = #"""
+      {
+        "formulae": [
+          {
+            "name":"wget","tap":"homebrew/core","full_name":"homebrew/core/wget",
+            "desc":"Internet file retriever","homepage":"https://www.gnu.org/software/wget/",
+            "versions":{"stable":"1.25.0"},
+            "installed":[{"version":"1.24.5","installed_on_request":true}],
+            "linked_keg":"1.24.5","keg_only":false,"pinned":false,"outdated":true
+          },
+          {
+            "name":"no-metadata","tap":"homebrew/core","full_name":"homebrew/core/no-metadata",
+            "installed":[{"version":"1.0","installed_on_request":false}],
+            "linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false
+          }
+        ],
+        "casks":[{
+          "token":"visual-studio-code","tap":"homebrew/cask","full_token":"homebrew/cask/visual-studio-code",
+          "name":["Visual Studio Code","Code"],"desc":null,"homepage":null,"version":null,
+          "installed":"1.99.0","pinned":false,"pinned_version":null,"auto_updates":true,"outdated":false
+        }]
+      }
+      """#
+
+    let metadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8))
+
+    XCTAssertEqual(
+      metadata,
+      [
+        .init(
+          kind: .cask,
+          identity: "homebrew/cask/visual-studio-code",
+          displayName: "Visual Studio Code",
+          description: nil,
+          homepage: nil,
+          availableVersion: nil
+        ),
+        .init(
+          kind: .formula,
+          identity: "homebrew/core/no-metadata",
+          displayName: "no-metadata",
+          description: nil,
+          homepage: nil,
+          availableVersion: nil
+        ),
+        .init(
+          kind: .formula,
+          identity: "homebrew/core/wget",
+          displayName: "wget",
+          description: "Internet file retriever",
+          homepage: "https://www.gnu.org/software/wget/",
+          availableVersion: "1.25.0"
+        ),
+      ]
+    )
+  }
+
+  func testDecodeCatalogueMetadataOmitsRecordsWithoutAHomebrewCanonicalIdentity() throws {
+    let source = #"""
+      {"formulae":[{
+        "name":"local-only","tap":null,
+        "installed":[{"version":"1.0","installed_on_request":true}],
+        "linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false
+      }],"casks":[]}
+      """#
+
+    XCTAssertEqual(
+      try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8)),
+      []
+    )
+  }
+
   func testDecodeAndProjectRejectsInvalidUTF8BeforeJSONDecoding() {
     let source = Data([0x7B, 0x22, 0x78, 0x22, 0x3A, 0x22, 0xFF, 0x22, 0x7D])
 

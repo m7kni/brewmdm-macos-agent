@@ -42,7 +42,7 @@ expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/a7bdef1e001de8c042ca24784b2e710d70e30f4d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+    's/aa6b760181b3b2c74d362f7d1515d95854467a72/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
@@ -55,6 +55,24 @@ expect_failure job-scoped-signing-secret "$temporary_root/workflow.yml" "$packag
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"
 expect_failure conditional-cleanup "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/xcrun swift Packaging\/generate-endpoint-update-manifest\.swift/true/' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-update-manifest-signing "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/BREWMDM_VERSION="\$BREWMDM_VERSION_INPUT" \\/BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 \\/' \
+    "$temporary_root/workflow.yml"
+expect_failure test-root-release-signing "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64/BREWMDM_ENDPOINT_UPDATE_ROLLBACK_PRIVATE_KEY_BASE64/g' \
+    "$temporary_root/workflow.yml"
+expect_failure automated-rollback-private-key "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \

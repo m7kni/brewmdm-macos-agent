@@ -1,0 +1,308 @@
+import BrewMDMProtocol
+import Foundation
+import Testing
+
+@testable import BrewMDMXPC
+
+@Suite("companion-only catalogue XPC contract")
+struct BrewMDMDaemonCatalogueXPCTests {
+    @Test("strictly decodes the policy-derived catalogue and local-user request outcome")
+    func decodesStrictCataloguePayloads() throws {
+        let snapshot = try BrewMDMDaemonCataloguePayloadDecoder.snapshot(Self.snapshotPayload)
+
+        #expect(snapshot.entries.count == 1)
+        #expect(snapshot.entries.first?.identity == "homebrew/core/tree")
+        #expect(snapshot.entries.first?.selfInstallable == true)
+        #expect(snapshot.requests.count == 1)
+        #expect(snapshot.requests.first?.creator == .deviceSelfService(
+            deviceId: Self.deviceID,
+            localUser: CatalogueLocalMacOSUserV1(uid: 502, auditSessionId: 77)
+        ))
+        #expect(
+            snapshot.justificationUTF8BytesMaximum
+                == CatalogueLimitsV1.justificationUtf8BytesMaximum
+        )
+
+        let request = try BrewMDMDaemonCataloguePayloadDecoder.request(Self.requestPayload)
+        #expect(request.requestId == Self.requestID)
+        #expect(request.state == .pending)
+    }
+
+    @Test("rejects unknown fields, unit mismatches, and invalid local-user authority")
+    func rejectsNonCanonicalCataloguePayloads() {
+        for payload in [
+            Self.payloadReplacing(
+                "\"schemaVersion\":1",
+                with: "\"schemaVersion\":1,\"unexpected\":true",
+                in: Self.snapshotPayload
+            ),
+            Self.payloadReplacing(
+                "\"justificationUtf8BytesMaximum\":"
+                    + String(CatalogueLimitsV1.justificationUtf8BytesMaximum),
+                with: "\"justificationUtf8BytesMaximum\":"
+                    + String(CatalogueLimitsV1.justificationUtf8BytesMaximum - 1),
+                in: Self.snapshotPayload
+            ),
+            Self.payloadReplacing(
+                "\"uid\":502",
+                with: "\"uid\":0",
+                in: Self.snapshotPayload
+            ),
+            Self.payloadReplacing(
+                "\"auditSessionId\":77",
+                with: "\"auditSessionId\":-1",
+                in: Self.snapshotPayload
+            ),
+        ] {
+            #expect(throws: BrewMDMDaemonCatalogueClientError.invalidReply) {
+                try BrewMDMDaemonCataloguePayloadDecoder.snapshot(payload)
+            }
+        }
+    }
+
+    @Test("browse and request reach the submitter only with companion mutation authority")
+    func requiresCompanionAuthorityAndDerivesLocalUser() async {
+        let recorder = CatalogueSubmitterRecorder(
+            catalogueResult: .available(Self.snapshotPayload),
+            requestResult: .available(Self.requestPayload)
+        )
+        let peer = BrewMDMTrustedPeerIdentity(
+            effectiveUserIdentifier: 502,
+            effectiveGroupIdentifier: 20,
+            processIdentifier: 123,
+            auditSessionIdentifier: 77
+        )
+        let browse = BrewMDMDaemonCatalogueXPCRequest(requestIdentifier: UUID())
+        let request = BrewMDMDaemonCatalogueRequestXPCRequest(
+            requestIdentifier: UUID(),
+            packageKind: .formula,
+            packageIdentity: "homebrew/core/tree",
+            justification: "Needed for directory listings."
+        )
+        let denied = BrewMDMDaemonStatusService(
+            provider: CatalogueStatusProvider(),
+            selfInstallSubmitter: UnusedSelfInstallSubmitter(),
+            catalogueSubmitter: recorder,
+            peer: peer,
+            permitsSelfInstall: false
+        )
+
+        #expect(await catalogueReply(from: denied, request: browse).outcome == .denied)
+        #expect(await catalogueRequestReply(from: denied, request: request).outcome == .denied)
+        #expect(await recorder.browsedUsers().isEmpty)
+        #expect(await recorder.requestedItems().isEmpty)
+
+        let permitted = BrewMDMDaemonStatusService(
+            provider: CatalogueStatusProvider(),
+            selfInstallSubmitter: UnusedSelfInstallSubmitter(),
+            catalogueSubmitter: recorder,
+            peer: peer,
+            permitsSelfInstall: true
+        )
+        #expect(await catalogueReply(from: permitted, request: browse).outcome == .available)
+        #expect(
+            await catalogueRequestReply(from: permitted, request: request).outcome == .available
+        )
+        #expect(await recorder.browsedUsers() == [
+            BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77),
+        ])
+        #expect(await recorder.requestedItems() == [
+            BrewMDMDaemonCatalogueRequestSubmission(
+                requestIdentifier: request.requestIdentifier,
+                packageKind: .formula,
+                packageIdentity: "homebrew/core/tree",
+                justification: "Needed for directory listings.",
+                localUser: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+            ),
+        ])
+    }
+
+    @Test("catalogue XPC requests cannot carry caller-supplied user authority")
+    func requestObjectsCarryIntentOnly() {
+        let browse = BrewMDMDaemonCatalogueXPCRequest(requestIdentifier: UUID())
+        let request = BrewMDMDaemonCatalogueRequestXPCRequest(
+            requestIdentifier: UUID(),
+            packageKind: .formula,
+            packageIdentity: "homebrew/core/tree",
+            justification: "Needed for directory listings."
+        )
+
+        #expect(Self.propertyNames(browse) == ["requestIdentifier"])
+        #expect(Self.propertyNames(request) == [
+            "justification", "packageIdentity", "packageKind", "requestIdentifier",
+        ])
+    }
+
+    @Test("reply correlation and closed outcomes fail closed")
+    func validatesCatalogueReplies() throws {
+        let identifier = UUID()
+        let available = BrewMDMDaemonCatalogueXPCReply(
+            requestIdentifier: identifier,
+            outcome: .available,
+            payload: Self.snapshotPayload
+        )
+        #expect(
+            try BrewMDMDaemonCatalogueReplyValidator.snapshot(
+                available,
+                for: identifier
+            ).entries.count == 1
+        )
+        #expect(throws: BrewMDMDaemonCatalogueClientError.replyMismatch) {
+            try BrewMDMDaemonCatalogueReplyValidator.snapshot(available, for: UUID())
+        }
+        for outcome in [
+            BrewMDMDaemonCatalogueXPCOutcome.denied,
+            BrewMDMDaemonCatalogueXPCOutcome.unavailable,
+        ] {
+            let reply = BrewMDMDaemonCatalogueXPCReply(
+                requestIdentifier: identifier,
+                outcome: outcome,
+                payload: nil
+            )
+            #expect(throws: (any Error).self) {
+                try BrewMDMDaemonCatalogueReplyValidator.snapshot(reply, for: identifier)
+            }
+        }
+    }
+
+    private static let deviceID = "44444444-4444-4444-8444-444444444444"
+    private static let requestID = "22222222-2222-4222-8222-222222222222"
+
+    private static let requestObject = """
+        {
+          "requestId":"\(requestID)",
+          "kind":"formula",
+          "identity":"homebrew/core/tree",
+          "creator":{
+            "kind":"device-self-service",
+            "deviceId":"\(deviceID)",
+            "localUser":{"kind":"local-macos-user","uid":502,"auditSessionId":77}
+          },
+          "justification":"Needed for directory listings.",
+          "state":"pending",
+          "createdAt":1700000000,
+          "stateChangedAt":1700000000,
+          "stateChangedByUserId":null,
+          "rejectionReason":null,
+          "proposedPolicyRevisionId":null
+        }
+        """
+
+    private static let snapshotPayload = Data("""
+        {
+          "schemaVersion":1,
+          "entries":[{
+            "identity":"homebrew/core/tree",
+            "kind":"formula",
+            "displayName":"tree",
+            "description":null,
+            "homepage":null,
+            "availableVersion":"2.2.1",
+            "required":false,
+            "selfInstallable":true,
+            "selfInstallUnavailableReason":null
+          }],
+          "requests":[\(requestObject)],
+          "limits":{
+            "justificationUtf8BytesMaximum":\(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+          }
+        }
+        """.utf8)
+
+    private static let requestPayload = Data("""
+        {"schemaVersion":1,"request":\(requestObject)}
+        """.utf8)
+
+    private static func payloadReplacing(
+        _ oldValue: String,
+        with newValue: String,
+        in payload: Data
+    ) -> Data {
+        let value = String(decoding: payload, as: UTF8.self)
+        return Data(value.replacingOccurrences(of: oldValue, with: newValue).utf8)
+    }
+
+    private static func propertyNames(_ value: Any) -> [String] {
+        Mirror(reflecting: value).children.compactMap(\.label).sorted()
+    }
+}
+
+private struct CatalogueStatusProvider: BrewMDMDaemonStatusProviding {
+    func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
+        BrewMDMDaemonStatusSnapshot(state: .enrolled)
+    }
+}
+
+private struct UnusedSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmitting {
+    func submitSelfInstall(
+        _: BrewMDMDaemonSelfInstallSubmission
+    ) async -> BrewMDMDaemonSelfInstallResult {
+        .unavailable
+    }
+}
+
+private actor CatalogueSubmitterRecorder: BrewMDMDaemonCatalogueSubmitting {
+    private let catalogueResult: BrewMDMDaemonCataloguePayloadResult
+    private let requestResult: BrewMDMDaemonCataloguePayloadResult
+    private var users: [BrewMDMLocalMacOSUser] = []
+    private var requests: [BrewMDMDaemonCatalogueRequestSubmission] = []
+
+    init(
+        catalogueResult: BrewMDMDaemonCataloguePayloadResult,
+        requestResult: BrewMDMDaemonCataloguePayloadResult
+    ) {
+        self.catalogueResult = catalogueResult
+        self.requestResult = requestResult
+    }
+
+    func catalogue(
+        for localUser: BrewMDMLocalMacOSUser
+    ) async -> BrewMDMDaemonCataloguePayloadResult {
+        users.append(localUser)
+        return catalogueResult
+    }
+
+    func submitCatalogueRequest(
+        _ submission: BrewMDMDaemonCatalogueRequestSubmission
+    ) async -> BrewMDMDaemonCataloguePayloadResult {
+        requests.append(submission)
+        return requestResult
+    }
+
+    func browsedUsers() -> [BrewMDMLocalMacOSUser] { users }
+
+    func requestedItems() -> [BrewMDMDaemonCatalogueRequestSubmission] { requests }
+}
+
+private struct CatalogueReplyValue: Sendable {
+    let outcome: BrewMDMDaemonCatalogueXPCOutcome
+    let payload: Data?
+}
+
+private func catalogueReply(
+    from service: BrewMDMDaemonStatusService,
+    request: BrewMDMDaemonCatalogueXPCRequest
+) async -> CatalogueReplyValue {
+    await withCheckedContinuation { continuation in
+        service.catalogue(request) { reply in
+            continuation.resume(returning: CatalogueReplyValue(
+                outcome: reply.outcome,
+                payload: reply.payload
+            ))
+        }
+    }
+}
+
+private func catalogueRequestReply(
+    from service: BrewMDMDaemonStatusService,
+    request: BrewMDMDaemonCatalogueRequestXPCRequest
+) async -> CatalogueReplyValue {
+    await withCheckedContinuation { continuation in
+        service.catalogueRequest(request) { reply in
+            continuation.resume(returning: CatalogueReplyValue(
+                outcome: reply.outcome,
+                payload: reply.payload
+            ))
+        }
+    }
+}

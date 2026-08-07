@@ -319,7 +319,8 @@ private func reportSnapshot() throws -> HomebrewInventorySnapshotV2 {
             sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
             formulae: [],
             casks: []
-        )
+        ),
+        catalogueMetadata: []
     )
     return HomebrewInventorySnapshotV2(
         collectedAt: "2026-08-03T08:00:00.000Z",

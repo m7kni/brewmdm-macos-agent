@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "a7bdef1e001de8c042ca24784b2e710d70e30f4d"
+let protocolRevision = "aa6b760181b3b2c74d362f7d1515d95854467a72"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -116,6 +116,7 @@ let package = Package(
             sources: [
                 "BrewMDMDaemonLaunchGate.swift",
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
+                "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
@@ -138,6 +139,7 @@ let package = Package(
             exclude: [
                 "BrewMDMDaemonLaunchGate.swift",
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
+                "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallLifecycleMain.swift",
@@ -156,6 +158,7 @@ let package = Package(
             exclude: [
                 "BrewMDMDaemonLaunchGate.swift",
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
+                "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",

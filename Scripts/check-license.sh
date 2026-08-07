@@ -9,7 +9,7 @@ test -s "$repo_root/CONTRIBUTING.md"
 test -s "$repo_root/SECURITY.md"
 grep -Fq 'Apache License' "$repo_root/LICENSE"
 grep -Fq 'Version 2.0, January 2004' "$repo_root/LICENSE"
-grep -Fq 'a7bdef1e001de8c042ca24784b2e710d70e30f4d' "$repo_root/NOTICE"
+grep -Fq 'aa6b760181b3b2c74d362f7d1515d95854467a72' "$repo_root/NOTICE"
 grep -Fq 'Certificate of Origin 1.1' "$repo_root/CONTRIBUTING.md"
 
 echo 'licence and notice policy passed'

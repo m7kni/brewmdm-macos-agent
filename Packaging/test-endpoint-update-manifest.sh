@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+protocol_root=${BREWMDM_PROTOCOL_ROOT:-"$repo_root/.build/checkouts/protocol"}
+limits="$protocol_root/schema/endpoint-update-limits.v1.json"
+roots_source="$protocol_root/schema/endpoint-update-trust-roots.v1.json"
+signer="$repo_root/Packaging/generate-endpoint-update-manifest.swift"
+temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-endpoint-update-manifest.XXXXXX")
+trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
+umask 077
+
+test -f "$limits"
+test -f "$roots_source"
+test -f "$signer"
+
+package="$temporary_directory/BrewMDM-0.3.0.pkg"
+printf 'endpoint update package fixture\n' > "$package"
+BREWMDM_RELEASE_PACKAGE="$package" \
+BREWMDM_VERSION=0.3.0 \
+BREWMDM_SOURCE_REVISION=0123456789abcdef0123456789abcdef01234567 \
+BREWMDM_BUILD_TIMESTAMP=2026-08-07T10:00:00Z \
+BREWMDM_ENDPOINT_UPDATE_LIMITS="$limits" \
+    "$repo_root/Packaging/generate-release-metadata.sh"
+
+private_key="$temporary_directory/release-private.pem"
+/usr/bin/openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+    -out "$private_key" 2>/dev/null
+public_key=$(
+    /usr/bin/openssl pkey -in "$private_key" -pubout -outform DER 2>/dev/null \
+        | /usr/bin/tail -c 65 \
+        | /usr/bin/openssl base64 -A \
+        | /usr/bin/tr '+/' '-_' \
+        | /usr/bin/tr -d '='
+)
+roots="$temporary_directory/roots.json"
+/bin/cp "$roots_source" "$roots"
+/bin/chmod 0600 "$roots"
+/usr/bin/plutil -replace official.projectRelease.active.publicKey -string "$public_key" "$roots"
+
+run_signer() {
+    BREWMDM_RELEASE_PACKAGE="$package" \
+    BREWMDM_RELEASE_PROVENANCE="$package.provenance.json" \
+    BREWMDM_ENDPOINT_UPDATE_LIMITS="$limits" \
+    BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$roots" \
+    BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$private_key" \
+    BREWMDM_ENDPOINT_UPDATE_MANIFEST_OUTPUT="$temporary_directory/manifest.json" \
+    BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION=0.2.0 \
+    BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION=0.3.0 \
+    BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION=26.0 \
+    BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION=27.99 \
+    BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER=D3CJ67Z95V \
+    BREWMDM_ENDPOINT_UPDATE_CHANNEL=stable \
+    BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING=canary \
+    BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR=300 \
+    BREWMDM_VERSION=0.3.0 \
+        /usr/bin/xcrun swift "$signer"
+}
+
+if run_signer >"$temporary_directory/default.stdout" 2>"$temporary_directory/default.stderr"; then
+    echo 'endpoint update signer unexpectedly accepted test-only roots by default' >&2
+    exit 1
+fi
+test ! -s "$temporary_directory/default.stdout"
+test "$(cat "$temporary_directory/default.stderr")" = \
+    'endpoint update manifest generation failed'
+test ! -e "$temporary_directory/manifest.json"
+
+BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
+test "$(/usr/bin/plutil -extract projectTrustRootId raw -o - "$temporary_directory/manifest.json")" = \
+    "$(/usr/bin/plutil -extract official.projectRelease.active.id raw -o - "$roots")"
+test "$(/usr/bin/plutil -extract packageIdentifier raw -o - "$temporary_directory/manifest.json")" = \
+    uk.brewmdm.agent
+test "$(/usr/bin/plutil -extract packageSizeBytes raw -o - "$temporary_directory/manifest.json")" = \
+    "$(/usr/bin/stat -f '%z' "$package")"
+issued_at=$(/usr/bin/plutil -extract issuedAt raw -o - "$temporary_directory/manifest.json")
+expires_at=$(/usr/bin/plutil -extract expiresAt raw -o - "$temporary_directory/manifest.json")
+validity=$(/usr/bin/plutil -extract manifestValiditySeconds raw -o - "$limits")
+test "$((expires_at - issued_at))" -eq "$validity"
+signature=$(/usr/bin/plutil -extract signature raw -o - "$temporary_directory/manifest.json")
+test "${#signature}" -eq \
+    "$(/usr/bin/plutil -extract signatureBase64urlCharacters raw -o - "$limits")"
+
+/bin/rm -f "$temporary_directory/manifest.json"
+/bin/chmod 0644 "$private_key"
+if BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer \
+    >"$temporary_directory/permissions.stdout" 2>"$temporary_directory/permissions.stderr"; then
+    echo 'endpoint update signer accepted a group-readable private key' >&2
+    exit 1
+fi
+test ! -s "$temporary_directory/permissions.stdout"
+test "$(cat "$temporary_directory/permissions.stderr")" = \
+    'endpoint update manifest generation failed'
+test ! -e "$temporary_directory/manifest.json"
+
+echo 'endpoint update manifest signer tests passed'

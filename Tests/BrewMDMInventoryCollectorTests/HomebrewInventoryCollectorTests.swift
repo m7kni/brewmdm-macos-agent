@@ -42,7 +42,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
 
     func testCollectMapsProjectedContentAndWorkbrewVersion() async throws {
         let inventory = #"""
-        {"formulae":[{"name":"wget","tap":"homebrew/core","installed":[{"version":"1.21.4","installed_on_request":true}],"linked_keg":"1.21.4","keg_only":false,"pinned":false,"outdated":true}],"casks":[]}
+        {"formulae":[{"name":"wget","tap":"homebrew/core","full_name":"homebrew/core/wget","desc":"Internet file retriever","homepage":"https://www.gnu.org/software/wget/","versions":{"stable":"1.21.5"},"installed":[{"version":"1.21.4","installed_on_request":true}],"linked_keg":"1.21.4","keg_only":false,"pinned":false,"outdated":true}],"casks":[]}
         """#
         let outdated = #"""
         {"formulae":[{"name":"wget","installed_versions":["1.21.4"],"current_version":"1.21.5","pinned":false,"pinned_version":null}],"casks":[]}
@@ -87,6 +87,21 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
             ]
         )
         XCTAssertEqual(snapshot.sourceVersions.workbrewVersion, "1.2.3")
+        XCTAssertEqual(
+            snapshot.content.catalogueMetadata,
+            [
+                .init(
+                    kind: .formula,
+                    identity: "homebrew/core/wget",
+                    displayName: "wget",
+                    description: "Internet file retriever",
+                    homepage: "https://www.gnu.org/software/wget/",
+                    availableVersion: "1.21.5"
+                ),
+            ]
+        )
+        let commandNames = await runner.commandNames
+        XCTAssertEqual(commandNames, ["inventory", "outdated", "version"])
         XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
     }
 

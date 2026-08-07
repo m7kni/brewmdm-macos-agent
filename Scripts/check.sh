@@ -15,6 +15,7 @@ swift test --no-parallel
 swift build -c release
 Packaging/test-package-skeleton.sh
 Packaging/test-release-metadata.sh
+Packaging/test-endpoint-update-manifest.sh
 git diff --check
 
 echo 'complete repository gate passed'

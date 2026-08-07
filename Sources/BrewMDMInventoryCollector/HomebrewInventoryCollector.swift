@@ -87,8 +87,12 @@ public struct HomebrewInventoryCollector: Sendable {
         }
 
         let installed: HomebrewInventoryContentV1
+        let catalogueMetadata: [HomebrewInventoryCatalogueMetadataEntryV2]
         do {
             installed = try HomebrewInventorySourceV2.decodeAndProject(inventoryOutput.stdout)
+            catalogueMetadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(
+                inventoryOutput.stdout
+            )
         } catch {
             throw HomebrewInventoryCollectorError.invalidInventorySource
         }
@@ -115,7 +119,8 @@ public struct HomebrewInventoryCollector: Sendable {
             let content = HomebrewInventoryContentV2(
                 hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
                 installed: installed,
-                outdated: outdated
+                outdated: outdated,
+                catalogueMetadata: catalogueMetadata
             )
             let snapshot = HomebrewInventorySnapshotV2(
                 collectedAt: collectedAt,

@@ -232,7 +232,8 @@ struct HomebrewMutationProcessBoundaryTests {
                 sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
                 formulae: [],
                 casks: []
-            )
+            ),
+            catalogueMetadata: []
         )
         let changed = HomebrewInventoryContentV2(
             hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
@@ -246,7 +247,8 @@ struct HomebrewMutationProcessBoundaryTests {
                 sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
                 formulae: [],
                 casks: []
-            )
+            ),
+            catalogueMetadata: []
         )
 
         let originalState = try HomebrewAuthoritativeStateProjection.project(original)
@@ -292,6 +294,30 @@ struct HomebrewMutationProcessBoundaryTests {
 
         #expect(originalState.entries[0].contentDigest != changedState.entries[0].contentDigest)
         #expect(originalState.digest != changedState.digest)
+    }
+
+    @Test("authoritative package digests include matching local catalogue metadata")
+    func authoritativeStateDigestIncludesMatchingCatalogueMetadata() throws {
+        let withoutMetadata = inventoryContent(formula: formula(version: "2.45.0"))
+        let withMetadata = inventoryContent(
+            formula: formula(version: "2.45.0"),
+            catalogueMetadata: [
+                HomebrewInventoryCatalogueMetadataEntryV2(
+                    kind: .formula,
+                    identity: "homebrew/core/git",
+                    displayName: "Git",
+                    description: nil,
+                    homepage: nil,
+                    availableVersion: "2.45.0"
+                ),
+            ]
+        )
+
+        let withoutMetadataState = try HomebrewAuthoritativeStateProjection.project(withoutMetadata)
+        let withMetadataState = try HomebrewAuthoritativeStateProjection.project(withMetadata)
+
+        #expect(withoutMetadataState.entries[0].contentDigest != withMetadataState.entries[0].contentDigest)
+        #expect(withoutMetadataState.digest != withMetadataState.digest)
     }
 
     @Test(arguments: InvalidV2InventoryMetadata.allCases)
@@ -425,7 +451,8 @@ struct HomebrewMutationProcessBoundaryTests {
                 sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
                 formulae: [],
                 casks: []
-            )
+            ),
+            catalogueMetadata: []
         )
         let collector = HomebrewInventoryAuthoritativeStateCollector {
             content
@@ -443,7 +470,8 @@ struct HomebrewMutationProcessBoundaryTests {
 
     private func inventoryContent(
         formula: HomebrewInventoryFormulaV1,
-        outdatedFormulae: [HomebrewInventoryOutdatedRecordV2] = []
+        outdatedFormulae: [HomebrewInventoryOutdatedRecordV2] = [],
+        catalogueMetadata: [HomebrewInventoryCatalogueMetadataEntryV2] = []
     ) -> HomebrewInventoryContentV2 {
         HomebrewInventoryContentV2(
             hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
@@ -457,7 +485,8 @@ struct HomebrewMutationProcessBoundaryTests {
                 sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
                 formulae: outdatedFormulae,
                 casks: []
-            )
+            ),
+            catalogueMetadata: catalogueMetadata
         )
     }
 

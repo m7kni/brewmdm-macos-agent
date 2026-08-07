@@ -7,6 +7,40 @@ on:
         description: Package version
         required: true
         type: string
+      minimum_agent_version:
+        description: Oldest agent version eligible for this update
+        required: true
+        type: string
+      maximum_agent_version:
+        description: Newest agent version eligible for this update
+        required: true
+        type: string
+      minimum_macos_version:
+        description: Oldest macOS version eligible for this update
+        required: true
+        type: string
+      maximum_macos_version:
+        description: Newest macOS version eligible for this update
+        required: true
+        type: string
+      channel:
+        description: Update channel
+        required: true
+        type: choice
+        options:
+          - stable
+          - beta
+      rollout_ring:
+        description: Initial rollout ring
+        required: true
+        type: choice
+        options:
+          - canary
+          - general
+      rollback_floor:
+        description: Monotonic rollback floor
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -26,6 +60,13 @@ jobs:
       BREWMDM_SIGNING_IDENTITY: 89EEA41CC1E1DF7576830AD80CC3A2A93EDAB864
       BREWMDM_VERSION_INPUT: ${{ inputs.version }}
       BREWMDM_SOURCE_REVISION: ${{ github.sha }}
+      BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION: ${{ inputs.minimum_agent_version }}
+      BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION: ${{ inputs.maximum_agent_version }}
+      BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION: ${{ inputs.minimum_macos_version }}
+      BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION: ${{ inputs.maximum_macos_version }}
+      BREWMDM_ENDPOINT_UPDATE_CHANNEL: ${{ inputs.channel }}
+      BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING: ${{ inputs.rollout_ring }}
+      BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,7 +77,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: brewmdm/protocol
-          ref: a7bdef1e001de8c042ca24784b2e710d70e30f4d
+          ref: aa6b760181b3b2c74d362f7d1515d95854467a72
           path: .private-dependencies/protocol
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
@@ -45,7 +86,7 @@ jobs:
       - name: Configure immutable protocol mirror
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol" rev-parse HEAD)" = \
-            'a7bdef1e001de8c042ca24784b2e710d70e30f4d'
+            'aa6b760181b3b2c74d362f7d1515d95854467a72'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"
@@ -66,12 +107,14 @@ jobs:
           BREWMDM_SIGNING_CERTIFICATES_PASSWORD: ${{ secrets.BREWMDM_SIGNING_CERTIFICATES_PASSWORD }}
           BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64: ${{ secrets.BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64 }}
           BREWMDM_NOTARY_KEY_BASE64: ${{ secrets.BREWMDM_NOTARY_KEY_BASE64 }}
+          BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64: ${{ secrets.BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64 }}
         run: |
           set -euo pipefail
           test -n "$BREWMDM_SIGNING_CERTIFICATES_P12_BASE64"
           test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"
           test -n "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64"
           test -n "$BREWMDM_NOTARY_KEY_BASE64"
+          test -n "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64"
           umask 077
           signing_directory="$RUNNER_TEMP/brewmdm-signing"
           signing_keychain="$signing_directory/release.keychain-db"
@@ -89,6 +132,7 @@ jobs:
           security list-keychains -d user -s "$signing_keychain"
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
+          printf '%s' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
 
       - name: Build, sign, notarise and staple
         shell: bash
@@ -117,7 +161,18 @@ jobs:
           BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
             Packaging/build-package.sh
           product_package="$package_output/BrewMDM-$BREWMDM_VERSION_INPUT.pkg"
-          cp "$product_package" "$product_package.sha256" "$product_package.provenance.json" "$artifact_output/"
+          endpoint_update_manifest="$product_package.endpoint-update-manifest.json"
+          BREWMDM_RELEASE_PACKAGE="$product_package" \
+          BREWMDM_RELEASE_PROVENANCE="$product_package.provenance.json" \
+          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-limits.v1.json" \
+          BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-trust-roots.v1.json" \
+          BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \
+          BREWMDM_ENDPOINT_UPDATE_MANIFEST_OUTPUT="$endpoint_update_manifest" \
+          BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER=D3CJ67Z95V \
+          BREWMDM_VERSION="$BREWMDM_VERSION_INPUT" \
+            xcrun swift Packaging/generate-endpoint-update-manifest.swift
+          cp "$product_package" "$product_package.sha256" "$product_package.provenance.json" \
+            "$endpoint_update_manifest" "$artifact_output/"
 
       - name: Upload protected package artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

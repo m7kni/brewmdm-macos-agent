@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
 import Testing
@@ -67,6 +68,34 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.isDaemonReachable)
     }
 
+    @Test("presents completed operation history and never invents a compliance reason")
+    @MainActor
+    func presentsHistoryAndComplianceWithoutGuessing() async throws {
+        let completed = try BrewMDMDaemonOperationSummary(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000002")!,
+            operation: .install,
+            targetKind: .formula,
+            targetIdentity: "homebrew/core/git",
+            state: .succeeded,
+            finishedAt: 1_785_751_800
+        )
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_810,
+            compliance: .nonCompliant,
+            activeOperation: nil,
+            recentOperation: completed
+        )
+        let model = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: snapshot))
+
+        await model.refresh()
+
+        #expect(model.completedOperations == [completed])
+        #expect(model.compliancePresentation == .needsAttention(reason: nil))
+        #expect(model.cataloguePresentation == .unavailable(
+            reason: "The daemon did not provide a policy-derived catalogue."
+        ))
+    }
+
     @Test("presents the bounded awaiting approval fixture")
     @MainActor
     func rendersAwaitingApproval() async throws {
@@ -97,6 +126,9 @@ struct BrewMDMStatusViewModelTests {
 
         #expect(model.status == .unavailable)
         #expect(!model.isDaemonReachable)
+        #expect(model.daemonConnection == .disconnected)
+        #expect(model.compliancePresentation == .unavailable)
+        #expect(model.completedOperations.isEmpty)
     }
 
     @Test("notifies only on observed enrollment approval and compliance transitions")
@@ -222,6 +254,143 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.status == .enrolled)
     }
 
+    @Test("browses the daemon catalogue and asks the server to install a formula")
+    @MainActor
+    func browsesAndSelfInstallsThroughDaemonClients() async throws {
+        let operationID = UUID(uuidString: "50000000-0000-4000-8000-000000000005")!
+        let entry = Self.catalogueEntry()
+        let request = Self.catalogueRequest(
+            requestID: "20000000-0000-4000-8000-000000000002",
+            state: .pending
+        )
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [entry],
+                requests: [request],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: request
+        )
+        let installs = SelfInstallClientRecorder(result: operationID)
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            catalogueClient: catalogue,
+            selfInstallClient: installs
+        )
+
+        await model.refresh()
+        #expect(model.cataloguePresentation == .available(
+            entries: [entry],
+            requests: [request]
+        ))
+
+        await model.install(entry)
+
+        #expect(await installs.values == [SelfInstallIntent(
+            packageKind: .formula,
+            packageIdentity: "homebrew/core/tree"
+        )])
+        #expect(
+            model.catalogueActionMessage
+                == "Install requested as operation \(operationID.uuidString.lowercased())."
+        )
+        #expect(!model.isCatalogueActionRunning)
+    }
+
+    @Test("keeps casks fail closed before invoking any install client")
+    @MainActor
+    func keepsCaskSelfInstallFailClosed() async {
+        let installs = SelfInstallClientRecorder(result: UUID())
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            selfInstallClient: installs
+        )
+        let cask = Self.catalogueEntry(
+            kind: .cask,
+            selfInstallable: false,
+            unavailableReason: "Cask self-install is unavailable."
+        )
+
+        await model.install(cask)
+
+        #expect(await installs.values.isEmpty)
+        #expect(model.catalogueActionMessage == "Cask self-install is unavailable.")
+    }
+
+    @Test("submits a software request and notifies on its server-owned outcome")
+    @MainActor
+    func submitsAndObservesCatalogueRequest() async throws {
+        let pending = Self.catalogueRequest(
+            requestID: "20000000-0000-4000-8000-000000000002",
+            state: .pending
+        )
+        let approved = Self.catalogueRequest(
+            requestID: pending.requestId,
+            state: .approved
+        )
+        let created = Self.catalogueRequest(
+            requestID: "30000000-0000-4000-8000-000000000003",
+            state: .pending,
+            identity: "homebrew/core/jq"
+        )
+        let entry = Self.catalogueEntry()
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [entry],
+                requests: [pending],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: created
+        )
+        let notifications = NotificationRecorder()
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            catalogueClient: catalogue,
+            notifications: notifications
+        )
+
+        await model.refresh()
+        await catalogue.setSnapshot(try BrewMDMDaemonCatalogueSnapshot(
+            entries: [entry],
+            requests: [approved],
+            justificationUTF8BytesMaximum:
+                UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+        ))
+        await model.refresh()
+
+        #expect(await notifications.values == [
+            BrewMDMCompanionNotification(
+                title: "Software request updated",
+                body: "Your request for homebrew/core/tree was approved for policy activation."
+            ),
+        ])
+
+        await model.requestCatalogueItem(
+            kind: .formula,
+            identity: "homebrew/core/jq",
+            justification: "Needed to process JSON."
+        )
+
+        #expect(await catalogue.requestIntents() == [CatalogueRequestIntent(
+            kind: .formula,
+            identity: "homebrew/core/jq",
+            justification: "Needed to process JSON."
+        )])
+        #expect(model.catalogueActionMessage == "Request submitted.")
+        #expect(model.cataloguePresentation == .available(
+            entries: [entry],
+            requests: [created, approved]
+        ))
+    }
+
     @Test("pins the status client to the daemon identity after validating the app identity")
     func makesLaunchConfiguration() throws {
         let configuration = try BrewMDMAppLaunchConfiguration.make(
@@ -246,6 +415,49 @@ struct BrewMDMStatusViewModelTests {
             )
         }
     }
+
+    private static func catalogueEntry(
+        kind: CataloguePackageKindV1 = .formula,
+        selfInstallable: Bool = true,
+        unavailableReason: String? = nil
+    ) -> CatalogueEntryV1 {
+        CatalogueEntryV1(
+            identity: "homebrew/core/tree",
+            kind: kind,
+            displayName: "tree",
+            description: "Display directories as trees.",
+            homepage: nil,
+            availableVersion: "2.2.1",
+            required: false,
+            selfInstallable: selfInstallable,
+            selfInstallUnavailableReason: unavailableReason
+        )
+    }
+
+    private static func catalogueRequest(
+        requestID: String,
+        state: CatalogueRequestStateV1,
+        identity: String = "homebrew/core/tree"
+    ) -> CatalogueRequestV1 {
+        CatalogueRequestV1(
+            requestId: requestID,
+            kind: .formula,
+            identity: identity,
+            creator: .deviceSelfService(
+                deviceId: "40000000-0000-4000-8000-000000000004",
+                localUser: CatalogueLocalMacOSUserV1(uid: 502, auditSessionId: 77)
+            ),
+            justification: "Needed for local development.",
+            state: state,
+            createdAt: 1_700_000_000,
+            stateChangedAt: state == .pending ? 1_700_000_000 : 1_700_000_100,
+            stateChangedByUserId:
+                state == .approved ? "60000000-0000-4000-8000-000000000006" : nil,
+            rejectionReason: nil,
+            proposedPolicyRevisionId:
+                state == .approved ? "70000000-0000-4000-8000-000000000007" : nil
+        )
+    }
 }
 
 private struct StatusClientFixture: BrewMDMDaemonStatusRequesting {
@@ -265,6 +477,72 @@ private struct GatedStatusClient: BrewMDMDaemonStatusRequesting {
     func status() async throws -> BrewMDMDaemonStatusSnapshot {
         await gate.request()
     }
+}
+
+private actor CatalogueClientFixture: BrewMDMDaemonCatalogueRequesting {
+    private var snapshot: BrewMDMDaemonCatalogueSnapshot
+    private let createdRequest: CatalogueRequestV1
+    private var intents: [CatalogueRequestIntent] = []
+
+    init(
+        snapshot: BrewMDMDaemonCatalogueSnapshot,
+        createdRequest: CatalogueRequestV1
+    ) {
+        self.snapshot = snapshot
+        self.createdRequest = createdRequest
+    }
+
+    func catalogue() async throws -> BrewMDMDaemonCatalogueSnapshot { snapshot }
+
+    func requestCatalogueItem(
+        packageKind: CataloguePackageKindV1,
+        packageIdentity: String,
+        justification: String
+    ) async throws -> CatalogueRequestV1 {
+        intents.append(CatalogueRequestIntent(
+            kind: packageKind,
+            identity: packageIdentity,
+            justification: justification
+        ))
+        return createdRequest
+    }
+
+    func setSnapshot(_ value: BrewMDMDaemonCatalogueSnapshot) {
+        snapshot = value
+    }
+
+    func requestIntents() -> [CatalogueRequestIntent] { intents }
+}
+
+private struct CatalogueRequestIntent: Equatable, Sendable {
+    let kind: CataloguePackageKindV1
+    let identity: String
+    let justification: String
+}
+
+private actor SelfInstallClientRecorder: BrewMDMDaemonSelfInstallRequesting {
+    private let result: UUID
+    private(set) var values: [SelfInstallIntent] = []
+
+    init(result: UUID) {
+        self.result = result
+    }
+
+    func selfInstall(
+        packageKind: HomebrewPackageKindV1,
+        packageIdentity: String
+    ) async throws -> UUID {
+        values.append(SelfInstallIntent(
+            packageKind: packageKind,
+            packageIdentity: packageIdentity
+        ))
+        return result
+    }
+}
+
+private struct SelfInstallIntent: Equatable, Sendable {
+    let packageKind: HomebrewPackageKindV1
+    let packageIdentity: String
 }
 
 private actor RefreshGate {

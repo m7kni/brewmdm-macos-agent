@@ -2,492 +2,916 @@ import BrewMDMProtocol
 import Foundation
 
 public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
-    case starting
-    case awaitingApproval = "awaiting-approval"
-    case enrolled
-    case failedClosed = "failed-closed"
+  case starting
+  case awaitingApproval = "awaiting-approval"
+  case enrolled
+  case failedClosed = "failed-closed"
 }
 
 public enum BrewMDMDaemonStatusError: Error, Equatable, Sendable {
-    case invalidSnapshot
-    case invalidMachServiceName
+  case invalidSnapshot
+  case invalidMachServiceName
 }
 
 public enum BrewMDMDaemonComplianceState: String, Equatable, Sendable {
-    case notEvaluated = "not-evaluated"
-    case compliant
-    case nonCompliant = "non-compliant"
+  case notEvaluated = "not-evaluated"
+  case compliant
+  case nonCompliant = "non-compliant"
 }
 
 public enum BrewMDMDaemonOperationState: String, Equatable, Sendable {
-    case offered
-    case running
-    case succeeded
-    case failed
-    case cancelled
-    case expired
-    case denied
+  case offered
+  case running
+  case succeeded
+  case failed
+  case cancelled
+  case expired
+  case denied
 
-    public var isTerminal: Bool {
-        switch self {
-        case .offered, .running:
-            false
-        case .succeeded, .failed, .cancelled, .expired, .denied:
-            true
-        }
+  public var isTerminal: Bool {
+    switch self {
+    case .offered, .running:
+      false
+    case .succeeded, .failed, .cancelled, .expired, .denied:
+      true
     }
+  }
 }
 
 public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
-    public let operationID: UUID
-    public let operation: HomebrewPolicyOperationV1
-    public let targetKind: HomebrewPackageKindV1
-    public let targetIdentity: String
-    public let state: BrewMDMDaemonOperationState
-    public let finishedAt: UInt64?
+  public let operationID: UUID
+  public let operation: HomebrewPolicyOperationV1
+  public let targetKind: HomebrewPackageKindV1
+  public let targetIdentity: String
+  public let state: BrewMDMDaemonOperationState
+  public let finishedAt: UInt64?
 
-    public init(
-        operationID: UUID,
-        operation: HomebrewPolicyOperationV1,
-        targetKind: HomebrewPackageKindV1,
-        targetIdentity: String,
-        state: BrewMDMDaemonOperationState,
-        finishedAt: UInt64?
-    ) throws {
-        guard !targetIdentity.isEmpty,
-              UInt64(targetIdentity.utf8.count) <= CommandLimitsV1.packageIdentityUtf8Bytes,
-              targetKind != .cask || operation == .uninstall,
-              finishedAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
-                ?? true,
-              state.isTerminal == (finishedAt != nil)
-        else {
-            throw BrewMDMDaemonStatusError.invalidSnapshot
-        }
-        self.operationID = operationID
-        self.operation = operation
-        self.targetKind = targetKind
-        self.targetIdentity = targetIdentity
-        self.state = state
-        self.finishedAt = finishedAt
+  public init(
+    operationID: UUID,
+    operation: HomebrewPolicyOperationV1,
+    targetKind: HomebrewPackageKindV1,
+    targetIdentity: String,
+    state: BrewMDMDaemonOperationState,
+    finishedAt: UInt64?
+  ) throws {
+    guard !targetIdentity.isEmpty,
+      UInt64(targetIdentity.utf8.count) <= CommandLimitsV1.packageIdentityUtf8Bytes,
+      targetKind != .cask || operation == .uninstall,
+      finishedAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
+        ?? true,
+      state.isTerminal == (finishedAt != nil)
+    else {
+      throw BrewMDMDaemonStatusError.invalidSnapshot
     }
+    self.operationID = operationID
+    self.operation = operation
+    self.targetKind = targetKind
+    self.targetIdentity = targetIdentity
+    self.state = state
+    self.finishedAt = finishedAt
+  }
 }
 
 public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
-    public let state: BrewMDMDaemonStatusState
-    public let verificationURI: String?
-    public let locatorCode: String?
-    public let expiresAt: UInt64?
-    public let locatorRotated: Bool
-    public let lastCheckInAt: UInt64?
-    public let compliance: BrewMDMDaemonComplianceState
-    public let activeOperation: BrewMDMDaemonOperationSummary?
-    public let recentOperation: BrewMDMDaemonOperationSummary?
+  public let state: BrewMDMDaemonStatusState
+  public let verificationURI: String?
+  public let locatorCode: String?
+  public let expiresAt: UInt64?
+  public let locatorRotated: Bool
+  public let lastCheckInAt: UInt64?
+  public let compliance: BrewMDMDaemonComplianceState
+  public let activeOperation: BrewMDMDaemonOperationSummary?
+  public let recentOperation: BrewMDMDaemonOperationSummary?
 
-    public init(state: BrewMDMDaemonStatusState) {
-        precondition(state != .awaitingApproval)
-        self.state = state
-        verificationURI = nil
-        locatorCode = nil
-        expiresAt = nil
-        locatorRotated = false
-        lastCheckInAt = nil
-        compliance = .notEvaluated
-        activeOperation = nil
-        recentOperation = nil
+  public init(state: BrewMDMDaemonStatusState) {
+    precondition(state != .awaitingApproval)
+    self.state = state
+    verificationURI = nil
+    locatorCode = nil
+    expiresAt = nil
+    locatorRotated = false
+    lastCheckInAt = nil
+    compliance = .notEvaluated
+    activeOperation = nil
+    recentOperation = nil
+  }
+
+  public static func enrolled(
+    lastCheckInAt: UInt64?,
+    compliance: BrewMDMDaemonComplianceState,
+    activeOperation: BrewMDMDaemonOperationSummary?,
+    recentOperation: BrewMDMDaemonOperationSummary?
+  ) throws -> Self {
+    try status(
+      state: .enrolled,
+      lastCheckInAt: lastCheckInAt,
+      compliance: compliance,
+      activeOperation: activeOperation,
+      recentOperation: recentOperation
+    )
+  }
+
+  public static func status(
+    state: BrewMDMDaemonStatusState,
+    lastCheckInAt: UInt64?,
+    compliance: BrewMDMDaemonComplianceState,
+    activeOperation: BrewMDMDaemonOperationSummary?,
+    recentOperation: BrewMDMDaemonOperationSummary?
+  ) throws -> Self {
+    guard state != .awaitingApproval,
+      lastCheckInAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
+        ?? true,
+      activeOperation?.state.isTerminal != true,
+      recentOperation?.state.isTerminal != false,
+      activeOperation == nil || recentOperation == nil
+        || activeOperation?.operationID != recentOperation?.operationID
+    else {
+      throw BrewMDMDaemonStatusError.invalidSnapshot
     }
+    return Self(
+      state: state,
+      lastCheckInAt: lastCheckInAt,
+      compliance: compliance,
+      activeOperation: activeOperation,
+      recentOperation: recentOperation
+    )
+  }
 
-    public static func enrolled(
-        lastCheckInAt: UInt64?,
-        compliance: BrewMDMDaemonComplianceState,
-        activeOperation: BrewMDMDaemonOperationSummary?,
-        recentOperation: BrewMDMDaemonOperationSummary?
-    ) throws -> Self {
-        try status(
-            state: .enrolled,
-            lastCheckInAt: lastCheckInAt,
-            compliance: compliance,
-            activeOperation: activeOperation,
-            recentOperation: recentOperation
-        )
+  public static func awaitingApproval(
+    verificationURI: String,
+    locatorCode: String,
+    expiresAt: UInt64,
+    locatorRotated: Bool
+  ) throws -> Self {
+    guard
+      verificationURI.utf8.count
+        <= DeviceAuthenticationV2Limits.verificationUriUtf8Bytes,
+      let uri = URL(string: verificationURI),
+      uri.absoluteString == verificationURI,
+      let components = URLComponents(url: uri, resolvingAgainstBaseURL: false),
+      components.scheme?.lowercased() == "https",
+      components.host?.isEmpty == false,
+      components.user == nil,
+      components.password == nil,
+      components.fragment == nil,
+      locatorCode.count == DeviceAuthenticationV2Limits.locatorCodeCharacters,
+      locatorCode.range(
+        of: "^[0-9A-HJKMNP-TV-Z]{\(DeviceAuthenticationV2Limits.locatorCodeCharacters)}$",
+        options: .regularExpression
+      ) != nil,
+      expiresAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds)
+    else {
+      throw BrewMDMDaemonStatusError.invalidSnapshot
     }
+    return Self(
+      state: .awaitingApproval,
+      verificationURI: verificationURI,
+      locatorCode: locatorCode,
+      expiresAt: expiresAt,
+      locatorRotated: locatorRotated
+    )
+  }
 
-    public static func status(
-        state: BrewMDMDaemonStatusState,
-        lastCheckInAt: UInt64?,
-        compliance: BrewMDMDaemonComplianceState,
-        activeOperation: BrewMDMDaemonOperationSummary?,
-        recentOperation: BrewMDMDaemonOperationSummary?
-    ) throws -> Self {
-        guard state != .awaitingApproval,
-              lastCheckInAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
-                ?? true,
-              activeOperation?.state.isTerminal != true,
-              recentOperation?.state.isTerminal != false,
-              activeOperation == nil || recentOperation == nil
-                || activeOperation?.operationID != recentOperation?.operationID
-        else {
-            throw BrewMDMDaemonStatusError.invalidSnapshot
-        }
-        return Self(
-            state: state,
-            lastCheckInAt: lastCheckInAt,
-            compliance: compliance,
-            activeOperation: activeOperation,
-            recentOperation: recentOperation
-        )
-    }
+  public var hasNoAuthorityMaterial: Bool { true }
 
-    public static func awaitingApproval(
-        verificationURI: String,
-        locatorCode: String,
-        expiresAt: UInt64,
-        locatorRotated: Bool
-    ) throws -> Self {
-        guard verificationURI.utf8.count
-                <= DeviceAuthenticationV2Limits.verificationUriUtf8Bytes,
-              let uri = URL(string: verificationURI),
-              uri.absoluteString == verificationURI,
-              let components = URLComponents(url: uri, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "https",
-              components.host?.isEmpty == false,
-              components.user == nil,
-              components.password == nil,
-              components.fragment == nil,
-              locatorCode.count == DeviceAuthenticationV2Limits.locatorCodeCharacters,
-              locatorCode.range(
-                of: "^[0-9A-HJKMNP-TV-Z]{\(DeviceAuthenticationV2Limits.locatorCodeCharacters)}$",
-                options: .regularExpression
-              ) != nil,
-              expiresAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds)
-        else {
-            throw BrewMDMDaemonStatusError.invalidSnapshot
-        }
-        return Self(
-            state: .awaitingApproval,
-            verificationURI: verificationURI,
-            locatorCode: locatorCode,
-            expiresAt: expiresAt,
-            locatorRotated: locatorRotated
-        )
-    }
+  private init(
+    state: BrewMDMDaemonStatusState,
+    verificationURI: String,
+    locatorCode: String,
+    expiresAt: UInt64,
+    locatorRotated: Bool
+  ) {
+    self.state = state
+    self.verificationURI = verificationURI
+    self.locatorCode = locatorCode
+    self.expiresAt = expiresAt
+    self.locatorRotated = locatorRotated
+    lastCheckInAt = nil
+    compliance = .notEvaluated
+    activeOperation = nil
+    recentOperation = nil
+  }
 
-    public var hasNoAuthorityMaterial: Bool { true }
-
-    private init(
-        state: BrewMDMDaemonStatusState,
-        verificationURI: String,
-        locatorCode: String,
-        expiresAt: UInt64,
-        locatorRotated: Bool
-    ) {
-        self.state = state
-        self.verificationURI = verificationURI
-        self.locatorCode = locatorCode
-        self.expiresAt = expiresAt
-        self.locatorRotated = locatorRotated
-        lastCheckInAt = nil
-        compliance = .notEvaluated
-        activeOperation = nil
-        recentOperation = nil
-    }
-
-    private init(
-        state: BrewMDMDaemonStatusState,
-        lastCheckInAt: UInt64?,
-        compliance: BrewMDMDaemonComplianceState,
-        activeOperation: BrewMDMDaemonOperationSummary?,
-        recentOperation: BrewMDMDaemonOperationSummary?
-    ) {
-        self.state = state
-        verificationURI = nil
-        locatorCode = nil
-        expiresAt = nil
-        locatorRotated = false
-        self.lastCheckInAt = lastCheckInAt
-        self.compliance = compliance
-        self.activeOperation = activeOperation
-        self.recentOperation = recentOperation
-    }
+  private init(
+    state: BrewMDMDaemonStatusState,
+    lastCheckInAt: UInt64?,
+    compliance: BrewMDMDaemonComplianceState,
+    activeOperation: BrewMDMDaemonOperationSummary?,
+    recentOperation: BrewMDMDaemonOperationSummary?
+  ) {
+    self.state = state
+    verificationURI = nil
+    locatorCode = nil
+    expiresAt = nil
+    locatorRotated = false
+    self.lastCheckInAt = lastCheckInAt
+    self.compliance = compliance
+    self.activeOperation = activeOperation
+    self.recentOperation = recentOperation
+  }
 }
 
 public struct BrewMDMDaemonStatusReply: Equatable, Sendable {
-    public let requestIdentifier: UUID
-    public let snapshot: BrewMDMDaemonStatusSnapshot
+  public let requestIdentifier: UUID
+  public let snapshot: BrewMDMDaemonStatusSnapshot
 
-    public init(requestIdentifier: UUID, snapshot: BrewMDMDaemonStatusSnapshot) {
-        self.requestIdentifier = requestIdentifier
-        self.snapshot = snapshot
-    }
+  public init(requestIdentifier: UUID, snapshot: BrewMDMDaemonStatusSnapshot) {
+    self.requestIdentifier = requestIdentifier
+    self.snapshot = snapshot
+  }
 }
 
 public enum BrewMDMDaemonStatusClientError: Error, Equatable, Sendable {
-    case connectionUnavailable
-    case replyMismatch
-    case invalidReply
+  case connectionUnavailable
+  case replyMismatch
+  case invalidReply
+}
+
+public enum BrewMDMDaemonSelfInstallClientError: Error, Equatable, Sendable {
+  case connectionUnavailable
+  case replyMismatch
+  case invalidReply
+  case denied
+  case conflict
+  case rateLimited
 }
 
 public enum BrewMDMDaemonStatusReplyValidator {
-    public static func validate(
-        _ reply: BrewMDMDaemonStatusReply,
-        for requestIdentifier: UUID
-    ) throws -> BrewMDMDaemonStatusSnapshot {
-        guard reply.requestIdentifier == requestIdentifier else {
-            throw BrewMDMDaemonStatusClientError.replyMismatch
-        }
-        return reply.snapshot
+  public static func validate(
+    _ reply: BrewMDMDaemonStatusReply,
+    for requestIdentifier: UUID
+  ) throws -> BrewMDMDaemonStatusSnapshot {
+    guard reply.requestIdentifier == requestIdentifier else {
+      throw BrewMDMDaemonStatusClientError.replyMismatch
     }
+    return reply.snapshot
+  }
 }
 
 public struct BrewMDMDaemonStatusMachServiceName: Equatable, Sendable {
-    public let rawValue: String
+  public let rawValue: String
 
-    public init(_ rawValue: String) throws {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))
-        guard !rawValue.isEmpty,
-              rawValue.unicodeScalars.allSatisfy(allowed.contains)
-        else {
-            throw BrewMDMDaemonStatusError.invalidMachServiceName
-        }
-        self.rawValue = rawValue
+  public init(_ rawValue: String) throws {
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))
+    guard !rawValue.isEmpty,
+      rawValue.unicodeScalars.allSatisfy(allowed.contains)
+    else {
+      throw BrewMDMDaemonStatusError.invalidMachServiceName
     }
+    self.rawValue = rawValue
+  }
 }
 
 public enum BrewMDMDaemonStatusContract {
-    public static let machServiceName = "uk.brewmdm.daemon.status"
+  public static let machServiceName = "uk.brewmdm.daemon.status"
+}
+
+public struct BrewMDMLocalMacOSUser: Equatable, Sendable {
+  public let uid: UInt64
+  public let auditSessionID: Int64
+
+  public init(uid: UInt64, auditSessionID: Int64) {
+    self.uid = uid
+    self.auditSessionID = auditSessionID
+  }
+}
+
+public struct BrewMDMDaemonSelfInstallSubmission: Equatable, Sendable {
+  public let requestIdentifier: UUID
+  public let packageKind: HomebrewPackageKindV1
+  public let packageIdentity: String
+  public let localUser: BrewMDMLocalMacOSUser
+
+  public init(
+    requestIdentifier: UUID,
+    packageKind: HomebrewPackageKindV1,
+    packageIdentity: String,
+    localUser: BrewMDMLocalMacOSUser
+  ) {
+    self.requestIdentifier = requestIdentifier
+    self.packageKind = packageKind
+    self.packageIdentity = packageIdentity
+    self.localUser = localUser
+  }
+}
+
+public enum BrewMDMDaemonSelfInstallResult: Equatable, Sendable {
+  case accepted(operationIdentifier: UUID)
+  case denied
+  case conflict
+  case rateLimited
+  case unavailable
+}
+
+public protocol BrewMDMDaemonSelfInstallSubmitting: Sendable {
+  func submitSelfInstall(
+    _ submission: BrewMDMDaemonSelfInstallSubmission
+  ) async -> BrewMDMDaemonSelfInstallResult
+}
+
+public protocol BrewMDMDaemonSelfInstallRequesting: Sendable {
+  func selfInstall(
+    packageKind: HomebrewPackageKindV1,
+    packageIdentity: String
+  ) async throws -> UUID
 }
 
 public protocol BrewMDMDaemonStatusRequesting: Sendable {
-    func status() async throws -> BrewMDMDaemonStatusSnapshot
+  func status() async throws -> BrewMDMDaemonStatusSnapshot
 }
 
 public protocol BrewMDMDaemonStatusProviding: Sendable {
-    func daemonStatus() -> BrewMDMDaemonStatusSnapshot
+  func daemonStatus() -> BrewMDMDaemonStatusSnapshot
 }
 
 @objc public protocol BrewMDMDaemonStatusXPCProtocol {
-    func status(
-        _ request: BrewMDMDaemonStatusXPCRequest,
-        reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void
-    )
+  func status(
+    _ request: BrewMDMDaemonStatusXPCRequest,
+    reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void
+  )
+
+  func selfInstall(
+    _ request: BrewMDMDaemonSelfInstallXPCRequest,
+    reply: @escaping (BrewMDMDaemonSelfInstallXPCReply) -> Void
+  )
+
+  func catalogue(
+    _ request: BrewMDMDaemonCatalogueXPCRequest,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  )
+
+  func catalogueRequest(
+    _ request: BrewMDMDaemonCatalogueRequestXPCRequest,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  )
+}
+
+public final class BrewMDMDaemonSelfInstallXPCRequest: NSObject, NSSecureCoding {
+  public static let supportsSecureCoding = true
+  public let requestIdentifier: UUID
+  public let packageKind: HomebrewPackageKindV1
+  public let packageIdentity: String
+
+  public init(
+    requestIdentifier: UUID,
+    packageKind: HomebrewPackageKindV1,
+    packageIdentity: String
+  ) {
+    self.requestIdentifier = requestIdentifier
+    self.packageKind = packageKind
+    self.packageIdentity = packageIdentity
+  }
+
+  public required init?(coder: NSCoder) {
+    guard
+      let identifier = coder.decodeObject(
+        of: NSUUID.self,
+        forKey: "requestIdentifier"
+      ) as UUID?,
+      let rawKind = coder.decodeObject(
+        of: NSString.self,
+        forKey: "packageKind"
+      ) as String?,
+      let kind = HomebrewPackageKindV1(rawValue: rawKind),
+      let identity = coder.decodeObject(
+        of: NSString.self,
+        forKey: "packageIdentity"
+      ) as String?,
+      Self.validIdentity(identity)
+    else {
+      return nil
+    }
+    requestIdentifier = identifier
+    packageKind = kind
+    packageIdentity = identity
+  }
+
+  public func encode(with coder: NSCoder) {
+    coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
+    coder.encode(packageKind.rawValue as NSString, forKey: "packageKind")
+    coder.encode(packageIdentity as NSString, forKey: "packageIdentity")
+  }
+
+  public static func validIdentity(_ identity: String) -> Bool {
+    !identity.isEmpty
+      && UInt64(identity.utf8.count) <= CommandLimitsV1.packageIdentityUtf8Bytes
+  }
+}
+
+public enum BrewMDMDaemonSelfInstallXPCOutcome: String, Equatable, Sendable {
+  case accepted
+  case denied
+  case conflict
+  case rateLimited = "rate-limited"
+  case unavailable
+}
+
+public final class BrewMDMDaemonSelfInstallXPCReply: NSObject, NSSecureCoding {
+  public static let supportsSecureCoding = true
+  public let requestIdentifier: UUID
+  public let outcome: BrewMDMDaemonSelfInstallXPCOutcome
+  public let operationIdentifier: UUID?
+
+  public init(
+    requestIdentifier: UUID,
+    outcome: BrewMDMDaemonSelfInstallXPCOutcome,
+    operationIdentifier: UUID?
+  ) {
+    self.requestIdentifier = requestIdentifier
+    self.outcome = outcome
+    self.operationIdentifier = operationIdentifier
+  }
+
+  public required init?(coder: NSCoder) {
+    guard
+      let identifier = coder.decodeObject(
+        of: NSUUID.self,
+        forKey: "requestIdentifier"
+      ) as UUID?,
+      let rawOutcome = coder.decodeObject(
+        of: NSString.self,
+        forKey: "outcome"
+      ) as String?,
+      let outcome = BrewMDMDaemonSelfInstallXPCOutcome(rawValue: rawOutcome)
+    else {
+      return nil
+    }
+    let operationIdentifier =
+      coder.decodeObject(
+        of: NSUUID.self,
+        forKey: "operationIdentifier"
+      ) as UUID?
+    guard (outcome == .accepted) == (operationIdentifier != nil) else { return nil }
+    requestIdentifier = identifier
+    self.outcome = outcome
+    self.operationIdentifier = operationIdentifier
+  }
+
+  public func encode(with coder: NSCoder) {
+    coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
+    coder.encode(outcome.rawValue as NSString, forKey: "outcome")
+    coder.encode(operationIdentifier as NSUUID?, forKey: "operationIdentifier")
+  }
+}
+
+public enum BrewMDMDaemonSelfInstallReplyValidator {
+  public static func validate(
+    _ reply: BrewMDMDaemonSelfInstallXPCReply,
+    for requestIdentifier: UUID
+  ) throws -> UUID {
+    guard reply.requestIdentifier == requestIdentifier else {
+      throw BrewMDMDaemonSelfInstallClientError.replyMismatch
+    }
+    switch reply.outcome {
+    case .accepted:
+      guard let operationIdentifier = reply.operationIdentifier else {
+        throw BrewMDMDaemonSelfInstallClientError.invalidReply
+      }
+      return operationIdentifier
+    case .denied:
+      throw BrewMDMDaemonSelfInstallClientError.denied
+    case .conflict:
+      throw BrewMDMDaemonSelfInstallClientError.conflict
+    case .rateLimited:
+      throw BrewMDMDaemonSelfInstallClientError.rateLimited
+    case .unavailable:
+      throw BrewMDMDaemonSelfInstallClientError.connectionUnavailable
+    }
+  }
 }
 
 public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
-    public static let supportsSecureCoding = true
-    public let requestIdentifier: UUID
+  public static let supportsSecureCoding = true
+  public let requestIdentifier: UUID
 
-    public init(requestIdentifier: UUID) {
-        self.requestIdentifier = requestIdentifier
-    }
+  public init(requestIdentifier: UUID) {
+    self.requestIdentifier = requestIdentifier
+  }
 
-    public required init?(coder: NSCoder) {
-        guard let identifier = coder.decodeObject(
-            of: NSUUID.self,
-            forKey: "requestIdentifier"
-        ) as UUID? else {
-            return nil
-        }
-        requestIdentifier = identifier
+  public required init?(coder: NSCoder) {
+    guard
+      let identifier = coder.decodeObject(
+        of: NSUUID.self,
+        forKey: "requestIdentifier"
+      ) as UUID?
+    else {
+      return nil
     }
+    requestIdentifier = identifier
+  }
 
-    public func encode(with coder: NSCoder) {
-        coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
-    }
+  public func encode(with coder: NSCoder) {
+    coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
+  }
 }
 
 public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
-    public static let supportsSecureCoding = true
-    public let requestIdentifier: UUID
-    public let snapshot: BrewMDMDaemonStatusSnapshot
+  public static let supportsSecureCoding = true
+  public let requestIdentifier: UUID
+  public let snapshot: BrewMDMDaemonStatusSnapshot
 
-    public init(requestIdentifier: UUID, snapshot: BrewMDMDaemonStatusSnapshot) {
-        self.requestIdentifier = requestIdentifier
-        self.snapshot = snapshot
+  public init(requestIdentifier: UUID, snapshot: BrewMDMDaemonStatusSnapshot) {
+    self.requestIdentifier = requestIdentifier
+    self.snapshot = snapshot
+  }
+
+  public required init?(coder: NSCoder) {
+    guard
+      let identifier = coder.decodeObject(
+        of: NSUUID.self,
+        forKey: "requestIdentifier"
+      ) as UUID?,
+      let rawState = coder.decodeObject(of: NSString.self, forKey: "state") as String?,
+      let state = BrewMDMDaemonStatusState(rawValue: rawState),
+      let rawCompliance = coder.decodeObject(
+        of: NSString.self,
+        forKey: "compliance"
+      ) as String?,
+      let compliance = BrewMDMDaemonComplianceState(rawValue: rawCompliance),
+      let activeOperation = Self.decodeOperation(coder, prefix: "activeOperation"),
+      let recentOperation = Self.decodeOperation(coder, prefix: "recentOperation")
+    else {
+      return nil
     }
-
-    public required init?(coder: NSCoder) {
-        guard let identifier = coder.decodeObject(
-                of: NSUUID.self,
-                forKey: "requestIdentifier"
-              ) as UUID?,
-              let rawState = coder.decodeObject(of: NSString.self, forKey: "state") as String?,
-              let state = BrewMDMDaemonStatusState(rawValue: rawState),
-              let rawCompliance = coder.decodeObject(
-                of: NSString.self,
-                forKey: "compliance"
-              ) as String?,
-              let compliance = BrewMDMDaemonComplianceState(rawValue: rawCompliance),
-              let activeOperation = Self.decodeOperation(coder, prefix: "activeOperation"),
-              let recentOperation = Self.decodeOperation(coder, prefix: "recentOperation")
-        else {
-            return nil
-        }
-        let lastCheckInAt = coder.decodeObject(
-            of: NSNumber.self,
-            forKey: "lastCheckInAt"
-        )?.uint64Value
-        let decoded: BrewMDMDaemonStatusSnapshot
-        if state == .awaitingApproval {
-            guard let uri = coder.decodeObject(
-                    of: NSString.self,
-                    forKey: "verificationURI"
-                  ) as String?,
-                  let code = coder.decodeObject(
-                    of: NSString.self,
-                    forKey: "locatorCode"
-                  ) as String?,
-                  let expiry = coder.decodeObject(of: NSNumber.self, forKey: "expiresAt"),
-                  lastCheckInAt == nil,
-                  compliance == .notEvaluated,
-                  activeOperation == nil,
-                  recentOperation == nil
-            else {
-                return nil
-            }
-            guard let snapshot = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
-                verificationURI: uri,
-                locatorCode: code,
-                expiresAt: expiry.uint64Value,
-                locatorRotated: coder.decodeBool(forKey: "locatorRotated")
-            ) else {
-                return nil
-            }
-            decoded = snapshot
-        } else {
-            guard !coder.containsValue(forKey: "verificationURI"),
-                  !coder.containsValue(forKey: "locatorCode"),
-                  !coder.containsValue(forKey: "expiresAt"),
-                  !coder.decodeBool(forKey: "locatorRotated"),
-                  let snapshot = try? BrewMDMDaemonStatusSnapshot.status(
-                    state: state,
-                    lastCheckInAt: lastCheckInAt,
-                    compliance: compliance,
-                    activeOperation: activeOperation,
-                    recentOperation: recentOperation
-                  )
-            else {
-                return nil
-            }
-            decoded = snapshot
-        }
-        requestIdentifier = identifier
-        snapshot = decoded
-    }
-
-    public func encode(with coder: NSCoder) {
-        coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
-        coder.encode(snapshot.state.rawValue as NSString, forKey: "state")
-        coder.encode(snapshot.compliance.rawValue as NSString, forKey: "compliance")
-        coder.encode(snapshot.lastCheckInAt.map(NSNumber.init(value:)), forKey: "lastCheckInAt")
-        Self.encodeOperation(snapshot.activeOperation, coder: coder, prefix: "activeOperation")
-        Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")
-        if snapshot.state == .awaitingApproval {
-            coder.encode(snapshot.verificationURI as NSString?, forKey: "verificationURI")
-            coder.encode(snapshot.locatorCode as NSString?, forKey: "locatorCode")
-            coder.encode(snapshot.expiresAt.map(NSNumber.init(value:)), forKey: "expiresAt")
-            coder.encode(snapshot.locatorRotated, forKey: "locatorRotated")
-        }
-    }
-
-    private static func decodeOperation(
-        _ coder: NSCoder,
-        prefix: String
-    ) -> BrewMDMDaemonOperationSummary?? {
-        let identifierKey = "\(prefix).identifier"
-        let operationKey = "\(prefix).operation"
-        let targetKindKey = "\(prefix).targetKind"
-        let targetIdentityKey = "\(prefix).targetIdentity"
-        let stateKey = "\(prefix).state"
-        let finishedAtKey = "\(prefix).finishedAt"
-        let keys = [
-            identifierKey,
-            operationKey,
-            targetKindKey,
-            targetIdentityKey,
-            stateKey,
-            finishedAtKey,
-        ]
-        guard keys.contains(where: coder.containsValue(forKey:)) else { return .some(nil) }
-        guard let identifier = coder.decodeObject(
-                of: NSUUID.self,
-                forKey: identifierKey
-              ) as UUID?,
-              let rawOperation = coder.decodeObject(
-                of: NSString.self,
-                forKey: operationKey
-              ) as String?,
-              let operation = HomebrewPolicyOperationV1(rawValue: rawOperation),
-              let rawTargetKind = coder.decodeObject(
-                of: NSString.self,
-                forKey: targetKindKey
-              ) as String?,
-              let targetKind = HomebrewPackageKindV1(rawValue: rawTargetKind),
-              let targetIdentity = coder.decodeObject(
-                of: NSString.self,
-                forKey: targetIdentityKey
-              ) as String?,
-              let rawOperationState = coder.decodeObject(
-                of: NSString.self,
-                forKey: stateKey
-              ) as String?,
-              let operationState = BrewMDMDaemonOperationState(rawValue: rawOperationState)
-        else {
-            return nil
-        }
-        let finishedAt = coder.decodeObject(
-            of: NSNumber.self,
-            forKey: finishedAtKey
-        )?.uint64Value
-        guard let summary = try? BrewMDMDaemonOperationSummary(
-            operationID: identifier,
-            operation: operation,
-            targetKind: targetKind,
-            targetIdentity: targetIdentity,
-            state: operationState,
-            finishedAt: finishedAt
-        ) else {
-            return nil
-        }
-        return .some(summary)
-    }
-
-    private static func encodeOperation(
-        _ operation: BrewMDMDaemonOperationSummary?,
-        coder: NSCoder,
-        prefix: String
-    ) {
-        guard let operation else { return }
-        coder.encode(operation.operationID as NSUUID, forKey: "\(prefix).identifier")
-        coder.encode(operation.operation.rawValue as NSString, forKey: "\(prefix).operation")
-        coder.encode(operation.targetKind.rawValue as NSString, forKey: "\(prefix).targetKind")
-        coder.encode(operation.targetIdentity as NSString, forKey: "\(prefix).targetIdentity")
-        coder.encode(operation.state.rawValue as NSString, forKey: "\(prefix).state")
-        coder.encode(operation.finishedAt.map(NSNumber.init(value:)), forKey: "\(prefix).finishedAt")
-    }
-
-    public var reply: BrewMDMDaemonStatusReply {
-        BrewMDMDaemonStatusReply(
-            requestIdentifier: requestIdentifier,
-            snapshot: snapshot
+    let lastCheckInAt = coder.decodeObject(
+      of: NSNumber.self,
+      forKey: "lastCheckInAt"
+    )?.uint64Value
+    let decoded: BrewMDMDaemonStatusSnapshot
+    if state == .awaitingApproval {
+      guard
+        let uri = coder.decodeObject(
+          of: NSString.self,
+          forKey: "verificationURI"
+        ) as String?,
+        let code = coder.decodeObject(
+          of: NSString.self,
+          forKey: "locatorCode"
+        ) as String?,
+        let expiry = coder.decodeObject(of: NSNumber.self, forKey: "expiresAt"),
+        lastCheckInAt == nil,
+        compliance == .notEvaluated,
+        activeOperation == nil,
+        recentOperation == nil
+      else {
+        return nil
+      }
+      guard
+        let snapshot = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
+          verificationURI: uri,
+          locatorCode: code,
+          expiresAt: expiry.uint64Value,
+          locatorRotated: coder.decodeBool(forKey: "locatorRotated")
         )
+      else {
+        return nil
+      }
+      decoded = snapshot
+    } else {
+      guard !coder.containsValue(forKey: "verificationURI"),
+        !coder.containsValue(forKey: "locatorCode"),
+        !coder.containsValue(forKey: "expiresAt"),
+        !coder.decodeBool(forKey: "locatorRotated"),
+        let snapshot = try? BrewMDMDaemonStatusSnapshot.status(
+          state: state,
+          lastCheckInAt: lastCheckInAt,
+          compliance: compliance,
+          activeOperation: activeOperation,
+          recentOperation: recentOperation
+        )
+      else {
+        return nil
+      }
+      decoded = snapshot
     }
+    requestIdentifier = identifier
+    snapshot = decoded
+  }
+
+  public func encode(with coder: NSCoder) {
+    coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
+    coder.encode(snapshot.state.rawValue as NSString, forKey: "state")
+    coder.encode(snapshot.compliance.rawValue as NSString, forKey: "compliance")
+    coder.encode(snapshot.lastCheckInAt.map(NSNumber.init(value:)), forKey: "lastCheckInAt")
+    Self.encodeOperation(snapshot.activeOperation, coder: coder, prefix: "activeOperation")
+    Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")
+    if snapshot.state == .awaitingApproval {
+      coder.encode(snapshot.verificationURI as NSString?, forKey: "verificationURI")
+      coder.encode(snapshot.locatorCode as NSString?, forKey: "locatorCode")
+      coder.encode(snapshot.expiresAt.map(NSNumber.init(value:)), forKey: "expiresAt")
+      coder.encode(snapshot.locatorRotated, forKey: "locatorRotated")
+    }
+  }
+
+  private static func decodeOperation(
+    _ coder: NSCoder,
+    prefix: String
+  ) -> BrewMDMDaemonOperationSummary?? {
+    let identifierKey = "\(prefix).identifier"
+    let operationKey = "\(prefix).operation"
+    let targetKindKey = "\(prefix).targetKind"
+    let targetIdentityKey = "\(prefix).targetIdentity"
+    let stateKey = "\(prefix).state"
+    let finishedAtKey = "\(prefix).finishedAt"
+    let keys = [
+      identifierKey,
+      operationKey,
+      targetKindKey,
+      targetIdentityKey,
+      stateKey,
+      finishedAtKey,
+    ]
+    guard keys.contains(where: coder.containsValue(forKey:)) else { return .some(nil) }
+    guard
+      let identifier = coder.decodeObject(
+        of: NSUUID.self,
+        forKey: identifierKey
+      ) as UUID?,
+      let rawOperation = coder.decodeObject(
+        of: NSString.self,
+        forKey: operationKey
+      ) as String?,
+      let operation = HomebrewPolicyOperationV1(rawValue: rawOperation),
+      let rawTargetKind = coder.decodeObject(
+        of: NSString.self,
+        forKey: targetKindKey
+      ) as String?,
+      let targetKind = HomebrewPackageKindV1(rawValue: rawTargetKind),
+      let targetIdentity = coder.decodeObject(
+        of: NSString.self,
+        forKey: targetIdentityKey
+      ) as String?,
+      let rawOperationState = coder.decodeObject(
+        of: NSString.self,
+        forKey: stateKey
+      ) as String?,
+      let operationState = BrewMDMDaemonOperationState(rawValue: rawOperationState)
+    else {
+      return nil
+    }
+    let finishedAt = coder.decodeObject(
+      of: NSNumber.self,
+      forKey: finishedAtKey
+    )?.uint64Value
+    guard
+      let summary = try? BrewMDMDaemonOperationSummary(
+        operationID: identifier,
+        operation: operation,
+        targetKind: targetKind,
+        targetIdentity: targetIdentity,
+        state: operationState,
+        finishedAt: finishedAt
+      )
+    else {
+      return nil
+    }
+    return .some(summary)
+  }
+
+  private static func encodeOperation(
+    _ operation: BrewMDMDaemonOperationSummary?,
+    coder: NSCoder,
+    prefix: String
+  ) {
+    guard let operation else { return }
+    coder.encode(operation.operationID as NSUUID, forKey: "\(prefix).identifier")
+    coder.encode(operation.operation.rawValue as NSString, forKey: "\(prefix).operation")
+    coder.encode(operation.targetKind.rawValue as NSString, forKey: "\(prefix).targetKind")
+    coder.encode(operation.targetIdentity as NSString, forKey: "\(prefix).targetIdentity")
+    coder.encode(operation.state.rawValue as NSString, forKey: "\(prefix).state")
+    coder.encode(operation.finishedAt.map(NSNumber.init(value:)), forKey: "\(prefix).finishedAt")
+  }
+
+  public var reply: BrewMDMDaemonStatusReply {
+    BrewMDMDaemonStatusReply(
+      requestIdentifier: requestIdentifier,
+      snapshot: snapshot
+    )
+  }
 }
 
 public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCProtocol,
-    @unchecked Sendable
+  @unchecked Sendable
 {
-    private let provider: any BrewMDMDaemonStatusProviding
+  private let provider: any BrewMDMDaemonStatusProviding
+  private let selfInstallSubmitter: (any BrewMDMDaemonSelfInstallSubmitting)?
+  private let catalogueSubmitter: (any BrewMDMDaemonCatalogueSubmitting)?
+  private let peer: BrewMDMTrustedPeerIdentity?
+  private let permitsSelfInstall: Bool
 
-    public init(provider: any BrewMDMDaemonStatusProviding) {
-        self.provider = provider
-    }
+  public init(provider: any BrewMDMDaemonStatusProviding) {
+    self.provider = provider
+    selfInstallSubmitter = nil
+    catalogueSubmitter = nil
+    peer = nil
+    permitsSelfInstall = false
+  }
 
-    public func status(
-        _ request: BrewMDMDaemonStatusXPCRequest,
-        reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void
-    ) {
-        reply(BrewMDMDaemonStatusXPCReply(
-            requestIdentifier: request.requestIdentifier,
-            snapshot: provider.daemonStatus()
-        ))
+  public init(
+    provider: any BrewMDMDaemonStatusProviding,
+    selfInstallSubmitter: any BrewMDMDaemonSelfInstallSubmitting,
+    peer: BrewMDMTrustedPeerIdentity,
+    permitsSelfInstall: Bool
+  ) {
+    self.provider = provider
+    self.selfInstallSubmitter = selfInstallSubmitter
+    catalogueSubmitter = nil
+    self.peer = peer
+    self.permitsSelfInstall = permitsSelfInstall
+  }
+
+  public init(
+    provider: any BrewMDMDaemonStatusProviding,
+    selfInstallSubmitter: any BrewMDMDaemonSelfInstallSubmitting,
+    catalogueSubmitter: any BrewMDMDaemonCatalogueSubmitting,
+    peer: BrewMDMTrustedPeerIdentity,
+    permitsSelfInstall: Bool
+  ) {
+    self.provider = provider
+    self.selfInstallSubmitter = selfInstallSubmitter
+    self.catalogueSubmitter = catalogueSubmitter
+    self.peer = peer
+    self.permitsSelfInstall = permitsSelfInstall
+  }
+
+  public func status(
+    _ request: BrewMDMDaemonStatusXPCRequest,
+    reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void
+  ) {
+    reply(
+      BrewMDMDaemonStatusXPCReply(
+        requestIdentifier: request.requestIdentifier,
+        snapshot: provider.daemonStatus()
+      ))
+  }
+
+  public func selfInstall(
+    _ request: BrewMDMDaemonSelfInstallXPCRequest,
+    reply: @escaping (BrewMDMDaemonSelfInstallXPCReply) -> Void
+  ) {
+    guard permitsSelfInstall,
+      let selfInstallSubmitter,
+      let peer,
+      BrewMDMDaemonSelfInstallXPCRequest.validIdentity(request.packageIdentity)
+    else {
+      reply(Self.selfInstallReply(request.requestIdentifier, result: .denied))
+      return
     }
+    let submission = BrewMDMDaemonSelfInstallSubmission(
+      requestIdentifier: request.requestIdentifier,
+      packageKind: request.packageKind,
+      packageIdentity: request.packageIdentity,
+      localUser: BrewMDMLocalMacOSUser(
+        uid: UInt64(peer.effectiveUserIdentifier),
+        auditSessionID: Int64(peer.auditSessionIdentifier)
+      )
+    )
+    let requestIdentifier = request.requestIdentifier
+    let replySink = BrewMDMDaemonSelfInstallReplySink(reply)
+    Task {
+      let result = await selfInstallSubmitter.submitSelfInstall(submission)
+      replySink.send(Self.selfInstallReply(requestIdentifier, result: result))
+    }
+  }
+
+  public func catalogue(
+    _ request: BrewMDMDaemonCatalogueXPCRequest,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  ) {
+    guard permitsSelfInstall, let catalogueSubmitter, let peer else {
+      reply(Self.catalogueReply(request.requestIdentifier, result: .denied))
+      return
+    }
+    let requestIdentifier = request.requestIdentifier
+    let replySink = BrewMDMDaemonCatalogueReplySink(reply)
+    Task {
+      let result = await catalogueSubmitter.catalogue(for: Self.localUser(peer))
+      replySink.send(Self.catalogueReply(requestIdentifier, result: result))
+    }
+  }
+
+  public func catalogueRequest(
+    _ request: BrewMDMDaemonCatalogueRequestXPCRequest,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  ) {
+    guard permitsSelfInstall,
+      let catalogueSubmitter,
+      let peer,
+      BrewMDMDaemonCatalogueRequestXPCRequest.valid(
+        packageIdentity: request.packageIdentity,
+        justification: request.justification
+      )
+    else {
+      reply(Self.catalogueReply(request.requestIdentifier, result: .denied))
+      return
+    }
+    let submission = BrewMDMDaemonCatalogueRequestSubmission(
+      requestIdentifier: request.requestIdentifier,
+      packageKind: request.packageKind,
+      packageIdentity: request.packageIdentity,
+      justification: request.justification,
+      localUser: Self.localUser(peer)
+    )
+    let requestIdentifier = request.requestIdentifier
+    let replySink = BrewMDMDaemonCatalogueReplySink(reply)
+    Task {
+      let result = await catalogueSubmitter.submitCatalogueRequest(submission)
+      replySink.send(Self.catalogueReply(requestIdentifier, result: result))
+    }
+  }
+
+  private static func selfInstallReply(
+    _ requestIdentifier: UUID,
+    result: BrewMDMDaemonSelfInstallResult
+  ) -> BrewMDMDaemonSelfInstallXPCReply {
+    switch result {
+    case .accepted(let operationIdentifier):
+      BrewMDMDaemonSelfInstallXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .accepted,
+        operationIdentifier: operationIdentifier
+      )
+    case .denied:
+      BrewMDMDaemonSelfInstallXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .denied,
+        operationIdentifier: nil
+      )
+    case .conflict:
+      BrewMDMDaemonSelfInstallXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .conflict,
+        operationIdentifier: nil
+      )
+    case .rateLimited:
+      BrewMDMDaemonSelfInstallXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .rateLimited,
+        operationIdentifier: nil
+      )
+    case .unavailable:
+      BrewMDMDaemonSelfInstallXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .unavailable,
+        operationIdentifier: nil
+      )
+    }
+  }
+
+  private static func catalogueReply(
+    _ requestIdentifier: UUID,
+    result: BrewMDMDaemonCataloguePayloadResult
+  ) -> BrewMDMDaemonCatalogueXPCReply {
+    switch result {
+    case .available(let payload):
+      BrewMDMDaemonCatalogueXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .available,
+        payload: payload
+      )
+    case .denied:
+      BrewMDMDaemonCatalogueXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .denied,
+        payload: nil
+      )
+    case .unavailable:
+      BrewMDMDaemonCatalogueXPCReply(
+        requestIdentifier: requestIdentifier,
+        outcome: .unavailable,
+        payload: nil
+      )
+    }
+  }
+
+  private static func localUser(_ peer: BrewMDMTrustedPeerIdentity) -> BrewMDMLocalMacOSUser {
+    BrewMDMLocalMacOSUser(
+      uid: UInt64(peer.effectiveUserIdentifier),
+      auditSessionID: Int64(peer.auditSessionIdentifier)
+    )
+  }
+}
+
+private final class BrewMDMDaemonSelfInstallReplySink: @unchecked Sendable {
+  private let reply: (BrewMDMDaemonSelfInstallXPCReply) -> Void
+
+  init(_ reply: @escaping (BrewMDMDaemonSelfInstallXPCReply) -> Void) {
+    self.reply = reply
+  }
+
+  func send(_ value: BrewMDMDaemonSelfInstallXPCReply) {
+    reply(value)
+  }
+}
+
+private final class BrewMDMDaemonCatalogueReplySink: @unchecked Sendable {
+  private let reply: (BrewMDMDaemonCatalogueXPCReply) -> Void
+
+  init(_ reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void) {
+    self.reply = reply
+  }
+
+  func send(_ value: BrewMDMDaemonCatalogueXPCReply) {
+    reply(value)
+  }
 }

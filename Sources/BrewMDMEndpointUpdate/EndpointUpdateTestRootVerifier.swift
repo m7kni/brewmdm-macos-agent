@@ -81,9 +81,45 @@ package enum EndpointUpdateRollbackFloorAcceptance: Equatable, Sendable {
     case rejected
 }
 
+package enum EndpointUpdateProductionRootVerifier {
+    package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        guard EndpointUpdateTrustRootsV1.mode == "production",
+              let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
+              (try? EndpointUpdateProtocolV1.verifyManifest(manifest)) == true
+        else {
+            return nil
+        }
+
+        return manifest
+    }
+
+    package static func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
+        guard EndpointUpdateTrustRootsV1.mode == "production",
+              let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
+              (try? EndpointUpdateProtocolV1.verifyRollbackDirective(directive)) == true
+        else {
+            return nil
+        }
+
+        return directive
+    }
+}
+
+package struct EndpointUpdateProductionRootSignatureVerifier: EndpointUpdateSignatureVerifier {
+    package init() {}
+
+    package func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        EndpointUpdateProductionRootVerifier.verifyManifestTransport(data)
+    }
+
+    package func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
+        EndpointUpdateProductionRootVerifier.verifyRollbackDirectiveTransport(data)
+    }
+}
+
 // This boundary is intentionally unavailable to production roots. It exercises
-// only the protocol's generated test-vector root while a release root artifact
-// does not exist; both calls fail closed once that artifact is generated.
+// only roots carried by an explicitly test-only protocol artifact; both calls
+// fail closed once that artifact enters production mode.
 package enum EndpointUpdateTestRootVerifier {
     package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
         guard EndpointUpdateTrustRootsV1.mode == "test-only",

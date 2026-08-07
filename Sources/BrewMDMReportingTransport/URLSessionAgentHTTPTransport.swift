@@ -7,6 +7,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
+  private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
+  private static let cataloguePath = "/agent/v1/catalogue/query"
+  private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let operationPollPath = "/agent/v1/operations/poll"
@@ -23,7 +26,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let operationPollTimeout = TimeInterval(
     OperationTransportLimitsV1.longPollWaitSeconds + OperationTransportLimitsV1.recoveryPollSeconds
   )
-  private static let operationMessageTimeout = TimeInterval(OperationTransportLimitsV1.offerLeaseSeconds)
+  private static let operationMessageTimeout = TimeInterval(
+    OperationTransportLimitsV1.offerLeaseSeconds)
 
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?
@@ -90,6 +94,56 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       responseBodyLimit: Self.containmentBodyLimit,
       path: Self.containmentPath,
       idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func catalogueSelfInstall(
+    body: Data,
+    idempotencyKey: String,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard Self.isCanonicalIdempotencyKey(idempotencyKey) else {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    return try await send(
+      body: body,
+      bodyLimit: Self.operationMessageBodyLimit,
+      responseBodyLimit: Self.operationMessageBodyLimit,
+      path: Self.catalogueSelfInstallPath,
+      idempotencyKey: idempotencyKey,
+      credential: credential
+    )
+  }
+
+  public func catalogue(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.operationMessageBodyLimit,
+      responseBodyLimit: Self.operationMessageBodyLimit,
+      path: Self.cataloguePath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func catalogueRequest(
+    body: Data,
+    idempotencyKey: String,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard Self.isCanonicalIdempotencyKey(idempotencyKey) else {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    return try await send(
+      body: body,
+      bodyLimit: Self.operationMessageBodyLimit,
+      responseBodyLimit: Self.operationMessageBodyLimit,
+      path: Self.catalogueRequestPath,
+      idempotencyKey: idempotencyKey,
       credential: credential
     )
   }
@@ -365,15 +419,18 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private func strictAcknowledgementRequest(
     _ body: Data
   ) throws -> OperationAcknowledgementRequestV1 {
-    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationAcknowledgementRequestV1)
+    try strictOperationBody(
+      body, limit: Self.operationMessageBodyLimit, decodeOperationAcknowledgementRequestV1)
   }
 
   private func strictStartRequest(_ body: Data) throws -> OperationStartRequestV1 {
-    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationStartRequestV1)
+    try strictOperationBody(
+      body, limit: Self.operationMessageBodyLimit, decodeOperationStartRequestV1)
   }
 
   private func strictOutputChunk(_ body: Data) throws -> OperationOutputChunkV1 {
-    try strictOperationBody(body, limit: Self.operationOutputBodyLimit, decodeOperationOutputChunkV1)
+    try strictOperationBody(
+      body, limit: Self.operationOutputBodyLimit, decodeOperationOutputChunkV1)
   }
 
   private func strictResult(_ body: Data) throws -> OperationResultV1 {
@@ -381,7 +438,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   }
 
   private func strictFailure(_ body: Data) throws -> OperationFailureRequestV1 {
-    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationFailureRequestV1)
+    try strictOperationBody(
+      body, limit: Self.operationMessageBodyLimit, decodeOperationFailureRequestV1)
   }
 
   private func strictOperationBody<T>(

@@ -15,13 +15,56 @@ public protocol AgentHTTPTransport: Sendable {
     body: Data,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
+
+  func catalogueSelfInstall(
+    body: Data,
+    idempotencyKey: String,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
+  func catalogue(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
+  func catalogueRequest(
+    body: Data,
+    idempotencyKey: String,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
 }
 
-public extension AgentHTTPTransport {
-  func containment(
+extension AgentHTTPTransport {
+  public func containment(
     body: Data,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func catalogueSelfInstall(
+    body: Data,
+    idempotencyKey _: String,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func catalogue(
+    body: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func catalogueRequest(
+    body: Data,
+    idempotencyKey _: String,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
     throw AgentHTTPTransportError.invalidRequest
   }
 }

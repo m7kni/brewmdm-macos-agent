@@ -11,126 +11,141 @@ import Dispatch
 import Foundation
 
 private struct SystemHomebrewInventoryClock: HomebrewInventoryClock {
-    func now() async -> Date { Date() }
+  func now() async -> Date { Date() }
 }
 
 guard let account = getpwuid(geteuid()) else {
-    exit(EX_NOUSER)
+  exit(EX_NOUSER)
 }
 
 private let accountName = String(cString: account.pointee.pw_name)
 private let launchResult = BrewMDMDaemonLaunchGate.validate(
-    effectiveUserID: geteuid(),
-    accountName: accountName
+  effectiveUserID: geteuid(),
+  accountName: accountName
 )
 
 guard launchResult == .allowed else {
-    exit(EX_NOPERM)
+  exit(EX_NOPERM)
 }
 
 let statusConfiguration: BrewMDMDaemonStatusLaunchConfiguration
 do {
-    statusConfiguration = try BrewMDMDaemonStatusLaunchConfiguration.make(
-        signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
-    )
+  statusConfiguration = try BrewMDMDaemonStatusLaunchConfiguration.make(
+    signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
+  )
 } catch {
-    exit(EX_CONFIG)
+  exit(EX_CONFIG)
 }
 
 let statusStore = BrewMDMDaemonStatusStore()
-let statusListener = BrewMDMDaemonStatusListener(
-    machServiceName: statusConfiguration.machServiceName,
-    clientIdentities: statusConfiguration.clientIdentities,
-    exportedObject: { _ in BrewMDMDaemonStatusService(provider: statusStore) }
-)
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
 let bindingStore = DarwinBrewMDMEnrollmentBindingStore()
 let deviceIdentityKeyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider
 do {
-    deviceIdentityKeyProvider = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
+  deviceIdentityKeyProvider = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
 } catch {
-    exit(EX_CONFIG)
+  exit(EX_CONFIG)
 }
 let custodian = BrewMDMEnrollmentCustodian(
-    configurationReader: configurationReader,
-    keyProvider: deviceIdentityKeyProvider,
-    enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
-    bindingStore: bindingStore,
-    sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
-    statusUpdater: statusStore
+  configurationReader: configurationReader,
+  keyProvider: deviceIdentityKeyProvider,
+  enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
+  bindingStore: bindingStore,
+  sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
+  statusUpdater: statusStore
+)
+let catalogueSubmitter = BrewMDMDaemonSelfInstallSubmitter(custodian: custodian)
+let statusListener = BrewMDMDaemonStatusListener(
+  machServiceName: statusConfiguration.machServiceName,
+  clientIdentities: statusConfiguration.clientIdentities,
+  mutationClientIdentity: statusConfiguration.mutationClientIdentity,
+  exportedObject: { peer, permitsMutation in
+    BrewMDMDaemonStatusService(
+      provider: statusStore,
+      selfInstallSubmitter: catalogueSubmitter,
+      catalogueSubmitter: catalogueSubmitter,
+      peer: peer,
+      permitsSelfInstall: permitsMutation
+    )
+  }
 )
 let inventoryCollector = HomebrewInventoryCollector(
-    runner: MacOSHomebrewProcessRunner(),
-    clock: SystemHomebrewInventoryClock()
+  runner: MacOSHomebrewProcessRunner(),
+  clock: SystemHomebrewInventoryClock()
 )
 
 statusListener.activate()
 Task {
-    do {
-        try await custodian.establishSession()
+  do {
+    try await custodian.establishSession()
+    try statusStore.recordCheckIn(at: currentUnixSeconds())
+  } catch {
+    return
+  }
+  guard
+    let agentVersion = Bundle.main.object(
+      forInfoDictionaryKey: "CFBundleShortVersionString"
+    ) as? String, !agentVersion.isEmpty
+  else {
+    statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
+    return
+  }
+  let inventoryReporter: HomebrewInventoryReportClient
+  let policyStore = DarwinAtomicPolicyTrustStore()
+  do {
+    let origin = try await custodian.reportingOrigin()
+    let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+    let authority = try bindingStore.read().policyBootstrapAuthority()
+    let policyRefresh = PolicyRefreshClient(
+      sessionAcquirer: custodian,
+      transport: transport,
+      store: policyStore
+    )
+    while true {
+      do {
+        _ = try await policyRefresh.refresh(authority: authority)
         try statusStore.recordCheckIn(at: currentUnixSeconds())
-    } catch {
-        return
+        await custodian.releaseEstablishedSession()
+        break
+      } catch PolicyRefreshError.unavailable {
+        try await Task.sleep(
+          for: .seconds(
+            DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
+          ))
+      }
     }
-    guard let agentVersion = Bundle.main.object(
-        forInfoDictionaryKey: "CFBundleShortVersionString"
-    ) as? String, !agentVersion.isEmpty else {
-        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
-        return
-    }
-    let inventoryReporter: HomebrewInventoryReportClient
-    let policyStore = DarwinAtomicPolicyTrustStore()
-    do {
-        let origin = try await custodian.reportingOrigin()
-        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-        let authority = try bindingStore.read().policyBootstrapAuthority()
-        let policyRefresh = PolicyRefreshClient(
-            sessionAcquirer: custodian,
-            transport: transport,
-            store: policyStore
-        )
-        while true {
-            do {
-                _ = try await policyRefresh.refresh(authority: authority)
-                try statusStore.recordCheckIn(at: currentUnixSeconds())
-                await custodian.releaseEstablishedSession()
-                break
-            } catch PolicyRefreshError.unavailable {
-                try await Task.sleep(for: .seconds(
-                    DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
-                ))
-            }
-        }
-        _ = try await PolicyTrustManager(store: policyStore).enforcementContext()
-        inventoryReporter = HomebrewInventoryReportClient(
-            collect: {
-                try await inventoryCollector.collect(agentVersion: agentVersion)
-            },
-            sessionAcquirer: custodian,
-            transport: transport
-        )
-    } catch {
-        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
-        return
-    }
-    if (try? await inventoryReporter.report()) != nil {
-        try? statusStore.recordCheckIn(at: currentUnixSeconds())
-    }
-    await HomebrewRemoteOperationComposition(
-        agentVersion: agentVersion,
-        custodian: custodian,
-        bindingStore: bindingStore,
-        keyProvider: deviceIdentityKeyProvider,
-        policyStore: policyStore,
-        inventoryCollector: inventoryCollector,
-        statusStore: statusStore
-    ).run()
+    _ = try await PolicyTrustManager(store: policyStore).enforcementContext()
+    inventoryReporter = HomebrewInventoryReportClient(
+      collect: {
+        try await inventoryCollector.collect(agentVersion: agentVersion)
+      },
+      sessionAcquirer: custodian,
+      transport: transport
+    )
+  } catch {
+    statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
+    return
+  }
+  if (try? await inventoryReporter.report()) != nil {
+    try? statusStore.recordCheckIn(at: currentUnixSeconds())
+  }
+  await HomebrewRemoteOperationComposition(
+    agentVersion: agentVersion,
+    custodian: custodian,
+    bindingStore: bindingStore,
+    keyProvider: deviceIdentityKeyProvider,
+    policyStore: policyStore,
+    inventoryCollector: inventoryCollector,
+    statusStore: statusStore
+  ).run()
 }
-withExtendedLifetime((statusListener, statusStore, custodian, inventoryCollector)) {
-    dispatchMain()
+withExtendedLifetime(
+  (statusListener, statusStore, custodian, catalogueSubmitter, inventoryCollector)
+) {
+  dispatchMain()
 }
 
 private func currentUnixSeconds() -> UInt64 {
-    let seconds = Date().timeIntervalSince1970
-    return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
+  let seconds = Date().timeIntervalSince1970
+  return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
 }
