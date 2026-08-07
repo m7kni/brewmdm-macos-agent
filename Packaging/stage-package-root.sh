@@ -52,13 +52,26 @@ launch_daemons="$BREWMDM_PACKAGE_ROOT/Library/LaunchDaemons"
 launch_agents="$BREWMDM_PACKAGE_ROOT/Library/LaunchAgents"
 cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
 
-/bin/mkdir -p \
-    "$daemon_bundle/Contents/MacOS" \
-    "$containment_bundle/Contents/MacOS" \
+/usr/bin/install -d -m 755 \
+    "$BREWMDM_PACKAGE_ROOT" \
+    "$BREWMDM_PACKAGE_ROOT/Applications" \
+    "$app_bundle" \
+    "$app_bundle/Contents" \
     "$app_bundle/Contents/MacOS" \
+    "$BREWMDM_PACKAGE_ROOT/Library" \
+    "$BREWMDM_PACKAGE_ROOT/Library/Application Support" \
+    "$application_support" \
+    "$daemon_bundle" \
+    "$daemon_bundle/Contents" \
+    "$daemon_bundle/Contents/MacOS" \
+    "$containment_bundle" \
+    "$containment_bundle/Contents" \
+    "$containment_bundle/Contents/MacOS" \
     "$privileged_helpers" \
     "$launch_daemons" \
     "$launch_agents" \
+    "$BREWMDM_PACKAGE_ROOT/usr" \
+    "$BREWMDM_PACKAGE_ROOT/usr/local" \
     "$cli_directory"
 
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdmd" "$daemon_bundle/Contents/MacOS/brewmdmd"

@@ -18,6 +18,7 @@ package_root="$temporary_root/root"
 expanded="$temporary_root/expanded"
 component="$temporary_root/BrewMDMAgent.pkg"
 component_plist="$repo_root/Packaging/BrewMDM-components.plist"
+umask 077
 mkdir -p "$package_root"
 
 /usr/bin/plutil -lint "$component_plist" >/dev/null
@@ -68,6 +69,20 @@ check_installer_script_mode() {
 
 check_installer_script_mode "$repo_root/Installer/preinstall"
 check_installer_script_mode "$repo_root/Installer/postinstall"
+
+for directory in \
+    "$package_root/Applications/BrewMDM.app" \
+    "$package_root/Applications/BrewMDM.app/Contents" \
+    "$package_root/Applications/BrewMDM.app/Contents/MacOS" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents" \
+    "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS"
+do
+    check_mode "$directory" 755
+done
 
 check_code_identifier() {
     /usr/bin/codesign -d --verbose=4 "$1" 2>&1 | /usr/bin/grep -Fx "Identifier=$2" >/dev/null
