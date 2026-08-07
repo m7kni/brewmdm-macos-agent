@@ -1,6 +1,7 @@
 import BrewMDMDaemon
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
+import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
 import BrewMDMReportingTransport
@@ -15,17 +16,29 @@ private struct SystemInventoryClock: HomebrewInventoryClock {
 @main
 enum BrewMDMContainmentExecutorMain {
     static func main() async {
+        let logger = BrewMDMSystemEndpointLogger()
+        logger.record(BrewMDMEndpointLogRecord(
+            component: .containment,
+            event: .containmentStarted
+        ))
         do {
-            let presentation = try await execute()
+            let presentation = try await execute(logger: logger)
             FileHandle.standardOutput.write(Data(presentation.standardOutput.utf8))
             exit(presentation.exitStatus)
         } catch {
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .containment,
+                event: .containmentTerminal,
+                disposition: .failed
+            ))
             FileHandle.standardError.write(Data("containment-unavailable\n".utf8))
             exit(EX_UNAVAILABLE)
         }
     }
 
-    private static func execute() async throws -> ContainmentCommandPresentation {
+    private static func execute(
+        logger: any BrewMDMEndpointLogging
+    ) async throws -> ContainmentCommandPresentation {
         guard let agentVersion = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleShortVersionString"
         ) as? String, !agentVersion.isEmpty else {
@@ -82,6 +95,11 @@ enum BrewMDMContainmentExecutorMain {
                 reportLatch: DarwinHomebrewContainmentReportLatch()
             ).run()
             let presentation = HomebrewContainmentScheduledPresentation(result: result)
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .containment,
+                event: .containmentTerminal,
+                disposition: scheduledDisposition(for: result)
+            ))
             return ContainmentCommandPresentation(
                 standardOutput: presentation.standardOutput,
                 exitStatus: presentation.exitStatus
@@ -102,10 +120,62 @@ enum BrewMDMContainmentExecutorMain {
             outcome: result.outcome,
             reportDeliveryPending: result.reportDeliveryPending
         )
+        logger.record(BrewMDMEndpointLogRecord(
+            component: .containment,
+            event: .containmentTerminal,
+            disposition: localDisposition(for: result)
+        ))
         return ContainmentCommandPresentation(
             standardOutput: presentation.standardOutput,
             exitStatus: presentation.exitStatus
         )
+    }
+
+    private static func scheduledDisposition(
+        for result: HomebrewContainmentScheduledResult
+    ) -> BrewMDMEndpointLogDisposition {
+        switch result {
+        case .contained:
+            .executedContained
+        case .policyUnavailableOrStale:
+            .policyUnavailableOrCorrupt
+        case .stateUnavailable:
+            .stateUnavailable
+        case .requiredCaskInstallUnavailable:
+            .requiredCaskInstallUnavailable
+        case .operationFailedClosed:
+            .operationFailedClosed
+        case .reportDeliveryPending:
+            .reportPending
+        }
+    }
+
+    private static func localDisposition(
+        for result: HomebrewContainmentExecutionResult
+    ) -> BrewMDMEndpointLogDisposition {
+        guard !result.reportDeliveryPending else { return .reportPending }
+        switch result.outcome {
+        case .policyUnavailableOrCorrupt:
+            return .policyUnavailableOrCorrupt
+        case .targetDenied:
+            return .targetDenied
+        case .predictionUnavailableOrAmbiguous:
+            return .predictionUnavailableOrAmbiguous
+        case .predictedMemberDenied:
+            return .predictedMemberDenied
+        case .preStateChanged:
+            return .preStateChanged
+        case .executedContained:
+            return .executedContained
+        case .executedWithAdmittedDivergence:
+            return .executedWithAdmittedDivergence
+        case .executionFailedContained:
+            return .executionFailedContained
+        case .containmentBreach:
+            return .containmentBreach
+        case .containmentUnknown:
+            return .containmentUnknown
+        }
     }
 
     private static func refreshPolicy(

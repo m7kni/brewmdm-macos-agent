@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMLogging
 import BrewMDMPolicy
 import BrewMDMProtocol
 import BrewMDMReportingTransport
@@ -33,8 +34,10 @@ struct BrewMDMDaemonPolicyConvergenceTests {
             store: store
         )
         let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let logger = EndpointLogRecorder()
         let convergence = BrewMDMDaemonPolicyConvergence(
             statusUpdater: statusStore,
+            logger: logger,
             sleep: { _ in }
         )
 
@@ -55,6 +58,11 @@ struct BrewMDMDaemonPolicyConvergenceTests {
         ))
         #expect(statusStore.daemonStatus().state == .enrolledNotConverging)
         #expect(statusStore.daemonStatus().blockingReason == .policyAuthorityChanged)
+        #expect(logger.records.last == BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .convergenceBlocked,
+            cause: .policyAuthorityChanged
+        ))
     }
 
     @Test("a changed policy authority reaches its distinct recorded terminal reason")
@@ -107,6 +115,64 @@ struct BrewMDMDaemonPolicyConvergenceTests {
             UInt64(DaemonRuntimeLimitsV1.policyRefreshRetryMaximumSeconds),
         ])
         #expect(statusStore.daemonStatus().blockingReason == .policyTrustUnavailable)
+    }
+
+    @Test("unavailable policy state keeps its bounded logging cause while presenting trust unavailable")
+    func unavailablePolicyStateLogsItsCause() async throws {
+        let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let logger = EndpointLogRecorder()
+        let convergence = BrewMDMDaemonPolicyConvergence(
+            statusUpdater: statusStore,
+            logger: logger
+        )
+
+        let outcome = await convergence.run {
+            BrewMDMDaemonPolicyConvergence.refreshAttempt(for: .stateUnavailable)
+        }
+
+        #expect(outcome == .notConverging)
+        #expect(statusStore.daemonStatus().blockingReason == .policyTrustUnavailable)
+        #expect(Array(logger.records.suffix(2)) == [
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .policyReconciliationRefused,
+                cause: .stateUnavailable
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .convergenceBlocked,
+                cause: .stateUnavailable
+            ),
+        ])
+    }
+
+    @Test("rejected policy response keeps its bounded logging cause while presenting trust unavailable")
+    func rejectedPolicyResponseLogsItsCause() async throws {
+        let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let logger = EndpointLogRecorder()
+        let convergence = BrewMDMDaemonPolicyConvergence(
+            statusUpdater: statusStore,
+            logger: logger
+        )
+
+        let outcome = await convergence.run {
+            BrewMDMDaemonPolicyConvergence.refreshAttempt(for: .responseRejected)
+        }
+
+        #expect(outcome == .notConverging)
+        #expect(statusStore.daemonStatus().blockingReason == .policyTrustUnavailable)
+        #expect(Array(logger.records.suffix(2)) == [
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .policyReconciliationRefused,
+                cause: .responseRejected
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .convergenceBlocked,
+                cause: .responseRejected
+            ),
+        ])
     }
 }
 

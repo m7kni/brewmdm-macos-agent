@@ -1,4 +1,5 @@
 import BrewMDMXPC
+import BrewMDMLogging
 import Darwin
 import Foundation
 
@@ -99,11 +100,15 @@ public struct BrewMDMClosedStatusAuthorizer: BrewMDMRootHelperAuthorizing {
 enum BrewMDMRootHelperMain {
     static func main() {
         do {
+            let logger = BrewMDMSystemEndpointLogger()
             let configuration = try BrewMDMRootHelperLaunchConfiguration.make(
                 signingInfo: BrewMDMSecuritySelfSigningInfoProvider(),
                 effectiveUserIdentifier: geteuid()
             )
-            let service = BrewMDMRootHelperService(authorizer: BrewMDMClosedStatusAuthorizer())
+            let service = BrewMDMRootHelperService(
+                authorizer: BrewMDMClosedStatusAuthorizer(),
+                logger: logger
+            )
             let statusListener = BrewMDMRootHelperListener(
                 machServiceName: configuration.machServiceName,
                 clientIdentity: configuration.clientIdentity
@@ -116,7 +121,8 @@ enum BrewMDMRootHelperMain {
                     expectedUserIdentifier: account.userIdentifier,
                     expectedGroupIdentifier: account.groupIdentifier
                 ),
-                custody: BrewMDMSystemKeychainDeviceIdentityCustody()
+                custody: BrewMDMSystemKeychainDeviceIdentityCustody(),
+                logger: logger
             )
             let deviceIdentityListener = BrewMDMRootHelperListener(
                 machServiceName: configuration.deviceIdentityMachServiceName,
@@ -131,6 +137,10 @@ enum BrewMDMRootHelperMain {
             }
             statusListener.activate()
             deviceIdentityListener.activate()
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperStarted
+            ))
             RunLoop.current.run()
         } catch {
             exit(EXIT_FAILURE)

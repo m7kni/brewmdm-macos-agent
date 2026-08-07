@@ -1,4 +1,5 @@
 import BrewMDMXPC
+import BrewMDMLogging
 import Foundation
 
 public protocol BrewMDMRootHelperAuthorizing: Sendable {
@@ -20,6 +21,7 @@ public struct BrewMDMStaticRootHelperStatusOperation: BrewMDMRootHelperStatusPer
 public final class BrewMDMRootHelperService: @unchecked Sendable {
     private let authorizer: any BrewMDMRootHelperAuthorizing
     private let statusOperation: any BrewMDMRootHelperStatusPerforming
+    private let logger: any BrewMDMEndpointLogging
 
     public init(
         authorizer: any BrewMDMRootHelperAuthorizing,
@@ -27,11 +29,45 @@ public final class BrewMDMRootHelperService: @unchecked Sendable {
     ) {
         self.authorizer = authorizer
         self.statusOperation = statusOperation
+        logger = BrewMDMDiscardingEndpointLogger()
+    }
+
+    package init(
+        authorizer: any BrewMDMRootHelperAuthorizing,
+        statusOperation: any BrewMDMRootHelperStatusPerforming = BrewMDMStaticRootHelperStatusOperation(),
+        logger: any BrewMDMEndpointLogging
+    ) {
+        self.authorizer = authorizer
+        self.statusOperation = statusOperation
+        self.logger = logger
     }
 
     func handleStatus(for peer: BrewMDMTrustedPeerIdentity) -> BrewMDMRootHelperOutcome {
-        guard authorizer.authorize(peer, for: .status) else { return .denied }
-        return statusOperation.performStatus()
+        let outcome: BrewMDMRootHelperOutcome
+        if authorizer.authorize(peer, for: .status) {
+            outcome = statusOperation.performStatus()
+        } else {
+            outcome = .denied
+        }
+        recordStatusOutcome(outcome)
+        return outcome
+    }
+
+    func recordStatusOutcome(_ outcome: BrewMDMRootHelperOutcome) {
+        switch outcome {
+        case .available:
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestCompleted,
+                disposition: .available
+            ))
+        case .denied:
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: .denied
+            ))
+        }
     }
 }
 
@@ -52,7 +88,13 @@ public final class BrewMDMRootHelperXPCService: NSObject, BrewMDMRootHelperXPCPr
         // The XPC protocol has no caller-controlled operation, executable, argv,
         // path, descriptor, or caller-identity field. This exported object belongs
         // to one authenticated connection and permits one idempotent status call.
-        let outcome = requestGate.claim() ? service.handleStatus(for: peer) : .denied
+        let outcome: BrewMDMRootHelperOutcome
+        if requestGate.claim() {
+            outcome = service.handleStatus(for: peer)
+        } else {
+            outcome = .denied
+            service.recordStatusOutcome(outcome)
+        }
         reply(BrewMDMRootHelperXPCReply(
             requestIdentifier: request.requestIdentifier,
             outcome: outcome
@@ -114,6 +156,7 @@ public struct BrewMDMClosedDeviceIdentityAuthorizer:
 public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
     private let authorizer: any BrewMDMRootHelperDeviceIdentityAuthorizing
     private let custody: any BrewMDMRootHelperDeviceIdentityCustody
+    private let logger: any BrewMDMEndpointLogging
 
     public init(
         authorizer: any BrewMDMRootHelperDeviceIdentityAuthorizing,
@@ -121,19 +164,34 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
     ) {
         self.authorizer = authorizer
         self.custody = custody
+        logger = BrewMDMDiscardingEndpointLogger()
+    }
+
+    package init(
+        authorizer: any BrewMDMRootHelperDeviceIdentityAuthorizing,
+        custody: any BrewMDMRootHelperDeviceIdentityCustody,
+        logger: any BrewMDMEndpointLogging
+    ) {
+        self.authorizer = authorizer
+        self.custody = custody
+        self.logger = logger
     }
 
     func handleIdentity(
         for peer: BrewMDMTrustedPeerIdentity
     ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
-        guard authorizer.authorize(peer: peer, operation: .identity, purpose: nil) else {
-            return .failure(.denied)
+        let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        if !authorizer.authorize(peer: peer, operation: .identity, purpose: nil) {
+            result = .failure(.denied)
+        } else {
+            do {
+                result = .identity(try custody.identity())
+            } catch {
+                result = .failure(.custodyUnavailable)
+            }
         }
-        do {
-            return .identity(try custody.identity())
-        } catch {
-            return .failure(.custodyUnavailable)
-        }
+        recordDeviceIdentityResult(result)
+        return result
     }
 
     func handleSign(
@@ -141,27 +199,66 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         purpose: BrewMDMRootHelperDeviceIdentitySigningPurpose,
         for peer: BrewMDMTrustedPeerIdentity
     ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
-        guard authorizer.authorize(
+        let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        if !authorizer.authorize(
             peer: peer,
             operation: .sign,
             purpose: purpose
-        ) else {
-            return .failure(.denied)
-        }
-        guard BrewMDMRootHelperDeviceIdentityContract.messageIsValid(message) else {
-            return .failure(.invalidRequest)
-        }
-        do {
-            return .signature(try custody.sign(message: message, purpose: purpose))
-        } catch let error as BrewMDMRootHelperDeviceIdentityCustodyError {
-            switch error {
-            case .custodyUnavailable:
-                return .failure(.custodyUnavailable)
-            case .signingFailed:
-                return .failure(.signingFailed)
+        ) {
+            result = .failure(.denied)
+        } else if !BrewMDMRootHelperDeviceIdentityContract.messageIsValid(message) {
+            result = .failure(.invalidRequest)
+        } else {
+            do {
+                result = .signature(try custody.sign(message: message, purpose: purpose))
+            } catch let error as BrewMDMRootHelperDeviceIdentityCustodyError {
+                switch error {
+                case .custodyUnavailable:
+                    result = .failure(.custodyUnavailable)
+                case .signingFailed:
+                    result = .failure(.signingFailed)
+                }
+            } catch {
+                result = .failure(.signingFailed)
             }
-        } catch {
-            return .failure(.signingFailed)
+        }
+        recordDeviceIdentityResult(result)
+        return result
+    }
+
+    func recordDeviceIdentityOutcome(_ outcome: BrewMDMRootHelperDeviceIdentityOutcome) {
+        recordDeviceIdentityResult(.failure(outcome))
+    }
+
+    private func recordDeviceIdentityResult(
+        _ result: BrewMDMRootHelperDeviceIdentityServiceResult
+    ) {
+        switch result {
+        case .identity, .signature:
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestCompleted,
+                disposition: .succeeded
+            ))
+        case let .failure(outcome):
+            let cause: BrewMDMEndpointLogCause
+            switch outcome {
+            case .success:
+                return
+            case .denied:
+                cause = .denied
+            case .invalidRequest:
+                cause = .invalidRequest
+            case .custodyUnavailable:
+                cause = .custodyUnavailable
+            case .signingFailed:
+                cause = .signingFailed
+            }
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: cause
+            ))
         }
     }
 }
@@ -217,6 +314,7 @@ public final class BrewMDMRootHelperDeviceIdentityXPCService: NSObject,
         reply: @escaping (BrewMDMRootHelperDeviceIdentityXPCReply) -> Void
     ) {
         guard requestGate.claim() else {
+            service.recordDeviceIdentityOutcome(.denied)
             reply(BrewMDMRootHelperDeviceIdentityXPCReply(
                 requestIdentifier: request.requestIdentifier,
                 outcome: .denied
@@ -227,6 +325,7 @@ public final class BrewMDMRootHelperDeviceIdentityXPCService: NSObject,
               request.purpose == nil,
               request.message == nil
         else {
+            service.recordDeviceIdentityOutcome(.invalidRequest)
             reply(BrewMDMRootHelperDeviceIdentityXPCReply(
                 requestIdentifier: request.requestIdentifier,
                 outcome: .invalidRequest
@@ -243,6 +342,7 @@ public final class BrewMDMRootHelperDeviceIdentityXPCService: NSObject,
         reply: @escaping (BrewMDMRootHelperDeviceIdentityXPCReply) -> Void
     ) {
         guard requestGate.claim() else {
+            service.recordDeviceIdentityOutcome(.denied)
             reply(BrewMDMRootHelperDeviceIdentityXPCReply(
                 requestIdentifier: request.requestIdentifier,
                 outcome: .denied
@@ -254,6 +354,7 @@ public final class BrewMDMRootHelperDeviceIdentityXPCService: NSObject,
               let message = request.message,
               BrewMDMRootHelperDeviceIdentityContract.messageIsValid(message)
         else {
+            service.recordDeviceIdentityOutcome(.invalidRequest)
             reply(BrewMDMRootHelperDeviceIdentityXPCReply(
                 requestIdentifier: request.requestIdentifier,
                 outcome: .invalidRequest

@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
+import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMProtocol
 import BrewMDMReportingTransport
@@ -330,6 +331,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let bindingStore: any BrewMDMEnrollmentBindingStoring
     private let sessionMinter: any BrewMDMDeviceSessionMinting
     private let statusUpdater: any BrewMDMDaemonStatusUpdating
+    private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
     private var runState = RunState.idle
     private var activeSession: DeviceSessionCredential?
@@ -341,6 +343,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         bindingStore: any BrewMDMEnrollmentBindingStoring,
         sessionMinter: any BrewMDMDeviceSessionMinting,
         statusUpdater: any BrewMDMDaemonStatusUpdating,
+        logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
         }
@@ -351,11 +354,20 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.bindingStore = bindingStore
         self.sessionMinter = sessionMinter
         self.statusUpdater = statusUpdater
+        self.logger = logger
         self.sleep = sleep
     }
 
     package func establishSession() async throws {
-        guard runState == .idle else { throw BrewMDMEnrollmentCustodyError.concurrentRun }
+        guard runState == .idle else {
+            logger.record(.init(
+                component: .daemon,
+                event: .enrollmentRefused,
+                cause: .concurrentRun
+            ))
+            throw BrewMDMEnrollmentCustodyError.concurrentRun
+        }
+        logger.record(.init(component: .daemon, event: .enrollmentAttempt))
         runState = .running
         do {
             let configuration = try configurationReader.read()
@@ -380,6 +392,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 )
                 runState = .established
                 statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+                logger.record(.init(component: .daemon, event: .sessionEstablished))
                 return
             } catch BrewMDMEnrollmentBindingError.absent {
                 // The daemon owns a new memory-only interactive claim below.
@@ -392,6 +405,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             )
             runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+            logger.record(.init(component: .daemon, event: .sessionEstablished))
         } catch is CancellationError {
             runState = .idle
             throw CancellationError()
@@ -399,6 +413,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             runState = .idle
             activeSession = nil
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
+            logger.record(.init(
+                component: .daemon,
+                event: .enrollmentRefused,
+                cause: Self.logCause(error)
+            ))
             throw error
         }
     }
@@ -491,6 +510,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .enrollmentRefused,
+                    cause: Self.logCause(error)
+                ))
                 try await pollDelay()
                 continue
             }
@@ -501,6 +525,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 expiresAt: pending.presentation.expiresAt,
                 locatorRotated: hasPresentedLocator
             ))
+            logger.record(.init(component: .daemon, event: .enrollmentChallengePresented))
             hasPresentedLocator = true
 
             guard try await provePreapproval(pending) else {
@@ -512,12 +537,24 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 let result: EnrollmentResult
                 do {
                     result = try await pending.complete()
-                } catch EnrollmentTransportError.retryable(.completion) {
+                } catch let error as EnrollmentTransportError
+                    where error == .retryable(.completion)
+                {
+                    logger.record(.init(
+                        component: .daemon,
+                        event: .enrollmentRefused,
+                        cause: Self.logCause(error)
+                    ))
                     try await pollDelay()
                     continue
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
+                    logger.record(.init(
+                        component: .daemon,
+                        event: .enrollmentRefused,
+                        cause: Self.logCause(error)
+                    ))
                     try await pollDelay()
                     break
                 }
@@ -572,13 +609,32 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             do {
                 try await pending.provePreapproval()
                 return true
-            } catch EnrollmentTransportError.retryable(.preapproval) {
+            } catch let error as EnrollmentTransportError
+                where error == .retryable(.preapproval)
+            {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .enrollmentRefused,
+                    cause: Self.logCause(error)
+                ))
                 try await pollDelay()
-            } catch EnrollmentTransportError.preapprovalOutcomeUnknown {
+            } catch let error as EnrollmentTransportError
+                where error == .preapprovalOutcomeUnknown
+            {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .enrollmentRefused,
+                    cause: Self.logCause(error)
+                ))
                 return true
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .enrollmentRefused,
+                    cause: Self.logCause(error)
+                ))
                 return false
             }
         }
@@ -603,6 +659,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .enrollmentRefused,
+                    cause: .sessionUnavailable
+                ))
                 try await pollDelay()
             }
         }
@@ -619,5 +680,28 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             throw BrewMDMEnrollmentCustodyError.keyUnavailable
         }
         return Data(SHA256.hash(data: publicKey))
+    }
+
+    private static func logCause(_ error: any Error) -> BrewMDMEndpointLogCause {
+        if let transportError = error as? EnrollmentTransportError {
+            return switch transportError {
+            case .invalidInput: .enrollmentInvalidInput
+            case .terminal: .enrollmentTerminal
+            case .cancelled: .cancelled
+            case .retryable(.preapproval): .enrollmentRetryablePreapproval
+            case .retryable(.completion): .enrollmentRetryableCompletion
+            case .preapprovalOutcomeUnknown: .enrollmentPreapprovalOutcomeUnknown
+            case .concurrentAction: .enrollmentConcurrentAction
+            }
+        }
+        return switch error as? BrewMDMEnrollmentCustodyError {
+        case .concurrentRun: .concurrentRun
+        case .bindingConflict: .bindingConflict
+        case .keyUnavailable: .keyUnavailable
+        case .enrollmentFailed: .enrollmentFailed
+        case .sessionUnavailable: .sessionUnavailable
+        case nil:
+            error is CancellationError ? .cancelled : .enrollmentFailed
+        }
     }
 }

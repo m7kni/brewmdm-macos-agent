@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import BrewMDMLogging
 import BrewMDMProtocol
 @testable import BrewMDMRootHelper
 @testable import BrewMDMXPC
@@ -64,8 +65,9 @@ struct BrewMDMRootHelperTests {
     @Test("the exported service accepts one request per signed connection")
     func exportedServiceDeniesSameConnectionReplay() {
         let authorizer = RecordingAuthorizer(result: true)
+        let logger = EndpointLogRecorder()
         let service = BrewMDMRootHelperXPCService(
-            service: BrewMDMRootHelperService(authorizer: authorizer),
+            service: BrewMDMRootHelperService(authorizer: authorizer, logger: logger),
             peer: fixturePeer
         )
         var replies: [BrewMDMRootHelperOutcome] = []
@@ -75,6 +77,18 @@ struct BrewMDMRootHelperTests {
 
         #expect(replies == [.available, .denied])
         #expect(authorizer.callCount == 1)
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestCompleted,
+                disposition: .available
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: .denied
+            ),
+        ])
     }
 
     @Test("concurrent calls admit only one request per exported service")
@@ -325,6 +339,94 @@ struct BrewMDMRootHelperDeviceIdentityTests {
         #expect(reply.signatureP1363 == nil)
         #expect(custody.callCount == 0)
     }
+
+    @Test("denied, invalid, custody, and signing outcomes record only closed causes")
+    func refusedRequestsRecordOnlyClosedCauses() async {
+        let logger = EndpointLogRecorder()
+
+        let denied = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: DeviceIdentityAuthorizerFixture(result: false),
+                custody: DeviceIdentityUnavailableCustody(),
+                logger: logger
+            ),
+            peer: fixturePeer
+        )
+        _ = await identityReply(
+            from: denied,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(requestIdentifier: UUID())
+        )
+
+        let invalid = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: DeviceIdentityAuthorizerFixture(result: true),
+                custody: DeviceIdentityUnavailableCustody(),
+                logger: logger
+            ),
+            peer: fixturePeer
+        )
+        _ = await identityReply(
+            from: invalid,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: UUID(),
+                purpose: .deviceAuthenticationV2,
+                message: Data("not an identity request".utf8)
+            )
+        )
+
+        let unavailable = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: DeviceIdentityAuthorizerFixture(result: true),
+                custody: DeviceIdentityUnavailableCustody(),
+                logger: logger
+            ),
+            peer: fixturePeer
+        )
+        _ = await identityReply(
+            from: unavailable,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(requestIdentifier: UUID())
+        )
+
+        let signing = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: DeviceIdentityAuthorizerFixture(result: true),
+                custody: DeviceIdentityUnavailableCustody(error: .signingFailed),
+                logger: logger
+            ),
+            peer: fixturePeer
+        )
+        _ = await signReply(
+            from: signing,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: UUID(),
+                purpose: .deviceAuthenticationV2,
+                message: Data("closed signing request".utf8)
+            )
+        )
+
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: .denied
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: .invalidRequest
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: .custodyUnavailable
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .rootHelper,
+                event: .rootHelperRequestRefused,
+                cause: .signingFailed
+            ),
+        ])
+    }
 }
 
 private struct SigningInfoFixture: BrewMDMSelfSigningInfoProviding {
@@ -387,6 +489,19 @@ private final class RecordingStatusOperation: BrewMDMRootHelperStatusPerforming,
     func performStatus() -> BrewMDMRootHelperOutcome {
         callCount += 1
         return .available
+    }
+}
+
+private final class EndpointLogRecorder: BrewMDMEndpointLogging, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [BrewMDMEndpointLogRecord] = []
+
+    var records: [BrewMDMEndpointLogRecord] {
+        lock.withLock { stored }
+    }
+
+    func record(_ record: BrewMDMEndpointLogRecord) {
+        lock.withLock { stored.append(record) }
     }
 }
 

@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
+import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
 import BrewMDMProtocol
@@ -12,11 +13,61 @@ package enum HomebrewRemoteOperationCompositionError: Error, Equatable, Sendable
     case unavailable
 }
 
+package struct HomebrewInventoryCollectionLoggingBoundary: Sendable {
+    private let logger: any BrewMDMEndpointLogging
+
+    package init(logger: any BrewMDMEndpointLogging) {
+        self.logger = logger
+    }
+
+    package func collect<Snapshot: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> Snapshot
+    ) async throws -> Snapshot {
+        do {
+            return try await operation()
+        } catch {
+            if let cause = homebrewInventoryCollectorLogCause(error) {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .inventoryCollectionFailed,
+                    cause: cause
+                ))
+            }
+            throw error
+        }
+    }
+}
+
+package enum HomebrewRemoteOperationTerminalLogDisposition {
+    package static func failure(
+        request: Data,
+        receipt: Data
+    ) -> BrewMDMEndpointLogDisposition {
+        guard let request = try? decodeOperationFailureRequestV1(request),
+              let receipt = try? decodeOperationFailureReceiptV1(receipt),
+              receipt.operationId == request.operationId,
+              receipt.deliveryAttemptId == request.deliveryAttemptId,
+              receipt.offerDigest == request.offerDigest,
+              receipt.journalDigest == request.journalDigest,
+              receipt.stage == request.stage,
+              receipt.failureReason == request.failureReason
+        else {
+            return .failed
+        }
+        return switch receipt.stage {
+        case "prelaunch": .prelaunchFailed
+        case "post-start": .postStartFailed
+        default: .failed
+        }
+    }
+}
+
 package actor HomebrewInventoryPublicationPublisher {
     package typealias Reporter = @Sendable () async throws -> Void
 
     private let report: Reporter
     private let statusStore: BrewMDMDaemonStatusStore
+    private let logger: any BrewMDMEndpointLogging
     private let now: @Sendable () -> UInt64
     private var pending = 0
     private var draining = false
@@ -24,16 +75,19 @@ package actor HomebrewInventoryPublicationPublisher {
     package init(
         report: @escaping Reporter,
         statusStore: BrewMDMDaemonStatusStore,
+        logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
         now: @escaping @Sendable () -> UInt64
     ) {
         self.report = report
         self.statusStore = statusStore
+        self.logger = logger
         self.now = now
     }
 
     // Enqueueing is deliberately non-blocking: result receipt handling must not wait for
     // collection or its bounded reporting retries.
     package func publish() {
+        logger.record(.init(component: .daemon, event: .inventoryCollectionTriggered))
         pending += 1
         guard !draining else { return }
         draining = true
@@ -46,7 +100,13 @@ package actor HomebrewInventoryPublicationPublisher {
             do {
                 try await report()
                 try statusStore.recordCheckIn(at: now())
+                logger.record(.init(component: .daemon, event: .inventoryPublished))
             } catch {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .inventoryPublicationFailed,
+                    cause: Self.logCause(error)
+                ))
                 if let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
                     reason: .inventoryPublicationUnavailable
                 ) {
@@ -55,6 +115,18 @@ package actor HomebrewInventoryPublicationPublisher {
             }
         }
         draining = false
+    }
+
+    private static func logCause(_ error: any Error) -> BrewMDMEndpointLogCause {
+        switch error as? HomebrewInventoryReportError {
+        case .invalidReport: .inventoryInvalidReport
+        case .requestTooLarge: .inventoryRequestTooLarge
+        case .terminal: .inventoryTerminal
+        case .unavailable: .inventoryUnavailable
+        case .cancelled: .inventoryCancelled
+        case nil:
+            homebrewInventoryCollectorLogCause(error) ?? .inventoryUnavailable
+        }
     }
 }
 
@@ -97,7 +169,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         policyStore: DarwinAtomicPolicyTrustStore,
         inventoryCollector: HomebrewInventoryCollector,
         statusStore: BrewMDMDaemonStatusStore,
-        inventoryPublisher: HomebrewInventoryPublicationPublisher
+        inventoryPublisher: HomebrewInventoryPublicationPublisher,
+        logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) {
         let authenticatedTransport = HomebrewRemoteAuthenticatedTransport(
             custodian: custodian,
@@ -105,6 +178,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             inventoryPublicationTrigger: HomebrewInventoryPublicationTrigger(
                 publisher: inventoryPublisher
             ),
+            logger: logger,
             now: Self.unixSeconds
         )
         let client = HomebrewRemoteOperationClient(
@@ -192,6 +266,7 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     let custodian: BrewMDMEnrollmentCustodian
     let statusStore: BrewMDMDaemonStatusStore
     let inventoryPublicationTrigger: HomebrewInventoryPublicationTrigger
+    let logger: any BrewMDMEndpointLogging
     let now: @Sendable () -> UInt64
 
     func operationPorts() -> HomebrewRemoteOperationHTTPPorts {
@@ -236,6 +311,9 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         let (transport, credential) = try await authenticatedRequestContext()
         let offer = try await transport.longPollOperationOffer(credential: credential)
         try statusStore.recordCheckIn(at: now())
+        if offer != nil {
+            logger.record(.init(component: .daemon, event: .operationOfferReceived))
+        }
         return offer
     }
 
@@ -272,6 +350,30 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         if case .result = kind {
             await inventoryPublicationTrigger.resultAccepted(request: body, receipt: receipt)
         }
+        switch kind {
+        case .start:
+            logger.record(.init(component: .daemon, event: .operationStarted))
+        case .result:
+            let disposition: BrewMDMEndpointLogDisposition =
+                (try? decodeOperationResultReceiptV1(receipt).targetState) == "succeeded"
+                ? .succeeded : .failed
+            logger.record(.init(
+                component: .daemon,
+                event: .operationTerminal,
+                disposition: disposition
+            ))
+        case .failure:
+            logger.record(.init(
+                component: .daemon,
+                event: .operationTerminal,
+                disposition: HomebrewRemoteOperationTerminalLogDisposition.failure(
+                    request: body,
+                    receipt: receipt
+                )
+            ))
+        case .acknowledge, .outputChunk:
+            break
+        }
         try statusStore.recordCheckIn(at: now())
         return receipt
     }
@@ -282,6 +384,22 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         let origin = try await custodian.reportingOrigin()
         let credential = try await custodian.acquireSession()
         return (try URLSessionAgentHTTPTransport(baseOrigin: origin), credential)
+    }
+}
+
+private func homebrewInventoryCollectorLogCause(
+    _ error: any Error
+) -> BrewMDMEndpointLogCause? {
+    switch error as? HomebrewInventoryCollectorError {
+    case .invalidCatalogueFormulaIdentities: .invalidCatalogueFormulaIdentities
+    case .inventoryCommandFailed: .inventoryCommandFailed
+    case .formulaMetadataCommandFailed: .formulaMetadataCommandFailed
+    case .outdatedCommandFailed: .outdatedCommandFailed
+    case .versionCommandFailed: .versionCommandFailed
+    case .invalidInventorySource: .invalidInventorySource
+    case .invalidVersionOutput: .invalidVersionOutput
+    case .invalidSnapshot: .invalidSnapshot
+    case nil: nil
     }
 }
 

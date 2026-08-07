@@ -1,4 +1,6 @@
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
+import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMProtocol
 import CryptoKit
@@ -64,9 +66,11 @@ struct HomebrewRemoteOperationCompositionTests {
     func publicationFailureIsBoundedAndQueueContinues() async {
         let probe = PublicationProbe(failures: [true, false])
         let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let logger = EndpointLogRecorder()
         let publisher = HomebrewInventoryPublicationPublisher(
             report: { try await probe.report() },
             statusStore: statusStore,
+            logger: logger,
             now: { 123 }
         )
 
@@ -78,6 +82,55 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(snapshot.state.rawValue == "enrolled-not-converging")
         #expect(snapshot.blockingReason?.rawValue == "inventory-publication-unavailable")
         #expect(snapshot.lastCheckInAt == 123)
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .inventoryPublicationFailed,
+            cause: .inventoryUnavailable
+        )))
+        #expect(logger.records.last == BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .inventoryPublished
+        ))
+    }
+
+    @Test("the inventory collection boundary records the collector's bounded cause")
+    func inventoryCollectionBoundaryPreservesCollectorCause() async {
+        let logger = EndpointLogRecorder()
+        let boundary = HomebrewInventoryCollectionLoggingBoundary(logger: logger)
+        let collector = HomebrewInventoryCollector(
+            runner: FailingInventoryCommandRunner(),
+            clock: FixedInventoryClock()
+        )
+
+        await #expect(throws: HomebrewInventoryCollectorError.inventoryCommandFailed) {
+            _ = try await boundary.collect {
+                try await collector.collect(agentVersion: "test", catalogueFormulaIdentities: [])
+            }
+        }
+        #expect(logger.records == [BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .inventoryCollectionFailed,
+            cause: .inventoryCommandFailed
+        )])
+    }
+
+    @Test(
+        "failure terminal logging preserves prelaunch and post-start dispositions",
+        arguments: [
+            ("prelaunch", BrewMDMEndpointLogDisposition.prelaunchFailed),
+            ("post-start", BrewMDMEndpointLogDisposition.postStartFailed),
+        ]
+    )
+    func failureTerminalDisposition(
+        stage: String,
+        expected: BrewMDMEndpointLogDisposition
+    ) throws {
+        #expect(
+            HomebrewRemoteOperationTerminalLogDisposition.failure(
+                request: try failureRequest(stage: stage),
+                receipt: try failureReceipt(stage: stage)
+            ) == expected
+        )
     }
 
     @Test("startup and terminal successes share the same inventory publisher")
@@ -212,6 +265,24 @@ struct HomebrewRemoteOperationCompositionTests {
         DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: byte, count: 32))
     }
 
+    private func failureRequest(stage: String) throws -> Data {
+        let reason = stage == "prelaunch"
+            ? "policy-changed"
+            : "report-construction-or-reservation-unavailable"
+        return Data(
+            #"{"schemaId":"urn:brewmdm:protocol:operation-failure-request:v1","protocolVersion":1,"operationId":"10000000-0000-4000-8000-000000000001","deliveryAttemptId":"20000000-0000-4000-8000-000000000001","offerDigest":"\#(digest(0x11))","journalDigest":"\#(digest(0x22))","stage":"\#(stage)","failureReason":"\#(reason)","failedAt":9}"#.utf8
+        )
+    }
+
+    private func failureReceipt(stage: String) throws -> Data {
+        let reason = stage == "prelaunch"
+            ? "policy-changed"
+            : "report-construction-or-reservation-unavailable"
+        return Data(
+            #"{"schemaId":"urn:brewmdm:protocol:operation-failure-receipt:v1","protocolVersion":1,"operationId":"10000000-0000-4000-8000-000000000001","deliveryAttemptId":"20000000-0000-4000-8000-000000000001","offerDigest":"\#(digest(0x11))","journalDigest":"\#(digest(0x22))","stage":"\#(stage)","failureReason":"\#(reason)","targetState":"failed","acceptedAt":10}"#.utf8
+        )
+    }
+
     private func eventually(
         _ condition: @escaping @Sendable () async -> Bool
     ) async -> Bool {
@@ -249,6 +320,16 @@ private actor PublicationProbe {
 }
 
 private enum PublicationProbeError: Error { case unavailable }
+
+private struct FailingInventoryCommandRunner: HomebrewCommandRunning {
+    func run(_: HomebrewCommand) async throws -> HomebrewCommandOutput {
+        throw PublicationProbeError.unavailable
+    }
+}
+
+private struct FixedInventoryClock: HomebrewInventoryClock {
+    func now() async -> Date { Date(timeIntervalSince1970: 0) }
+}
 
 private final class CompositionBindingStore:
     BrewMDMEnrollmentBindingStoring, @unchecked Sendable

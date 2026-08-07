@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -25,6 +26,7 @@ struct BrewMDMEnrollmentCustodianTests {
         let starter = EnrollmentStarterFixture([pending])
         let bindings = BindingStoreFixture()
         let statuses = StatusUpdaterFixture()
+        let logger = EndpointLogRecorder()
         let sleeps = Mutex<[UInt64]>([])
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
@@ -33,6 +35,7 @@ struct BrewMDMEnrollmentCustodianTests {
             bindingStore: bindings,
             sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
             statusUpdater: statuses,
+            logger: logger,
             sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
         )
 
@@ -57,6 +60,102 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(statuses.snapshots.last?.state == .enrolled)
         #expect(statuses.snapshots.first?.locatorCode == "01HJKMNP")
         #expect(statuses.snapshots.first?.locatorRotated == false)
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .enrollmentRefused,
+            cause: .enrollmentRetryableCompletion
+        )))
+    }
+
+    @Test(
+        "claim-creation transport failures retain their bounded causes",
+        arguments: [
+            (EnrollmentTransportError.invalidInput, BrewMDMEndpointLogCause.enrollmentInvalidInput),
+            (EnrollmentTransportError.terminal, BrewMDMEndpointLogCause.enrollmentTerminal),
+            (EnrollmentTransportError.cancelled, BrewMDMEndpointLogCause.cancelled),
+            (
+                EnrollmentTransportError.retryable(.preapproval),
+                BrewMDMEndpointLogCause.enrollmentRetryablePreapproval
+            ),
+            (
+                EnrollmentTransportError.retryable(.completion),
+                BrewMDMEndpointLogCause.enrollmentRetryableCompletion
+            ),
+            (
+                EnrollmentTransportError.preapprovalOutcomeUnknown,
+                BrewMDMEndpointLogCause.enrollmentPreapprovalOutcomeUnknown
+            ),
+            (
+                EnrollmentTransportError.concurrentAction,
+                BrewMDMEndpointLogCause.enrollmentConcurrentAction
+            ),
+        ]
+    )
+    func logsBoundedClaimCreationFailure(
+        _ transportError: EnrollmentTransportError,
+        _ expectedCause: BrewMDMEndpointLogCause
+    ) async throws {
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: FailingEnrollmentStarterFixture(transportError),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in throw CancellationError() }
+        )
+
+        await #expect(throws: CancellationError.self) {
+            try await custodian.establishSession()
+        }
+
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(component: .daemon, event: .enrollmentAttempt),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .enrollmentRefused,
+                cause: expectedCause
+            ),
+        ])
+    }
+
+    @Test("preapproval retry and outcome-unknown retain their bounded causes")
+    func logsBoundedPreapprovalCauses() async throws {
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            preapprovalResults: [
+                .failure(EnrollmentTransportError.retryable(.preapproval)),
+                .failure(EnrollmentTransportError.preapprovalOutcomeUnknown),
+            ],
+            completionResults: [.success(try issuedResult())]
+        )
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([pending]),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(pending.preapprovalCount == 2)
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .enrollmentRefused,
+            cause: .enrollmentRetryablePreapproval
+        )))
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .enrollmentRefused,
+            cause: .enrollmentPreapprovalOutcomeUnknown
+        )))
     }
 
     @Test("a recreated claim explicitly marks the previous locator invalid")
@@ -160,6 +259,7 @@ struct BrewMDMEnrollmentCustodianTests {
             .success(try credential(0x55)),
             .success(try credential(0x66)),
         ])
+        let logger = EndpointLogRecorder()
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(signingKey),
@@ -167,6 +267,7 @@ struct BrewMDMEnrollmentCustodianTests {
             bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
             sleep: { _ in }
         )
         try await custodian.establishSession()
@@ -318,6 +419,7 @@ struct BrewMDMEnrollmentCustodianTests {
             .failure(SessionMinterFixtureError.unavailable),
             .success(try credential(0x55)),
         ])
+        let logger = EndpointLogRecorder()
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(SigningKeyFixture()),
@@ -325,6 +427,7 @@ struct BrewMDMEnrollmentCustodianTests {
             bindingStore: BindingStoreFixture(),
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
             sleep: { _ in }
         )
 
@@ -335,6 +438,12 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(second.completionCount == 0)
         #expect(minter.callCount == 2)
         #expect(await custodian.hasActiveSession())
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .enrollmentRefused,
+            cause: .sessionUnavailable
+        )))
+        #expect(logger.records.last?.event == .sessionEstablished)
     }
 
     @Test("an ambiguously reported binding publication never creates another claim")
@@ -730,14 +839,34 @@ private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchec
     }
 }
 
+private struct FailingEnrollmentStarterFixture: BrewMDMEnrollmentStarting {
+    let error: EnrollmentTransportError
+
+    init(_ error: EnrollmentTransportError) {
+        self.error = error
+    }
+
+    func begin(
+        configuration _: BrewMDMEnrollmentConfiguration,
+        signingKey _: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        throw error
+    }
+}
+
 private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @unchecked Sendable {
     let presentation: EnrollmentPresentation
     private let lock = NSLock()
+    private var preapprovalResults: [Result<Void, Error>]
     private var completions: [Result<EnrollmentResult, Error>]
     private var preapprovals = 0
     private var completionAttempts = 0
 
-    init(locatorCode: String, completionResults: [Result<EnrollmentResult, Error>]) throws {
+    init(
+        locatorCode: String,
+        preapprovalResults: [Result<Void, Error>] = [.success(())],
+        completionResults: [Result<EnrollmentResult, Error>]
+    ) throws {
         presentation = EnrollmentPresentation(
             verificationURI: URL(
                 string: "https://brewmdm.uk/activate-device?code=\(locatorCode)"
@@ -745,6 +874,7 @@ private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @uncheck
             locatorCode: locatorCode,
             expiresAt: 1_785_751_800
         )
+        self.preapprovalResults = preapprovalResults
         completions = completionResults
     }
 
@@ -752,7 +882,11 @@ private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @uncheck
     var completionCount: Int { lock.withLock { completionAttempts } }
 
     func provePreapproval() async throws {
-        lock.withLock { preapprovals += 1 }
+        try lock.withLock {
+            preapprovals += 1
+            guard !preapprovalResults.isEmpty else { return }
+            return try preapprovalResults.removeFirst().get()
+        }
     }
 
     func complete() async throws -> EnrollmentResult {

@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -32,7 +33,8 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
             )
         )
         let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
-        let submitter = BrewMDMDaemonSelfInstallSubmitter {
+        let logger = EndpointLogRecorder()
+        let submitter = BrewMDMDaemonSelfInstallSubmitter(logger: logger) {
             (transport as any AgentHTTPTransport, credential)
         }
         let localUser = BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
@@ -93,6 +95,11 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         #expect(calls[0].body == expectedCatalogueBody)
         #expect(calls[1].body == expectedRequestBody)
         #expect(calls[2].body == expectedSelfInstallBody)
+        #expect(logger.records.map(\.event) == [
+            .catalogueQuerySucceeded,
+            .catalogueRequestSucceeded,
+            .selfInstallRequestSucceeded,
+        ])
     }
 
     @Test("fails closed on invalid local-user authority before transport")
@@ -103,7 +110,8 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
             requestResponse: Self.unusedResponse
         )
         let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
-        let submitter = BrewMDMDaemonSelfInstallSubmitter {
+        let logger = EndpointLogRecorder()
+        let submitter = BrewMDMDaemonSelfInstallSubmitter(logger: logger) {
             (transport as any AgentHTTPTransport, credential)
         }
         let invalidUser = BrewMDMLocalMacOSUser(uid: 0, auditSessionID: -1)
@@ -129,13 +137,19 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
             requestResponse: response
         )
         let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
-        let submitter = BrewMDMDaemonSelfInstallSubmitter {
+        let logger = EndpointLogRecorder()
+        let submitter = BrewMDMDaemonSelfInstallSubmitter(logger: logger) {
             (transport as any AgentHTTPTransport, credential)
         }
 
         #expect(await submitter.catalogue(
             for: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
         ) == .unavailable(.httpStatus(503)))
+        #expect(logger.records == [BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .catalogueQueryFailed,
+            cause: .httpStatus(503)
+        )])
     }
 
     @Test("reports an invalid successful catalogue response without exposing its body")
@@ -156,22 +170,87 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         ) == .unavailable(.invalidResponse))
     }
 
-    @Test("reports a catalogue transport failure without preserving its error")
-    func reportsCatalogueTransportFailure() async throws {
-        let transport = CatalogueTransportRecorder(
+    @Test("maps every catalogue transport error to its closed log cause")
+    func mapsCatalogueTransportErrors() async throws {
+        let cases: [(AgentHTTPTransportError, BrewMDMEndpointLogCause)] = [
+            (.invalidOrigin, .invalidOrigin),
+            (.invalidRequest, .invalidRequest),
+            (.requestTooLarge, .requestTooLarge),
+            (.responseTooLarge, .responseTooLarge),
+            (.invalidResponse, .invalidResponse),
+            (.transportFailed, .transportFailure),
+            (.cancelled, .cancelled),
+        ]
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+
+        for (error, cause) in cases {
+            let transport = CatalogueTransportRecorder(
+                selfInstallResponse: Self.unusedResponse,
+                catalogueResponse: Self.unusedResponse,
+                requestResponse: Self.unusedResponse,
+                catalogueError: error
+            )
+            let logger = EndpointLogRecorder()
+            let submitter = BrewMDMDaemonSelfInstallSubmitter(logger: logger) {
+                (transport as any AgentHTTPTransport, credential)
+            }
+
+            #expect(await submitter.catalogue(
+                for: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+            ) == .unavailable(.transportFailure))
+            #expect(logger.records == [BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .catalogueQueryFailed,
+                cause: cause
+            )])
+        }
+    }
+
+    @Test("distinguishes catalogue request HTTP failures from malformed accepted bodies")
+    func distinguishesCatalogueRequestFailures() async throws {
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+        let submission = BrewMDMDaemonCatalogueRequestSubmission(
+            requestIdentifier: UUID(uuidString: "20000000-0000-4000-8000-000000000002")!,
+            packageKind: .formula,
+            packageIdentity: "homebrew/core/tree",
+            justification: "Needed for directory listings.",
+            localUser: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+        )
+        let malformedAcceptedTransport = CatalogueTransportRecorder(
             selfInstallResponse: Self.unusedResponse,
             catalogueResponse: Self.unusedResponse,
-            requestResponse: Self.unusedResponse,
-            catalogueThrows: true
+            requestResponse: AgentHTTPResponse(statusCode: 201, retryAfter: nil, body: Data())
         )
-        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
-        let submitter = BrewMDMDaemonSelfInstallSubmitter {
-            (transport as any AgentHTTPTransport, credential)
+        let malformedAcceptedLogger = EndpointLogRecorder()
+        let malformedAcceptedSubmitter = BrewMDMDaemonSelfInstallSubmitter(logger: malformedAcceptedLogger) {
+            (malformedAcceptedTransport as any AgentHTTPTransport, credential)
         }
 
-        #expect(await submitter.catalogue(
-            for: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
-        ) == .unavailable(.transportFailure))
+        #expect(await malformedAcceptedSubmitter.submitCatalogueRequest(submission)
+            == .unavailable(.invalidResponse))
+        #expect(malformedAcceptedLogger.records == [BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .catalogueRequestFailed,
+            cause: .invalidResponse
+        )])
+
+        let rejectedTransport = CatalogueTransportRecorder(
+            selfInstallResponse: Self.unusedResponse,
+            catalogueResponse: Self.unusedResponse,
+            requestResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+        )
+        let rejectedLogger = EndpointLogRecorder()
+        let rejectedSubmitter = BrewMDMDaemonSelfInstallSubmitter(logger: rejectedLogger) {
+            (rejectedTransport as any AgentHTTPTransport, credential)
+        }
+
+        #expect(await rejectedSubmitter.submitCatalogueRequest(submission)
+            == .unavailable(.httpStatus(503)))
+        #expect(rejectedLogger.records == [BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .catalogueRequestFailed,
+            cause: .httpStatus(503)
+        )])
     }
 
     private static let unusedResponse = AgentHTTPResponse(
@@ -234,19 +313,19 @@ private actor CatalogueTransportRecorder: AgentHTTPTransport {
     private let selfInstallResponse: AgentHTTPResponse
     private let catalogueResponse: AgentHTTPResponse
     private let requestResponse: AgentHTTPResponse
-    private let catalogueThrows: Bool
+    private let catalogueError: AgentHTTPTransportError?
     private var calls: [CatalogueTransportCall] = []
 
     init(
         selfInstallResponse: AgentHTTPResponse,
         catalogueResponse: AgentHTTPResponse,
         requestResponse: AgentHTTPResponse,
-        catalogueThrows: Bool = false
+        catalogueError: AgentHTTPTransportError? = nil
     ) {
         self.selfInstallResponse = selfInstallResponse
         self.catalogueResponse = catalogueResponse
         self.requestResponse = requestResponse
-        self.catalogueThrows = catalogueThrows
+        self.catalogueError = catalogueError
     }
 
     func challenge(body _: Data) async throws -> AgentHTTPResponse {
@@ -289,7 +368,7 @@ private actor CatalogueTransportRecorder: AgentHTTPTransport {
             body: body,
             idempotencyKey: nil
         ))
-        if catalogueThrows { throw AgentHTTPTransportError.invalidRequest }
+        if let catalogueError { throw catalogueError }
         return catalogueResponse
     }
 

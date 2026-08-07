@@ -1,6 +1,7 @@
 import BrewMDMDaemon
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
+import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
 import BrewMDMProtocol
@@ -38,6 +39,8 @@ do {
 }
 
 let statusStore = BrewMDMDaemonStatusStore()
+let endpointLogger = BrewMDMSystemEndpointLogger()
+endpointLogger.record(.init(component: .daemon, event: .daemonStarted))
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
 let bindingStore = DarwinBrewMDMEnrollmentBindingStore()
 let deviceIdentityKeyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider
@@ -52,9 +55,13 @@ let custodian = BrewMDMEnrollmentCustodian(
   enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
   bindingStore: bindingStore,
   sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
-  statusUpdater: statusStore
+  statusUpdater: statusStore,
+  logger: endpointLogger
 )
-let catalogueSubmitter = BrewMDMDaemonSelfInstallSubmitter(custodian: custodian)
+let catalogueSubmitter = BrewMDMDaemonSelfInstallSubmitter(
+  custodian: custodian,
+  logger: endpointLogger
+)
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,
@@ -101,7 +108,10 @@ Task {
       transport: transport,
       store: policyStore
     )
-    let convergence = BrewMDMDaemonPolicyConvergence(statusUpdater: statusStore)
+    let convergence = BrewMDMDaemonPolicyConvergence(
+      statusUpdater: statusStore,
+      logger: endpointLogger
+    )
     let convergenceOutcome = await convergence.run {
       do {
         _ = try await policyRefresh.refresh(authority: authority)
@@ -125,10 +135,14 @@ Task {
     ).enforcementContext(authority: authority)
     inventoryReporter = HomebrewInventoryReportClient(
       collect: {
-        try await inventoryCollector.collect(
-          agentVersion: agentVersion,
-          catalogueFormulaIdentities: enforcementContext.catalogueFormulaIdentities
-        )
+        try await HomebrewInventoryCollectionLoggingBoundary(
+          logger: endpointLogger
+        ).collect {
+          try await inventoryCollector.collect(
+            agentVersion: agentVersion,
+            catalogueFormulaIdentities: enforcementContext.catalogueFormulaIdentities
+          )
+        }
       },
       sessionAcquirer: custodian,
       transport: transport
@@ -140,6 +154,7 @@ Task {
   let inventoryPublisher = HomebrewInventoryPublicationPublisher(
     report: { _ = try await inventoryReporter.report() },
     statusStore: statusStore,
+    logger: endpointLogger,
     now: currentUnixSeconds
   )
   await inventoryPublisher.publish()
@@ -151,7 +166,8 @@ Task {
     policyStore: policyStore,
     inventoryCollector: inventoryCollector,
     statusStore: statusStore,
-    inventoryPublisher: inventoryPublisher
+    inventoryPublisher: inventoryPublisher,
+    logger: endpointLogger
   ).run()
 }
 withExtendedLifetime(

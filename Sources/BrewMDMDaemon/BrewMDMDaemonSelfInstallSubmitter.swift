@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -11,8 +12,13 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
   private let requestContext:
     @Sendable () async throws
       -> (any AgentHTTPTransport, DeviceSessionCredential)
+  private let logger: any BrewMDMEndpointLogging
 
-  package init(custodian: BrewMDMEnrollmentCustodian) {
+  package init(
+    custodian: BrewMDMEnrollmentCustodian,
+    logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
+  ) {
+    self.logger = logger
     requestContext = {
       let origin = try await custodian.reportingOrigin()
       let credential = try await custodian.acquireSession()
@@ -21,10 +27,12 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
   }
 
   init(
+    logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
     requestContext:
       @escaping @Sendable () async throws
       -> (any AgentHTTPTransport, DeviceSessionCredential)
   ) {
+    self.logger = logger
     self.requestContext = requestContext
   }
 
@@ -41,17 +49,41 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
       )
       switch response.statusCode {
       case 201:
-        return Self.acceptedResult(response.body)
+        let result = Self.acceptedResult(response.body)
+        switch result {
+        case .accepted:
+          logger.record(.init(component: .daemon, event: .selfInstallRequestSucceeded))
+        default:
+          logger.record(.init(
+            component: .daemon,
+            event: .selfInstallRequestFailed,
+            cause: .invalidResponse
+          ))
+        }
+        return result
       case 403:
+        logger.record(.init(component: .daemon, event: .selfInstallRequestFailed, cause: .denied))
         return .denied
       case 409:
+        logger.record(.init(component: .daemon, event: .selfInstallRequestFailed, cause: .conflict))
         return .conflict
       case 429:
+        logger.record(.init(component: .daemon, event: .selfInstallRequestFailed, cause: .rateLimited))
         return .rateLimited
       default:
+        logger.record(.init(
+          component: .daemon,
+          event: .selfInstallRequestFailed,
+          cause: BrewMDMEndpointLogCause(httpStatusCode: response.statusCode) ?? .invalidResponse
+        ))
         return .unavailable
       }
     } catch {
+      logger.record(.init(
+        component: .daemon,
+        event: .selfInstallRequestFailed,
+        cause: Self.logCause(for: error)
+      ))
       return .unavailable
     }
   }
@@ -68,16 +100,29 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
           httpStatusCode: response.statusCode
         )
       else {
+        logger.record(.init(component: .daemon, event: .catalogueQueryFailed, cause: .invalidResponse))
         return .unavailable(.invalidResponse)
       }
       guard response.statusCode == 200 else {
+        logger.record(.init(
+          component: .daemon,
+          event: .catalogueQueryFailed,
+          cause: BrewMDMEndpointLogCause(httpStatusCode: response.statusCode) ?? .invalidResponse
+        ))
         return .unavailable(statusReason)
       }
       guard (try? BrewMDMDaemonCataloguePayloadDecoder.snapshot(response.body)) != nil else {
+        logger.record(.init(component: .daemon, event: .catalogueQueryFailed, cause: .invalidResponse))
         return .unavailable(.invalidResponse)
       }
+      logger.record(.init(component: .daemon, event: .catalogueQuerySucceeded))
       return .available(response.body)
     } catch {
+      logger.record(.init(
+        component: .daemon,
+        event: .catalogueQueryFailed,
+        cause: Self.logCause(for: error)
+      ))
       return .unavailable(.transportFailure)
     }
   }
@@ -93,14 +138,71 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
         idempotencyKey: submission.requestIdentifier.uuidString.lowercased(),
         credential: credential
       )
-      guard response.statusCode == 201,
-        (try? BrewMDMDaemonCataloguePayloadDecoder.request(response.body)) != nil
-      else {
-        return response.statusCode == 403 ? .denied : .unavailable(.transportFailure)
+      if response.statusCode == 403 {
+        logger.record(.init(
+          component: .daemon,
+          event: .catalogueRequestFailed,
+          cause: .denied
+        ))
+        return .denied
       }
+      guard let statusReason = BrewMDMDaemonCatalogueFailureReason(
+        httpStatusCode: response.statusCode
+      ) else {
+        logger.record(.init(
+          component: .daemon,
+          event: .catalogueRequestFailed,
+          cause: .invalidResponse
+        ))
+        return .unavailable(.invalidResponse)
+      }
+      guard response.statusCode == 201 else {
+        logger.record(.init(
+          component: .daemon,
+          event: .catalogueRequestFailed,
+          cause: BrewMDMEndpointLogCause(httpStatusCode: response.statusCode) ?? .invalidResponse
+        ))
+        return .unavailable(statusReason)
+      }
+      guard (try? BrewMDMDaemonCataloguePayloadDecoder.request(response.body)) != nil else {
+        logger.record(.init(
+          component: .daemon,
+          event: .catalogueRequestFailed,
+          cause: .invalidResponse
+        ))
+        return .unavailable(.invalidResponse)
+      }
+      logger.record(.init(component: .daemon, event: .catalogueRequestSucceeded))
       return .available(response.body)
     } catch {
+      logger.record(.init(
+        component: .daemon,
+        event: .catalogueRequestFailed,
+        cause: Self.logCause(for: error)
+      ))
       return .unavailable(.transportFailure)
+    }
+  }
+
+  private static func logCause(for error: Error) -> BrewMDMEndpointLogCause {
+    guard let error = error as? AgentHTTPTransportError else {
+      return error is CancellationError || Task.isCancelled ? .cancelled : .transportFailure
+    }
+    switch error {
+    case .invalidOrigin:
+      return .invalidOrigin
+    case .invalidRequest:
+      return .invalidRequest
+    case .requestTooLarge:
+      return .requestTooLarge
+    case .responseTooLarge:
+      return .responseTooLarge
+    case .invalidResponse:
+      return .invalidResponse
+    case .transportFailed:
+      return .transportFailure
+    case .cancelled:
+      return .cancelled
     }
   }
 

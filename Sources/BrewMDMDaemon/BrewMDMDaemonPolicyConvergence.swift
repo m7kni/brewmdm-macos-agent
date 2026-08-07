@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import BrewMDMLogging
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
@@ -7,6 +8,10 @@ package enum BrewMDMDaemonPolicyRefreshAttempt: Equatable, Sendable {
     case converged
     case retryableFailure(BrewMDMDaemonBlockingReason)
     case terminalFailure(BrewMDMDaemonBlockingReason)
+    case terminalFailureWithCause(
+        BrewMDMDaemonBlockingReason,
+        BrewMDMEndpointLogCause
+    )
     case cancelled
 }
 
@@ -18,15 +23,18 @@ package enum BrewMDMDaemonPolicyConvergenceOutcome: Equatable, Sendable {
 
 package struct BrewMDMDaemonPolicyConvergence: Sendable {
     private let statusUpdater: any BrewMDMDaemonStatusUpdating
+    private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
 
     package init(
         statusUpdater: any BrewMDMDaemonStatusUpdating,
+        logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
         }
     ) {
         self.statusUpdater = statusUpdater
+        self.logger = logger
         self.sleep = sleep
     }
 
@@ -42,13 +50,18 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         precondition(retryDelay > 0 && maximumRetryDelay >= retryDelay)
 
         for attemptIndex in 0 ..< maximumAttempts {
+            logger.record(.init(component: .daemon, event: .policyReconciliationAttempt))
             switch await attempt() {
             case .converged:
+                logger.record(.init(component: .daemon, event: .policyConverged))
                 return .converged
             case .cancelled:
                 return .cancelled
             case .terminalFailure(let reason):
                 recordTerminalFailure(reason: reason)
+                return .notConverging
+            case .terminalFailureWithCause(let reason, let cause):
+                recordTerminalFailure(reason: reason, logCause: cause)
                 return .notConverging
             case .retryableFailure(let reason):
                 guard attemptIndex + 1 < maximumAttempts else {
@@ -77,19 +90,41 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
             .retryableFailure(.policyTrustUnavailable)
         case .authorityChanged:
             .retryableFailure(.policyAuthorityChanged)
-        case .stateUnavailable, .responseRejected:
-            .terminalFailure(.policyTrustUnavailable)
+        case .stateUnavailable:
+            .terminalFailureWithCause(.policyTrustUnavailable, .stateUnavailable)
+        case .responseRejected:
+            .terminalFailureWithCause(.policyTrustUnavailable, .responseRejected)
         case .cancelled:
             .cancelled
         }
     }
 
-    private func recordTerminalFailure(reason: BrewMDMDaemonBlockingReason) {
+    private func recordTerminalFailure(
+        reason: BrewMDMDaemonBlockingReason,
+        logCause: BrewMDMEndpointLogCause? = nil
+    ) {
+        let cause = logCause ?? Self.logCause(reason)
+        logger.record(.init(
+            component: .daemon,
+            event: .policyReconciliationRefused,
+            cause: cause
+        ))
+        logger.record(.init(component: .daemon, event: .convergenceBlocked, cause: cause))
         guard let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
             reason: reason
         ) else {
             preconditionFailure("closed non-convergence snapshot must be valid")
         }
         statusUpdater.update(snapshot)
+    }
+
+    private static func logCause(
+        _ reason: BrewMDMDaemonBlockingReason
+    ) -> BrewMDMEndpointLogCause {
+        switch reason {
+        case .policyTrustUnavailable: .policyTrustUnavailable
+        case .policyAuthorityChanged: .policyAuthorityChanged
+        case .inventoryPublicationUnavailable: .inventoryUnavailable
+        }
     }
 }

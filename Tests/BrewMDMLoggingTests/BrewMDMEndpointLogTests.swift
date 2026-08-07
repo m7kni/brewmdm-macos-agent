@@ -1,0 +1,113 @@
+import BrewMDMLogging
+import Testing
+
+@Suite("closed endpoint logging")
+struct BrewMDMEndpointLogTests {
+    @Test("records render only closed public vocabulary")
+    func closedRendering() throws {
+        let record = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .policyReconciliationRefused,
+            cause: .policyAuthorityChanged
+        )
+
+        #expect(record.level == .error)
+        #expect(record.message == "event=policy-reconciliation-refused cause=policy-authority-changed")
+    }
+
+    @Test("bounded HTTP causes reject values outside the protocol status range")
+    func boundedHTTPStatus() throws {
+        #expect(BrewMDMEndpointLogCause(httpStatusCode: 99) == nil)
+        #expect(BrewMDMEndpointLogCause(httpStatusCode: 100) == .httpStatus(100))
+        #expect(BrewMDMEndpointLogCause(httpStatusCode: 599) == .httpStatus(599))
+        #expect(BrewMDMEndpointLogCause(httpStatusCode: 600) == nil)
+    }
+
+    @Test("routine root-helper completions are debug-level")
+    func rootHelperRequestCompletionLevel() {
+        let record = BrewMDMEndpointLogRecord(
+            component: .rootHelper,
+            event: .rootHelperRequestCompleted,
+            disposition: .succeeded
+        )
+
+        #expect(record.level == .debug)
+    }
+
+    @Test("enrollment causes render as bounded vocabulary")
+    func enrollmentCauseVocabulary() {
+        let causes: [(BrewMDMEndpointLogCause, String)] = [
+            (.enrollmentInvalidInput, "enrollment-invalid-input"),
+            (.enrollmentTerminal, "enrollment-terminal"),
+            (.enrollmentRetryablePreapproval, "enrollment-retryable-preapproval"),
+            (.enrollmentRetryableCompletion, "enrollment-retryable-completion"),
+            (.enrollmentPreapprovalOutcomeUnknown, "enrollment-preapproval-outcome-unknown"),
+            (.enrollmentConcurrentAction, "enrollment-concurrent-action"),
+        ]
+
+        for (cause, value) in causes {
+            let record = BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .enrollmentRefused,
+                cause: cause
+            )
+            #expect(record.message == "event=enrollment-refused cause=\(value)")
+        }
+    }
+
+    @Test("catalogue causes and containment dispositions render as bounded vocabulary")
+    func catalogueAndContainmentVocabulary() {
+        let catalogueCauses: [(BrewMDMEndpointLogCause, String)] = [
+            (.invalidOrigin, "invalid-origin"),
+            (.requestTooLarge, "request-too-large"),
+            (.responseTooLarge, "response-too-large"),
+        ]
+        let containmentDispositions: [(BrewMDMEndpointLogDisposition, String)] = [
+            (.stateUnavailable, "state-unavailable"),
+            (.requiredCaskInstallUnavailable, "required-cask-install-unavailable"),
+            (.operationFailedClosed, "operation-failed-closed"),
+        ]
+
+        for (cause, value) in catalogueCauses {
+            let record = BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .catalogueRequestFailed,
+                cause: cause
+            )
+            #expect(record.message == "event=catalogue-request-failed cause=\(value)")
+        }
+        for (disposition, value) in containmentDispositions {
+            let record = BrewMDMEndpointLogRecord(
+                component: .containment,
+                event: .containmentTerminal,
+                disposition: disposition
+            )
+            #expect(record.message == "event=containment-terminal disposition=\(value)")
+        }
+    }
+
+    @Test("secret material is not representable in rendered records")
+    func secretMaterialIsAbsent() throws {
+        let records = [
+            BrewMDMEndpointLogRecord(component: .daemon, event: .enrollmentRefused, cause: .bindingConflict),
+            BrewMDMEndpointLogRecord(component: .daemon, event: .inventoryPublicationFailed, cause: .inventoryUnavailable),
+            BrewMDMEndpointLogRecord(component: .daemon, event: .inventoryCollectionFailed, cause: .inventoryCommandFailed),
+            BrewMDMEndpointLogRecord(component: .daemon, event: .catalogueQueryFailed, cause: .transportFailure),
+            BrewMDMEndpointLogRecord(component: .containment, event: .containmentTerminal, disposition: .containmentBreach),
+            BrewMDMEndpointLogRecord(component: .rootHelper, event: .rootHelperRequestRefused, cause: .invalidRequest),
+        ]
+        let forbidden = [
+            "secret-session-token",
+            "Bearer secret",
+            "/run/brewmdm/credential",
+            "private-key-material",
+            "signature-material",
+        ]
+
+        for record in records {
+            for secret in forbidden {
+                #expect(!record.message.contains(secret))
+            }
+        }
+    }
+}
