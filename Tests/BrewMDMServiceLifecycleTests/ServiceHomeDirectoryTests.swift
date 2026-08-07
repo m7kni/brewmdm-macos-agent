@@ -116,6 +116,7 @@ private final class ServiceHomeDirectoryFixture {
 
     func createHome(mode: mode_t) throws {
         guard mkdir(homeURL.path, mode) == 0,
+              chmod(homeURL.path, mode) == 0,
               lchown(homeURL.path, geteuid(), getegid()) == 0
         else { throw POSIXError(.EIO) }
     }
