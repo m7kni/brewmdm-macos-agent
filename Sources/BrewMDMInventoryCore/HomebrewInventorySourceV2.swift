@@ -82,11 +82,7 @@ public enum HomebrewInventorySourceV2 {
     let formulae = source.formulae.compactMap { formula in
       catalogueMetadata(
         kind: .formula,
-        identity: catalogueIdentity(
-          fullIdentity: formula.fullName,
-          tap: formula.tap,
-          token: formula.name
-        ),
+        identity: catalogueIdentity(tap: formula.tap, token: formula.name),
         displayName: formula.name,
         description: formula.description,
         homepage: formula.homepage,
@@ -96,11 +92,7 @@ public enum HomebrewInventorySourceV2 {
     let casks = source.casks.compactMap { cask in
       catalogueMetadata(
         kind: .cask,
-        identity: catalogueIdentity(
-          fullIdentity: cask.fullToken,
-          tap: cask.tap,
-          token: cask.token
-        ),
+        identity: catalogueIdentity(tap: cask.tap, token: cask.token),
         displayName: cask.names.first ?? cask.token,
         description: cask.description,
         homepage: cask.homepage,
@@ -251,12 +243,19 @@ public enum HomebrewInventorySourceV2 {
     return source
   }
 
+  /// Composes the canonical catalogue identity from the tap and the token, mirroring how
+  /// `decodeAndProject` composes the installed identity.
+  ///
+  /// Homebrew reports `full_name`/`full_token` **bare** for its built-in taps — `tree`, not
+  /// `homebrew/core/tree` — and prefixes it only for third-party taps. Preferring that field
+  /// therefore yielded an unqualified identity that could never match a policy identity, which
+  /// failed the collector's equality guard and silently suppressed the whole inventory report.
+  /// The tap and token are the authoritative parts, so they are the only ones consulted.
   private static func catalogueIdentity(
-    fullIdentity: String?,
     tap: String?,
     token: String
   ) -> String? {
-    fullIdentity ?? tap.map { "\($0)/\(token)" }
+    tap.map { "\($0)/\(token)" }
   }
 
   private static func catalogueMetadata(

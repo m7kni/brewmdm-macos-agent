@@ -70,20 +70,20 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
       {
         "formulae": [
           {
-            "name":"wget","tap":"homebrew/core","full_name":"homebrew/core/wget",
+            "name":"wget","tap":"homebrew/core","full_name":"wget",
             "desc":"Internet file retriever","homepage":"https://www.gnu.org/software/wget/",
             "versions":{"stable":"1.25.0"},
             "installed":[{"version":"1.24.5","installed_on_request":true}],
             "linked_keg":"1.24.5","keg_only":false,"pinned":false,"outdated":true
           },
           {
-            "name":"no-metadata","tap":"homebrew/core","full_name":"homebrew/core/no-metadata",
+            "name":"no-metadata","tap":"homebrew/core","full_name":"no-metadata",
             "installed":[{"version":"1.0","installed_on_request":false}],
             "linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false
           }
         ],
         "casks":[{
-          "token":"visual-studio-code","tap":"homebrew/cask","full_token":"homebrew/cask/visual-studio-code",
+          "token":"visual-studio-code","tap":"homebrew/cask","full_token":"visual-studio-code",
           "name":["Visual Studio Code","Code"],"desc":null,"homepage":null,"version":null,
           "installed":"1.99.0","pinned":false,"pinned_version":null,"auto_updates":true,"outdated":false
         }]
@@ -120,6 +120,55 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
           availableVersion: "1.25.0"
         ),
       ]
+    )
+  }
+
+  /// Homebrew reports built-in-tap packages with a bare `full_name`/`full_token` and carries the
+  /// tap separately; only third-party taps are prefixed. Catalogue identity must therefore be
+  /// composed from `tap` and the token exactly as the installed projection composes it, so a
+  /// policy identity such as `homebrew/core/tree` matches what the endpoint reports back.
+  func testDecodeCatalogueMetadataQualifiesBuiltInTapIdentitiesFromTheTapNotTheBareFullName() throws {
+    let source = #"""
+      {
+        "formulae":[{
+          "name":"tree","tap":"homebrew/core","full_name":"tree",
+          "desc":"Display directories as trees","homepage":"https://oldmanprogrammer.net/",
+          "versions":{"stable":"2.3.2"},
+          "installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false
+        }],
+        "casks":[{
+          "token":"firefox","tap":"homebrew/cask","full_token":"firefox",
+          "name":["Firefox"],"desc":null,"homepage":null,"version":"141.0",
+          "installed":"141.0","pinned":false,"pinned_version":null,
+          "auto_updates":true,"outdated":false
+        }]
+      }
+      """#
+
+    XCTAssertEqual(
+      try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8)).map(\.identity),
+      ["homebrew/cask/firefox", "homebrew/core/tree"]
+    )
+  }
+
+  /// A third-party tap already reports a tap-qualified `full_name`; composing from `tap` and the
+  /// token must produce the same identity rather than doubling the prefix.
+  func testDecodeCatalogueMetadataQualifiesThirdPartyTapIdentitiesWithoutDoublingThePrefix() throws {
+    let source = #"""
+      {
+        "formulae":[{
+          "name":"brewmdm-upgrade-fixture","tap":"brewmdm-lab/upgrade-fixture",
+          "full_name":"brewmdm-lab/upgrade-fixture/brewmdm-upgrade-fixture",
+          "desc":null,"homepage":null,"versions":{"stable":"2.0"},
+          "installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false
+        }],
+        "casks":[]
+      }
+      """#
+
+    XCTAssertEqual(
+      try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8)).map(\.identity),
+      ["brewmdm-lab/upgrade-fixture/brewmdm-upgrade-fixture"]
     )
   }
 

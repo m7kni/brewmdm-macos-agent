@@ -145,6 +145,43 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         XCTAssertEqual(commandNames, ["inventory", "formula-metadata", "outdated", "version"])
     }
 
+    /// Regression: real `brew info --json=v2` reports built-in-tap packages with a **bare**
+    /// `full_name` — `hello`, not `homebrew/core/hello`. Deriving catalogue identity from that
+    /// field produced unqualified identities, so the equality guard below rejected the whole
+    /// snapshot and the daemon published no inventory at all. The fixture here reproduces the
+    /// exact bytes Homebrew emits rather than an idealised tap-qualified form.
+    func testCollectQualifiesCatalogueIdentitiesFromRealBareFullNameHomebrewOutput() async throws {
+        let installed = #"""
+        {"formulae":[{"name":"tree","tap":"homebrew/core","full_name":"tree","desc":"Display directories as trees","homepage":"https://oldmanprogrammer.net/","versions":{"stable":"2.3.2"},"installed":[{"version":"2.3.2","installed_on_request":true}],"linked_keg":"2.3.2","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}
+        """#
+        let formulaMetadata = #"""
+        {"formulae":[{"name":"hello","tap":"homebrew/core","full_name":"hello","desc":"Program providing model for GNU coding standards and practices","homepage":"https://www.gnu.org/software/hello/","versions":{"stable":"2.12.3"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false},{"name":"tree","tap":"homebrew/core","full_name":"tree","desc":"Display directories as trees","homepage":"https://oldmanprogrammer.net/","versions":{"stable":"2.3.2"},"installed":[{"version":"2.3.2","installed_on_request":true}],"linked_keg":"2.3.2","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}
+        """#
+        let runner = CatalogueRecordingRunner(
+            inventory: Data(installed.utf8),
+            formulaMetadata: Data(formulaMetadata.utf8)
+        )
+        let collector = HomebrewInventoryCollector(
+            runner: runner,
+            clock: RecordingClock(date: try XCTUnwrap(iso8601Date("2026-08-07T12:00:00.000Z")))
+        )
+
+        let snapshot = try await collector.collect(
+            agentVersion: "1.0.0",
+            catalogueFormulaIdentities: ["homebrew/core/hello", "homebrew/core/tree"]
+        )
+
+        XCTAssertEqual(
+            snapshot.content.catalogueMetadata.map(\.identity),
+            ["homebrew/core/hello", "homebrew/core/tree"]
+        )
+        XCTAssertEqual(
+            snapshot.content.catalogueMetadata.map(\.availableVersion),
+            ["2.12.3", "2.3.2"]
+        )
+        XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
+    }
+
     func testCollectFailsFastOnInventoryCommandFailureWithoutReadingClockOrVersion() async {
         let runner = RecordingRunner(results: [.failure(LeakingRunnerError("raw inventory secret"))])
         let clock = RecordingClock(date: .distantPast)
