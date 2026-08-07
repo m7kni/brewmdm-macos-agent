@@ -12,12 +12,11 @@ struct BrewMDMStatusView: View {
   /// tall: every section is present and scrollable, but nothing is reachable. These are
   /// presentation dimensions for one window, not protocol bounds, so they are not read from a
   /// limits file.
-  /// Sized from what the content actually needs on the lab display: the status line, the
-  /// enrolment section, the catalogue list and the operations list are all shown at once. macOS
-  /// clamps a menu bar popover to the available screen height, so a display shorter than this
-  /// gets a scrolling popover rather than a clipped one.
+  /// Sized against the rendered content on the lab display: status, enrolment, catalogue and
+  /// operations all visible at once without trailing dead space. macOS clamps a menu bar popover
+  /// to the available screen height, so a shorter display scrolls rather than clips.
   private static let popoverWidth: CGFloat = 420
-  private static let popoverHeight: CGFloat = 1200
+  private static let popoverHeight: CGFloat = 900
 
   @State private var pendingInstall: CatalogueEntryV1?
   @State private var requestKind = CataloguePackageKindV1.formula
