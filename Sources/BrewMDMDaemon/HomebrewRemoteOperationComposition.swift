@@ -20,10 +20,13 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         bindingStore: any BrewMDMEnrollmentBindingStoring,
         keyProvider: any DeviceIdentityKeyProvider,
         policyStore: DarwinAtomicPolicyTrustStore,
-        inventoryCollector: HomebrewInventoryCollector
+        inventoryCollector: HomebrewInventoryCollector,
+        statusStore: BrewMDMDaemonStatusStore
     ) {
         let authenticatedTransport = HomebrewRemoteAuthenticatedTransport(
-            custodian: custodian
+            custodian: custodian,
+            statusStore: statusStore,
+            now: Self.unixSeconds
         )
         let client = HomebrewRemoteOperationClient(
             ports: authenticatedTransport.operationPorts(),
@@ -100,6 +103,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
 
 private struct HomebrewRemoteAuthenticatedTransport: Sendable {
     let custodian: BrewMDMEnrollmentCustodian
+    let statusStore: BrewMDMDaemonStatusStore
+    let now: @Sendable () -> UInt64
 
     func operationPorts() -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
@@ -121,9 +126,13 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
         guard response.statusCode == 200 else {
             throw HomebrewRemoteOperationCompositionError.unavailable
         }
-        try validateHomebrewContainmentReportReceiptV1(
+        let receipt = try validateHomebrewContainmentReportReceiptV1(
             response.body,
             executionID: report.executionId
+        )
+        try statusStore.recordCheckIn(at: receipt.acceptedAt)
+        try statusStore.recordCompliance(
+            receipt.compliance == .compliant ? .compliant : .nonCompliant
         )
     }
 
@@ -137,7 +146,9 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
 
     private func longPollOffer() async throws -> Data? {
         let (transport, credential) = try await authenticatedRequestContext()
-        return try await transport.longPollOperationOffer(credential: credential)
+        let offer = try await transport.longPollOperationOffer(credential: credential)
+        try statusStore.recordCheckIn(at: now())
+        return offer
     }
 
     private func operationRequest(
@@ -145,30 +156,33 @@ private struct HomebrewRemoteAuthenticatedTransport: Sendable {
         kind: OperationRequestKind
     ) async throws -> Data {
         let (transport, credential) = try await authenticatedRequestContext()
+        let receipt: Data
         switch kind {
         case .acknowledge:
-            return try await transport.acknowledgeOperation(
+            receipt = try await transport.acknowledgeOperation(
                 body: body,
                 credential: credential
             )
         case .start:
-            return try await transport.startOperation(body: body, credential: credential)
+            receipt = try await transport.startOperation(body: body, credential: credential)
         case .outputChunk:
-            return try await transport.sendOperationOutputChunk(
+            receipt = try await transport.sendOperationOutputChunk(
                 body: body,
                 credential: credential
             )
         case .result:
-            return try await transport.sendOperationResult(
+            receipt = try await transport.sendOperationResult(
                 body: body,
                 credential: credential
             )
         case .failure:
-            return try await transport.sendOperationFailure(
+            receipt = try await transport.sendOperationFailure(
                 body: body,
                 credential: credential
             )
         }
+        try statusStore.recordCheckIn(at: now())
+        return receipt
     }
 
     private func authenticatedRequestContext() async throws

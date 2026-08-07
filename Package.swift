@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-let protocolRevision = "2171e281f80a544e38f0e351c844ac5fbf9c8dae"
+let protocolRevision = "a7bdef1e001de8c042ca24784b2e710d70e30f4d"
 
 let package = Package(
     name: "BrewMDMMacOSAgent",
@@ -194,7 +194,13 @@ let package = Package(
         ),
         .executableTarget(name: "BrewMDMRootHelper", dependencies: ["BrewMDMXPC"]),
         .executableTarget(name: "BrewMDMCLI", dependencies: ["BrewMDMXPC"]),
-        .executableTarget(name: "BrewMDMApp", dependencies: ["BrewMDMXPC"]),
+        .executableTarget(
+            name: "BrewMDMApp",
+            dependencies: [
+                "BrewMDMXPC",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
         .testTarget(
             name: "BrewMDMInventoryCoreTests",
             dependencies: [

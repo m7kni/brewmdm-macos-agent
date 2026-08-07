@@ -4,16 +4,20 @@ import SwiftUI
 @main
 struct BrewMDMApp: App {
     @StateObject private var status = BrewMDMStatusViewModel(
-        client: BrewMDMApp.defaultStatusClient()
+        client: BrewMDMApp.defaultStatusClient(),
+        notifications: BrewMDMUserNotificationDelivery()
     )
 
     var body: some Scene {
-        WindowGroup("BrewMDM") {
+        MenuBarExtra {
             BrewMDMStatusView(viewModel: status)
+        } label: {
+            Label("BrewMDM", systemImage: status.menuBarSystemImage)
                 .task {
-                    await status.refresh()
+                    await status.run()
                 }
         }
+        .menuBarExtraStyle(.window)
     }
 
     private static func defaultStatusClient() -> any BrewMDMDaemonStatusRequesting {

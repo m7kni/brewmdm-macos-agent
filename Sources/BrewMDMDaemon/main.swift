@@ -68,6 +68,7 @@ statusListener.activate()
 Task {
     do {
         try await custodian.establishSession()
+        try statusStore.recordCheckIn(at: currentUnixSeconds())
     } catch {
         return
     }
@@ -91,6 +92,7 @@ Task {
         while true {
             do {
                 _ = try await policyRefresh.refresh(authority: authority)
+                try statusStore.recordCheckIn(at: currentUnixSeconds())
                 await custodian.releaseEstablishedSession()
                 break
             } catch PolicyRefreshError.unavailable {
@@ -111,16 +113,24 @@ Task {
         statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
         return
     }
-    _ = try? await inventoryReporter.report()
+    if (try? await inventoryReporter.report()) != nil {
+        try? statusStore.recordCheckIn(at: currentUnixSeconds())
+    }
     await HomebrewRemoteOperationComposition(
         agentVersion: agentVersion,
         custodian: custodian,
         bindingStore: bindingStore,
         keyProvider: deviceIdentityKeyProvider,
         policyStore: policyStore,
-        inventoryCollector: inventoryCollector
+        inventoryCollector: inventoryCollector,
+        statusStore: statusStore
     ).run()
 }
 withExtendedLifetime((statusListener, statusStore, custodian, inventoryCollector)) {
     dispatchMain()
+}
+
+private func currentUnixSeconds() -> UInt64 {
+    let seconds = Date().timeIntervalSince1970
+    return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
 }

@@ -91,6 +91,109 @@ struct DaemonStatusXPCTests {
         #expect(reply.reply.snapshot == snapshot)
     }
 
+    @Test("status details carry bounded read-only compliance and operation projections")
+    func validatesStatusDetails() throws {
+        let active = try BrewMDMDaemonOperationSummary(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000001")!,
+            operation: .install,
+            targetKind: .formula,
+            targetIdentity: "example/tools/utility",
+            state: .running,
+            finishedAt: nil
+        )
+        let recent = try BrewMDMDaemonOperationSummary(
+            operationID: UUID(uuidString: "20000000-0000-4000-8000-000000000002")!,
+            operation: .uninstall,
+            targetKind: .cask,
+            targetIdentity: "example-suite",
+            state: .succeeded,
+            finishedAt: 1_785_751_900
+        )
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_800,
+            compliance: .compliant,
+            activeOperation: active,
+            recentOperation: recent
+        )
+
+        #expect(snapshot.lastCheckInAt == 1_785_751_800)
+        #expect(snapshot.compliance == .compliant)
+        #expect(snapshot.activeOperation == active)
+        #expect(snapshot.recentOperation == recent)
+        #expect(snapshot.hasNoAuthorityMaterial)
+
+        let replyData = try NSKeyedArchiver.archivedData(
+            withRootObject: BrewMDMDaemonStatusXPCReply(
+                requestIdentifier: UUID(),
+                snapshot: snapshot
+            ),
+            requiringSecureCoding: true
+        )
+        let decodedReply = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonStatusXPCReply.self,
+            from: replyData
+        )
+        #expect(decodedReply?.snapshot == snapshot)
+    }
+
+    @Test("rejects operation summaries with unbounded targets or inconsistent termination")
+    func rejectsInvalidOperationSummary() {
+        let oversized = String(
+            repeating: "x",
+            count: Int(CommandLimitsV1.packageIdentityUtf8Bytes + 1)
+        )
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonOperationSummary(
+                operationID: UUID(),
+                operation: .install,
+                targetKind: .formula,
+                targetIdentity: oversized,
+                state: .running,
+                finishedAt: nil
+            )
+        }
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonOperationSummary(
+                operationID: UUID(),
+                operation: .install,
+                targetKind: .formula,
+                targetIdentity: "example",
+                state: .failed,
+                finishedAt: nil
+            )
+        }
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonOperationSummary(
+                operationID: UUID(),
+                operation: .install,
+                targetKind: .formula,
+                targetIdentity: "example",
+                state: .running,
+                finishedAt: 1_785_751_900
+            )
+        }
+    }
+
+    @Test("rejects active and recent operation slots with the wrong lifecycle phase")
+    func rejectsMismatchedOperationSlots() throws {
+        let terminal = try BrewMDMDaemonOperationSummary(
+            operationID: UUID(),
+            operation: .upgrade,
+            targetKind: .formula,
+            targetIdentity: "example",
+            state: .failed,
+            finishedAt: 1_785_751_900
+        )
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonStatusSnapshot.enrolled(
+                lastCheckInAt: nil,
+                compliance: .notEvaluated,
+                activeOperation: terminal,
+                recentOperation: nil
+            )
+        }
+    }
+
     @Test("substituted and replayed replies are rejected")
     func rejectsSubstitutedReply() throws {
         let first = UUID()

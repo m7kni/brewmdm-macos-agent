@@ -53,10 +53,21 @@ package func encodeHomebrewContainmentReportTransportV1(
     }
 }
 
+package enum HomebrewContainmentComplianceProjectionV1: Equatable, Sendable {
+    case compliant
+    case nonCompliant
+}
+
+package struct HomebrewContainmentReportReceiptProjectionV1: Equatable, Sendable {
+    package let acceptedAt: UInt64
+    package let compliance: HomebrewContainmentComplianceProjectionV1
+}
+
+@discardableResult
 package func validateHomebrewContainmentReportReceiptV1(
     _ data: Data,
     executionID: String
-) throws {
+) throws -> HomebrewContainmentReportReceiptProjectionV1 {
     do {
         guard data.count <= Int(HomebrewContainmentReportV1Limits.ingressBytes) else {
             throw HomebrewContainmentReportDeliveryError.invalidReceipt
@@ -71,12 +82,20 @@ package func validateHomebrewContainmentReportReceiptV1(
               receipt["executionId"] as? String == executionID,
               UUID(uuidString: executionID)?.uuidString.lowercased() == executionID,
               let acceptedAt = receipt["acceptedAt"] as? String,
-              isCanonicalContainmentReceiptTimestamp(acceptedAt),
+              let acceptedDate = canonicalContainmentReceiptDate(acceptedAt),
               let complianceStatus = receipt["complianceStatus"] as? String,
               ["compliant", "non-compliant"].contains(complianceStatus)
         else {
             throw HomebrewContainmentReportDeliveryError.invalidReceipt
         }
+        let seconds = acceptedDate.timeIntervalSince1970
+        guard seconds >= 0 else {
+            throw HomebrewContainmentReportDeliveryError.invalidReceipt
+        }
+        return HomebrewContainmentReportReceiptProjectionV1(
+            acceptedAt: UInt64(seconds.rounded(.down)),
+            compliance: complianceStatus == "compliant" ? .compliant : .nonCompliant
+        )
     } catch let error as HomebrewContainmentReportDeliveryError {
         throw error
     } catch {
@@ -84,19 +103,19 @@ package func validateHomebrewContainmentReportReceiptV1(
     }
 }
 
-private func isCanonicalContainmentReceiptTimestamp(_ value: String) -> Bool {
+private func canonicalContainmentReceiptDate(_ value: String) -> Date? {
     guard value.range(
         of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$"#,
         options: .regularExpression
     ) != nil
     else {
-        return false
+        return nil
     }
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = value.contains(".")
         ? [.withInternetDateTime, .withFractionalSeconds]
         : [.withInternetDateTime]
-    return formatter.date(from: value) != nil
+    return formatter.date(from: value)
 }
 
 package struct HomebrewContainmentOneShotReportSink:

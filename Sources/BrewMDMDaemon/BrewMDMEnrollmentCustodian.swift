@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
+import BrewMDMMacOSProcess
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -90,16 +91,224 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     BrewMDMDaemonStatusProviding, @unchecked Sendable
 {
     private let lock = NSLock()
+    private let operationProjection: @Sendable () -> BrewMDMDaemonOperationProjection?
     private var snapshot = BrewMDMDaemonStatusSnapshot(state: .starting)
 
-    package init() {}
+    package init(
+        operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
+            = BrewMDMDaemonOperationProjection.readFromJournal
+    ) {
+        self.operationProjection = operationProjection
+    }
 
     package func update(_ snapshot: BrewMDMDaemonStatusSnapshot) {
-        lock.withLock { self.snapshot = snapshot }
+        lock.withLock {
+            guard snapshot.state != .awaitingApproval,
+                  snapshot.lastCheckInAt == nil,
+                  snapshot.compliance == .notEvaluated,
+                  snapshot.activeOperation == nil,
+                  snapshot.recentOperation == nil,
+                  let merged = try? BrewMDMDaemonStatusSnapshot.status(
+                    state: snapshot.state,
+                    lastCheckInAt: self.snapshot.lastCheckInAt,
+                    compliance: self.snapshot.compliance,
+                    activeOperation: self.snapshot.activeOperation,
+                    recentOperation: self.snapshot.recentOperation
+                  )
+            else {
+                self.snapshot = snapshot
+                return
+            }
+            self.snapshot = merged
+        }
+    }
+
+    package func recordCheckIn(at timestamp: UInt64) throws {
+        try replace { snapshot in
+            try BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                lastCheckInAt: timestamp,
+                compliance: snapshot.compliance,
+                activeOperation: snapshot.activeOperation,
+                recentOperation: snapshot.recentOperation
+            )
+        }
+    }
+
+    package func recordCompliance(_ compliance: BrewMDMDaemonComplianceState) throws {
+        try replace { snapshot in
+            try BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                lastCheckInAt: snapshot.lastCheckInAt,
+                compliance: compliance,
+                activeOperation: snapshot.activeOperation,
+                recentOperation: snapshot.recentOperation
+            )
+        }
+    }
+
+    package func recordOperations(
+        active: BrewMDMDaemonOperationSummary?,
+        recent: BrewMDMDaemonOperationSummary?
+    ) throws {
+        try replace { snapshot in
+            try BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                lastCheckInAt: snapshot.lastCheckInAt,
+                compliance: snapshot.compliance,
+                activeOperation: active,
+                recentOperation: recent
+            )
+        }
     }
 
     package func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
-        lock.withLock { snapshot }
+        let stored = lock.withLock { snapshot }
+        guard stored.state != .awaitingApproval,
+              let operations = operationProjection(),
+              let projected = try? BrewMDMDaemonStatusSnapshot.status(
+                state: stored.state,
+                lastCheckInAt: [stored.lastCheckInAt, operations.lastCheckInAt]
+                    .compactMap { $0 }
+                    .max(),
+                compliance: stored.compliance,
+                activeOperation: operations.active,
+                recentOperation: operations.recent
+              )
+        else {
+            return stored
+        }
+        return projected
+    }
+
+    private func replace(
+        _ replacement: (BrewMDMDaemonStatusSnapshot) throws
+            -> BrewMDMDaemonStatusSnapshot
+    ) throws {
+        try lock.withLock {
+            guard snapshot.state != .awaitingApproval else {
+                throw BrewMDMDaemonStatusError.invalidSnapshot
+            }
+            snapshot = try replacement(snapshot)
+        }
+    }
+}
+
+package struct BrewMDMDaemonOperationProjection: Sendable {
+    package let active: BrewMDMDaemonOperationSummary?
+    package let recent: BrewMDMDaemonOperationSummary?
+    package let lastCheckInAt: UInt64?
+
+    package init(
+        active: BrewMDMDaemonOperationSummary?,
+        recent: BrewMDMDaemonOperationSummary?,
+        lastCheckInAt: UInt64? = nil
+    ) {
+        self.active = active
+        self.recent = recent
+        self.lastCheckInAt = lastCheckInAt
+    }
+
+    package static func readFromJournal() -> Self? {
+        guard let envelope = try? DarwinHomebrewRemoteOperationJournal().read(),
+              let record = try? decodeOperationJournalRecordV1(envelope.record),
+              let offer = try? decodeOperationOfferV1(envelope.offer),
+              let identifier = UUID(uuidString: record.operationId),
+              identifier.uuidString.lowercased() == record.operationId
+        else {
+            return nil
+        }
+        if let terminal = try? terminalSummary(
+            identifier: identifier,
+            record: record,
+            offer: offer,
+            envelope: envelope
+        ) {
+            return Self(
+                active: nil,
+                recent: terminal,
+                lastCheckInAt: record.updatedAt
+            )
+        }
+        let state: BrewMDMDaemonOperationState
+        switch record.phase {
+        case "received", "preflight-accepted":
+            state = .offered
+        case "start-accepted", "terminal":
+            state = .running
+        default:
+            return nil
+        }
+        guard let active = try? BrewMDMDaemonOperationSummary(
+            operationID: identifier,
+            operation: offer.operation,
+            targetKind: offer.target.kind,
+            targetIdentity: offer.target.identity,
+            state: state,
+            finishedAt: nil
+        ) else {
+            return nil
+        }
+        return Self(active: active, recent: nil, lastCheckInAt: record.updatedAt)
+    }
+
+    private static func terminalSummary(
+        identifier: UUID,
+        record: OperationJournalRecordV1,
+        offer: OperationOfferV1,
+        envelope: JournalEnvelopeV1
+    ) throws -> BrewMDMDaemonOperationSummary? {
+        let state: BrewMDMDaemonOperationState
+        let finishedAt: UInt64
+        switch record.terminalDisposition {
+        case "completed":
+            let report = try envelope.report.map(decodeHomebrewContainmentReportV1)
+            let resultReceipt = try envelope.resultReceipt.map(
+                decodeOperationResultReceiptV1
+            )
+            if let report {
+                state = operationState(for: report)
+            } else if let resultReceipt {
+                state = resultReceipt.targetState == "succeeded" ? .succeeded : .failed
+            } else {
+                state = .failed
+            }
+            finishedAt = try envelope.result.map(decodeOperationResultV1)?.completedAt
+                ?? envelope.resultReceipt.map(decodeOperationResultReceiptV1)?.acceptedAt
+                ?? record.updatedAt
+        case "prelaunch-failed", "post-start-failed":
+            guard let receipt = try envelope.failureReceipt.map(decodeOperationFailureReceiptV1)
+            else {
+                return nil
+            }
+            state = .failed
+            finishedAt = receipt.acceptedAt
+        default:
+            return nil
+        }
+        return try BrewMDMDaemonOperationSummary(
+            operationID: identifier,
+            operation: offer.operation,
+            targetKind: offer.target.kind,
+            targetIdentity: offer.target.identity,
+            state: state,
+            finishedAt: finishedAt
+        )
+    }
+
+    private static func operationState(
+        for report: HomebrewContainmentReportV1
+    ) -> BrewMDMDaemonOperationState {
+        switch report.outcome {
+        case .targetDenied, .predictedMemberDenied:
+            .denied
+        case .executedContained, .executedWithAdmittedDivergence:
+            .succeeded
+        case .policyUnavailableOrCorrupt, .predictionUnavailableOrAmbiguous,
+             .preStateChanged, .executionFailedContained, .containmentBreach,
+             .containmentUnknown:
+            .failed
+        }
     }
 }
 

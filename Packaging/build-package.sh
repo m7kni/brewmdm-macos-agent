@@ -45,6 +45,7 @@ sign_app_bundle() {
     bundle=$1
     test -d "$bundle"
     test -f "$bundle/Contents/MacOS/BrewMDM"
+    test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$bundle/Contents/Info.plist")" = true
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     /usr/bin/codesign --force --options runtime --timestamp \
         --identifier uk.brewmdm.app \

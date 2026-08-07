@@ -102,10 +102,12 @@ struct HomebrewContainmentReportLatchTests {
             #"{"status":"\#(status)","receipt":{"executionId":"\#(executionID)","acceptedAt":"2026-08-05T10:11:12.123Z","complianceStatus":"compliant"}}"#.utf8
         )
 
-        try validateHomebrewContainmentReportReceiptV1(
+        let projection = try validateHomebrewContainmentReportReceiptV1(
             receipt,
             executionID: executionID
         )
+        #expect(projection.acceptedAt == 1_785_924_672)
+        #expect(projection.compliance == .compliant)
     }
 
     @Test("duplicate or cross-execution receipt evidence cannot clear the latch")
