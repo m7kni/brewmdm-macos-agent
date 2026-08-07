@@ -63,14 +63,22 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
       let body = try Self.catalogueBody(localUser)
       let (transport, credential) = try await requestContext()
       let response = try await transport.catalogue(body: body, credential: credential)
-      guard response.statusCode == 200,
-        (try? BrewMDMDaemonCataloguePayloadDecoder.snapshot(response.body)) != nil
+      guard
+        let statusReason = BrewMDMDaemonCatalogueFailureReason(
+          httpStatusCode: response.statusCode
+        )
       else {
-        return response.statusCode == 403 ? .denied : .unavailable
+        return .unavailable(.invalidResponse)
+      }
+      guard response.statusCode == 200 else {
+        return .unavailable(statusReason)
+      }
+      guard (try? BrewMDMDaemonCataloguePayloadDecoder.snapshot(response.body)) != nil else {
+        return .unavailable(.invalidResponse)
       }
       return .available(response.body)
     } catch {
-      return .unavailable
+      return .unavailable(.transportFailure)
     }
   }
 
@@ -88,11 +96,11 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
       guard response.statusCode == 201,
         (try? BrewMDMDaemonCataloguePayloadDecoder.request(response.body)) != nil
       else {
-        return response.statusCode == 403 ? .denied : .unavailable
+        return response.statusCode == 403 ? .denied : .unavailable(.transportFailure)
       }
       return .available(response.body)
     } catch {
-      return .unavailable
+      return .unavailable(.transportFailure)
     }
   }
 

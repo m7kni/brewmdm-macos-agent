@@ -303,11 +303,31 @@ final class BrewMDMStatusViewModel: ObservableObject {
         entries: catalogue.entries,
         requests: catalogue.requests
       )
+    } catch let error as BrewMDMDaemonCatalogueClientError {
+      guard generation == refreshGeneration else { return }
+      cataloguePresentation = .unavailable(
+        reason: Self.catalogueFailurePresentation(error)
+      )
     } catch {
       guard generation == refreshGeneration else { return }
       cataloguePresentation = .unavailable(
         reason: "The authorised catalogue could not be loaded."
       )
+    }
+  }
+
+  private static func catalogueFailurePresentation(
+    _ error: BrewMDMDaemonCatalogueClientError
+  ) -> String {
+    switch error {
+    case .unavailable(.httpStatus(let statusCode)):
+      "The authorised catalogue could not be loaded: the server returned HTTP status \(statusCode)."
+    case .unavailable(.transportFailure):
+      "The authorised catalogue could not be loaded: the daemon could not reach the server."
+    case .unavailable(.invalidResponse):
+      "The authorised catalogue could not be loaded: the server returned an invalid response."
+    case .connectionUnavailable, .replyMismatch, .invalidReply, .denied:
+      "The authorised catalogue could not be loaded."
     }
   }
 

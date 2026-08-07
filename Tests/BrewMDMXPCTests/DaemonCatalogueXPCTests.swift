@@ -150,6 +150,15 @@ struct BrewMDMDaemonCatalogueXPCTests {
         #expect(throws: BrewMDMDaemonCatalogueClientError.replyMismatch) {
             try BrewMDMDaemonCatalogueReplyValidator.snapshot(available, for: UUID())
         }
+        let serverFailure = BrewMDMDaemonCatalogueXPCReply(
+            requestIdentifier: identifier,
+            outcome: .unavailable,
+            payload: nil,
+            failureReason: .httpStatus(503)
+        )
+        #expect(throws: BrewMDMDaemonCatalogueClientError.unavailable(.httpStatus(503))) {
+            try BrewMDMDaemonCatalogueReplyValidator.snapshot(serverFailure, for: identifier)
+        }
         for outcome in [
             BrewMDMDaemonCatalogueXPCOutcome.denied,
             BrewMDMDaemonCatalogueXPCOutcome.unavailable,
@@ -163,6 +172,64 @@ struct BrewMDMDaemonCatalogueXPCTests {
                 try BrewMDMDaemonCatalogueReplyValidator.snapshot(reply, for: identifier)
             }
         }
+    }
+
+    @Test("carries a bounded catalogue failure through the existing daemon XPC service")
+    func carriesCatalogueFailureReasonThroughXPC() async {
+        let recorder = CatalogueSubmitterRecorder(
+            catalogueResult: .unavailable(.httpStatus(503)),
+            requestResult: .available(Self.requestPayload)
+        )
+        let service = BrewMDMDaemonStatusService(
+            provider: CatalogueStatusProvider(),
+            selfInstallSubmitter: UnusedSelfInstallSubmitter(),
+            catalogueSubmitter: recorder,
+            peer: BrewMDMTrustedPeerIdentity(
+                effectiveUserIdentifier: 502,
+                effectiveGroupIdentifier: 20,
+                processIdentifier: 123,
+                auditSessionIdentifier: 77
+            ),
+            permitsSelfInstall: true
+        )
+
+        let reply = await catalogueReply(
+            from: service,
+            request: BrewMDMDaemonCatalogueXPCRequest(requestIdentifier: UUID())
+        )
+
+        #expect(reply.outcome == .unavailable)
+        #expect(reply.failureReason == .httpStatus(503))
+    }
+
+    @Test("accepts only bounded HTTP status codes as catalogue failure reasons")
+    func boundsCatalogueHTTPFailureReasons() {
+        #expect(BrewMDMDaemonCatalogueFailureReason(httpStatusCode: 100) == .httpStatus(100))
+        #expect(BrewMDMDaemonCatalogueFailureReason(httpStatusCode: 599) == .httpStatus(599))
+        #expect(BrewMDMDaemonCatalogueFailureReason(httpStatusCode: 99) == nil)
+        #expect(BrewMDMDaemonCatalogueFailureReason(httpStatusCode: 600) == nil)
+    }
+
+    @Test("secure coding retains only the closed catalogue failure reason")
+    func securelyCodesCatalogueFailureReason() throws {
+        let reply = BrewMDMDaemonCatalogueXPCReply(
+            requestIdentifier: UUID(),
+            outcome: .unavailable,
+            payload: nil,
+            failureReason: .transportFailure
+        )
+
+        let data = try NSKeyedArchiver.archivedData(
+            withRootObject: reply,
+            requiringSecureCoding: true
+        )
+        let decoded = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonCatalogueXPCReply.self,
+            from: data
+        )
+
+        #expect(decoded?.failureReason == .transportFailure)
+        #expect(decoded?.payload == nil)
     }
 
     private static let deviceID = "44444444-4444-4444-8444-444444444444"
@@ -277,6 +344,7 @@ private actor CatalogueSubmitterRecorder: BrewMDMDaemonCatalogueSubmitting {
 private struct CatalogueReplyValue: Sendable {
     let outcome: BrewMDMDaemonCatalogueXPCOutcome
     let payload: Data?
+    let failureReason: BrewMDMDaemonCatalogueFailureReason?
 }
 
 private func catalogueReply(
@@ -287,7 +355,8 @@ private func catalogueReply(
         service.catalogue(request) { reply in
             continuation.resume(returning: CatalogueReplyValue(
                 outcome: reply.outcome,
-                payload: reply.payload
+                payload: reply.payload,
+                failureReason: reply.failureReason
             ))
         }
     }
@@ -301,7 +370,8 @@ private func catalogueRequestReply(
         service.catalogueRequest(request) { reply in
             continuation.resume(returning: CatalogueReplyValue(
                 outcome: reply.outcome,
-                payload: reply.payload
+                payload: reply.payload,
+                failureReason: reply.failureReason
             ))
         }
     }

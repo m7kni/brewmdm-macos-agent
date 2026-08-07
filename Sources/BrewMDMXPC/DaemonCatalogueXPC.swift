@@ -7,6 +7,18 @@ public enum BrewMDMDaemonCatalogueClientError: Error, Equatable, Sendable {
   case replyMismatch
   case invalidReply
   case denied
+  case unavailable(BrewMDMDaemonCatalogueFailureReason)
+}
+
+public enum BrewMDMDaemonCatalogueFailureReason: Equatable, Sendable {
+  case httpStatus(Int)
+  case transportFailure
+  case invalidResponse
+
+  public init?(httpStatusCode: Int) {
+    guard (100...599).contains(httpStatusCode) else { return nil }
+    self = .httpStatus(httpStatusCode)
+  }
 }
 
 public struct BrewMDMDaemonCatalogueSnapshot: Equatable, Sendable {
@@ -59,7 +71,7 @@ public struct BrewMDMDaemonCatalogueRequestSubmission: Equatable, Sendable {
 public enum BrewMDMDaemonCataloguePayloadResult: Equatable, Sendable {
   case available(Data)
   case denied
-  case unavailable
+  case unavailable(BrewMDMDaemonCatalogueFailureReason)
 }
 
 public protocol BrewMDMDaemonCatalogueSubmitting: Sendable {
@@ -182,15 +194,18 @@ public final class BrewMDMDaemonCatalogueXPCReply: NSObject, NSSecureCoding {
   public let requestIdentifier: UUID
   public let outcome: BrewMDMDaemonCatalogueXPCOutcome
   public let payload: Data?
+  public let failureReason: BrewMDMDaemonCatalogueFailureReason?
 
   public init(
     requestIdentifier: UUID,
     outcome: BrewMDMDaemonCatalogueXPCOutcome,
-    payload: Data?
+    payload: Data?,
+    failureReason: BrewMDMDaemonCatalogueFailureReason? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.outcome = outcome
     self.payload = payload
+    self.failureReason = failureReason
   }
 
   public required init?(coder: NSCoder) {
@@ -208,16 +223,55 @@ public final class BrewMDMDaemonCatalogueXPCReply: NSObject, NSSecureCoding {
       return nil
     }
     let payload = coder.decodeObject(of: NSData.self, forKey: "payload") as Data?
-    guard (outcome == .available) == (payload != nil) else { return nil }
+    let failureReason = Self.decodeFailureReason(coder)
+    guard (outcome == .available) == (payload != nil),
+      (outcome == .unavailable) == (failureReason != nil)
+    else { return nil }
     self.requestIdentifier = requestIdentifier
     self.outcome = outcome
     self.payload = payload
+    self.failureReason = failureReason
   }
 
   public func encode(with coder: NSCoder) {
     coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
     coder.encode(outcome.rawValue as NSString, forKey: "outcome")
     coder.encode(payload as NSData?, forKey: "payload")
+    switch failureReason {
+    case .httpStatus(let statusCode):
+      coder.encode("http-status" as NSString, forKey: "failureReason")
+      coder.encode(statusCode, forKey: "failureHTTPStatusCode")
+    case .transportFailure:
+      coder.encode("transport-failure" as NSString, forKey: "failureReason")
+    case .invalidResponse:
+      coder.encode("invalid-response" as NSString, forKey: "failureReason")
+    case nil:
+      break
+    }
+  }
+
+  private static func decodeFailureReason(
+    _ coder: NSCoder
+  ) -> BrewMDMDaemonCatalogueFailureReason? {
+    guard
+      let rawReason = coder.decodeObject(
+        of: NSString.self,
+        forKey: "failureReason"
+      ) as String?
+    else {
+      return nil
+    }
+    switch rawReason {
+    case "http-status":
+      let statusCode = coder.decodeInteger(forKey: "failureHTTPStatusCode")
+      return BrewMDMDaemonCatalogueFailureReason(httpStatusCode: statusCode)
+    case "transport-failure":
+      return .transportFailure
+    case "invalid-response":
+      return .invalidResponse
+    default:
+      return nil
+    }
   }
 }
 
@@ -457,7 +511,10 @@ public enum BrewMDMDaemonCatalogueReplyValidator {
     case .denied:
       throw BrewMDMDaemonCatalogueClientError.denied
     case .unavailable:
-      throw BrewMDMDaemonCatalogueClientError.connectionUnavailable
+      guard let failureReason = reply.failureReason else {
+        throw BrewMDMDaemonCatalogueClientError.invalidReply
+      }
+      throw BrewMDMDaemonCatalogueClientError.unavailable(failureReason)
     }
   }
 }

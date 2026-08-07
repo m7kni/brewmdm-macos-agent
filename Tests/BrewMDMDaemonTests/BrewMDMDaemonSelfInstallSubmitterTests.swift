@@ -108,7 +108,7 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         }
         let invalidUser = BrewMDMLocalMacOSUser(uid: 0, auditSessionID: -1)
 
-        #expect(await submitter.catalogue(for: invalidUser) == .unavailable)
+        #expect(await submitter.catalogue(for: invalidUser) == .unavailable(.transportFailure))
         #expect(await submitter.submitSelfInstall(
             BrewMDMDaemonSelfInstallSubmission(
                 requestIdentifier: UUID(),
@@ -118,6 +118,60 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
             )
         ) == .unavailable)
         #expect(await transport.recordedCalls().isEmpty)
+    }
+
+    @Test("preserves an exact valid HTTP status when catalogue browsing fails")
+    func preservesCatalogueHTTPStatus() async throws {
+        let response = AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+        let transport = CatalogueTransportRecorder(
+            selfInstallResponse: response,
+            catalogueResponse: response,
+            requestResponse: response
+        )
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+        let submitter = BrewMDMDaemonSelfInstallSubmitter {
+            (transport as any AgentHTTPTransport, credential)
+        }
+
+        #expect(await submitter.catalogue(
+            for: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+        ) == .unavailable(.httpStatus(503)))
+    }
+
+    @Test("reports an invalid successful catalogue response without exposing its body")
+    func reportsInvalidCatalogueResponse() async throws {
+        let response = AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: Data())
+        let transport = CatalogueTransportRecorder(
+            selfInstallResponse: response,
+            catalogueResponse: response,
+            requestResponse: response
+        )
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+        let submitter = BrewMDMDaemonSelfInstallSubmitter {
+            (transport as any AgentHTTPTransport, credential)
+        }
+
+        #expect(await submitter.catalogue(
+            for: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+        ) == .unavailable(.invalidResponse))
+    }
+
+    @Test("reports a catalogue transport failure without preserving its error")
+    func reportsCatalogueTransportFailure() async throws {
+        let transport = CatalogueTransportRecorder(
+            selfInstallResponse: Self.unusedResponse,
+            catalogueResponse: Self.unusedResponse,
+            requestResponse: Self.unusedResponse,
+            catalogueThrows: true
+        )
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+        let submitter = BrewMDMDaemonSelfInstallSubmitter {
+            (transport as any AgentHTTPTransport, credential)
+        }
+
+        #expect(await submitter.catalogue(
+            for: BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+        ) == .unavailable(.transportFailure))
     }
 
     private static let unusedResponse = AgentHTTPResponse(
@@ -180,16 +234,19 @@ private actor CatalogueTransportRecorder: AgentHTTPTransport {
     private let selfInstallResponse: AgentHTTPResponse
     private let catalogueResponse: AgentHTTPResponse
     private let requestResponse: AgentHTTPResponse
+    private let catalogueThrows: Bool
     private var calls: [CatalogueTransportCall] = []
 
     init(
         selfInstallResponse: AgentHTTPResponse,
         catalogueResponse: AgentHTTPResponse,
-        requestResponse: AgentHTTPResponse
+        requestResponse: AgentHTTPResponse,
+        catalogueThrows: Bool = false
     ) {
         self.selfInstallResponse = selfInstallResponse
         self.catalogueResponse = catalogueResponse
         self.requestResponse = requestResponse
+        self.catalogueThrows = catalogueThrows
     }
 
     func challenge(body _: Data) async throws -> AgentHTTPResponse {
@@ -232,6 +289,7 @@ private actor CatalogueTransportRecorder: AgentHTTPTransport {
             body: body,
             idempotencyKey: nil
         ))
+        if catalogueThrows { throw AgentHTTPTransportError.invalidRequest }
         return catalogueResponse
     }
 

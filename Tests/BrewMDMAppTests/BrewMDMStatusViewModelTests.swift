@@ -314,6 +314,36 @@ struct BrewMDMStatusViewModelTests {
         #expect(!model.isCatalogueActionRunning)
     }
 
+    @Test("surfaces the catalogue daemon's bounded HTTP failure reason")
+    @MainActor
+    func surfacesCatalogueHTTPFailureReason() async throws {
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [],
+                requests: [],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(
+                requestID: "20000000-0000-4000-8000-000000000002",
+                state: .pending
+            ),
+            catalogueError: .unavailable(.httpStatus(503))
+        )
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            catalogueClient: catalogue
+        )
+
+        await model.refresh()
+
+        #expect(model.cataloguePresentation == .unavailable(
+            reason: "The authorised catalogue could not be loaded: the server returned HTTP status 503."
+        ))
+    }
+
     @Test("keeps casks fail closed before invoking any install client")
     @MainActor
     func keepsCaskSelfInstallFailClosed() async {
@@ -496,17 +526,23 @@ private struct GatedStatusClient: BrewMDMDaemonStatusRequesting {
 private actor CatalogueClientFixture: BrewMDMDaemonCatalogueRequesting {
     private var snapshot: BrewMDMDaemonCatalogueSnapshot
     private let createdRequest: CatalogueRequestV1
+    private let catalogueError: BrewMDMDaemonCatalogueClientError?
     private var intents: [CatalogueRequestIntent] = []
 
     init(
         snapshot: BrewMDMDaemonCatalogueSnapshot,
-        createdRequest: CatalogueRequestV1
+        createdRequest: CatalogueRequestV1,
+        catalogueError: BrewMDMDaemonCatalogueClientError? = nil
     ) {
         self.snapshot = snapshot
         self.createdRequest = createdRequest
+        self.catalogueError = catalogueError
     }
 
-    func catalogue() async throws -> BrewMDMDaemonCatalogueSnapshot { snapshot }
+    func catalogue() async throws -> BrewMDMDaemonCatalogueSnapshot {
+        if let catalogueError { throw catalogueError }
+        return snapshot
+    }
 
     func requestCatalogueItem(
         packageKind: CataloguePackageKindV1,
