@@ -66,7 +66,114 @@ struct PolicyRefreshClientTests {
     #expect(result == .accepted)
     #expect(await sessions.count == 2)
     #expect(await transport.requests == ["bootstrap", "effective"])
-    #expect(try await PolicyTrustManager(store: store).enforcementContext().effectiveRevision == 11)
+    #expect(
+      try await PolicyTrustManager(store: store)
+        .enforcementContext(authority: fixture.authority).effectiveRevision == 11
+    )
+  }
+
+  @Test("different-instance trust is replaced only through fresh verified bootstrap")
+  func differentInstanceTrustReconcilesThroughBootstrap() async throws {
+    let stale = try PolicyTestFixture()
+    let fresh = try PolicyTestFixture(
+      instanceId: "223e4567-e89b-42d3-a456-426614174000",
+      deviceId: "223e4567-e89b-42d3-a456-426614174001"
+    )
+    let store = InMemoryPolicyTrustStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(stale.bootstrap, authority: stale.authority)
+    #expect(try await manager.accept(stale.envelope) == .accepted)
+    let transport = PolicyTestTransport(
+      bootstrapResponse: AgentHTTPResponse(
+        statusCode: 200,
+        retryAfter: nil,
+        body: try JSONEncoder().encode(fresh.bootstrap)
+      ),
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200,
+        retryAfter: nil,
+        body: try JSONEncoder().encode(fresh.envelope)
+      )
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(),
+      transport: transport,
+      store: store
+    )
+
+    #expect(try await client.refresh(authority: fresh.authority) == .accepted)
+
+    #expect(await transport.requests == ["bootstrap", "effective"])
+    #expect(
+      try await manager.enforcementContext(authority: fresh.authority).effectiveRevision == 11
+    )
+    await #expect(throws: PolicyTrustManagerError.authorityChanged) {
+      try await manager.enforcementContext(authority: stale.authority)
+    }
+  }
+
+  @Test("different-instance bootstrap failure is distinct and preserves old trust bytes")
+  func differentInstanceBootstrapFailurePreservesOldState() async throws {
+    let stale = try PolicyTestFixture()
+    let fresh = try PolicyTestFixture(
+      instanceId: "323e4567-e89b-42d3-a456-426614174000",
+      deviceId: "323e4567-e89b-42d3-a456-426614174001"
+    )
+    let store = InMemoryPolicyTrustStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(stale.bootstrap, authority: stale.authority)
+    #expect(try await manager.accept(stale.envelope) == .accepted)
+    let staleBytes = try #require(await store.encodedRecordForTesting())
+    let transport = PolicyTestTransport(
+      bootstrapResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(),
+      transport: transport,
+      store: store
+    )
+
+    await #expect(throws: PolicyRefreshError.authorityChanged) {
+      _ = try await client.refresh(authority: fresh.authority)
+    }
+
+    #expect(await transport.requests == ["bootstrap"])
+    #expect(await store.encodedRecordForTesting() == staleBytes)
+  }
+
+  @Test("same-instance new-device refresh requires the exact pinned root")
+  func sameInstanceNewDeviceRefreshRequiresPinnedRoot() async throws {
+    let stale = try PolicyTestFixture()
+    let fresh = try PolicyTestFixture(
+      instanceId: stale.instanceId,
+      deviceId: "423e4567-e89b-42d3-a456-426614174001",
+      rootKey: stale.rootKey
+    )
+    let store = InMemoryPolicyTrustStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(stale.bootstrap, authority: stale.authority)
+    #expect(try await manager.accept(stale.envelope) == .accepted)
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(),
+      transport: PolicyTestTransport(
+        bootstrapResponse: AgentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try JSONEncoder().encode(fresh.bootstrap)
+        ),
+        effectiveResponse: AgentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try JSONEncoder().encode(fresh.envelope)
+        )
+      ),
+      store: store
+    )
+
+    #expect(try await client.refresh(authority: fresh.authority) == .accepted)
+    #expect(
+      try await manager.enforcementContext(authority: fresh.authority).effectiveRevision == 11
+    )
   }
 
   @Test("second session acquisition after bootstrap fails closed without fetching effective policy")
@@ -144,7 +251,8 @@ struct PolicyRefreshClientTests {
     #expect(await sessions.count == 1)
     #expect(await transport.requests == ["bootstrap"])
     await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      _ = try await PolicyTrustManager(store: store).enforcementContext()
+      _ = try await PolicyTrustManager(store: store)
+        .enforcementContext(authority: fixture.authority)
     }
   }
 
@@ -199,6 +307,7 @@ struct PolicyRefreshClientTests {
     #expect(Client.mapManagerError(PolicyTrustManagerError.contention) == .unavailable)
     #expect(Client.mapManagerError(PolicyTrustManagerError.persistenceFailure) == .unavailable)
     #expect(Client.mapManagerError(PolicyTrustManagerError.stateUnavailable) == .stateUnavailable)
+    #expect(Client.mapManagerError(PolicyTrustManagerError.authorityChanged) == .authorityChanged)
   }
 
   @Test("effective policy is verified against pinned trust before last-known-good persistence")
@@ -229,7 +338,8 @@ struct PolicyRefreshClientTests {
     }
     #expect(await transport.requests == ["effective"])
     await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      _ = try await PolicyTrustManager(store: store).enforcementContext()
+      _ = try await PolicyTrustManager(store: store)
+        .enforcementContext(authority: fixture.authority)
     }
   }
 }
@@ -288,14 +398,22 @@ private actor PolicyTestTransport: PolicyHTTPTransport {
 }
 
 private struct PolicyTestFixture {
+  let instanceId: String
+  let deviceId: String
+  let rootKey: P256.Signing.PrivateKey
   let authority: PolicyBootstrapAuthority
   let bootstrap: PolicyTrustBootstrapV2
   let envelope: EffectivePolicyEnvelopeV2
 
-  init() throws {
-    let instanceId = "123e4567-e89b-42d3-a456-426614174000"
-    let deviceId = "123e4567-e89b-42d3-a456-426614174001"
-    let rootKey = P256.Signing.PrivateKey()
+  init(
+    instanceId: String = "123e4567-e89b-42d3-a456-426614174000",
+    deviceId: String = "123e4567-e89b-42d3-a456-426614174001",
+    rootKey: P256.Signing.PrivateKey? = nil
+  ) throws {
+    self.instanceId = instanceId
+    self.deviceId = deviceId
+    self.rootKey = rootKey ?? P256.Signing.PrivateKey()
+    let rootKey = self.rootKey
     let rootPublicKey = Self.encode(rootKey.publicKey.x963Representation)
     let rootFingerprint = try EffectivePolicyProtocolV2.keyFingerprint(rootPublicKey)
     let deviceKeyFingerprint = Self.digest(Data("active-device-key".utf8))

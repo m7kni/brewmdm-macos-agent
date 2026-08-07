@@ -1,11 +1,12 @@
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
 
 package enum BrewMDMDaemonPolicyRefreshAttempt: Equatable, Sendable {
     case converged
-    case retryableFailure
-    case terminalFailure
+    case retryableFailure(BrewMDMDaemonBlockingReason)
+    case terminalFailure(BrewMDMDaemonBlockingReason)
     case cancelled
 }
 
@@ -46,12 +47,12 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
                 return .converged
             case .cancelled:
                 return .cancelled
-            case .terminalFailure:
-                recordTerminalFailure()
+            case .terminalFailure(let reason):
+                recordTerminalFailure(reason: reason)
                 return .notConverging
-            case .retryableFailure:
+            case .retryableFailure(let reason):
                 guard attemptIndex + 1 < maximumAttempts else {
-                    recordTerminalFailure()
+                    recordTerminalFailure(reason: reason)
                     return .notConverging
                 }
                 do {
@@ -68,9 +69,24 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         preconditionFailure("positive generated attempt bound exhausted without an outcome")
     }
 
-    private func recordTerminalFailure() {
+    package static func refreshAttempt(
+        for error: PolicyRefreshError
+    ) -> BrewMDMDaemonPolicyRefreshAttempt {
+        switch error {
+        case .unavailable:
+            .retryableFailure(.policyTrustUnavailable)
+        case .authorityChanged:
+            .retryableFailure(.policyAuthorityChanged)
+        case .stateUnavailable, .responseRejected:
+            .terminalFailure(.policyTrustUnavailable)
+        case .cancelled:
+            .cancelled
+        }
+    }
+
+    private func recordTerminalFailure(reason: BrewMDMDaemonBlockingReason) {
         guard let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
-            reason: .policyTrustUnavailable
+            reason: reason
         ) else {
             preconditionFailure("closed non-convergence snapshot must be valid")
         }

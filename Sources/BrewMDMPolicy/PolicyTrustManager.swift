@@ -39,6 +39,12 @@ package enum PolicyTrustAcceptance: Equatable, Sendable {
   case idempotent
 }
 
+package enum PolicyTrustBootstrapRequirement: Equatable, Sendable {
+  case notRequired
+  case absentState
+  case authorityChanged
+}
+
 package struct PolicyEnforcementContext: Sendable {
   package let evaluator: OfflinePolicyEvaluator
   package let effectiveRevision: UInt64
@@ -54,6 +60,7 @@ package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
   case bundleRejected = "bundle-rejected"
   case rollback
   case equivocation
+  case authorityChanged = "policy-authority-changed"
   case stateUnavailable = "state-unavailable"
   case contention
   case persistenceFailure = "persistence-failure"
@@ -77,16 +84,11 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       try await store.transaction { record in
         switch record {
         case .absent:
-          do {
-            let pinned = try EffectivePolicyProtocolV2.verifyBootstrap(
-              bootstrap,
-              context: authority.context
-            )
-            let state = try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: pinned)
-            return .replace(state, ())
-          } catch {
-            throw PolicyTrustManagerError.bootstrapRejected
-          }
+          return try Self.verifiedBootstrapReplacement(
+            bootstrap,
+            authority: authority,
+            replacing: nil
+          )
         case .valid:
           throw PolicyTrustManagerError.bootstrapRejected
         case .corrupt:
@@ -95,6 +97,55 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       }
     } catch {
       throw Self.mapStoreError(error, fallback: .bootstrapRejected)
+    }
+  }
+
+  package func reconcile(
+    _ bootstrap: PolicyTrustBootstrapV2,
+    authority: PolicyBootstrapAuthority
+  ) async throws {
+    do {
+      try await store.transaction { record in
+        switch record {
+        case .absent:
+          throw PolicyTrustManagerError.bootstrapRejected
+        case .valid(let current):
+          return try Self.verifiedBootstrapReplacement(
+            bootstrap,
+            authority: authority,
+            replacing: current
+          )
+        case .corrupt:
+          throw PolicyTrustManagerError.stateUnavailable
+        }
+      }
+    } catch {
+      throw Self.mapStoreError(error, fallback: .bootstrapRejected)
+    }
+  }
+
+  package func bootstrapRequirement(
+    authority: PolicyBootstrapAuthority
+  ) async throws -> PolicyTrustBootstrapRequirement {
+    do {
+      return try await store.transaction { record in
+        switch record {
+        case .absent:
+          return .noChange(.absentState)
+        case .valid(let current):
+          let pinned = current.pinnedTrust
+          if pinned.instanceId == authority.context.instanceId,
+            pinned.deviceId == authority.context.deviceId
+          {
+            return .noChange(.notRequired)
+          }
+          return .noChange(.authorityChanged)
+        case .corrupt:
+          throw PolicyTrustManagerError.stateUnavailable
+        }
+      }
+    } catch {
+      throw Self.mapStoreError(error, fallback: .stateUnavailable)
     }
   }
 
@@ -177,13 +228,22 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     }
   }
 
-  package func enforcementContext() async throws -> PolicyEnforcementContext {
+  package func enforcementContext(
+    authority: PolicyBootstrapAuthority
+  ) async throws -> PolicyEnforcementContext {
     do {
       return try await store.transaction { record in
         guard case .valid(let state) = record,
           let lastKnownGood = state.lastKnownGood
         else {
           throw PolicyTrustManagerError.stateUnavailable
+        }
+        let pinned = state.pinnedTrust
+        guard pinned.instanceId == authority.context.instanceId,
+          pinned.deviceId == authority.context.deviceId,
+          pinned.policyKeyEpoch >= authority.context.expectedPolicyKeyEpoch
+        else {
+          throw PolicyTrustManagerError.authorityChanged
         }
         return .noChange(PolicyEnforcementContext(
           evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
@@ -205,6 +265,53 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     let prohibited = Set(rules.prohibited)
     return Array(Set(rules.allowed + rules.required).subtracting(prohibited)).sorted {
       $0.utf8.lexicographicallyPrecedes($1.utf8)
+    }
+  }
+
+  private static func verifiedBootstrapReplacement(
+    _ bootstrap: PolicyTrustBootstrapV2,
+    authority: PolicyBootstrapAuthority,
+    replacing current: VerifiedPolicyState?
+  ) throws -> PolicyTrustStoreMutation<Void> {
+    let pinned: PolicyPinnedTrustV2
+    do {
+      pinned = try EffectivePolicyProtocolV2.verifyBootstrap(
+        bootstrap,
+        context: authority.context
+      )
+    } catch {
+      throw PolicyTrustManagerError.bootstrapRejected
+    }
+
+    if let current {
+      let existing = current.pinnedTrust
+      guard existing.instanceId != pinned.instanceId
+        || existing.deviceId != pinned.deviceId
+      else {
+        // The same authority can advance only through the signed transition
+        // and monotonic envelope paths; bootstrap never repins it.
+        throw PolicyTrustManagerError.bootstrapRejected
+      }
+      if existing.instanceId == pinned.instanceId {
+        // Re-enrolment within one authority may change only the device-bound
+        // coordinate. Root changes still require the existing transition path.
+        guard existing.policyKeyEpoch == pinned.policyKeyEpoch,
+          existing.policyRootPublicKey == pinned.policyRootPublicKey,
+          existing.policyRootFingerprint == pinned.policyRootFingerprint
+        else {
+          throw PolicyTrustManagerError.bootstrapRejected
+        }
+      }
+      // A different instance is a distinct authority namespace. The fresh
+      // enrollment-bound bootstrap has already been verified above, so its
+      // epoch may legitimately collide with the previous instance's epoch.
+    }
+
+    do {
+      let replacement = try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: pinned)
+      return .replace(replacement, ())
+    } catch {
+      throw PolicyTrustManagerError.bootstrapRejected
     }
   }
 

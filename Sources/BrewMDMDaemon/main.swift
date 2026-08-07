@@ -106,12 +106,12 @@ Task {
       do {
         _ = try await policyRefresh.refresh(authority: authority)
         return .converged
-      } catch PolicyRefreshError.unavailable {
-        return .retryableFailure
-      } catch PolicyRefreshError.cancelled, is CancellationError {
+      } catch let error as PolicyRefreshError {
+        return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
+      } catch is CancellationError {
         return .cancelled
       } catch {
-        return .terminalFailure
+        return .terminalFailure(.policyTrustUnavailable)
       }
     }
     guard convergenceOutcome == .converged else {
@@ -122,7 +122,7 @@ Task {
     await custodian.releaseEstablishedSession()
     let enforcementContext = try await PolicyTrustManager(
       store: policyStore
-    ).enforcementContext()
+    ).enforcementContext(authority: authority)
     inventoryReporter = HomebrewInventoryReportClient(
       collect: {
         try await inventoryCollector.collect(

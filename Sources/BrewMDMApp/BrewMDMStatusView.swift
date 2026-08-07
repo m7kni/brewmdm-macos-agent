@@ -359,6 +359,8 @@ struct BrewMDMStatusView: View {
       switch reason {
       case .policyTrustUnavailable:
         return "This Mac is enrolled but policy trust is not converging. Contact your administrator."
+      case .policyAuthorityChanged:
+        return "This Mac is enrolled under a different control-plane authority. Re-enroll this Mac."
       case .inventoryPublicationUnavailable:
         return "This Mac is enrolled but inventory publication is blocked. Contact your administrator."
       }

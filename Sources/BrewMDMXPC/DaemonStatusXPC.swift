@@ -11,6 +11,7 @@ public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
 
 public enum BrewMDMDaemonBlockingReason: String, Equatable, Sendable {
   case policyTrustUnavailable = "policy-trust-unavailable"
+  case policyAuthorityChanged = "policy-authority-changed"
   case inventoryPublicationUnavailable = "inventory-publication-unavailable"
 }
 
@@ -911,11 +912,12 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
         outcome: .denied,
         payload: nil
       )
-    case .unavailable:
+    case .unavailable(let failureReason):
       BrewMDMDaemonCatalogueXPCReply(
         requestIdentifier: requestIdentifier,
         outcome: .unavailable,
-        payload: nil
+        payload: nil,
+        failureReason: failureReason
       )
     }
   }

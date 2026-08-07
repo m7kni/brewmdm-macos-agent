@@ -858,6 +858,45 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await executor.executionCount == 0)
     }
 
+    @Test("a stale-instance last-known-good cannot authorize offline containment")
+    func staleInstancePolicyFailsBeforeMutation() async throws {
+        let target = reference(.formula, "homebrew/core/git")
+        let predictor = PlanPredictor(
+            plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )
+        )
+        let executor = FixedExecutor()
+        let collector = StateCollector(states: [try authoritativeState([])])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: HomebrewPolicyEnforcementContextProvider {
+                try await self.makePolicyContext(
+                    formulae: self.rules(admission: .open),
+                    casks: self.rules(admission: .open),
+                    authorityInstanceId: "40000000-0000-4000-8000-000000000004"
+                )
+            },
+            predictor: predictor,
+            stateCollector: collector,
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-00000000000b")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
+        #expect(result.report == nil)
+        #expect(await predictor.predictionCount == 0)
+        #expect(await collector.collectionCount == 0)
+        #expect(await executor.executionCount == 0)
+    }
+
     @Test("policy authority is reacquired at every serialized operation boundary")
     func policyIsReacquiredAtEveryOperationBoundary() async throws {
         let target = reference(.formula, "homebrew/core/git")
@@ -1672,7 +1711,8 @@ struct HomebrewContainmentCoordinatorTests {
 
     private func makePolicyContext(
         formulae: EffectivePolicyRulesV2,
-        casks: EffectivePolicyRulesV2
+        casks: EffectivePolicyRulesV2,
+        authorityInstanceId: String? = nil
     ) async throws -> PolicyEnforcementContext {
         let payload = EffectivePolicyPayloadV2(formulae: formulae, casks: casks)
         let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
@@ -1725,7 +1765,16 @@ struct HomebrewContainmentCoordinatorTests {
         )
         return try await PolicyTrustManager(
             store: TestPolicyStore(record: .valid(state))
-        ).enforcementContext()
+        ).enforcementContext(authority: PolicyBootstrapAuthority(
+            instanceId: authorityInstanceId ?? pinnedTrust.instanceId,
+            deviceId: pinnedTrust.deviceId,
+            activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                Data(repeating: 0x44, count: EffectivePolicyV2Generated.payloadDigestBytes)
+            ),
+            deviceAuthorityVersion: 1,
+            canonicalOrigin: "https://control.brewmdm.example",
+            expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
+        ))
     }
 
     private func rules(

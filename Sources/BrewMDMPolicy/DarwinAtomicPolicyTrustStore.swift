@@ -3,6 +3,25 @@ import CryptoKit
 import Darwin
 import Foundation
 
+struct DarwinAtomicPolicyTrustStoreSystemCalls: @unchecked Sendable {
+    let read: @Sendable (Int32, UnsafeMutableRawPointer?, Int) -> Int
+    let fsync: @Sendable (Int32) -> Int32
+    let rename: @Sendable (Int32, Int32) -> Int32
+
+    static let live = Self(
+        read: { Darwin.read($0, $1, $2) },
+        fsync: { Darwin.fsync($0) },
+        rename: {
+            Darwin.renameat(
+                $0,
+                ".policy-trust-state.v2.tmp",
+                $1,
+                "policy-trust-state.v2"
+            )
+        }
+    )
+}
+
 package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked Sendable {
     private static let productionDirectory = "/private/var/db/brewmdm"
     private static let recordName = "policy-trust-state.v2"
@@ -17,11 +36,13 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let systemCalls: DarwinAtomicPolicyTrustStoreSystemCalls
 
     package init() {
         directory = Self.productionDirectory
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        systemCalls = .live
     }
 
     package init(
@@ -32,6 +53,19 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        systemCalls = .live
+    }
+
+    init(
+        testDirectory: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        systemCalls: DarwinAtomicPolicyTrustStoreSystemCalls
+    ) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+        self.systemCalls = systemCalls
     }
 
     package func transaction<Result: Sendable>(
@@ -61,34 +95,38 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
                 throw PolicyTrustStoreError.persistenceFailure
             }
             defer { _ = close(descriptor) }
-            var status = stat()
-            guard fstat(descriptor, &status) == 0,
-                  (status.st_mode & S_IFMT) == S_IFREG,
-                  status.st_uid == expectedOwnerID,
-                  status.st_gid == expectedGroupID,
-                  (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-                  status.st_size > 0,
-                  status.st_size <= Self.maximumFileBytes
-            else {
-                throw PolicyTrustStoreError.persistenceFailure
-            }
+            return try readRecord(from: descriptor)
+        }
+    }
 
-            var bytes = Data()
-            var buffer = [UInt8](repeating: 0, count: Self.maximumFileBytes)
-            while true {
-                let count = Darwin.read(descriptor, &buffer, buffer.count)
-                guard count >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
-                if count == 0 { break }
-                guard bytes.count <= Self.maximumFileBytes - count else {
-                    return .corrupt
-                }
-                bytes.append(buffer, count: count)
-            }
-            do {
-                return .valid(try Self.decode(bytes))
-            } catch {
+    private func readRecord(from descriptor: Int32) throws -> PolicyTrustStoreRecord {
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              status.st_size > 0,
+              status.st_size <= Self.maximumFileBytes
+        else {
+            throw PolicyTrustStoreError.persistenceFailure
+        }
+
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: Self.maximumFileBytes)
+        while true {
+            let count = systemCalls.read(descriptor, &buffer, buffer.count)
+            guard count >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
+            if count == 0 { break }
+            guard bytes.count <= Self.maximumFileBytes - count else {
                 return .corrupt
             }
+            bytes.append(buffer, count: count)
+        }
+        do {
+            return .valid(try Self.decode(bytes))
+        } catch {
+            return .corrupt
         }
     }
 
@@ -104,7 +142,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
             let descriptor = openat(
                 directoryDescriptor,
                 Self.temporaryName,
-                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
                 S_IRUSR | S_IWUSR
             )
             guard descriptor >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
@@ -130,21 +168,20 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
                     offset += count
                 }
             }
-            guard fsync(descriptor) == 0,
-                  renameat(
-                    directoryDescriptor,
-                    Self.temporaryName,
-                    directoryDescriptor,
-                    Self.recordName
-                  ) == 0,
-                  fsync(directoryDescriptor) == 0
+            guard systemCalls.fsync(descriptor) == 0,
+                  lseek(descriptor, 0, SEEK_SET) == 0,
+                  case .valid(let observed) = try readRecord(from: descriptor),
+                  observed == state,
+                  systemCalls.fsync(directoryDescriptor) == 0,
+                  systemCalls.rename(directoryDescriptor, directoryDescriptor) == 0
             else {
                 throw PolicyTrustStoreError.persistenceFailure
             }
             published = true
-        }
-        guard case .valid(let observed) = try readRecord(), observed == state else {
-            throw PolicyTrustStoreError.persistenceFailure
+            // renameat is the transaction's irreversible commit point. A
+            // directory-sync failure cannot truthfully be reported as an
+            // uncommitted mutation after the replacement is already visible.
+            _ = systemCalls.fsync(directoryDescriptor)
         }
     }
 

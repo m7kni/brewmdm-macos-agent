@@ -38,7 +38,11 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             client: client,
             now: Self.unixSeconds
         )
-        let policyProvider = HomebrewRemotePolicyProvider(store: policyStore)
+        let policyProvider = HomebrewRemotePolicyProvider(
+            store: policyStore,
+            bindingStore: bindingStore,
+            keyProvider: keyProvider
+        )
         let targetBindingProvider = HomebrewRemoteTargetBindingProvider(
             bindingStore: bindingStore,
             keyProvider: keyProvider
@@ -46,9 +50,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         let reportLatch = DarwinHomebrewContainmentReportLatch()
         let invocationGate = DarwinHomebrewContainmentInvocationGate()
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
-            let policy = try await PolicyTrustManager(
-                store: policyStore
-            ).enforcementContext()
+            let policy = try await policyProvider.enforcementContext()
             return try await inventoryCollector.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
@@ -247,6 +249,8 @@ private struct HomebrewRemotePolicyProvider:
     Sendable
 {
     let store: DarwinAtomicPolicyTrustStore
+    let bindingStore: any BrewMDMEnrollmentBindingStoring
+    let keyProvider: any DeviceIdentityKeyProvider
 
     func currentPolicyIdentity() async throws -> HomebrewContainmentRemotePolicyIdentity {
         let context = try await enforcementContext()
@@ -257,7 +261,19 @@ private struct HomebrewRemotePolicyProvider:
     }
 
     func enforcementContext() async throws -> PolicyEnforcementContext {
-        try await PolicyTrustManager(store: store).enforcementContext()
+        let binding = try bindingStore.read()
+        let signingKey = try await keyProvider.loadOrCreateSigningKey()
+        let publicKey = try await signingKey.publicKeyX963()
+        guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
+              publicKey.first == 0x04,
+              (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil,
+              Data(SHA256.hash(data: publicKey)) == binding.keyFingerprint
+        else {
+            throw HomebrewRemoteOperationCompositionError.unavailable
+        }
+        return try await PolicyTrustManager(store: store).enforcementContext(
+            authority: try binding.policyBootstrapAuthority()
+        )
     }
 }
 

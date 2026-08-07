@@ -29,6 +29,105 @@ struct PolicyTrustManagerTests {
     #expect(await store.validState() == state)
   }
 
+  @Test("a fresh different-instance bootstrap atomically replaces stale trust")
+  func differentInstanceBootstrapReplacesOnlyAfterVerification() async throws {
+    let fixture = try PolicyTrustFixture()
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+    #expect(try await manager.accept(fixture.bundle()) == .accepted)
+    let stale = try #require(await store.validState())
+    let replacement = try fixture.replacementBootstrap(
+      instanceId: fixture.otherInstanceId,
+      deviceId: fixture.otherDeviceId,
+      rootKey: fixture.nextRootKey
+    )
+    var unverified = replacement.bootstrap
+    unverified.signature = PolicyTrustFixture.placeholderSignature
+
+    await #expect(throws: PolicyTrustManagerError.bootstrapRejected) {
+      try await manager.reconcile(unverified, authority: replacement.authority)
+    }
+    #expect(await store.validState() == stale)
+    await #expect(throws: PolicyTrustManagerError.bootstrapRejected) {
+      try await manager.bootstrap(replacement.bootstrap, authority: replacement.authority)
+    }
+    #expect(await store.validState() == stale)
+
+    try await manager.reconcile(replacement.bootstrap, authority: replacement.authority)
+
+    let replaced = try #require(await store.validState())
+    #expect(replaced.lastKnownGood == nil)
+    #expect(replaced.pinnedTrust.instanceId == fixture.otherInstanceId)
+    #expect(replaced.pinnedTrust.deviceId == fixture.otherDeviceId)
+    #expect(replaced.pinnedTrust.policyKeyEpoch == 3)
+    #expect(replaced.pinnedTrust.policyRootPublicKey == fixture.nextRootPublicKey)
+    #expect(replaced.pinnedTrust.policyRootFingerprint == fixture.nextRootFingerprint)
+  }
+
+  @Test("same-instance re-enrollment may repin only the exact existing root")
+  func sameInstanceNewDeviceRequiresExactPinnedRoot() async throws {
+    let fixture = try PolicyTrustFixture()
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+    #expect(try await manager.accept(fixture.bundle()) == .accepted)
+    let stale = try #require(await store.validState())
+    let substitutedRoot = try fixture.replacementBootstrap(
+      instanceId: fixture.instanceId,
+      deviceId: fixture.otherDeviceId,
+      rootKey: fixture.nextRootKey
+    )
+
+    await #expect(throws: PolicyTrustManagerError.bootstrapRejected) {
+      try await manager.reconcile(
+        substitutedRoot.bootstrap,
+        authority: substitutedRoot.authority
+      )
+    }
+    #expect(await store.validState() == stale)
+
+    let replacement = try fixture.replacementBootstrap(
+      instanceId: fixture.instanceId,
+      deviceId: fixture.otherDeviceId,
+      rootKey: fixture.rootKey
+    )
+    try await manager.reconcile(replacement.bootstrap, authority: replacement.authority)
+
+    let replaced = try #require(await store.validState())
+    #expect(replaced.lastKnownGood == nil)
+    #expect(replaced.pinnedTrust.instanceId == fixture.instanceId)
+    #expect(replaced.pinnedTrust.deviceId == fixture.otherDeviceId)
+    #expect(replaced.pinnedTrust.policyKeyEpoch == 3)
+    #expect(replaced.pinnedTrust.policyRootPublicKey == fixture.rootPublicKey)
+    #expect(replaced.pinnedTrust.policyRootFingerprint == fixture.rootFingerprint)
+  }
+
+  @Test("bootstrap requirement distinguishes absent current and changed authority")
+  func bootstrapRequirementUsesFreshEnrollmentAuthority() async throws {
+    let fixture = try PolicyTrustFixture()
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+
+    #expect(
+      try await manager.bootstrapRequirement(authority: fixture.authority()) == .absentState
+    )
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+    #expect(
+      try await manager.bootstrapRequirement(authority: fixture.authority()) == .notRequired
+    )
+    #expect(
+      try await manager.bootstrapRequirement(
+        authority: fixture.authority(substitution: .instance)
+      ) == .authorityChanged
+    )
+    #expect(
+      try await manager.bootstrapRequirement(
+        authority: fixture.authority(substitution: .device)
+      ) == .authorityChanged
+    )
+  }
+
   @Test(
     "bootstrap rejects instance device fingerprint authority origin and epoch substitutions",
     arguments: PolicyBootstrapSubstitution.allCases
@@ -296,11 +395,11 @@ struct PolicyTrustManagerTests {
     let manager = PolicyTrustManager(store: store)
 
     await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      try await manager.enforcementContext()
+      try await manager.enforcementContext(authority: fixture.authority())
     }
     try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
     await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      try await manager.enforcementContext()
+      try await manager.enforcementContext(authority: fixture.authority())
     }
 
     let bundle = try fixture.bundle(payload: EffectivePolicyPayloadV2(
@@ -318,7 +417,7 @@ struct PolicyTrustManagerTests {
       )
     ))
     #expect(try await manager.accept(bundle) == .accepted)
-    let context = try await manager.enforcementContext()
+    let context = try await manager.enforcementContext(authority: fixture.authority())
 
     #expect(context.effectiveRevision == bundle.effectiveRevision)
     #expect(context.authenticatedEnvelopeDigest == (await store.validState())?.lastKnownGood?.authenticatedEnvelopeDigest)
@@ -328,6 +427,17 @@ struct PolicyTrustManagerTests {
       identity: "homebrew/core/git",
       isLocalPath: false
     )) == .admitted)
+
+    for staleAuthority in [
+      fixture.authority(substitution: .instance),
+      fixture.authority(substitution: .device),
+      fixture.authority(substitution: .epoch),
+    ] {
+      await #expect(throws: PolicyTrustManagerError.authorityChanged) {
+        try await manager.enforcementContext(authority: staleAuthority)
+      }
+    }
+    #expect(await store.validState()?.lastKnownGood?.effectiveRevision == bundle.effectiveRevision)
   }
 
   @Test("baseline and effective revisions are independently monotonic with exact retry only")
@@ -591,6 +701,42 @@ private struct PolicyTrustFixture {
     )
   }
 
+  func replacementBootstrap(
+    instanceId: String,
+    deviceId: String,
+    rootKey: P256.Signing.PrivateKey,
+    policyKeyEpoch: UInt64 = 3
+  ) throws -> (bootstrap: PolicyTrustBootstrapV2, authority: PolicyBootstrapAuthority) {
+    let rootPublicKey = Self.publicKey(rootKey)
+    let rootFingerprint = try EffectivePolicyProtocolV2.keyFingerprint(rootPublicKey)
+    var bootstrap = PolicyTrustBootstrapV2(
+      instanceId: instanceId,
+      deviceId: deviceId,
+      deviceKeyFingerprint: deviceKeyFingerprint,
+      deviceAuthorityVersion: 9,
+      canonicalOrigin: "https://control.brewmdm.example",
+      policyKeyEpoch: policyKeyEpoch,
+      policyRootPublicKey: rootPublicKey,
+      policyRootFingerprint: rootFingerprint,
+      signature: Self.placeholderSignature
+    )
+    bootstrap.signature = try Self.signature(
+      rootKey,
+      for: EffectivePolicyProtocolV2.buildBootstrapBytes(bootstrap)
+    )
+    return (
+      bootstrap,
+      PolicyBootstrapAuthority(
+        instanceId: instanceId,
+        deviceId: deviceId,
+        activeDeviceKeyFingerprint: deviceKeyFingerprint,
+        deviceAuthorityVersion: 9,
+        canonicalOrigin: "https://control.brewmdm.example",
+        expectedPolicyKeyEpoch: policyKeyEpoch
+      )
+    )
+  }
+
   func transition(
     substitution: PolicyTransitionSubstitution? = nil
   ) throws -> PolicyTrustTransitionV2 {
@@ -708,6 +854,6 @@ private struct PolicyTrustFixture {
     EffectivePolicyProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
   }
 
-  private static let placeholderSignature =
+  fileprivate static let placeholderSignature =
     "lEOTu7dk0Yvn7z4J_sjOFS3A2IxOoehwCcwOM68mLLl0M7yLYt4w3ZPoTxhSRiJL-cDAHgLA2vnCJMDkCsqopA"
 }

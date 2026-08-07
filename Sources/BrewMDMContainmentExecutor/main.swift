@@ -40,13 +40,11 @@ enum BrewMDMContainmentExecutorMain {
         let scheduledPolicyProvider = FreshContainmentPolicyProvider(
             refresh: { try await refreshPolicy(store: policyStore) },
             current: {
-                try await PolicyTrustManager(store: policyStore).enforcementContext()
+                try await currentPolicyContext(store: policyStore)
             }
         )
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
-            let policy = try await PolicyTrustManager(
-                store: policyStore
-            ).enforcementContext()
+            let policy = try await currentPolicyContext(store: policyStore)
             return try await inventory.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
@@ -92,7 +90,7 @@ enum BrewMDMContainmentExecutorMain {
 
         let result = try await HomebrewContainmentLocalInvocationRunner(
             policyProvider: HomebrewPolicyEnforcementContextProvider {
-                try await PolicyTrustManager(store: policyStore).enforcementContext()
+                try await currentPolicyContext(store: policyStore)
             },
             predictor: MacOSHomebrewDependencyPlanPredictor(),
             stateCollector: stateCollector,
@@ -124,6 +122,15 @@ enum BrewMDMContainmentExecutorMain {
             transport: URLSessionAgentHTTPTransport(baseOrigin: origin),
             store: store
         ).refresh(authority: try identity.binding.policyBootstrapAuthority())
+    }
+
+    private static func currentPolicyContext(
+        store: DarwinAtomicPolicyTrustStore
+    ) async throws -> PolicyEnforcementContext {
+        let identity = try await validatedIdentity()
+        return try await PolicyTrustManager(store: store).enforcementContext(
+            authority: try identity.binding.policyBootstrapAuthority()
+        )
     }
 
     private static func validatedIdentity() async throws -> ContainmentIdentity {

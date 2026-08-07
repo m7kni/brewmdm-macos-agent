@@ -6,6 +6,7 @@ package enum PolicyRefreshError: String, Error, Equatable, Sendable,
   CustomStringConvertible, CustomDebugStringConvertible
 {
   case unavailable
+  case authorityChanged = "policy-authority-changed"
   case stateUnavailable = "state-unavailable"
   case responseRejected = "response-rejected"
   case cancelled
@@ -32,28 +33,49 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
   package func refresh(
     authority: PolicyBootstrapAuthority
   ) async throws -> PolicyTrustAcceptance {
-    let needsBootstrap = try await bootstrapRequirement()
     let manager = PolicyTrustManager(store: store)
+    let bootstrapRequirement: PolicyTrustBootstrapRequirement
+    do {
+      bootstrapRequirement = try await manager.bootstrapRequirement(authority: authority)
+    } catch {
+      throw Self.mapManagerError(error)
+    }
 
-    if needsBootstrap {
-      let credential = try await acquireSession()
-      let response = try await requestBootstrap(credential: credential)
-      if response.statusCode == 503 {
-        throw PolicyRefreshError.unavailable
-      }
-      guard response.statusCode == 200 else {
-        throw PolicyRefreshError.responseRejected
-      }
-      let bootstrap: PolicyTrustBootstrapV2
+    if bootstrapRequirement != .notRequired {
       do {
-        bootstrap = try EffectivePolicyProtocolV2.decodeBootstrap(from: response.body)
+        let credential = try await acquireSession()
+        let response = try await requestBootstrap(credential: credential)
+        if response.statusCode == 503 {
+          throw PolicyRefreshError.unavailable
+        }
+        guard response.statusCode == 200 else {
+          throw PolicyRefreshError.responseRejected
+        }
+        let bootstrap: PolicyTrustBootstrapV2
+        do {
+          bootstrap = try EffectivePolicyProtocolV2.decodeBootstrap(from: response.body)
+        } catch {
+          throw PolicyRefreshError.responseRejected
+        }
+        do {
+          switch bootstrapRequirement {
+          case .absentState:
+            try await manager.bootstrap(bootstrap, authority: authority)
+          case .authorityChanged:
+            try await manager.reconcile(bootstrap, authority: authority)
+          case .notRequired:
+            preconditionFailure("bootstrap request requires a frozen reconciliation disposition")
+          }
+        } catch {
+          throw Self.mapManagerError(error)
+        }
+      } catch PolicyRefreshError.cancelled, is CancellationError {
+        throw PolicyRefreshError.cancelled
       } catch {
-        throw PolicyRefreshError.responseRejected
-      }
-      do {
-        try await manager.bootstrap(bootstrap, authority: authority)
-      } catch {
-        throw Self.mapManagerError(error)
+        if bootstrapRequirement == .authorityChanged {
+          throw PolicyRefreshError.authorityChanged
+        }
+        throw error
       }
     }
 
@@ -75,25 +97,6 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       return try await manager.accept(envelope)
     } catch {
       throw Self.mapManagerError(error)
-    }
-  }
-
-  private func bootstrapRequirement() async throws -> Bool {
-    do {
-      return try await store.transaction { record in
-        switch record {
-        case .absent:
-          return .noChange(true)
-        case .valid:
-          return .noChange(false)
-        case .corrupt:
-          throw PolicyRefreshError.stateUnavailable
-        }
-      }
-    } catch let error as PolicyRefreshError {
-      throw error
-    } catch {
-      throw PolicyRefreshError.stateUnavailable
     }
   }
 
@@ -133,6 +136,8 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
 
   static func mapManagerError(_ error: any Error) -> PolicyRefreshError {
     switch error as? PolicyTrustManagerError {
+    case .authorityChanged:
+      .authorityChanged
     case .stateUnavailable:
       .stateUnavailable
     case .contention, .persistenceFailure:

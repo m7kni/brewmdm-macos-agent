@@ -39,26 +39,29 @@ struct DaemonStatusXPCTests {
 
     @Test("enrolled non-convergence carries one closed blocking reason across XPC")
     func enrolledNonConvergenceRoundTrips() throws {
-        let snapshot = try BrewMDMDaemonStatusSnapshot.notConverging(
-            reason: .policyTrustUnavailable
-        )
+        for reason in [
+            BrewMDMDaemonBlockingReason.policyTrustUnavailable,
+            .policyAuthorityChanged,
+        ] {
+            let snapshot = try BrewMDMDaemonStatusSnapshot.notConverging(reason: reason)
 
-        #expect(snapshot.state == .enrolledNotConverging)
-        #expect(snapshot.blockingReason == .policyTrustUnavailable)
-        #expect(snapshot.hasNoAuthorityMaterial)
+            #expect(snapshot.state == .enrolledNotConverging)
+            #expect(snapshot.blockingReason == reason)
+            #expect(snapshot.hasNoAuthorityMaterial)
 
-        let replyData = try NSKeyedArchiver.archivedData(
-            withRootObject: BrewMDMDaemonStatusXPCReply(
-                requestIdentifier: UUID(),
-                snapshot: snapshot
-            ),
-            requiringSecureCoding: true
-        )
-        let decoded = try NSKeyedUnarchiver.unarchivedObject(
-            ofClass: BrewMDMDaemonStatusXPCReply.self,
-            from: replyData
-        )
-        #expect(decoded?.snapshot == snapshot)
+            let replyData = try NSKeyedArchiver.archivedData(
+                withRootObject: BrewMDMDaemonStatusXPCReply(
+                    requestIdentifier: UUID(),
+                    snapshot: snapshot
+                ),
+                requiringSecureCoding: true
+            )
+            let decoded = try NSKeyedUnarchiver.unarchivedObject(
+                ofClass: BrewMDMDaemonStatusXPCReply.self,
+                from: replyData
+            )
+            #expect(decoded?.snapshot == snapshot)
+        }
     }
 
     @Test("ordinary enrolled status cannot carry a blocking reason")

@@ -148,6 +148,110 @@ struct PolicyTrustStoreTests {
         #expect(results.filter { $0 }.count == 1)
         #expect(results.filter { !$0 }.count == 1)
     }
+
+    @Test("a directory sync failure after publish reports the committed replacement")
+    func postPublishDirectorySyncFailureReportsCommit() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let initial = try trustOnlyState(epoch: 1)
+        let successor = try trustOnlyState(epoch: 2)
+        let initialStore = fixture.store()
+        #expect(try await insertIfAbsent(initial, in: initialStore))
+        let syncCalls = CallCounter()
+        let store = fixture.store(systemCalls: .init(
+            read: { Darwin.read($0, $1, $2) },
+            fsync: { descriptor in
+                if syncCalls.next() == 3 {
+                    errno = EIO
+                    return -1
+                }
+                return Darwin.fsync(descriptor)
+            },
+            rename: {
+                Darwin.renameat(
+                    $0,
+                    ".policy-trust-state.v2.tmp",
+                    $1,
+                    "policy-trust-state.v2"
+                )
+            }
+        ))
+
+        try await replace(successor, in: store)
+
+        let observed = try await initialStore.transaction { .noChange($0) }
+        #expect(observed == .valid(successor))
+        #expect(syncCalls.value == 3)
+    }
+
+    @Test("a staging directory sync failure preserves the exact previous record")
+    func stagingDirectorySyncFailurePreservesPreviousBytes() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let initial = try trustOnlyState(epoch: 1)
+        let successor = try trustOnlyState(epoch: 2)
+        let initialStore = fixture.store()
+        #expect(try await insertIfAbsent(initial, in: initialStore))
+        let before = try Data(contentsOf: fixture.recordURL)
+        let syncCalls = CallCounter()
+        let store = fixture.store(systemCalls: .init(
+            read: { Darwin.read($0, $1, $2) },
+            fsync: { descriptor in
+                if syncCalls.next() == 2 {
+                    errno = EIO
+                    return -1
+                }
+                return Darwin.fsync(descriptor)
+            },
+            rename: {
+                Darwin.renameat(
+                    $0,
+                    ".policy-trust-state.v2.tmp",
+                    $1,
+                    "policy-trust-state.v2"
+                )
+            }
+        ))
+
+        await #expect(throws: PolicyTrustStoreError.persistenceFailure) {
+            try await replace(successor, in: store)
+        }
+
+        #expect(try Data(contentsOf: fixture.recordURL) == before)
+    }
+
+    @Test("a replacement readback failure preserves the exact previous record")
+    func replacementReadbackFailurePreservesPreviousBytes() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let initial = try trustOnlyState(epoch: 1)
+        let successor = try trustOnlyState(epoch: 2)
+        let initialStore = fixture.store()
+        #expect(try await insertIfAbsent(initial, in: initialStore))
+        let before = try Data(contentsOf: fixture.recordURL)
+        let readCalls = CallCounter()
+        let store = fixture.store(systemCalls: .init(
+            read: { descriptor, buffer, count in
+                if readCalls.next() == 3 {
+                    errno = EIO
+                    return -1
+                }
+                return Darwin.read(descriptor, buffer, count)
+            },
+            fsync: { Darwin.fsync($0) },
+            rename: {
+                Darwin.renameat(
+                    $0,
+                    ".policy-trust-state.v2.tmp",
+                    $1,
+                    "policy-trust-state.v2"
+                )
+            }
+        ))
+
+        await #expect(throws: PolicyTrustStoreError.persistenceFailure) {
+            try await replace(successor, in: store)
+        }
+
+        #expect(try Data(contentsOf: fixture.recordURL) == before)
+    }
 }
 
 private func insertIfAbsent(
@@ -164,8 +268,18 @@ private func insertIfAbsent(
     }
 }
 
+private func replace(
+    _ state: VerifiedPolicyState,
+    in store: some PolicyTrustStore
+) async throws {
+    try await store.transaction { _ in .replace(state, ()) }
+}
+
 private final class PolicyStoreDirectoryFixture: @unchecked Sendable {
     let path: String
+    var recordURL: URL {
+        URL(fileURLWithPath: path).appendingPathComponent("policy-trust-state.v2")
+    }
 
     init() throws {
         path = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
@@ -184,6 +298,33 @@ private final class PolicyStoreDirectoryFixture: @unchecked Sendable {
 
     deinit {
         try? FileManager.default.removeItem(atPath: path)
+    }
+
+    func store(
+        systemCalls: DarwinAtomicPolicyTrustStoreSystemCalls = .live
+    ) -> DarwinAtomicPolicyTrustStore {
+        DarwinAtomicPolicyTrustStore(
+            testDirectory: path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid(),
+            systemCalls: systemCalls
+        )
+    }
+}
+
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
+    }
+
+    var value: Int {
+        lock.withLock { count }
     }
 }
 

@@ -292,6 +292,8 @@ let package = Package(
                 "BrewMDMDeviceIdentity",
                 "BrewMDMEnrollmentTransport",
                 "BrewMDMMacOSProcess",
+                "BrewMDMPolicy",
+                "BrewMDMReportingTransport",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]
