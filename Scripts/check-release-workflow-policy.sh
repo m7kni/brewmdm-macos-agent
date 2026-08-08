@@ -114,6 +114,11 @@ test "$(grep -Fxc '          rm -rf -- "$RUNNER_TEMP/brewmdm-signing"' "$workflo
 # same machine inherits a search list naming a deleted keychain.
 test "$(grep -Fxc '          security list-keychains -d user | tr -d '"'"'"'"'"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            security list-keychains -d user -s $(cat "$previous_list") || true' "$workflow")" -eq 1 || fail
+# security cms -D imports the provisioning profile's certificates into the
+# DEFAULT keychain, and the runner service account has no usable default. The
+# job points it at its own unlocked temporary keychain and restores it after.
+test "$(grep -Fxc '          security default-keychain -d user -s "$signing_keychain"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            security default-keychain -d user -s "$(cat "$previous_default")" || true' "$workflow")" -eq 1 || fail
 
 for input in \
     minimum_agent_version \
