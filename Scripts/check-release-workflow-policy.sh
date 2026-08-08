@@ -63,6 +63,7 @@ test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-limits.v1.json" \' "$workflow")" -eq 2 || fail

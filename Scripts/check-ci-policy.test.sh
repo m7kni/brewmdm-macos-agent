@@ -32,6 +32,10 @@ perl -0pi -e 's/6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a/aaaaaaaaaaaaaaaaaaaaaaa
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/          fetch-depth: 0\n//' "$temporary_root/ci.yml"
+expect_failure shallow-protocol-checkout "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/variant: \[production, test\]/variant: [production]/' "$temporary_root/ci.yml"
 expect_failure dropped-test-build-variant "$temporary_root/ci.yml"
 

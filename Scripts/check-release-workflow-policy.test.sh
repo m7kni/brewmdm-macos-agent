@@ -48,6 +48,10 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/          fetch-depth: 0\n//' "$temporary_root/workflow.yml"
+expect_failure shallow-protocol-checkout "$temporary_root/workflow.yml" "$packager"
+
 # The signing material now comes from OpenBao. Putting any of it back into a
 # repository secret must fail, whether job-scoped or step-scoped.
 cp "$workflow" "$temporary_root/workflow.yml"

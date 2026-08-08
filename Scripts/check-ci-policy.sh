@@ -29,6 +29,7 @@ test "$(grep -Fc "uses: $cache_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 11 || fail
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          path: .private-dependencies/protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 3 || fail

@@ -97,6 +97,7 @@ jobs:
         with:
           repository: brewmdm/protocol
           ref: 6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a
+          fetch-depth: 0
           path: .private-dependencies/protocol
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
