@@ -241,17 +241,23 @@ struct DeviceSessionClientTests {
     #expect(transport.requestCounts() == [1, 1])
   }
 
-  @Test("an overlapping challenge displaces the first session without making its 401 terminal")
+  @Test("one key's overlapping challenges displace the first proof with admission side effects")
   func classifiesOverlappingChallengeDisplacement() async throws {
     let gate = AsyncTestGate()
-    let authority = OverlappingChallengeAuthority()
+    let signingKey = BlockingFirstSignatureKey(gate: gate)
+    let authority = OverlappingChallengeAuthority(
+      publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+        try await signingKey.publicKeyX963()
+      )
+    )
     let first = makeClient(
       transport: authority,
-      signingKey: BlockingFirstSignatureKey(gate: gate),
+      signingKey: signingKey,
       idempotencyKey: { "first-idempotency-key" }
     )
     let second = makeClient(
       transport: authority,
+      signingKey: signingKey,
       idempotencyKey: { "second-idempotency-key" }
     )
 
@@ -263,7 +269,20 @@ struct DeviceSessionClientTests {
     await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
       _ = try await displaced.value
     }
-    #expect(await authority.requestCounts() == [2, 2])
+    #expect(signingKey.signatureCount == 2)
+    #expect(await authority.snapshot() == OverlappingAuthoritySnapshot(
+      challengeStatuses: [
+        "123e4567-e89b-42d3-a456-426614174011": "replaced",
+        "123e4567-e89b-42d3-a456-426614174012": "consumed",
+      ],
+      challengeRequests: 2,
+      sessionRequests: 2,
+      successfulProofVerifications: 1,
+      preResolutionAdmissionFailures: 1,
+      postResolutionAdmissionFailures: 1,
+      authenticationAnomalies: 1,
+      issuedSessions: 1
+    ))
   }
 
   @Test("cancellation after challenge stops before session transport")
@@ -643,10 +662,11 @@ private struct SessionTestSigningKey: DeviceIdentitySigningKey {
   }
 }
 
-private struct BlockingFirstSignatureKey: DeviceIdentitySigningKey {
+private final class BlockingFirstSignatureKey: DeviceIdentitySigningKey, @unchecked Sendable {
   let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
   private let key = P256.Signing.PrivateKey()
   private let gate: AsyncTestGate
+  private let signatures = Mutex(0)
 
   init(gate: AsyncTestGate) {
     self.gate = gate
@@ -657,9 +677,17 @@ private struct BlockingFirstSignatureKey: DeviceIdentitySigningKey {
   }
 
   func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
-    await gate.enterAndWait()
+    let ordinal = signatures.withLock { count in
+      count += 1
+      return count
+    }
+    if ordinal == 1 {
+      await gate.enterAndWait()
+    }
     return try key.signature(for: message).rawRepresentation
   }
+
+  var signatureCount: Int { signatures.withLock { $0 } }
 }
 
 private final class AsyncTestGate: @unchecked Sendable {
@@ -705,27 +733,85 @@ private final class AsyncTestGate: @unchecked Sendable {
   }
 }
 
+private struct OverlappingAuthoritySnapshot: Equatable, Sendable {
+  let challengeStatuses: [String: String]
+  let challengeRequests: Int
+  let sessionRequests: Int
+  let successfulProofVerifications: Int
+  let preResolutionAdmissionFailures: Int
+  let postResolutionAdmissionFailures: Int
+  let authenticationAnomalies: Int
+  let issuedSessions: Int
+}
+
 private actor OverlappingChallengeAuthority: AgentHTTPTransport {
+  private struct ChallengeRecord: Sendable {
+    let envelope: DeviceAuthenticationSignedEnvelopeV2
+    var status: String
+  }
+
   private let challengeIDs = [
     "123e4567-e89b-42d3-a456-426614174011",
     "123e4567-e89b-42d3-a456-426614174012",
   ]
-  private var currentChallengeID: String?
+  private let publicKey: String
+  private var challengeRecords: [String: ChallengeRecord] = [:]
   private var challenges = 0
   private var sessions = 0
+  private var successfulProofVerifications = 0
+  private var preResolutionAdmissionFailures = 0
+  private var postResolutionAdmissionFailures = 0
+  private var authenticationAnomalies = 0
+  private var issuedSessions = 0
+
+  init(publicKey: String) {
+    self.publicKey = publicKey
+  }
 
   func challenge(body: Data) async throws -> AgentHTTPResponse {
+    let candidate = try #require(
+      JSONSerialization.jsonObject(with: body) as? [String: Any]
+    )
+    guard Set(candidate.keys) == ["deviceId", "keyId"],
+      candidate["deviceId"] as? String == trustedDeviceId,
+      candidate["keyId"] as? String == trustedKeyId
+    else {
+      return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+    }
     let ordinal = challenges
     challenges += 1
     let challengeID = challengeIDs[ordinal]
-    currentChallengeID = challengeID
+    let pendingIDs = challengeRecords.compactMap { id, record in
+      record.status == "pending" ? id : nil
+    }
+    for id in pendingIDs {
+      challengeRecords[id]?.status = "replaced"
+    }
+    let challengeBytes = Data(repeating: UInt8(ordinal + 1), count: 32)
+    let envelope = DeviceAuthenticationSignedEnvelopeV2(
+      instanceId: trustedInstanceId,
+      proofKind: .deviceSession,
+      challenge: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(challengeBytes),
+      challengeId: challengeID,
+      deviceId: trustedDeviceId,
+      keyId: trustedKeyId,
+      method: "POST",
+      registeredRoute: "/agent/v1/authentication/session",
+      issuedAt: 1_786_000_000,
+      expiresAt: 1_786_000_300,
+      bodyDigest: digest(body)
+    )
+    challengeRecords[challengeID] = ChallengeRecord(
+      envelope: envelope,
+      status: "pending"
+    )
     return AgentHTTPResponse(
       statusCode: 200,
       retryAfter: nil,
       body: try challengeResponse(
-        bodyDigest: digest(body),
+        bodyDigest: envelope.bodyDigest,
         challengeID: challengeID,
-        challengeBytes: Data(repeating: UInt8(ordinal + 1), count: 32)
+        challengeBytes: challengeBytes
       )
     )
   }
@@ -736,9 +822,41 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
       JSONSerialization.jsonObject(with: body) as? [String: Any]
     )
     let challengeID = try #require(submission["challengeId"] as? String)
-    guard challengeID == currentChallengeID else {
+    guard var record = challengeRecords[challengeID], record.status == "pending" else {
+      preResolutionAdmissionFailures += 1
+      postResolutionAdmissionFailures += 1
+      authenticationAnomalies += 1
       return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
     }
+    let signature = try #require(submission["signature"] as? String)
+    guard Set(submission.keys) == [
+      "messageType", "protocolVersion", "challenge", "challengeId", "deviceId",
+      "keyId", "bodyDigest", "signature",
+    ],
+      submission["messageType"] as? String == "proof-submission",
+      (submission["protocolVersion"] as? NSNumber)?.intValue
+        == DeviceAuthenticationV2Limits.protocolVersion,
+      submission["challenge"] as? String == record.envelope.challenge,
+      submission["deviceId"] as? String == record.envelope.deviceId,
+      submission["keyId"] as? String == record.envelope.keyId,
+      submission["bodyDigest"] as? String == record.envelope.bodyDigest,
+      try DeviceAuthenticationProtocolV2.verifySignature(
+        publicKey: publicKey,
+        signature: signature,
+        envelope: record.envelope
+      )
+    else {
+      record.status = "failed"
+      challengeRecords[challengeID] = record
+      preResolutionAdmissionFailures += 1
+      postResolutionAdmissionFailures += 1
+      authenticationAnomalies += 1
+      return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+    }
+    successfulProofVerifications += 1
+    issuedSessions += 1
+    record.status = "consumed"
+    challengeRecords[challengeID] = record
     return AgentHTTPResponse(
       statusCode: 200,
       retryAfter: nil,
@@ -756,8 +874,17 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
     throw AgentHTTPTransportError.invalidRequest
   }
 
-  func requestCounts() -> [Int] {
-    [challenges, sessions]
+  func snapshot() -> OverlappingAuthoritySnapshot {
+    OverlappingAuthoritySnapshot(
+      challengeStatuses: challengeRecords.mapValues(\.status),
+      challengeRequests: challenges,
+      sessionRequests: sessions,
+      successfulProofVerifications: successfulProofVerifications,
+      preResolutionAdmissionFailures: preResolutionAdmissionFailures,
+      postResolutionAdmissionFailures: postResolutionAdmissionFailures,
+      authenticationAnomalies: authenticationAnomalies,
+      issuedSessions: issuedSessions
+    )
   }
 }
 

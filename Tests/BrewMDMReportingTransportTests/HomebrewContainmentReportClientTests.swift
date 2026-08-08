@@ -46,7 +46,7 @@ struct HomebrewContainmentReportClientTests {
     let report = containmentReport()
     let sessions = ContainmentRetryingSessions(results: [
       .failure(.retryable(
-        retryAfter: try #require(DeviceSessionRetryAfter(delaySeconds: 600))
+        retryAfter: DeviceSessionRetryAfter(delaySeconds: 600)
       )),
       .success(try DeviceSessionCredential(bytes: Data(0 ..< 32))),
       .success(try DeviceSessionCredential(bytes: Data(32 ..< 64))),

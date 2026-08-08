@@ -163,7 +163,7 @@ struct HomebrewInventoryReportClientTests {
         let sessions = ReportTestRetryingSessions(
             results: [
                 .failure(.retryable(
-                    retryAfter: try #require(DeviceSessionRetryAfter(delaySeconds: 600))
+                    retryAfter: DeviceSessionRetryAfter(delaySeconds: 600)
                 )),
                 .success(credential),
             ]

@@ -325,11 +325,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         case established
     }
 
-    private struct InFlightSessionMint {
-        let id: UUID
-        let task: Task<DeviceSessionCredential, Error>
-    }
-
     private let configurationReader: any BrewMDMEnrollmentConfigurationReading
     private let keyProvider: any DeviceIdentityKeyProvider
     private let enrollmentStarter: any BrewMDMEnrollmentStarting
@@ -340,7 +335,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let sleep: @Sendable (UInt64) async throws -> Void
     private var runState = RunState.idle
     private var activeSession: DeviceSessionCredential?
-    private var inFlightSessionMint: InFlightSessionMint?
+    private var sessionMintLeader: UUID?
+    private var sessionMintWaiters: [
+        UUID: CheckedContinuation<DeviceSessionCredential, Error>
+    ] = [:]
 
     package init(
         configurationReader: any BrewMDMEnrollmentConfigurationReading,
@@ -506,29 +504,60 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         binding: BrewMDMEnrollmentBinding,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> DeviceSessionCredential {
-        let mint: InFlightSessionMint
-        if let inFlightSessionMint {
-            mint = inFlightSessionMint
-        } else {
-            let minter = sessionMinter
-            let task = Task {
-                try await minter.mint(binding: binding, signingKey: signingKey)
-            }
-            mint = InFlightSessionMint(id: UUID(), task: task)
-            inFlightSessionMint = mint
+        guard sessionMintLeader == nil else {
+            return try await waitForSharedSessionMint()
         }
+        let leader = UUID()
+        sessionMintLeader = leader
         do {
-            let session = try await mint.task.value
-            if inFlightSessionMint?.id == mint.id {
-                activeSession = session
-                inFlightSessionMint = nil
-            }
+            let session = try await sessionMinter.mint(
+                binding: binding,
+                signingKey: signingKey
+            )
+            activeSession = session
+            finishSharedSessionMint(.success(session), ledBy: leader)
             return session
         } catch {
-            if inFlightSessionMint?.id == mint.id {
-                inFlightSessionMint = nil
+            let followerError: any Error = switch error as? DeviceSessionAcquisitionError {
+            case .cancelled: DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+            case .retryable, .terminal, nil:
+                error is CancellationError
+                    ? DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+                    : error
             }
+            finishSharedSessionMint(.failure(followerError), ledBy: leader)
             throw error
+        }
+    }
+
+    private func waitForSharedSessionMint() async throws -> DeviceSessionCredential {
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                sessionMintWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelSharedSessionMintWaiter(waiterID) }
+        }
+    }
+
+    private func cancelSharedSessionMintWaiter(_ waiterID: UUID) {
+        sessionMintWaiters.removeValue(forKey: waiterID)?.resume(
+            throwing: CancellationError()
+        )
+    }
+
+    private func finishSharedSessionMint(
+        _ result: Result<DeviceSessionCredential, Error>,
+        ledBy leader: UUID
+    ) {
+        guard sessionMintLeader == leader else { return }
+        sessionMintLeader = nil
+        let waiters = Array(sessionMintWaiters.values)
+        sessionMintWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(with: result)
         }
     }
 

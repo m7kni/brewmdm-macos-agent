@@ -319,6 +319,54 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("cancelling a shared-remint follower does not wait for or cancel the leader")
+    func cancellingSharedRemintFollowerIsIndependent() async throws {
+        let signingKey = SigningKeyFixture()
+        let minter = BlockingRemintFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+
+        let leader = Task { try await custodian.acquireSession() }
+        await minter.waitUntilRemintEntered()
+        let follower = Task { try await custodian.acquireSession() }
+        follower.cancel()
+        let watchdogFired = Mutex(false)
+        let watchdog = Task {
+            do {
+                try await Task.sleep(for: .seconds(1))
+            } catch {
+                return
+            }
+            watchdogFired.withLock { $0 = true }
+            minter.releaseRemint()
+        }
+
+        let followerResult = await follower.result
+        watchdog.cancel()
+        #expect(!watchdogFired.withLock { $0 })
+        switch followerResult {
+        case .failure(let error):
+            #expect(error as? DeviceSessionAcquisitionError == .cancelled)
+        case .success:
+            Issue.record("cancelled shared-remint follower received a credential")
+        }
+
+        minter.releaseRemint()
+        let credential = try await leader.value
+        #expect(credential.withUnsafeBytes { Data($0) }
+            == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
+        #expect(minter.callCount == 2)
+    }
+
     @Test("reporting acquisition fails closed if the canonical origin changes")
     func reportingAcquisitionRejectsOriginChange() async throws {
         let signingKey = SigningKeyFixture()
@@ -412,7 +460,7 @@ struct BrewMDMEnrollmentCustodianTests {
     @Test("one displaced session challenge retries quietly before startup succeeds")
     func treatsOneRetryableSessionRefusalAsTransient() async throws {
         let signingKey = SigningKeyFixture()
-        let retryAfter = try #require(DeviceSessionRetryAfter(delaySeconds: 600))
+        let retryAfter = DeviceSessionRetryAfter(delaySeconds: 600)
         let minter = SessionMinterFixture(results: [
             .failure(DeviceSessionAcquisitionError.retryable(retryAfter: retryAfter)),
             .success(try credential(0x55)),
@@ -449,7 +497,7 @@ struct BrewMDMEnrollmentCustodianTests {
     @Test("a repeated retryable session refusal becomes a loud bounded persistent signal")
     func escalatesPersistentRetryableSessionRefusal() async throws {
         let signingKey = SigningKeyFixture()
-        let retryAfter = try #require(DeviceSessionRetryAfter(delaySeconds: 600))
+        let retryAfter = DeviceSessionRetryAfter(delaySeconds: 600)
         let minter = SessionMinterFixture(results: [
             .failure(DeviceSessionAcquisitionError.retryable(retryAfter: nil)),
             .failure(DeviceSessionAcquisitionError.retryable(retryAfter: retryAfter)),
@@ -1106,6 +1154,68 @@ private final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecke
             guard !results.isEmpty else { throw EnrollmentTransportError.terminal }
             return try results.removeFirst().get()
         }
+    }
+}
+
+private final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
+    private struct State {
+        var calls = 0
+        var remintEntered = false
+        var entryWaiters: [CheckedContinuation<Void, Never>] = []
+        var releaseWaiter: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    var callCount: Int { state.withLock { $0.calls } }
+
+    func mint(
+        binding _: BrewMDMEnrollmentBinding,
+        signingKey _: any DeviceIdentitySigningKey
+    ) async throws -> DeviceSessionCredential {
+        let ordinal = state.withLock { state in
+            state.calls += 1
+            return state.calls
+        }
+        switch ordinal {
+        case 1:
+            return try credential(0x55)
+        case 2:
+            await withCheckedContinuation { continuation in
+                let entryWaiters = state.withLock { state in
+                    state.remintEntered = true
+                    state.releaseWaiter = continuation
+                    let waiters = state.entryWaiters
+                    state.entryWaiters.removeAll()
+                    return waiters
+                }
+                entryWaiters.forEach { $0.resume() }
+            }
+            try Task.checkCancellation()
+            return try credential(0x66)
+        default:
+            throw SessionMinterFixtureError.unavailable
+        }
+    }
+
+    func waitUntilRemintEntered() async {
+        await withCheckedContinuation { continuation in
+            let entered = state.withLock { state in
+                if !state.remintEntered {
+                    state.entryWaiters.append(continuation)
+                }
+                return state.remintEntered
+            }
+            if entered { continuation.resume() }
+        }
+    }
+
+    func releaseRemint() {
+        state.withLock { state in
+            let waiter = state.releaseWaiter
+            state.releaseWaiter = nil
+            return waiter
+        }?.resume()
     }
 }
 
