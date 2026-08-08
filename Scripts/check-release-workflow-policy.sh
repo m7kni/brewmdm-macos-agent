@@ -123,6 +123,11 @@ test "$(grep -Fxc '          rm -rf -- "$RUNNER_TEMP/brewmdm-signing"' "$workflo
 # it is replaced and restored on the way out. Without this a later job on the
 # same machine inherits a search list naming a deleted keychain.
 test "$(grep -Fxc '          security list-keychains -d user | tr -d '"'"'"'"'"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"' "$workflow")" -eq 1 || fail
+# The search list must carry the system root keychains alongside the signing
+# keychain, or trust evaluation cannot reach the Apple Root CA anchor and the
+# pinned identities silently disappear from find-identity.
+test "$(grep -Fxc '            /System/Library/Keychains/SystemRootCertificates.keychain' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            /Library/Keychains/System.keychain \' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            security list-keychains -d user -s $(cat "$previous_list") || true' "$workflow")" -eq 1 || fail
 
 for input in \

@@ -183,7 +183,14 @@ jobs:
           # a keychain that cleanup has already deleted. Restored by the
           # Remove signing material step.
           security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"
-          security list-keychains -d user -s "$signing_keychain"
+          # Include the system keychains, not just the signing keychain. Trust
+          # evaluation needs the Apple Root CA anchor, and replacing the search
+          # list outright made it unreachable -- identities then vanish from
+          # find-identity with no error. A normal account's effective list looks
+          # like this; the runner service account's was empty.
+          security list-keychains -d user -s "$signing_keychain" \
+            /Library/Keychains/System.keychain \
+            /System/Library/Keychains/SystemRootCertificates.keychain
           # The pinned identities are issued by Apple's G2 Developer ID intermediate.
           # A machine carrying only G1 cannot build their chain, and the identity is
           # then simply absent from find-identity with no error saying why. A hosted

@@ -108,6 +108,12 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's#^ +openssl_bin=/opt/homebrew/opt/openssl\@3/bin/openssl\n##m' "$temporary_root/workflow.yml"
 expect_failure missing-openssl3-resolution "$temporary_root/workflow.yml" "$packager"
 
+# Losing the system root keychains from the search list makes the Apple Root CA
+# anchor unreachable, and the pinned identities vanish with no error.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^ +/System/Library/Keychains/SystemRootCertificates\.keychain\n##m' "$temporary_root/workflow.yml"
+expect_failure missing-system-root-keychain "$temporary_root/workflow.yml" "$packager"
+
 # Dropping the G2 import leaves the pinned identities unable to chain on a machine
 # carrying only G1, and find-identity omits them with no error.
 cp "$workflow" "$temporary_root/workflow.yml"
