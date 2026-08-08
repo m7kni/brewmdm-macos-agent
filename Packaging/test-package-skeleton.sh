@@ -46,8 +46,8 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleIsRelocatable' "$component_pl
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleHasStrictIdentifier' "$component_plist")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_plist")" = upgrade
 
-BREWMDM_BUILD_VARIANT=production /usr/bin/swift build -c release
-release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build -c release --show-bin-path)
+BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release
+release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path)
 for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm-cli BrewMDM
 do
     test -f "$release_artifacts/$executable"

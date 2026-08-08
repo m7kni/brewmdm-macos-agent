@@ -14,6 +14,7 @@ revision='6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a'
 cache_action='actions/cache@5a3ec84eff668545956fd18022155c47e93e2684'
 swiftpm_test_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}"
 swiftpm_release_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-release-\${{ hashFiles('Package.swift', 'Package.resolved') }}"
+package_skeleton=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
@@ -22,6 +23,8 @@ test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" 
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        run: swift test --disable-dependency-cache --no-parallel' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        run: swift build --disable-dependency-cache -c release' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 5 || fail
 test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 9 || fail
@@ -45,6 +48,9 @@ test "$(grep -Fxc "$swiftpm_release_cache_key" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          printf '%s  %s\\n' '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6' \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/*.yml' "$workflow")" -eq 1 || fail
+
+test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path)' "$package_skeleton")" -eq 1 || fail
 
 if grep -Eq 'macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)' "$workflow"; then fail; fi
 

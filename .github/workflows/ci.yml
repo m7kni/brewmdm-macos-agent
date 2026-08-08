@@ -170,7 +170,7 @@ jobs:
           swift --version
 
       - name: Run Swift tests
-        run: swift test --no-parallel
+        run: swift test --disable-dependency-cache --no-parallel
 
   swift-release-build:
     name: Swift release build
@@ -215,4 +215,4 @@ jobs:
           swift --version
 
       - name: Run Swift release build
-        run: swift build -c release
+        run: swift build --disable-dependency-cache -c release

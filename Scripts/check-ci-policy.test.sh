@@ -40,6 +40,10 @@ perl -0pi -e 's/variant: \[production, test\]/variant: [production]/' "$temporar
 expect_failure dropped-test-build-variant "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
+expect_failure shared-swiftpm-dependency-cache "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/BREWMDM_PROTOCOL_DEPLOY_KEY/WRONG_DEPLOY_KEY/' "$temporary_root/ci.yml"
 expect_failure changed-secret-authority "$temporary_root/ci.yml"
 
