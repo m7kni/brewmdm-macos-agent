@@ -246,6 +246,7 @@ jobs:
           swift build -c release
           release_artifacts=$(swift build -c release --show-bin-path)
           BREWMDM_VERSION="$BREWMDM_VERSION_INPUT" \
+          BREWMDM_SIGNING_KEYCHAIN="$signing_keychain" \
           BREWMDM_DAEMON_PROVISIONING_PROFILE="$signing_directory/daemon.provisionprofile" \
           BREWMDM_NOTARY_KEY="$signing_directory/notary-key.p8" \
           BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \

@@ -1,10 +1,23 @@
 #!/bin/sh
+# shellcheck disable=SC2086 # brewmdm_keychain_option is deliberately word-split
 set -eu
 
 : "${BREWMDM_APPLICATION_SIGNING_IDENTITY:?set BREWMDM_APPLICATION_SIGNING_IDENTITY}"
 : "${BREWMDM_CONTAINMENT_BUNDLE:?set BREWMDM_CONTAINMENT_BUNDLE}"
 : "${BREWMDM_DAEMON_BUNDLE:?set BREWMDM_DAEMON_BUNDLE}"
 : "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
+
+# Optional, mirrors build-package.sh: point codesign at an explicit keychain
+# instead of the ambient search list, which a launchd-managed runner does not
+# reliably see. Unset for local builds.
+brewmdm_keychain_option=""
+if [ -n "${BREWMDM_SIGNING_KEYCHAIN:-}" ]; then
+    test -f "$BREWMDM_SIGNING_KEYCHAIN"
+    case $BREWMDM_SIGNING_KEYCHAIN in
+        *[[:space:]]*) exit 64 ;;
+    esac
+    brewmdm_keychain_option="--keychain $BREWMDM_SIGNING_KEYCHAIN"
+fi
 
 expected_identity='9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B'
 expected_certificate_sha256='67CA7D4F9B22F9E4645112F002628BDAEB0340C7FE18317392A898030485CFA3'
@@ -79,6 +92,7 @@ containment_profile_certificate_sha256=$(
 )
 test "$containment_profile_certificate_sha256" = "$expected_certificate_sha256"
 /usr/bin/codesign --force --options runtime --timestamp \
+    $brewmdm_keychain_option \
     --identifier uk.brewmdm.containment \
     --entitlements "$entitlements" \
     --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
@@ -101,6 +115,7 @@ containment_certificate_sha256=$(
 )
 test "$containment_certificate_sha256" = "$expected_certificate_sha256"
 /usr/bin/codesign --force --options runtime --timestamp \
+    $brewmdm_keychain_option \
     --identifier uk.brewmdm.daemon \
     --entitlements "$entitlements" \
     --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" \

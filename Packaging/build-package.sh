@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2086 # brewmdm_keychain_option is deliberately word-split
 set -eu
 
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
@@ -10,6 +11,20 @@ set -eu
 : "${BREWMDM_NOTARY_ISSUER:?set BREWMDM_NOTARY_ISSUER}"
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
+
+# Optional. When set, every signing tool is pointed at this keychain explicitly
+# instead of relying on the ambient search list. A launchd-managed CI runner does
+# not reliably see a search list set by an earlier command, and the failure is
+# reported as "no identity found" rather than as a lookup problem. Unset for local
+# builds, where the operator's own keychain is correct.
+brewmdm_keychain_option=""
+if [ -n "${BREWMDM_SIGNING_KEYCHAIN:-}" ]; then
+    test -f "$BREWMDM_SIGNING_KEYCHAIN"
+    case $BREWMDM_SIGNING_KEYCHAIN in
+        *[[:space:]]*) exit 64 ;;
+    esac
+    brewmdm_keychain_option="--keychain $BREWMDM_SIGNING_KEYCHAIN"
+fi
 : "${BREWMDM_PACKAGE_OUTPUT:?set BREWMDM_PACKAGE_OUTPUT}"
 : "${BREWMDM_SOURCE_REVISION:?set BREWMDM_SOURCE_REVISION}"
 : "${BREWMDM_BUILD_TIMESTAMP:?set BREWMDM_BUILD_TIMESTAMP}"
@@ -36,6 +51,7 @@ sign_payload() {
     test -f "$executable"
     /usr/bin/codesign --force --options runtime --timestamp \
         --identifier "$identifier" \
+        $brewmdm_keychain_option \
         --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$executable"
     /usr/bin/codesign --verify --strict --verbose=4 "$executable"
     test "$(/usr/bin/codesign -d --verbose=4 "$executable" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = "$identifier"
@@ -49,6 +65,7 @@ sign_app_bundle() {
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     /usr/bin/codesign --force --options runtime --timestamp \
         --identifier uk.brewmdm.app \
+        $brewmdm_keychain_option \
         --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$bundle"
     /usr/bin/codesign --verify --strict --verbose=4 "$bundle"
     test "$(/usr/bin/codesign -d --verbose=4 "$bundle" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = uk.brewmdm.app
@@ -60,6 +77,7 @@ sign_app_bundle() {
 }
 
 BREWMDM_APPLICATION_SIGNING_IDENTITY="$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
+BREWMDM_SIGNING_KEYCHAIN="${BREWMDM_SIGNING_KEYCHAIN:-}" \
 BREWMDM_DAEMON_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
 BREWMDM_CONTAINMENT_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMContainment.app" \
 BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
@@ -78,12 +96,14 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
     --version "$BREWMDM_VERSION" \
     --install-location / \
     --ownership recommended \
+    $brewmdm_keychain_option \
     --sign "$BREWMDM_SIGNING_IDENTITY" \
     "$component_pkg"
 
 /usr/bin/productbuild \
     --distribution "$distribution" \
     --package-path "$BREWMDM_PACKAGE_OUTPUT" \
+    $brewmdm_keychain_option \
     --sign "$BREWMDM_SIGNING_IDENTITY" \
     "$product_pkg"
 
