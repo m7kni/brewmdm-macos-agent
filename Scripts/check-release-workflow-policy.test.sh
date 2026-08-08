@@ -46,11 +46,58 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
+# The signing material now comes from OpenBao. Putting any of it back into a
+# repository secret must fail, whether job-scoped or step-scoped.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/^          BREWMDM_SIGNING_CERTIFICATES_P12_BASE64:/      BREWMDM_SIGNING_CERTIFICATES_P12_BASE64:/m' \
+    's/^      BREWMDM_SIGNING_IDENTITY: .*$/      BREWMDM_SIGNING_CERTIFICATES_P12_BASE64: \$\{\{ secrets.BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \}\}/m' \
     "$temporary_root/workflow.yml"
 expect_failure job-scoped-signing-secret "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/^        run: \|$/        env:\n          BREWMDM_NOTARY_KEY_ID: \$\{\{ secrets.BREWMDM_NOTARY_KEY_ID \}\}\n        run: |/m' \
+    "$temporary_root/workflow.yml"
+expect_failure reintroduced-repository-secret "$temporary_root/workflow.yml" "$packager"
+
+# The OpenBao role binds runner_environment=self-hosted; a hosted runner is
+# rejected at login, so drifting back to one must fail the gate first.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/runs-on: macos-mbp14/runs-on: macos-26/' "$temporary_root/workflow.yml"
+expect_failure hosted-runner "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
+expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
+
+# Four pinned actions is the supply-chain bound on a job holding the Apple
+# signing identity. A fifth must fail even when it is itself SHA-pinned.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/^      - name: Run complete repository gate$/      - name: Sneak in an extra action\n        uses: actions\/cache\@0000000000000000000000000000000000000000\n\n      - name: Run complete repository gate/m' \
+    "$temporary_root/workflow.yml"
+expect_failure extra-action "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's#bao-secret\@0104f5892b5ad5414c98bfdc213430dce083ad80#bao-secret\@main#' \
+    "$temporary_root/workflow.yml"
+expect_failure mutable-bao-action "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/role: brewmdm-macos-agent/role: brewmdm-website/' "$temporary_root/workflow.yml"
+expect_failure changed-bao-role "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/path: brewmdm\/macos-agent/path: brewmdm\/other/' "$temporary_root/workflow.yml"
+expect_failure changed-bao-path "$temporary_root/workflow.yml" "$packager"
+
+# The runner is persistent; losing the search-list restore leaves every later
+# job on this machine pointing at a deleted keychain.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^            security list-keychains -d user -s \$\(cat "\$previous_list"\) \|\| true\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-keychain-restore "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"

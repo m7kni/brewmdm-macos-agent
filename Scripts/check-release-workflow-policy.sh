@@ -15,6 +15,7 @@ test -f "$packager" || fail
 protocol_revision='183d92d45b86670a36061a100797f6231214c36b'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
+bao_action='rknightion/.github/.github/actions/bao-secret@0104f5892b5ad5414c98bfdc213430dce083ad80'
 
 trigger_count=$(
     /usr/bin/awk '
@@ -29,15 +30,34 @@ test "$(grep -Fxc '  workflow_dispatch:' "$workflow")" -eq 1 || fail
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
-if grep -Eq '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+(write|write-all)$|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)$' "$workflow"; then
+# id-token: write is the ONLY write permission permitted, and only because the
+# OpenBao OIDC login cannot work without it. It confers no repository write.
+# Every other write permission still fails, and id-token must appear exactly
+# once so it cannot be smuggled in twice with a broader sibling.
+test "$(grep -Fxc '  id-token: write' "$workflow")" -eq 1 || fail
+if grep -E '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+(write|write-all)$' "$workflow" \
+    | grep -Fxvq '  id-token: write'; then
+    fail
+fi
+if grep -Eq '^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)$' "$workflow"; then
     fail
 fi
 test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'rknightion'" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '    runs-on: macos-26' "$workflow")" -eq 1 || fail
+# Self-hosted. The OpenBao role binds runner_environment=self-hosted, so a
+# hosted runner would be rejected at login; pinning it here fails faster and
+# stops the runner silently changing under the custody model.
+test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 3 || fail
+test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 1 || fail
+# Exactly four pinned actions. This is the supply-chain bound on a job that
+# holds the Apple signing identity; raising it is a deliberate decision, not a
+# convenience.
+test "$(grep -Fc 'uses:' "$workflow")" -eq 4 || fail
+test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
@@ -47,7 +67,12 @@ test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.
 test "$(grep -Fxc '          BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/homebrew-containment-runtime-limits.v1.json" \' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-trust-roots.v1.json" \' "$workflow")" -eq 1 || fail
 
-test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 8 || fail
+# Exactly ONE repository secret may appear, and it must be the protocol deploy
+# key: actions/checkout needs it before any step could fetch it, and ci.yml
+# holds the same key, so duplicating it into OpenBao would put one credential in
+# two stores. Every other secret moved to OpenBao and must NOT come back --
+# a reintroduced `${{ secrets.X }}` fails here.
+test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 1 || fail
 for secret in \
     BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \
     BREWMDM_SIGNING_CERTIFICATES_PASSWORD \
@@ -57,7 +82,9 @@ for secret in \
     BREWMDM_NOTARY_ISSUER \
     BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64
 do
-    test "$(grep -Fxc "          $secret: \${{ secrets.$secret }}" "$workflow")" -eq 1 || fail
+    grep -Fq "secrets.$secret" "$workflow" && fail
+    # Still asserted non-empty at use, now sourced from OpenBao.
+    test "$(grep -Fxc "          test -n \"\$$secret\"" "$workflow")" -eq 1 || fail
 done
 if grep -Eq '^      [A-Z0-9_]+:.*\$\{\{ secrets\.' "$workflow"; then
     fail
@@ -73,6 +100,11 @@ test "$(grep -Fxc '      - name: Remove signing material' "$workflow")" -eq 1 ||
 test "$(grep -Fxc '        if: always()' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          security delete-keychain "$signing_keychain" >/dev/null 2>&1 || true' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          rm -rf -- "$RUNNER_TEMP/brewmdm-signing"' "$workflow")" -eq 1 || fail
+# The runner is persistent, so the keychain search list must be captured before
+# it is replaced and restored on the way out. Without this a later job on the
+# same machine inherits a search list naming a deleted keychain.
+test "$(grep -Fxc '          security list-keychains -d user | tr -d '"'"'"'"'"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            security list-keychains -d user -s $(cat "$previous_list") || true' "$workflow")" -eq 1 || fail
 
 for input in \
     minimum_agent_version \
