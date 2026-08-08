@@ -138,7 +138,11 @@ struct EndpointUpdateStagerTests {
         let tampered = try JSONEncoder().encode(tamperedManifest)
         let oversized = Data(repeating: 0, count: EndpointUpdateLimitsV1.outerIngressBytes + 1)
 
+#if BREWMDM_BUILD_VARIANT_TEST
         #expect(EndpointUpdateTestRootVerifier.verifyManifestTransport(tampered) == nil)
+#else
+        #expect(EndpointUpdateProductionRootVerifier.verifyManifestTransport(tampered) == nil)
+#endif
         for transport in [Data("not-json".utf8), duplicate, unknown, oversized] {
             #expect(
                 throws: EndpointUpdateStagingError.rejected,

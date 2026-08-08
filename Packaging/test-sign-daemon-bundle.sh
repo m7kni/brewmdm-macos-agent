@@ -14,12 +14,13 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 package_root="$temporary_root/root"
 signed_entitlements="$temporary_root/signed-entitlements.plist"
 containment_signed_entitlements="$temporary_root/containment-signed-entitlements.plist"
-release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
+release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build -c release --show-bin-path)
 mkdir "$package_root"
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
 BREWMDM_VERSION=0.0.0 \
+BREWMDM_BUILD_VARIANT=production \
 BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
 BREWMDM_APPLICATION_SIGNING_IDENTITY=9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B \

@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import CryptoKit
@@ -59,6 +60,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       let body = try Self.encodeJSON([
         "messageType": "interactive-claim-initiation",
         "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+        "endpointUpdateVariant": BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue,
         "proposedDeviceName": proposedDeviceName,
         "proposedPlacement": placementValue,
         "publicKey": publicKey,

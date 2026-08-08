@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
@@ -28,6 +29,7 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         XCTAssertEqual(clockCallCount, 1)
         XCTAssertEqual(snapshot.collectedAt, "2026-08-02T14:15:16.123Z")
         XCTAssertEqual(snapshot.agentVersion, "1.0.0")
+        XCTAssertEqual(snapshot.endpointUpdateVariant, BrewMDMAgentBuild.variant.endpointUpdateVariant)
         XCTAssertEqual(
             snapshot.sourceVersions,
             .init(homebrewVersion: "6.0.14", workbrewVersion: nil)

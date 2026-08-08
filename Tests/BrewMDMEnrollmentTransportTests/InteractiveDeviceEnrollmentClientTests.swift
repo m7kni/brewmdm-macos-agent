@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import CryptoKit
@@ -16,7 +17,7 @@ struct InteractiveDeviceEnrollmentClientTests {
       try await signingKey.publicKeyX963()
     )
     let initiation = Data(
-      #"{"messageType":"interactive-claim-initiation","proposedDeviceName":"Build Mac","proposedPlacement":"engineering/macos","protocolVersion":2,"publicKey":"\#(publicKey)"}"#
+      #"{"endpointUpdateVariant":"\#(BrewMDMAgentBuild.variant.rawValue)","messageType":"interactive-claim-initiation","proposedDeviceName":"Build Mac","proposedPlacement":"engineering/macos","protocolVersion":2,"publicKey":"\#(publicKey)"}"#
         .utf8
     )
     let claimSecretBytes = Data(0..<32)

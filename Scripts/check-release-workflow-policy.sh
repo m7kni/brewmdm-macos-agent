@@ -6,13 +6,15 @@ fail() {
     exit 1
 }
 
-test "$#" -eq 2 || fail
+test "$#" -eq 3 || fail
 workflow=$1
 packager=$2
+preinstall=$3
 test -f "$workflow" || fail
 test -f "$packager" || fail
+test -f "$preinstall" || fail
 
-protocol_revision='183d92d45b86670a36061a100797f6231214c36b'
+protocol_revision='6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 bao_action='rknightion/.github/.github/actions/bao-secret@0104f5892b5ad5414c98bfdc213430dce083ad80'
@@ -164,26 +166,42 @@ test "$(grep -Fxc '    --key-id "$BREWMDM_NOTARY_KEY_ID" \' "$packager")" -eq 1 
 test "$(grep -Fxc '    --issuer "$BREWMDM_NOTARY_ISSUER" \' "$packager")" -eq 1 || fail
 test "$(grep -Fxc ': "${BREWMDM_ENDPOINT_UPDATE_LIMITS:?set BREWMDM_ENDPOINT_UPDATE_LIMITS}"' "$packager")" -eq 1 || fail
 test "$(grep -Fxc ': "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"' "$packager")" -eq 1 || fail
+test "$(grep -Fxc ': "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"' "$packager")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \' "$packager")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNTIME_LIMITS" \' "$packager")" -eq 1 || fail
 # Test builds are supported, production builds are supported, and the two can
 # never be confused. The test-only escape hatch may appear ONLY as the gated
-# variable set by the trust_mode/roots-mode case below -- never as a literal
+# variable set by the build-variant case below -- never as a literal
 # assignment, and never in the packager. A production build leaves it empty.
 test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            test:test-only) endpoint_update_allow_test_only=1 ;;' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            production:production) endpoint_update_allow_test_only= ;;' "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'trust_mode=$BREWMDM_TRUST_MODE does not match trust roots mode=$roots_mode' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '      BREWMDM_TRUST_MODE: ${{ inputs.trust_mode }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            test) expected_root_eligibility=test-only; endpoint_update_allow_test_only=1 ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            production) expected_root_eligibility=production; endpoint_update_allow_test_only= ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT"; exit 1 ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test "$active_root_eligibility" = "$expected_root_eligibility"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}' "$workflow")" -eq 1 || fail
+if grep -Eq 'trust_mode|BREWMDM_TRUST_MODE|roots_mode|\["mode"\]' "$workflow"; then
+    fail
+fi
 # The artifact name carries the build kind, so a test-signed package cannot be
 # mistaken for a production one after download.
-test "$(grep -Fxc '          name: brewmdm-macos-agent-${{ inputs.trust_mode }}-${{ github.sha }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          name: brewmdm-macos-agent-${{ inputs.build_variant }}-${{ github.sha }}' "$workflow")" -eq 1 || fail
 # Any OTHER appearance of the escape-hatch ENVIRONMENT VARIABLE -- a literal
 # =1, an env: entry, a second invocation -- still fails. Only the gated
 # assignment above may set it. The lowercase shell variable is separately
 # pinned by the two case arms, so it cannot be reassigned unnoticed.
 test "$(grep -Fc 'BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY' "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'endpoint_update_allow_test_only' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc 'package_identifier="uk.brewmdm.agent.$BREWMDM_BUILD_VARIANT"' "$packager")" -eq 1 || fail
+test "$(grep -Fxc 'package_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"' "$packager")" -eq 1 || fail
+test "$(grep -Fc -- '--scripts "$package_scripts"' "$packager")" -eq 1 || fail
+test "$(grep -Fc 's/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g' "$packager")" -eq 1 || fail
+test "$(grep -Fxc "    test) other_package_identifier='uk.brewmdm.agent.production' ;;" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "    production) other_package_identifier='uk.brewmdm.agent.test' ;;" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc 'if /usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1; then' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'" "$preinstall")" -eq 1 || fail
+if grep -Fq -- '--scripts "$repo_root/Installer"' "$packager"; then
+    fail
+fi
 if grep -Eiq -- 'allow_test_only' "$packager"; then
     fail
 fi

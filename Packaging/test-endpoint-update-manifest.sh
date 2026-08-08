@@ -14,10 +14,11 @@ test -f "$limits"
 test -f "$roots_source"
 test -f "$signer"
 
-package="$temporary_directory/BrewMDM-0.3.0.pkg"
+package="$temporary_directory/BrewMDM-0.3.0-test.pkg"
 printf 'endpoint update package fixture\n' > "$package"
 BREWMDM_RELEASE_PACKAGE="$package" \
 BREWMDM_VERSION=0.3.0 \
+BREWMDM_BUILD_VARIANT=test \
 BREWMDM_SOURCE_REVISION=0123456789abcdef0123456789abcdef01234567 \
 BREWMDM_BUILD_TIMESTAMP=2026-08-07T10:00:00Z \
 BREWMDM_ENDPOINT_UPDATE_LIMITS="$limits" \
@@ -54,6 +55,7 @@ run_signer() {
     BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING="${test_rollout_ring:-canary}" \
     BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR=300 \
     BREWMDM_VERSION=0.3.0 \
+    BREWMDM_BUILD_VARIANT="${test_build_variant:-test}" \
         /usr/bin/xcrun swift "$signer"
 }
 
@@ -78,7 +80,9 @@ BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
 test "$(/usr/bin/plutil -extract projectTrustRootId raw -o - "$temporary_directory/manifest.json")" = \
     "$(/usr/bin/plutil -extract official.projectRelease.active.id raw -o - "$roots")"
 test "$(/usr/bin/plutil -extract packageIdentifier raw -o - "$temporary_directory/manifest.json")" = \
-    uk.brewmdm.agent
+    uk.brewmdm.agent.test
+test "$(/usr/bin/plutil -extract releaseVersion raw -o - "$temporary_directory/manifest.json")" = \
+    0.3.0-test
 test "$(/usr/bin/plutil -extract packageSizeBytes raw -o - "$temporary_directory/manifest.json")" = \
     "$(/usr/bin/stat -f '%z' "$package")"
 issued_at=$(/usr/bin/plutil -extract issuedAt raw -o - "$temporary_directory/manifest.json")
@@ -98,6 +102,20 @@ if BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer \
 fi
 test ! -s "$temporary_directory/permissions.stdout"
 test "$(cat "$temporary_directory/permissions.stderr")" = \
+    'endpoint update manifest generation failed'
+test ! -e "$temporary_directory/manifest.json"
+
+/bin/chmod 0600 "$private_key"
+test_build_variant=production
+export test_build_variant
+if BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer \
+    >"$temporary_directory/production.stdout" 2>"$temporary_directory/production.stderr"; then
+    echo 'endpoint update signer accepted test-only roots for a production build' >&2
+    exit 1
+fi
+unset test_build_variant
+test ! -s "$temporary_directory/production.stdout"
+test "$(cat "$temporary_directory/production.stderr")" = \
     'endpoint update manifest generation failed'
 test ! -e "$temporary_directory/manifest.json"
 

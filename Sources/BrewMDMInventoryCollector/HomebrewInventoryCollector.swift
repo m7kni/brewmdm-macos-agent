@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMInventoryCore
 import BrewMDMProtocol
 import Foundation
@@ -166,6 +167,7 @@ public struct HomebrewInventoryCollector: Sendable {
             let snapshot = HomebrewInventorySnapshotV2(
                 collectedAt: collectedAt,
                 agentVersion: agentVersion,
+                endpointUpdateVariant: BrewMDMAgentBuild.variant.endpointUpdateVariant,
                 sourceVersions: sourceVersions,
                 content: content,
                 contentHash: try HomebrewInventoryConformance.contentHash(for: content)

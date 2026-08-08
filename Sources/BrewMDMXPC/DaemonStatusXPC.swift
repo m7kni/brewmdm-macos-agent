@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import BrewMDMBuild
 import Foundation
 
 public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
@@ -80,6 +81,7 @@ public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
 }
 
 public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
+  public let buildVariant: BrewMDMAgentBuildVariant
   public let state: BrewMDMDaemonStatusState
   public let blockingReason: BrewMDMDaemonBlockingReason?
   public let verificationURI: String?
@@ -93,6 +95,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
 
   public init(state: BrewMDMDaemonStatusState) {
     precondition(state != .awaitingApproval && state != .enrolledNotConverging)
+    buildVariant = BrewMDMAgentBuild.variant
     self.state = state
     blockingReason = nil
     verificationURI = nil
@@ -206,6 +209,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     expiresAt: UInt64,
     locatorRotated: Bool
   ) {
+    buildVariant = BrewMDMAgentBuild.variant
     self.state = state
     blockingReason = nil
     self.verificationURI = verificationURI
@@ -226,6 +230,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     activeOperation: BrewMDMDaemonOperationSummary?,
     recentOperation: BrewMDMDaemonOperationSummary?
   ) {
+    buildVariant = BrewMDMAgentBuild.variant
     self.state = state
     self.blockingReason = blockingReason
     verificationURI = nil
@@ -549,6 +554,12 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         of: NSUUID.self,
         forKey: "requestIdentifier"
       ) as UUID?,
+      let rawBuildVariant = coder.decodeObject(
+        of: NSString.self,
+        forKey: "buildVariant"
+      ) as String?,
+      let buildVariant = BrewMDMAgentBuildVariant(rawValue: rawBuildVariant),
+      buildVariant == BrewMDMAgentBuild.variant,
       let rawState = coder.decodeObject(of: NSString.self, forKey: "state") as String?,
       let state = BrewMDMDaemonStatusState(rawValue: rawState),
       let rawCompliance = coder.decodeObject(
@@ -626,6 +637,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
 
   public func encode(with coder: NSCoder) {
     coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
+    coder.encode(snapshot.buildVariant.rawValue as NSString, forKey: "buildVariant")
     coder.encode(snapshot.state.rawValue as NSString, forKey: "state")
     coder.encode(snapshot.blockingReason?.rawValue as NSString?, forKey: "blockingReason")
     coder.encode(snapshot.compliance.rawValue as NSString, forKey: "compliance")

@@ -37,6 +37,7 @@ if $validate_only; then
 fi
 
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
+: "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"
 : "${BREWMDM_SOURCE_REVISION:?set BREWMDM_SOURCE_REVISION}"
 : "${BREWMDM_BUILD_TIMESTAMP:?set BREWMDM_BUILD_TIMESTAMP}"
 case "$BREWMDM_SOURCE_REVISION" in
@@ -47,6 +48,12 @@ case "$BREWMDM_BUILD_TIMESTAMP" in
     ????-??-??T??:??:??Z) ;;
     *) exit 1 ;;
 esac
+case "$BREWMDM_BUILD_VARIANT" in
+    test|production) ;;
+    *) exit 1 ;;
+esac
+package_identifier="uk.brewmdm.agent.$BREWMDM_BUILD_VARIANT"
+package_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"
 
 package_directory=$(CDPATH= cd -- "$(dirname -- "$BREWMDM_RELEASE_PACKAGE")" && pwd)
 package_filename=$(basename -- "$BREWMDM_RELEASE_PACKAGE")
@@ -69,8 +76,8 @@ printf '%s  %s\n' "$digest" "$package_filename" > "$temporary_sidecar"
 /usr/bin/plutil -insert schemaVersion -string brewmdm.release-provenance/v1 "$temporary_provenance_plist"
 /usr/bin/plutil -insert package -dictionary "$temporary_provenance_plist"
 /usr/bin/plutil -insert package.filename -string "$package_filename" "$temporary_provenance_plist"
-/usr/bin/plutil -insert package.identifier -string uk.brewmdm.agent "$temporary_provenance_plist"
-/usr/bin/plutil -insert package.version -string "$BREWMDM_VERSION" "$temporary_provenance_plist"
+/usr/bin/plutil -insert package.identifier -string "$package_identifier" "$temporary_provenance_plist"
+/usr/bin/plutil -insert package.version -string "$package_version" "$temporary_provenance_plist"
 /usr/bin/plutil -insert package.sha256 -string "$digest" "$temporary_provenance_plist"
 /usr/bin/plutil -insert package.byteSize -integer "$byte_size" "$temporary_provenance_plist"
 /usr/bin/plutil -insert source -dictionary "$temporary_provenance_plist"
@@ -78,6 +85,7 @@ printf '%s  %s\n' "$digest" "$package_filename" > "$temporary_sidecar"
 /usr/bin/plutil -insert source.revision -string "$BREWMDM_SOURCE_REVISION" "$temporary_provenance_plist"
 /usr/bin/plutil -insert build -dictionary "$temporary_provenance_plist"
 /usr/bin/plutil -insert build.timestamp -string "$BREWMDM_BUILD_TIMESTAMP" "$temporary_provenance_plist"
+/usr/bin/plutil -insert build.variant -string "$BREWMDM_BUILD_VARIANT" "$temporary_provenance_plist"
 /usr/bin/plutil -convert json -o "$temporary_provenance" "$temporary_provenance_plist"
 
 /bin/mv -f -- "$temporary_sidecar" "$sidecar"

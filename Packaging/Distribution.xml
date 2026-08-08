@@ -4,10 +4,10 @@
     <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
     <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
     <choices-outline>
-        <line choice="uk.brewmdm.agent"/>
+        <line choice="__BREWMDM_PACKAGE_IDENTIFIER__"/>
     </choices-outline>
-    <choice id="uk.brewmdm.agent" visible="false">
-        <pkg-ref id="uk.brewmdm.agent"/>
+    <choice id="__BREWMDM_PACKAGE_IDENTIFIER__" visible="false">
+        <pkg-ref id="__BREWMDM_PACKAGE_IDENTIFIER__"/>
     </choice>
-    <pkg-ref id="uk.brewmdm.agent" version="__BREWMDM_VERSION__">BrewMDMAgent.pkg</pkg-ref>
+    <pkg-ref id="__BREWMDM_PACKAGE_IDENTIFIER__" version="__BREWMDM_PACKAGE_VERSION__">BrewMDMAgent.pkg</pkg-ref>
 </installer-gui-script>

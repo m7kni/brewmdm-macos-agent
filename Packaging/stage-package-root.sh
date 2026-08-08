@@ -4,7 +4,13 @@ set -eu
 : "${BREWMDM_RELEASE_ARTIFACTS:?set BREWMDM_RELEASE_ARTIFACTS}"
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
+: "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"
 : "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
+
+case "$BREWMDM_BUILD_VARIANT" in
+    test|production) ;;
+    *) exit 1 ;;
+esac
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
@@ -37,10 +43,15 @@ stage_bundle_plist() {
     destination=$2
     test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$source")" = \
         __BREWMDM_VERSION__
+    test "$(/usr/bin/plutil -extract BrewMDMBuildVariant raw -o - "$source")" = \
+        __BREWMDM_BUILD_VARIANT__
     stage_plist "$source" "$destination"
     /usr/bin/plutil -replace CFBundleShortVersionString -string "$BREWMDM_VERSION" "$destination"
+    /usr/bin/plutil -replace BrewMDMBuildVariant -string "$BREWMDM_BUILD_VARIANT" "$destination"
     test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$destination")" = \
         "$BREWMDM_VERSION"
+    test "$(/usr/bin/plutil -extract BrewMDMBuildVariant raw -o - "$destination")" = \
+        "$BREWMDM_BUILD_VARIANT"
 }
 
 application_support="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM"

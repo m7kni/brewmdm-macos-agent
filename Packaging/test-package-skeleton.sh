@@ -18,8 +18,13 @@ package_root="$temporary_root/root"
 expanded="$temporary_root/expanded"
 component="$temporary_root/BrewMDMAgent.pkg"
 component_plist="$repo_root/Packaging/BrewMDM-components.plist"
+package_scripts="$temporary_root/package-scripts"
 umask 077
-mkdir -p "$package_root"
+mkdir -p "$package_root" "$package_scripts"
+/usr/bin/sed 's/__BREWMDM_BUILD_VARIANT__/production/g' \
+    "$repo_root/Installer/preinstall" > "$package_scripts/preinstall"
+/bin/cp "$repo_root/Installer/postinstall" "$package_scripts/postinstall"
+/bin/chmod 755 "$package_scripts/preinstall" "$package_scripts/postinstall"
 
 /usr/bin/plutil -lint "$component_plist" >/dev/null
 test "$(/usr/libexec/PlistBuddy -c 'Print :0:RootRelativeBundlePath' "$component_plist")" = \
@@ -41,8 +46,8 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleIsRelocatable' "$component_pl
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleHasStrictIdentifier' "$component_plist")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_plist")" = upgrade
 
-/usr/bin/swift build -c release
-release_artifacts=$(/usr/bin/swift build -c release --show-bin-path)
+BREWMDM_BUILD_VARIANT=production /usr/bin/swift build -c release
+release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build -c release --show-bin-path)
 for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm-cli BrewMDM
 do
     test -f "$release_artifacts/$executable"
@@ -51,6 +56,7 @@ done
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
 BREWMDM_VERSION=0.0.0 \
+BREWMDM_BUILD_VARIANT=production \
 BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
 
@@ -73,9 +79,19 @@ check_installer_script_mode "$repo_root/Installer/postinstall"
 preinstall_diagnostic='preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
 preinstall_test_script="$temporary_root/preinstall"
 homebrew_prefix="$temporary_root/homebrew"
+receipt_database="$temporary_root/package-receipts"
+installed_app="$temporary_root/installed/BrewMDM.app"
+installed_daemon="$temporary_root/installed/BrewMDMDaemon.app"
+installed_containment="$temporary_root/installed/BrewMDMContainment.app"
 
 prepare_preinstall_test_script() {
+    incoming_variant=${1:-production}
     /usr/bin/sed \
+        -e "s/__BREWMDM_BUILD_VARIANT__/$incoming_variant/g" \
+        -e "s#/usr/sbin/pkgutil --pkg-info \"\$other_package_identifier\"#/usr/bin/grep -Fx \"\$other_package_identifier\" \"$receipt_database\"#" \
+        -e "s#/Applications/BrewMDM.app#$installed_app#g" \
+        -e "s#/Library/Application Support/BrewMDM/BrewMDMDaemon.app#$installed_daemon#g" \
+        -e "s#/Library/Application Support/BrewMDM/BrewMDMContainment.app#$installed_containment#g" \
         -e "s#if \\[ ! -d /opt/homebrew \\] || \\[ -L /opt/homebrew \\]; then#if [ ! -d $homebrew_prefix ] || [ -L $homebrew_prefix ]; then#" \
         -e "s#if \\[ ! -f /opt/homebrew/bin/brew \\] || \\[ -L /opt/homebrew/bin/brew \\]; then#if [ ! -f $homebrew_prefix/bin/brew ] || [ -L $homebrew_prefix/bin/brew ]; then#" \
         -e 's#$(/usr/bin/id -u)#0#g' \
@@ -102,6 +118,57 @@ expect_preinstall_homebrew_failure() {
     fi
 }
 
+expect_preinstall_cross_variant_receipt_failure() {
+    incoming_variant=$1
+    installed_variant=$2
+    stderr_path="$temporary_root/preinstall-$incoming_variant-over-$installed_variant.stderr"
+
+    printf '%s\n' "uk.brewmdm.agent.$installed_variant" > "$receipt_database"
+    /bin/rm -rf -- "$installed_app" "$installed_daemon" "$installed_containment"
+    prepare_preinstall_test_script "$incoming_variant"
+
+    set +e
+    "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
+    status=$?
+    set -e
+
+    if [ "$status" -ne 65 ]; then
+        echo "preinstall $incoming_variant over $installed_variant expected exit 65, got $status" >&2
+        exit 1
+    fi
+    if ! /usr/bin/grep -F 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.' "$stderr_path" >/dev/null; then
+        echo "preinstall $incoming_variant over $installed_variant did not write the cross-variant receipt diagnostic to stderr" >&2
+        exit 1
+    fi
+}
+
+expect_preinstall_same_variant_receipt_to_pass_receipt_guard() {
+    incoming_variant=$1
+    stderr_path="$temporary_root/preinstall-$incoming_variant-over-$incoming_variant.stderr"
+
+    printf '%s\n' "uk.brewmdm.agent.$incoming_variant" > "$receipt_database"
+    /bin/rm -rf -- "$installed_app" "$installed_daemon" "$installed_containment" "$homebrew_prefix"
+    prepare_preinstall_test_script "$incoming_variant"
+
+    set +e
+    "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
+    status=$?
+    set -e
+
+    if [ "$status" -ne 65 ]; then
+        echo "preinstall $incoming_variant over $incoming_variant expected the later Homebrew guard to exit 65, got $status" >&2
+        exit 1
+    fi
+    if ! /usr/bin/grep -F "$preinstall_diagnostic" "$stderr_path" >/dev/null; then
+        echo "preinstall $incoming_variant over $incoming_variant did not reach the later Homebrew guard" >&2
+        exit 1
+    fi
+    if /usr/bin/grep -F 'preinstall: refusing cross-variant install' "$stderr_path" >/dev/null; then
+        echo "preinstall $incoming_variant over $incoming_variant was refused as cross-variant" >&2
+        exit 1
+    fi
+}
+
 /bin/rm -rf -- "$homebrew_prefix"
 prepare_preinstall_test_script
 expect_preinstall_homebrew_failure directory-missing
@@ -113,6 +180,24 @@ expect_preinstall_homebrew_failure brew-missing
 /bin/ln -s /usr/bin/true "$homebrew_prefix/bin/brew"
 prepare_preinstall_test_script
 expect_preinstall_homebrew_failure brew-symlinked
+
+expect_preinstall_cross_variant_receipt_failure production test
+expect_preinstall_cross_variant_receipt_failure test production
+expect_preinstall_same_variant_receipt_to_pass_receipt_guard production
+
+: > "$receipt_database"
+/bin/rm -rf -- "$installed_app" "$installed_daemon" "$installed_containment"
+/bin/mkdir -p "$installed_app/Contents"
+/usr/bin/plutil -create xml1 "$installed_app/Contents/Info.plist"
+/usr/bin/plutil -insert BrewMDMBuildVariant -string test "$installed_app/Contents/Info.plist"
+prepare_preinstall_test_script
+set +e
+"$preinstall_test_script" ignored ignored / >/dev/null 2>"$temporary_root/preinstall-variant.stderr"
+status=$?
+set -e
+test "$status" -eq 65
+/usr/bin/grep -F 'preinstall: refusing to replace an installed BrewMDM build with a different variant; uninstall and re-enrol first.' \
+    "$temporary_root/preinstall-variant.stderr" >/dev/null
 
 for directory in \
     "$package_root/Applications/BrewMDM.app" \
@@ -158,6 +243,7 @@ check_extracted_daemon_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = brewmdmd
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = uk.brewmdm.daemon
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
+    test "$(/usr/libexec/PlistBuddy -c 'Print :BrewMDMBuildVariant' "$bundle/Contents/Info.plist")" = production
     test ! -e "$bundle/Contents/embedded.provisionprofile"
 	check_extracted_executable \
 		/Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd \
@@ -172,6 +258,7 @@ check_extracted_containment_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = brewmdm-containment
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = uk.brewmdm.containment
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
+    test "$(/usr/libexec/PlistBuddy -c 'Print :BrewMDMBuildVariant' "$bundle/Contents/Info.plist")" = production
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     check_extracted_executable \
         /Library/Application\ Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment \
@@ -186,6 +273,7 @@ check_extracted_app_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = uk.brewmdm.app
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$bundle/Contents/Info.plist")" = APPL
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
+    test "$(/usr/libexec/PlistBuddy -c 'Print :BrewMDMBuildVariant' "$bundle/Contents/Info.plist")" = production
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$bundle/Contents/Info.plist")" = true
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     check_extracted_executable /Applications/BrewMDM.app/Contents/MacOS/BrewMDM uk.brewmdm.app
@@ -268,9 +356,9 @@ sign_payload "$package_root/usr/local/bin/brewmdm" uk.brewmdm.cli
 /usr/bin/pkgbuild \
     --root "$package_root" \
     --component-plist "$component_plist" \
-    --scripts "$repo_root/Installer" \
-    --identifier uk.brewmdm.agent \
-    --version 0.0.0 \
+    --scripts "$package_scripts" \
+    --identifier uk.brewmdm.agent.production \
+    --version 0.0.0-production \
     --install-location / \
     --ownership recommended \
     "$component"
@@ -310,6 +398,10 @@ test -f "$expanded/Scripts/postinstall"
 check_mode "$expanded/Scripts/preinstall" 755
 check_mode "$expanded/Scripts/postinstall" 755
 /bin/sh -n "$expanded/Scripts/preinstall" "$expanded/Scripts/postinstall"
+test "$(/usr/bin/sed -n 's/^build_variant="\([^"]*\)"$/\1/p' "$expanded/Scripts/preinstall")" = production
+if /usr/bin/grep -F '__BREWMDM_BUILD_VARIANT__' "$expanded/Scripts/preinstall" >/dev/null; then
+    exit 1
+fi
 for label in uk.brewmdm.containment uk.brewmdm.daemon uk.brewmdm.root-helper
 do
     /usr/bin/grep -F "restart_system_service $label" "$expanded/Scripts/postinstall" >/dev/null

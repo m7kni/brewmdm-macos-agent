@@ -3,6 +3,7 @@
 set -eu
 
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
+: "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"
 : "${BREWMDM_SIGNING_IDENTITY:?set BREWMDM_SIGNING_IDENTITY}"
 : "${BREWMDM_APPLICATION_SIGNING_IDENTITY:?set BREWMDM_APPLICATION_SIGNING_IDENTITY}"
 : "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
@@ -32,17 +33,39 @@ fi
 : "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+case "$BREWMDM_BUILD_VARIANT" in
+    test|production) ;;
+    *) exit 64 ;;
+esac
+package_identifier="uk.brewmdm.agent.$BREWMDM_BUILD_VARIANT"
+package_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"
 component_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDMAgent.pkg"
 distribution="$BREWMDM_PACKAGE_OUTPUT/Distribution.xml"
-product_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-$BREWMDM_VERSION.pkg"
+product_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-$package_version.pkg"
 
 /bin/mkdir -p "$BREWMDM_PACKAGE_OUTPUT"
+package_scripts=$(/usr/bin/mktemp -d "$BREWMDM_PACKAGE_OUTPUT/package-scripts.XXXXXX")
+case "$package_scripts" in
+    "$BREWMDM_PACKAGE_OUTPUT"/package-scripts.*) ;;
+    *) exit 64 ;;
+esac
+trap '/bin/rm -rf -- "$package_scripts"' EXIT HUP INT TERM
+/usr/bin/sed "s/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g" \
+    "$repo_root/Installer/preinstall" > "$package_scripts/preinstall"
+/bin/cp "$repo_root/Installer/postinstall" "$package_scripts/postinstall"
+/bin/chmod 755 "$package_scripts/preinstall" "$package_scripts/postinstall"
+if /usr/bin/grep -F '__BREWMDM_BUILD_VARIANT__' "$package_scripts/preinstall" >/dev/null; then
+    exit 65
+fi
 BREWMDM_RELEASE_ARTIFACTS="$BREWMDM_RELEASE_ARTIFACTS" \
 BREWMDM_PACKAGE_ROOT="$BREWMDM_PACKAGE_ROOT" \
 BREWMDM_VERSION="$BREWMDM_VERSION" \
+BREWMDM_BUILD_VARIANT="$BREWMDM_BUILD_VARIANT" \
 BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNTIME_LIMITS" \
     "$repo_root/Packaging/stage-package-root.sh"
-/usr/bin/sed "s/__BREWMDM_VERSION__/$BREWMDM_VERSION/g" \
+/usr/bin/sed \
+    -e "s/__BREWMDM_PACKAGE_IDENTIFIER__/$package_identifier/g" \
+    -e "s/__BREWMDM_PACKAGE_VERSION__/$package_version/g" \
     "$repo_root/Packaging/Distribution.xml" > "$distribution"
 
 sign_payload() {
@@ -91,9 +114,9 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
 /usr/bin/pkgbuild \
     --root "$BREWMDM_PACKAGE_ROOT" \
     --component-plist "$repo_root/Packaging/BrewMDM-components.plist" \
-    --scripts "$repo_root/Installer" \
-    --identifier uk.brewmdm.agent \
-    --version "$BREWMDM_VERSION" \
+    --scripts "$package_scripts" \
+    --identifier "$package_identifier" \
+    --version "$package_version" \
     --install-location / \
     --ownership recommended \
     $brewmdm_keychain_option \
@@ -116,6 +139,7 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
 /usr/sbin/spctl --assess --type install --verbose=4 "$product_pkg"
 BREWMDM_RELEASE_PACKAGE="$product_pkg" \
 BREWMDM_VERSION="$BREWMDM_VERSION" \
+BREWMDM_BUILD_VARIANT="$BREWMDM_BUILD_VARIANT" \
 BREWMDM_SOURCE_REVISION="$BREWMDM_SOURCE_REVISION" \
 BREWMDM_BUILD_TIMESTAMP="$BREWMDM_BUILD_TIMESTAMP" \
 BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \

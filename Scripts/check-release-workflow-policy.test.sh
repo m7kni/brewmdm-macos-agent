@@ -5,6 +5,7 @@ repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 checker="$repo_root/Scripts/check-release-workflow-policy.sh"
 workflow="$repo_root/.github/workflows/release-package.yml"
 packager="$repo_root/Packaging/build-package.sh"
+preinstall="$repo_root/Installer/preinstall"
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-release-workflow-policy.XXXXXX")
 trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 
@@ -12,7 +13,8 @@ expect_failure() {
     name=$1
     candidate_workflow=$2
     candidate_packager=$3
-    if "$checker" "$candidate_workflow" "$candidate_packager" \
+    candidate_preinstall=${4:-$preinstall}
+    if "$checker" "$candidate_workflow" "$candidate_packager" "$candidate_preinstall" \
         >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
         echo "release workflow policy unexpectedly accepted $name" >&2
         exit 1
@@ -21,7 +23,7 @@ expect_failure() {
     test "$(cat "$temporary_root/$name.stderr")" = 'restricted release workflow policy failed'
 }
 
-"$checker" "$workflow" "$packager"
+"$checker" "$workflow" "$packager" "$preinstall"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/workflow_dispatch:/workflow_dispatch:\n  push:/' "$temporary_root/workflow.yml"
@@ -42,7 +44,7 @@ expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/183d92d45b86670a36061a100797f6231214c36b/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+    's/6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
@@ -135,7 +137,7 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure missing-update-manifest-signing "$temporary_root/workflow.yml" "$packager"
 
-# Test builds are supported, but only through the gated trust_mode case. An
+# Test builds are supported, but only through the gated build-variant case. An
 # unconditional escape hatch must still fail: that is the difference between
 # "this build is declared a test build" and "any build may sign with test roots".
 cp "$workflow" "$temporary_root/workflow.yml"
@@ -146,26 +148,25 @@ expect_failure test-root-release-signing "$temporary_root/workflow.yml" "$packag
 
 # A production build must never receive the escape hatch.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/production:production\) endpoint_update_allow_test_only= ;;/production:production) endpoint_update_allow_test_only=1 ;;/' \
+perl -0pi -e 's/production\) expected_root_eligibility=production; endpoint_update_allow_test_only= ;;/production) expected_root_eligibility=production; endpoint_update_allow_test_only=1 ;;/' \
     "$temporary_root/workflow.yml"
 expect_failure production-build-with-test-roots "$temporary_root/workflow.yml" "$packager"
 
-# Dropping the fail-closed arm would let a mismatched trust_mode fall through
-# silently -- a test build dispatched against production roots, or the reverse.
+# Dropping the fail-closed arm would let an unknown build variant fall through.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's{^ +\Q*) echo "::error::trust_mode\E[^\n]*\n}{}m' "$temporary_root/workflow.yml"
-expect_failure missing-trust-mode-consistency-check "$temporary_root/workflow.yml" "$packager"
+perl -0pi -e 's/^            \*\).*\n//m' "$temporary_root/workflow.yml"
+expect_failure missing-build-variant-consistency-check "$temporary_root/workflow.yml" "$packager"
 
 # The artifact name must carry the build kind so a test-signed package cannot be
 # mistaken for a production one after download.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's#name: brewmdm-macos-agent-\$\{\{ inputs\.trust_mode \}\}-\$\{\{ github\.sha \}\}#name: brewmdm-macos-agent-unlabelled#' \
+perl -0pi -e 's#name: brewmdm-macos-agent-\$\{\{ inputs\.build_variant \}\}-\$\{\{ github\.sha \}\}#name: brewmdm-macos-agent-unlabelled#' \
     "$temporary_root/workflow.yml"
 expect_failure unlabelled-artifact "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's#^ +BREWMDM_TRUST_MODE: \$\{\{ inputs\.trust_mode \}\}\n##m' "$temporary_root/workflow.yml"
-expect_failure missing-trust-mode-input "$temporary_root/workflow.yml" "$packager"
+perl -0pi -e 's#^ +BREWMDM_BUILD_VARIANT: \$\{\{ inputs\.build_variant \}\}\n##m' "$temporary_root/workflow.yml"
+expect_failure missing-build-variant-input "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
@@ -198,6 +199,16 @@ cp "$packager" "$temporary_root/build-package.sh"
 perl -0pi -e 's/--key "\$BREWMDM_NOTARY_KEY"/--keychain-profile legacy/' \
     "$temporary_root/build-package.sh"
 expect_failure keychain-profile "$workflow" "$temporary_root/build-package.sh"
+
+cp "$packager" "$temporary_root/build-package.sh"
+perl -0pi -e 's/--scripts "\$package_scripts"/--scripts "\$repo_root\/Installer"/' \
+    "$temporary_root/build-package.sh"
+expect_failure untemplated-installer-scripts "$workflow" "$temporary_root/build-package.sh"
+
+cp "$preinstall" "$temporary_root/preinstall"
+perl -0pi -e 's#/usr/sbin/pkgutil --pkg-info#/usr/bin/false --pkg-info#' \
+    "$temporary_root/preinstall"
+expect_failure disabled-cross-variant-receipt-guard "$workflow" "$packager" "$temporary_root/preinstall"
 
 cp "$packager" "$temporary_root/build-package.sh"
 printf '\nxcrun notarytool store-credentials legacy\n' >> "$temporary_root/build-package.sh"

@@ -1,4 +1,7 @@
 import BrewMDMProtocol
+#if BREWMDM_BUILD_VARIANT_TEST
+import BrewMDMProtocolTestTrust
+#endif
 import CryptoKit
 import Foundation
 
@@ -83,8 +86,7 @@ package enum EndpointUpdateRollbackFloorAcceptance: Equatable, Sendable {
 
 package enum EndpointUpdateProductionRootVerifier {
     package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        guard EndpointUpdateTrustRootsV1.mode == "production",
-              let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
+        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
               (try? EndpointUpdateProtocolV1.verifyManifest(manifest)) == true
         else {
             return nil
@@ -94,8 +96,7 @@ package enum EndpointUpdateProductionRootVerifier {
     }
 
     package static func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        guard EndpointUpdateTrustRootsV1.mode == "production",
-              let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
+        guard let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
               (try? EndpointUpdateProtocolV1.verifyRollbackDirective(directive)) == true
         else {
             return nil
@@ -117,14 +118,13 @@ package struct EndpointUpdateProductionRootSignatureVerifier: EndpointUpdateSign
     }
 }
 
-// This boundary is intentionally unavailable to production roots. It exercises
-// only roots carried by an explicitly test-only protocol artifact; both calls
-// fail closed once that artifact enters production mode.
+#if BREWMDM_BUILD_VARIANT_TEST
+// This boundary is compiled only into the test build. Production builds do not
+// link BrewMDMProtocolTestTrust and physically lack these verifier entry points.
 package enum EndpointUpdateTestRootVerifier {
     package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        guard EndpointUpdateTrustRootsV1.mode == "test-only",
-              let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
-              (try? EndpointUpdateProtocolV1.verifyManifestTestVector(manifest)) == true
+        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
+              (try? EndpointUpdateTestTrustV1.verifyManifestTestVector(manifest)) == true
         else {
             return nil
         }
@@ -133,9 +133,8 @@ package enum EndpointUpdateTestRootVerifier {
     }
 
     package static func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        guard EndpointUpdateTrustRootsV1.mode == "test-only",
-              let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
-              (try? EndpointUpdateProtocolV1.verifyRollbackDirectiveTestVector(directive)) == true
+        guard let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
+              (try? EndpointUpdateTestTrustV1.verifyRollbackDirectiveTestVector(directive)) == true
         else {
             return nil
         }
@@ -155,6 +154,7 @@ package struct EndpointUpdateTestRootSignatureVerifier: EndpointUpdateSignatureV
         EndpointUpdateTestRootVerifier.verifyRollbackDirectiveTransport(data)
     }
 }
+#endif
 
 package struct EndpointUpdateStager<
     Store: EndpointUpdateStagingStore,
@@ -337,6 +337,7 @@ package struct EndpointUpdateStager<
     }
 }
 
+#if BREWMDM_BUILD_VARIANT_TEST
 package extension EndpointUpdateStager where Verifier == EndpointUpdateTestRootSignatureVerifier {
     init(
         store: Store,
@@ -353,3 +354,4 @@ package extension EndpointUpdateStager where Verifier == EndpointUpdateTestRootS
         )
     }
 }
+#endif

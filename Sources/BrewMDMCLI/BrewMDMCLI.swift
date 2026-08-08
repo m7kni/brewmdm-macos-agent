@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMXPC
 import Darwin
 
@@ -64,7 +65,7 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
             return Self.present(try await client.status())
         } catch {
             return BrewMDMEnrollmentStatusCLIResult(
-                standardOutput: "unavailable\n",
+                standardOutput: "build variant: \(BrewMDMAgentBuild.variant.rawValue)\nunavailable\n",
                 exitStatus: EXIT_FAILURE
             )
         }
@@ -73,31 +74,32 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
     private static func present(
         _ snapshot: BrewMDMDaemonStatusSnapshot
     ) -> BrewMDMEnrollmentStatusCLIResult {
+        let variant = "build variant: \(snapshot.buildVariant.rawValue)\n"
         switch snapshot.state {
         case .starting:
             return BrewMDMEnrollmentStatusCLIResult(
-                standardOutput: "enrollment starting\n",
+                standardOutput: variant + "enrollment starting\n",
                 exitStatus: EXIT_SUCCESS
             )
         case .enrolled:
             return BrewMDMEnrollmentStatusCLIResult(
-                standardOutput: "enrolled\n",
+                standardOutput: variant + "enrolled\n",
                 exitStatus: EXIT_SUCCESS
             )
         case .enrolledNotConverging:
             guard let reason = snapshot.blockingReason else {
                 return BrewMDMEnrollmentStatusCLIResult(
-                    standardOutput: "unavailable\n",
+                    standardOutput: variant + "unavailable\n",
                     exitStatus: EXIT_FAILURE
                 )
             }
             return BrewMDMEnrollmentStatusCLIResult(
-                standardOutput: "enrolled but not converging: \(reason.rawValue)\n",
+                standardOutput: variant + "enrolled but not converging: \(reason.rawValue)\n",
                 exitStatus: EXIT_FAILURE
             )
         case .failedClosed:
             return BrewMDMEnrollmentStatusCLIResult(
-                standardOutput: "enrollment blocked\n",
+                standardOutput: variant + "enrollment blocked\n",
                 exitStatus: EXIT_FAILURE
             )
         case .awaitingApproval:
@@ -106,7 +108,7 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
                   let expiry = snapshot.expiresAt
             else {
                 return BrewMDMEnrollmentStatusCLIResult(
-                    standardOutput: "unavailable\n",
+                    standardOutput: variant + "unavailable\n",
                     exitStatus: EXIT_FAILURE
                 )
             }
@@ -114,7 +116,7 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
                 ? "Enrollment code rotated. The previous code is invalid.\n"
                 : ""
             return BrewMDMEnrollmentStatusCLIResult(
-                standardOutput: rotation
+                standardOutput: variant + rotation
                     + "Current enrollment code: \(code)\n"
                     + "Verification URL: \(uri)\n"
                     + "Expires at: \(expiry)\n"

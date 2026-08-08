@@ -10,14 +10,18 @@ test "$#" -eq 1 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-revision='183d92d45b86670a36061a100797f6231214c36b'
+revision='6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a'
 cache_action='actions/cache@5a3ec84eff668545956fd18022155c47e93e2684'
-swiftpm_test_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-test-\${{ hashFiles('Package.swift', 'Package.resolved') }}"
+swiftpm_test_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}"
 swiftpm_release_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-release-\${{ hashFiles('Package.swift', 'Package.resolved') }}"
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 5 || fail
 test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 9 || fail

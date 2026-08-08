@@ -42,7 +42,6 @@ private struct TrustRoots: Decodable {
         let rollback: TrustRootRole
     }
 
-    let mode: String
     let official: Official
 }
 
@@ -261,6 +260,7 @@ private func generate() throws {
     let maximumMacOSVersion = try requiredEnvironment("BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION")
     let developerTeamIdentifier = try requiredEnvironment("BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER")
     let version = try requiredEnvironment("BREWMDM_VERSION")
+    let buildVariant = try requiredEnvironment("BREWMDM_BUILD_VARIANT")
     let channel = try requiredEnvironment("BREWMDM_ENDPOINT_UPDATE_CHANNEL")
     let rolloutRing = try requiredEnvironment("BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING")
     guard let rollbackFloor = UInt64(
@@ -269,18 +269,27 @@ private func generate() throws {
         throw ManifestGenerationError.failed
     }
 
-    guard roots.mode == "production"
-        || (roots.mode == "test-only"
-            && ProcessInfo.processInfo.environment["BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY"] == "1")
+    let requiredEligibility: String
+    switch buildVariant {
+    case "test":
+        requiredEligibility = "test-only"
+        guard ProcessInfo.processInfo.environment["BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY"] == "1"
+        else { throw ManifestGenerationError.failed }
+    case "production":
+        requiredEligibility = "production"
+        guard ProcessInfo.processInfo.environment["BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY"] == nil
+            || ProcessInfo.processInfo.environment["BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY"] == ""
+        else { throw ManifestGenerationError.failed }
+    default:
+        throw ManifestGenerationError.failed
+    }
+    guard roots.official.projectRelease.active.eligibility == requiredEligibility,
+          roots.official.rollback.active.eligibility == requiredEligibility
     else {
         throw ManifestGenerationError.failed
     }
-    guard roots.official.projectRelease.active.eligibility == roots.mode,
-          roots.official.rollback.active.eligibility == roots.mode
-    else {
-        throw ManifestGenerationError.failed
-    }
-    guard roots.mode == "production" || roots.official.projectRelease.active.id.contains("staging")
+    guard requiredEligibility == "production"
+        || roots.official.projectRelease.active.id.contains("staging")
     else {
         throw ManifestGenerationError.failed
     }
@@ -316,7 +325,8 @@ private func generate() throws {
           packageSize <= limits.maximumPackageSizeBytes,
           provenance.package.byteSize == packageSize,
           provenance.package.sha256 == packageDigestHex,
-          provenance.package.version == version,
+          provenance.package.identifier == "uk.brewmdm.agent.\(buildVariant)",
+          provenance.package.version == "\(version)-\(buildVariant)",
           valid(
               provenance.package.identifier,
               pattern: "^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$",

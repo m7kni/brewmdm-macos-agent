@@ -327,6 +327,7 @@ private func reportSnapshot() throws -> HomebrewInventorySnapshotV2 {
     return HomebrewInventorySnapshotV2(
         collectedAt: "2026-08-03T08:00:00.000Z",
         agentVersion: "1.0.0",
+        endpointUpdateVariant: .production,
         sourceVersions: .init(homebrewVersion: "6.0.14", workbrewVersion: nil),
         content: content,
         contentHash: try HomebrewInventoryConformance.contentHash(for: content)

@@ -10,6 +10,50 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
     exit 77
 fi
 
+build_variant="__BREWMDM_BUILD_VARIANT__"
+case "$build_variant" in
+    test) other_package_identifier='uk.brewmdm.agent.production' ;;
+    production) other_package_identifier='uk.brewmdm.agent.test' ;;
+    *) exit 64 ;;
+esac
+
+# Package receipt identifiers are distinct, but PackageKit can still replace
+# shared payload paths. Refuse a cross-variant overwrite before it touches any
+# installed binary.
+if /usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1; then
+    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'
+    exit 65
+fi
+
+# Missing or malformed metadata on an existing bundle also fails closed.
+check_installed_variant() {
+    bundle=$1
+    if [ ! -e "$bundle" ] && [ ! -L "$bundle" ]; then
+        return
+    fi
+    if [ ! -d "$bundle" ] || [ -L "$bundle" ]; then
+        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
+        exit 65
+    fi
+    info_plist="$bundle/Contents/Info.plist"
+    if [ ! -f "$info_plist" ] || [ -L "$info_plist" ]; then
+        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
+        exit 65
+    fi
+    if ! installed_variant=$(/usr/bin/plutil -extract BrewMDMBuildVariant raw -o - "$info_plist" 2>/dev/null); then
+        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
+        exit 65
+    fi
+    if [ "$installed_variant" != "$build_variant" ]; then
+        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: refusing to replace an installed BrewMDM build with a different variant; uninstall and re-enrol first.'
+        exit 65
+    fi
+}
+
+check_installed_variant '/Applications/BrewMDM.app'
+check_installed_variant '/Library/Application Support/BrewMDM/BrewMDMDaemon.app'
+check_installed_variant '/Library/Application Support/BrewMDM/BrewMDMContainment.app'
+
 # The package must never repurpose a Workbrew-managed prefix. The dedicated
 # migration executable performs its own complete snapshot/read-back contract
 # after this fixed, non-mutating preflight succeeds.

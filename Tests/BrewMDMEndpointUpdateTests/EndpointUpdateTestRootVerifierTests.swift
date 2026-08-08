@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import BrewMDMEndpointUpdate
 
+#if BREWMDM_BUILD_VARIANT_TEST
 @Suite("Endpoint update test-root verification")
 struct EndpointUpdateTestRootVerifierTests {
     @Test("accepts the signed manifest test vector while production verification stays disabled")
@@ -10,7 +11,6 @@ struct EndpointUpdateTestRootVerifierTests {
         let manifest = try endpointUpdateTestVector().manifest
         let transport = try JSONEncoder().encode(manifest)
 
-        #expect(EndpointUpdateTrustRootsV1.mode == "test-only")
         #expect(try !EndpointUpdateProtocolV1.verifyManifest(manifest))
         #expect(EndpointUpdateTestRootVerifier.verifyManifestTransport(transport) == manifest)
         #expect(EndpointUpdateProductionRootVerifier.verifyManifestTransport(transport) == nil)
@@ -126,6 +126,28 @@ struct EndpointUpdateTestRootVerifierTests {
         )
     }
 }
+#else
+@Suite("Endpoint update production-root verification")
+struct EndpointUpdateProductionRootVerifierTests {
+    @Test("rejects the signed test vector without linking the test verifier")
+    func rejectsTestManifest() throws {
+        let manifest = try endpointUpdateTestVector().manifest
+        let transport = try JSONEncoder().encode(manifest)
+
+        #expect(try !EndpointUpdateProtocolV1.verifyManifest(manifest))
+        #expect(EndpointUpdateProductionRootVerifier.verifyManifestTransport(transport) == nil)
+    }
+
+    @Test("rejects the signed test rollback without linking the test verifier")
+    func rejectsTestRollbackDirective() throws {
+        let directive = try endpointUpdateTestVector().rollbackDirective
+        let transport = try JSONEncoder().encode(directive)
+
+        #expect(try !EndpointUpdateProtocolV1.verifyRollbackDirective(directive))
+        #expect(EndpointUpdateProductionRootVerifier.verifyRollbackDirectiveTransport(transport) == nil)
+    }
+}
+#endif
 
 func endpointUpdateTestVector() throws -> EndpointUpdateFixture {
     try JSONDecoder().decode(EndpointUpdateFixture.self, from: Data("""

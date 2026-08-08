@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import Testing
 @testable import BrewMDMCLI
 @testable import BrewMDMXPC
@@ -52,7 +53,7 @@ struct BrewMDMCLITests {
             }
         )
 
-        #expect(result.standardOutput == "enrolled\n")
+        #expect(result.standardOutput == variantPrefix + "enrolled\n")
         #expect(result.exitStatus == 0)
     }
     @Test("only the status subcommand is accepted; path and argv tricks are rejected")
@@ -90,6 +91,7 @@ struct BrewMDMCLITests {
         ).run()
 
         #expect(result.exitStatus == 0)
+        #expect(result.standardOutput.hasPrefix(variantPrefix))
         #expect(result.standardOutput.contains("Current enrollment code: 01HJKMNP"))
         #expect(result.standardOutput.contains("https://brewmdm.uk/activate-device?code=01HJKMNP"))
         #expect(result.standardOutput.contains("A daemon restart replaces this code."))
@@ -116,9 +118,9 @@ struct BrewMDMCLITests {
     @Test("enrollment status exposes only closed non-secret states")
     func presentsClosedStates() async {
         let states: [(BrewMDMDaemonStatusState, String, Int32)] = [
-            (.starting, "enrollment starting\n", 0),
-            (.enrolled, "enrolled\n", 0),
-            (.failedClosed, "enrollment blocked\n", 1),
+            (.starting, variantPrefix + "enrollment starting\n", 0),
+            (.enrolled, variantPrefix + "enrolled\n", 0),
+            (.failedClosed, variantPrefix + "enrollment blocked\n", 1),
         ]
         for (state, output, exitStatus) in states {
             let result = await BrewMDMEnrollmentStatusCLI(
@@ -131,10 +133,12 @@ struct BrewMDMCLITests {
         let unavailable = await BrewMDMEnrollmentStatusCLI(
             client: DaemonStatusClientFixture(error: DaemonStatusFixtureError.unavailable)
         ).run()
-        #expect(unavailable.standardOutput == "unavailable\n")
+        #expect(unavailable.standardOutput == variantPrefix + "unavailable\n")
         #expect(unavailable.exitStatus == 1)
     }
 }
+
+private let variantPrefix = "build variant: \(BrewMDMAgentBuild.variant.rawValue)\n"
 
 private struct CLISigningInfoFixture: BrewMDMSelfSigningInfoProviding {
     let result: Result<BrewMDMSelfSigningInfo, Error>

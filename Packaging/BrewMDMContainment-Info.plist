@@ -14,5 +14,7 @@
     <string>__BREWMDM_VERSION__</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>BrewMDMBuildVariant</key>
+    <string>__BREWMDM_BUILD_VARIANT__</string>
 </dict>
 </plist>

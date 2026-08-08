@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMProtocol
 import Foundation
 import Testing
@@ -18,6 +19,7 @@ struct DaemonStatusXPCTests {
         #expect(snapshot.state == .awaitingApproval)
         #expect(snapshot.locatorCode == "01HJKMNP")
         #expect(snapshot.locatorRotated)
+        #expect(snapshot.buildVariant == BrewMDMAgentBuild.variant)
         #expect(snapshot.hasNoAuthorityMaterial)
     }
 
@@ -122,6 +124,7 @@ struct DaemonStatusXPCTests {
         )
         let reply = try #require(decodedReply)
         #expect(reply.reply.snapshot == snapshot)
+        #expect(reply.snapshot.buildVariant == BrewMDMAgentBuild.variant)
     }
 
     @Test("status details carry bounded read-only compliance and operation projections")

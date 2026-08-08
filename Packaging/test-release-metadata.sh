@@ -12,6 +12,7 @@ missing_limits_package="$temporary_directory/BrewMDM-missing-limits.pkg"
 printf 'fixture\n' > "$missing_limits_package"
 if BREWMDM_RELEASE_PACKAGE="$missing_limits_package" \
     BREWMDM_VERSION=0.0.0 \
+    BREWMDM_BUILD_VARIANT=production \
     BREWMDM_SOURCE_REVISION=0123456789abcdef0123456789abcdef01234567 \
     BREWMDM_BUILD_TIMESTAMP=2026-08-05T12:34:56Z \
         "$repo_root/Packaging/generate-release-metadata.sh" \
@@ -27,13 +28,14 @@ generate_metadata() {
     package=$1
     BREWMDM_RELEASE_PACKAGE="$package" \
     BREWMDM_VERSION=0.0.0 \
+    BREWMDM_BUILD_VARIANT=production \
     BREWMDM_SOURCE_REVISION=0123456789abcdef0123456789abcdef01234567 \
     BREWMDM_BUILD_TIMESTAMP=2026-08-05T12:34:56Z \
     BREWMDM_ENDPOINT_UPDATE_LIMITS="$limits" \
         "$repo_root/Packaging/generate-release-metadata.sh"
 }
 
-package="$temporary_directory/BrewMDM-0.0.0.pkg"
+package="$temporary_directory/BrewMDM-0.0.0-production.pkg"
 printf 'signed and stapled package fixture\n' > "$package"
 
 generate_metadata "$package"
@@ -47,13 +49,14 @@ test "$(/usr/bin/awk '{ print $1 }' "$sidecar")" = "$digest"
 test "$(/usr/bin/awk '{ print $2 }' "$sidecar")" = "$(basename "$package")"
 test "$(/usr/bin/plutil -extract schemaVersion raw -o - "$provenance")" = brewmdm.release-provenance/v1
 test "$(/usr/bin/plutil -extract package.filename raw -o - "$provenance")" = "$(basename "$package")"
-test "$(/usr/bin/plutil -extract package.identifier raw -o - "$provenance")" = uk.brewmdm.agent
-test "$(/usr/bin/plutil -extract package.version raw -o - "$provenance")" = 0.0.0
+test "$(/usr/bin/plutil -extract package.identifier raw -o - "$provenance")" = uk.brewmdm.agent.production
+test "$(/usr/bin/plutil -extract package.version raw -o - "$provenance")" = 0.0.0-production
 test "$(/usr/bin/plutil -extract package.sha256 raw -o - "$provenance")" = "$digest"
 test "$(/usr/bin/plutil -extract package.byteSize raw -o - "$provenance")" = "$byte_size"
 test "$(/usr/bin/plutil -extract source.repository raw -o - "$provenance")" = brewmdm/macos-agent
 test "$(/usr/bin/plutil -extract source.revision raw -o - "$provenance")" = 0123456789abcdef0123456789abcdef01234567
 test "$(/usr/bin/plutil -extract build.timestamp raw -o - "$provenance")" = 2026-08-05T12:34:56Z
+test "$(/usr/bin/plutil -extract build.variant raw -o - "$provenance")" = production
 
 below_maximum="$temporary_directory/BrewMDM-below-maximum.pkg"
 exact_maximum="$temporary_directory/BrewMDM-exact-maximum.pkg"
