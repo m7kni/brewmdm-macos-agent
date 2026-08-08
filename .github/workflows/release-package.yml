@@ -183,14 +183,7 @@ jobs:
           # a keychain that cleanup has already deleted. Restored by the
           # Remove signing material step.
           security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"
-          security default-keychain -d user 2>/dev/null | tr -d '"' | xargs > "$RUNNER_TEMP/previous-default-keychain" || true
           security list-keychains -d user -s "$signing_keychain"
-          # security cms -D, used to decode the provisioning profile, imports the
-          # profile's certificates into the DEFAULT keychain. The runner service
-          # account has no usable default of its own, so point it at this
-          # unlocked temporary keychain for the duration of the job. Restored by
-          # the Remove signing material step.
-          security default-keychain -d user -s "$signing_keychain"
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
           printf '%s' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
@@ -259,11 +252,6 @@ jobs:
         shell: bash
         run: |
           signing_keychain="$RUNNER_TEMP/brewmdm-signing/release.keychain-db"
-          previous_default="$RUNNER_TEMP/previous-default-keychain"
-          if [ -s "$previous_default" ]; then
-            security default-keychain -d user -s "$(cat "$previous_default")" || true
-            rm -f -- "$previous_default"
-          fi
           previous_list="$RUNNER_TEMP/previous-keychain-search-list"
           if [ -s "$previous_list" ]; then
             # shellcheck disable=SC2046 # intentional split: multiple paths

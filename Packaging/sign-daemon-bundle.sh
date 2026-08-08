@@ -32,7 +32,14 @@ containment_signed_entitlements="$temporary_directory/containment-signed-entitle
 certificate_prefix="$temporary_directory/certificate"
 containment_certificate_prefix="$temporary_directory/containment-certificate"
 
-/usr/bin/security cms -D -i "$BREWMDM_DAEMON_PROVISIONING_PROFILE" > "$profile_plist"
+# security cms -D imports the profile's certificates into a keychain as a side
+# effect and fails with "cert import failed: Write permissions error" on a
+# headless runner whose service account has no usable keychain. openssl decodes
+# the same CMS blob to byte-identical output with no keychain involved, on both
+# Apple's LibreSSL and OpenSSL 3. The plist assertions below are unchanged and
+# remain the actual check on the profile's contents.
+/usr/bin/openssl smime -inform der -verify -noverify \
+    -in "$BREWMDM_DAEMON_PROVISIONING_PROFILE" > "$profile_plist" 2>/dev/null
 test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")" = "$expected_application_identifier"
 test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$profile_plist")" = "$expected_team_identifier"
 test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:keychain-access-groups:0' "$profile_plist")" = "$profile_keychain_access_group"
@@ -59,9 +66,9 @@ test "$profile_certificate_sha256" = "$expected_certificate_sha256"
     "$BREWMDM_CONTAINMENT_BUNDLE/Contents/embedded.provisionprofile"
 cmp -s "$BREWMDM_DAEMON_BUNDLE/Contents/embedded.provisionprofile" \
     "$BREWMDM_CONTAINMENT_BUNDLE/Contents/embedded.provisionprofile"
-/usr/bin/security cms -D -i \
-    "$BREWMDM_CONTAINMENT_BUNDLE/Contents/embedded.provisionprofile" \
-    > "$containment_profile_plist"
+/usr/bin/openssl smime -inform der -verify -noverify \
+    -in "$BREWMDM_CONTAINMENT_BUNDLE/Contents/embedded.provisionprofile" \
+    > "$containment_profile_plist" 2>/dev/null
 /usr/libexec/PlistBuddy -c 'Print :DeveloperCertificates:0' \
     "$containment_profile_plist" > "$temporary_directory/containment-profile-certificate.der"
 containment_profile_certificate_sha256=$(

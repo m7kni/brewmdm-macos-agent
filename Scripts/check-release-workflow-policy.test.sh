@@ -108,16 +108,6 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's#^ +openssl_bin=/opt/homebrew/opt/openssl\@3/bin/openssl\n##m' "$temporary_root/workflow.yml"
 expect_failure missing-openssl3-resolution "$temporary_root/workflow.yml" "$packager"
 
-# Without the default-keychain override, security cms -D has nowhere writable to
-# import the provisioning profile's certificates on this runner.
-cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's#^ +security default-keychain -d user -s "\$signing_keychain"\n##m' "$temporary_root/workflow.yml"
-expect_failure missing-default-keychain-override "$temporary_root/workflow.yml" "$packager"
-
-cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's#^ +security default-keychain -d user -s "\$\(cat "\$previous_default"\)" \|\| true\n##m' "$temporary_root/workflow.yml"
-expect_failure missing-default-keychain-restore "$temporary_root/workflow.yml" "$packager"
-
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"
 expect_failure conditional-cleanup "$temporary_root/workflow.yml" "$packager"
