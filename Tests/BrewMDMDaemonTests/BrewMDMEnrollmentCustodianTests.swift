@@ -286,6 +286,39 @@ struct BrewMDMEnrollmentCustodianTests {
             == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
     }
 
+    @Test("concurrent reporting acquisitions share one remint after release")
+    func concurrentReportingAcquisitionsShareOneRemint() async throws {
+        let signingKey = SigningKeyFixture()
+        let keyProvider = ConcurrentAcquisitionKeyProviderFixture(signingKey)
+        let minter = SessionMinterFixture(results: [
+            .success(try credential(0x55)),
+            .success(try credential(0x66)),
+            .success(try credential(0x77)),
+        ])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: keyProvider,
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+
+        async let first = custodian.acquireSession()
+        async let second = custodian.acquireSession()
+        let credentials = try await [first, second]
+
+        #expect(minter.callCount == 2)
+        #expect(credentials.allSatisfy {
+            $0.withUnsafeBytes { Data($0) }
+                == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes)
+        })
+        #expect(await custodian.hasActiveSession())
+    }
+
     @Test("reporting acquisition fails closed if the canonical origin changes")
     func reportingAcquisitionRejectsOriginChange() async throws {
         let signingKey = SigningKeyFixture()
@@ -379,11 +412,13 @@ struct BrewMDMEnrollmentCustodianTests {
     @Test("one displaced session challenge retries quietly before startup succeeds")
     func treatsOneRetryableSessionRefusalAsTransient() async throws {
         let signingKey = SigningKeyFixture()
+        let retryAfter = try #require(DeviceSessionRetryAfter(delaySeconds: 600))
         let minter = SessionMinterFixture(results: [
-            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: "secret-header")),
+            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: retryAfter)),
             .success(try credential(0x55)),
         ])
         let logger = EndpointLogRecorder()
+        let sleeps = Mutex<[UInt64]>([])
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(signingKey),
@@ -392,7 +427,7 @@ struct BrewMDMEnrollmentCustodianTests {
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
             logger: logger,
-            sleep: { _ in }
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
         )
 
         try await custodian.establishSession()
@@ -406,18 +441,20 @@ struct BrewMDMEnrollmentCustodianTests {
             ),
             BrewMDMEndpointLogRecord(component: .daemon, event: .sessionEstablished),
         ])
-        #expect(logger.records.allSatisfy { !$0.message.contains("secret-header") })
+        #expect(sleeps.withLock { $0 } == [600])
+        #expect(logger.records.allSatisfy { !$0.message.contains("600") })
         #expect(!logger.records.contains { $0.level == .error })
     }
 
     @Test("a repeated retryable session refusal becomes a loud bounded persistent signal")
     func escalatesPersistentRetryableSessionRefusal() async throws {
         let signingKey = SigningKeyFixture()
+        let retryAfter = try #require(DeviceSessionRetryAfter(delaySeconds: 600))
         let minter = SessionMinterFixture(results: [
             .failure(DeviceSessionAcquisitionError.retryable(retryAfter: nil)),
-            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: "secret-header")),
+            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: retryAfter)),
         ])
-        let sleeps = Mutex(0)
+        let sleeps = Mutex<[UInt64]>([])
         let logger = EndpointLogRecorder()
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
@@ -427,10 +464,10 @@ struct BrewMDMEnrollmentCustodianTests {
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
             logger: logger,
-            sleep: { _ in
-                let attempt = sleeps.withLock { count in
-                    count += 1
-                    return count
+            sleep: { seconds in
+                let attempt = sleeps.withLock { values in
+                    values.append(seconds)
+                    return values.count
                 }
                 if attempt == 2 { throw CancellationError() }
             }
@@ -454,13 +491,19 @@ struct BrewMDMEnrollmentCustodianTests {
             ),
         ])
         #expect(logger.records.last?.level == .error)
-        #expect(logger.records.allSatisfy { !$0.message.contains("secret-header") })
+        #expect(sleeps.withLock { $0 } == [
+            UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds),
+            600,
+        ])
+        #expect(logger.records.allSatisfy { !$0.message.contains("600") })
     }
 
     @Test("a terminal session refusal is immediately loud with a bounded cause")
     func keepsTerminalSessionRefusalLoud() async throws {
         let signingKey = SigningKeyFixture()
         let logger = EndpointLogRecorder()
+        let statuses = StatusUpdaterFixture()
+        let sleeps = Mutex(0)
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
             keyProvider: KeyProviderFixture(signingKey),
@@ -469,12 +512,15 @@ struct BrewMDMEnrollmentCustodianTests {
             sessionMinter: SessionMinterFixture(results: [
                 .failure(DeviceSessionAcquisitionError.terminal),
             ]),
-            statusUpdater: StatusUpdaterFixture(),
+            statusUpdater: statuses,
             logger: logger,
-            sleep: { _ in throw CancellationError() }
+            sleep: { _ in
+                sleeps.withLock { $0 += 1 }
+                throw UnexpectedRetryError()
+            }
         )
 
-        await #expect(throws: CancellationError.self) {
+        await #expect(throws: DeviceSessionAcquisitionError.terminal) {
             try await custodian.establishSession()
         }
 
@@ -487,6 +533,9 @@ struct BrewMDMEnrollmentCustodianTests {
             ),
         ])
         #expect(logger.records.last?.level == .error)
+        #expect(sleeps.withLock { $0 } == 0)
+        #expect(statuses.snapshots.last?.state == .failedClosed)
+        #expect(!(await custodian.hasActiveSession()))
     }
 
     @Test("cancellation escapes an existing-binding session retry without enrollment")
@@ -827,6 +876,34 @@ private struct KeyProviderFixture: DeviceIdentityKeyProvider {
     let key: any DeviceIdentitySigningKey
     init(_ key: any DeviceIdentitySigningKey) { self.key = key }
     func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey { key }
+}
+
+private actor ConcurrentAcquisitionKeyProviderFixture: DeviceIdentityKeyProvider {
+    private let key: any DeviceIdentitySigningKey
+    private var loadCount = 0
+    private var firstConcurrentWaiter: CheckedContinuation<Void, Never>?
+
+    init(_ key: any DeviceIdentitySigningKey) {
+        self.key = key
+    }
+
+    func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey {
+        loadCount += 1
+        switch loadCount {
+        case 1:
+            return key
+        case 2:
+            await withCheckedContinuation { continuation in
+                firstConcurrentWaiter = continuation
+            }
+        case 3:
+            firstConcurrentWaiter?.resume()
+            firstConcurrentWaiter = nil
+        default:
+            Issue.record("unexpected signing-key load outside the two-party acquisition")
+        }
+        return key
+    }
 }
 
 private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unchecked Sendable {

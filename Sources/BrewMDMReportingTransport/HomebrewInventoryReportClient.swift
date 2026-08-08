@@ -77,7 +77,10 @@ public struct HomebrewInventoryReportClient: Sendable {
                     guard acquisitionCycle < 3 else {
                         throw HomebrewInventoryReportError.unavailable
                     }
-                    try await sleepBeforeRetry(ordinal: acquisitionCycle, retryAfter: retryAfter)
+                    try await sleepBeforeSessionRetry(
+                        ordinal: acquisitionCycle,
+                        retryAfter: retryAfter
+                    )
                     continue
                 case .terminal:
                     throw HomebrewInventoryReportError.terminal
@@ -164,6 +167,23 @@ public struct HomebrewInventoryReportClient: Sendable {
     private func sleepBeforeRetry(ordinal: Int, retryAfter: String?) async throws {
         do {
             try await sleep(retryPolicy.delay(forRetryOrdinal: ordinal, retryAfter: retryAfter))
+        } catch is CancellationError {
+            throw HomebrewInventoryReportError.cancelled
+        } catch {
+            if Task.isCancelled { throw HomebrewInventoryReportError.cancelled }
+            throw HomebrewInventoryReportError.unavailable
+        }
+    }
+
+    private func sleepBeforeSessionRetry(
+        ordinal: Int,
+        retryAfter: DeviceSessionRetryAfter?
+    ) async throws {
+        do {
+            try await sleep(retryPolicy.delay(
+                forRetryOrdinal: ordinal,
+                deviceSessionRetryAfter: retryAfter
+            ))
         } catch is CancellationError {
             throw HomebrewInventoryReportError.cancelled
         } catch {

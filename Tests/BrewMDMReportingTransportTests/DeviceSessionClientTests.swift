@@ -181,6 +181,29 @@ struct DeviceSessionClientTests {
   }
 
   @Test(
+    "invalid Retry-After metadata is discarded before entering the retry error",
+    arguments: ["060", "+1", "901", "private-server-material"]
+  )
+  func rejectsUnboundedRetryAfter(_ value: String) async throws {
+    let candidate = exactCandidateBytes()
+    let challenge = try challengeResponse(bodyDigest: digest(candidate))
+    let transport = SessionTestTransport(
+      challenge: { _ in
+        AgentHTTPResponse(statusCode: 429, retryAfter: value, body: challenge)
+      },
+      session: { _, _ in
+        Issue.record("session request followed a retryable challenge response")
+        throw AgentHTTPTransportError.invalidRequest
+      }
+    )
+
+    await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
+      _ = try await makeClient(transport: transport).acquireSession()
+    }
+    #expect(transport.requestCounts() == [1, 0])
+  }
+
+  @Test(
     "transport ambiguity is retryable while transport cancellation is cancelled",
     arguments: TransportFailure.allCases
   )
@@ -289,14 +312,15 @@ struct DeviceSessionClientTests {
 
   @Test("public acquisition errors have fixed secret-free descriptions")
   func errorsHaveFixedDescriptions() {
-    let secret = "sensitive-retry-header"
+    let retryAfter = DeviceSessionRetryAfter(delaySeconds: 600)
     let errors: [DeviceSessionAcquisitionError] = [
-      .retryable(retryAfter: secret), .terminal, .cancelled,
+      .retryable(retryAfter: retryAfter), .terminal, .cancelled,
     ]
 
     #expect(errors.map(String.init(describing:)) == ["retryable", "terminal", "cancelled"])
     #expect(errors.map(String.init(reflecting:)) == ["retryable", "terminal", "cancelled"])
-    #expect(!errors.map(String.init(describing:)).joined().contains(secret))
+    #expect(!errors.map(String.init(describing:)).joined().contains("600"))
+    #expect(DeviceSessionRetryAfter(delaySeconds: 901) == nil)
   }
 }
 
@@ -373,7 +397,7 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
   var retryAfter: String? {
     switch self {
     case .challenge429, .session429: "120"
-    case .challenge503, .session503: "Wed, 21 Oct 2037 07:28:00 GMT"
+    case .challenge503, .session503: "Mon, 03 Aug 2026 08:10:00 GMT"
     case .challenge401, .session401, .session409: "must-not-escape-terminal"
     }
   }
@@ -384,7 +408,8 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
       .retryable(retryAfter: nil)
     default:
       switch statusCode {
-      case 429, 503: .retryable(retryAfter: retryAfter)
+      case 429: .retryable(retryAfter: DeviceSessionRetryAfter(delaySeconds: 120))
+      case 503: .retryable(retryAfter: DeviceSessionRetryAfter(delaySeconds: 600))
       default: .terminal
       }
     }
@@ -572,7 +597,8 @@ private func makeClient(
     keyId: trustedKeyId,
     proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
     transport: transport,
-    idempotencyKey: idempotencyKey
+    idempotencyKey: idempotencyKey,
+    now: { Date(timeIntervalSince1970: 1_785_744_000) }
   )
 }
 

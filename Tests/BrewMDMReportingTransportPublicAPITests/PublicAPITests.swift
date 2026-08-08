@@ -34,7 +34,9 @@ struct PublicAPITests {
         )
         _ = AgentHTTPResponse(statusCode: 503, retryAfter: "1", body: Data())
         _ = AgentHTTPTransportError.transportFailed
-        _ = DeviceSessionAcquisitionError.retryable(retryAfter: "1")
+        _ = DeviceSessionAcquisitionError.retryable(
+            retryAfter: DeviceSessionRetryAfter(delaySeconds: 1)
+        )
         _ = HomebrewInventoryReportError.unavailable
     }
 }

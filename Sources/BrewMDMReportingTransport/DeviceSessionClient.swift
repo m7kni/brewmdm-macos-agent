@@ -7,10 +7,48 @@ public protocol DeviceSessionAcquiring: Sendable {
   func acquireSession() async throws -> DeviceSessionCredential
 }
 
+public struct DeviceSessionRetryAfter: Equatable, Sendable {
+  public static let maximumDelaySeconds = UInt64(ReportingRetryPolicy.maximumDelay)
+
+  public let delaySeconds: UInt64
+
+  public init?(delaySeconds: UInt64) {
+    guard delaySeconds <= Self.maximumDelaySeconds else { return nil }
+    self.delaySeconds = delaySeconds
+  }
+
+  fileprivate init?(headerValue: String?, now: Date) {
+    guard let headerValue else { return nil }
+    if headerValue.utf8.allSatisfy({ (0x30 ... 0x39).contains($0) }),
+      (headerValue == "0" || headerValue.first != "0"),
+      let seconds = UInt64(headerValue),
+      let retryAfter = Self(delaySeconds: seconds)
+    {
+      self = retryAfter
+      return
+    }
+
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    formatter.isLenient = false
+    guard let date = formatter.date(from: headerValue),
+      formatter.string(from: date) == headerValue
+    else {
+      return nil
+    }
+    let delay = max(0, date.timeIntervalSince(now))
+    guard delay <= TimeInterval(Self.maximumDelaySeconds) else { return nil }
+    self.delaySeconds = UInt64(delay.rounded(.up))
+  }
+}
+
 public enum DeviceSessionAcquisitionError: Error, Equatable, Sendable,
   CustomStringConvertible, CustomDebugStringConvertible
 {
-  case retryable(retryAfter: String?)
+  case retryable(retryAfter: DeviceSessionRetryAfter?)
   case terminal
   case cancelled
 
@@ -37,6 +75,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   private let proofBuilder: DeviceIdentityProofBuilder
   private let transport: any AgentHTTPTransport
   private let idempotencyKey: @Sendable () throws -> String
+  private let now: @Sendable () -> Date
 
   public init(
     instanceId: String,
@@ -44,7 +83,8 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
     keyId: String,
     proofBuilder: DeviceIdentityProofBuilder,
     transport: any AgentHTTPTransport,
-    idempotencyKey: @escaping @Sendable () throws -> String
+    idempotencyKey: @escaping @Sendable () throws -> String,
+    now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.instanceId = instanceId
     self.deviceId = deviceId
@@ -52,6 +92,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
     self.proofBuilder = proofBuilder
     self.transport = transport
     self.idempotencyKey = idempotencyKey
+    self.now = now
   }
 
   public func acquireSession() async throws -> DeviceSessionCredential {
@@ -70,7 +111,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
       ])
       let challengeResponse = try await transport.challenge(body: candidateBytes)
       guard challengeResponse.statusCode == 200 else {
-        throw Self.httpFailure(challengeResponse)
+        throw httpFailure(challengeResponse)
       }
       try Task.checkCancellation()
       let envelope = try challengeEnvelope(
@@ -97,7 +138,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         idempotencyKey: key
       )
       guard sessionResponse.statusCode == 200 else {
-        throw Self.sessionHTTPFailure(sessionResponse)
+        throw sessionHTTPFailure(sessionResponse)
       }
       try Task.checkCancellation()
       return try issuedCredential(
@@ -216,18 +257,21 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
     )
   }
 
-  private static func httpFailure(
+  private func httpFailure(
     _ response: AgentHTTPResponse
   ) -> DeviceSessionAcquisitionError {
     switch response.statusCode {
     case 429, 503:
-      .retryable(retryAfter: response.retryAfter)
+      .retryable(retryAfter: DeviceSessionRetryAfter(
+        headerValue: response.retryAfter,
+        now: now()
+      ))
     default:
       .terminal
     }
   }
 
-  private static func sessionHTTPFailure(
+  private func sessionHTTPFailure(
     _ response: AgentHTTPResponse
   ) -> DeviceSessionAcquisitionError {
     if response.statusCode == 401 {

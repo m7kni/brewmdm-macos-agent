@@ -15,10 +15,30 @@ public struct ReportingRetryPolicy: Sendable {
     }
 
     public func delay(forRetryOrdinal retryOrdinal: Int, retryAfter: String?) -> TimeInterval {
+        delay(
+            forRetryOrdinal: retryOrdinal,
+            minimumDelay: validRetryAfterDelay(retryAfter)
+        )
+    }
+
+    public func delay(
+        forRetryOrdinal retryOrdinal: Int,
+        deviceSessionRetryAfter: DeviceSessionRetryAfter?
+    ) -> TimeInterval {
+        delay(
+            forRetryOrdinal: retryOrdinal,
+            minimumDelay: deviceSessionRetryAfter.map { TimeInterval($0.delaySeconds) }
+        )
+    }
+
+    private func delay(
+        forRetryOrdinal retryOrdinal: Int,
+        minimumDelay: TimeInterval?
+    ) -> TimeInterval {
         let exponent = max(0, retryOrdinal - 1)
         let exponentialCap = min(5 * pow(2, Double(exponent)), Self.maximumDelay)
         let jitter = min(max(random(), 0), 1) * exponentialCap
-        return min(max(validRetryAfterDelay(retryAfter) ?? 0, jitter), Self.maximumDelay)
+        return min(max(minimumDelay ?? 0, jitter), Self.maximumDelay)
     }
 
     private func validRetryAfterDelay(_ value: String?) -> TimeInterval? {

@@ -325,6 +325,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         case established
     }
 
+    private struct InFlightSessionMint {
+        let id: UUID
+        let task: Task<DeviceSessionCredential, Error>
+    }
+
     private let configurationReader: any BrewMDMEnrollmentConfigurationReading
     private let keyProvider: any DeviceIdentityKeyProvider
     private let enrollmentStarter: any BrewMDMEnrollmentStarting
@@ -335,6 +340,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let sleep: @Sendable (UInt64) async throws -> Void
     private var runState = RunState.idle
     private var activeSession: DeviceSessionCredential?
+    private var inFlightSessionMint: InFlightSessionMint?
 
     package init(
         configurationReader: any BrewMDMEnrollmentConfigurationReading,
@@ -473,13 +479,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             if let session = activeSession {
                 return session
             }
-            let session = try await sessionMinter.mint(
+            let session = try await sharedSessionMint(
                 binding: binding,
                 signingKey: signingKey
             )
+            try Task.checkCancellation()
             return session
         } catch is CancellationError {
             throw DeviceSessionAcquisitionError.cancelled
+        } catch let error as DeviceSessionAcquisitionError {
+            throw error
         } catch BrewMDMEnrollmentCustodyError.bindingConflict {
             throw DeviceSessionAcquisitionError.terminal
         } catch BrewMDMEnrollmentBindingError.absent {
@@ -490,6 +499,36 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             throw DeviceSessionAcquisitionError.terminal
         } catch {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+    }
+
+    private func sharedSessionMint(
+        binding: BrewMDMEnrollmentBinding,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> DeviceSessionCredential {
+        let mint: InFlightSessionMint
+        if let inFlightSessionMint {
+            mint = inFlightSessionMint
+        } else {
+            let minter = sessionMinter
+            let task = Task {
+                try await minter.mint(binding: binding, signingKey: signingKey)
+            }
+            mint = InFlightSessionMint(id: UUID(), task: task)
+            inFlightSessionMint = mint
+        }
+        do {
+            let session = try await mint.task.value
+            if inFlightSessionMint?.id == mint.id {
+                activeSession = session
+                inFlightSessionMint = nil
+            }
+            return session
+        } catch {
+            if inFlightSessionMint?.id == mint.id {
+                inFlightSessionMint = nil
+            }
+            throw error
         }
     }
 
@@ -659,7 +698,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 )
             } catch let error as DeviceSessionAcquisitionError {
                 switch error {
-                case .retryable:
+                case .retryable(let retryAfter):
                     retryableFailures += 1
                     logger.record(.init(
                         component: .daemon,
@@ -670,14 +709,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                             ? .sessionTransient
                             : .sessionPersistent
                     ))
-                    try await pollDelay()
+                    try await sessionRetryDelay(retryAfter)
                 case .terminal:
-                    logger.record(.init(
-                        component: .daemon,
-                        event: .enrollmentRefused,
-                        cause: .sessionTerminal
-                    ))
-                    try await pollDelay()
+                    throw error
                 case .cancelled:
                     throw CancellationError()
                 }
@@ -692,6 +726,13 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 try await pollDelay()
             }
         }
+    }
+
+    private func sessionRetryDelay(_ retryAfter: DeviceSessionRetryAfter?) async throws {
+        let pollInterval = UInt64(
+            DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
+        )
+        try await sleep(max(pollInterval, retryAfter?.delaySeconds ?? 0))
     }
 
     private static func fingerprint(
@@ -717,6 +758,13 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             case .retryable(.completion): .enrollmentRetryableCompletion
             case .preapprovalOutcomeUnknown: .enrollmentPreapprovalOutcomeUnknown
             case .concurrentAction: .enrollmentConcurrentAction
+            }
+        }
+        if let sessionError = error as? DeviceSessionAcquisitionError {
+            return switch sessionError {
+            case .retryable: .sessionPersistent
+            case .terminal: .sessionTerminal
+            case .cancelled: .cancelled
             }
         }
         return switch error as? BrewMDMEnrollmentCustodyError {

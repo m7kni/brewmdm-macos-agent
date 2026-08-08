@@ -227,6 +227,18 @@ jobs:
           test -n "$BREWMDM_NOTARY_KEY_ID"
           test -n "$BREWMDM_NOTARY_ISSUER"
           signing_directory="$RUNNER_TEMP/brewmdm-signing"
+          # Each workflow step is a new security session: the keychain unlocked in
+          # the previous step is locked again here, and a locked keychain surfaces
+          # as "no identity found" from codesign rather than as a lock error.
+          # Re-assert the search list and unlock, then confirm the identity is
+          # usable in THIS step before spending a build and a notarisation on it.
+          signing_keychain="$signing_directory/release.keychain-db"
+          security list-keychains -d user -s "$signing_keychain" \
+            /Library/Keychains/System.keychain \
+            /System/Library/Keychains/SystemRootCertificates.keychain
+          security unlock-keychain -p '' "$signing_keychain"
+          security find-identity -v -p codesigning "$signing_keychain" \
+            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
           package_root="$RUNNER_TEMP/package-root"
           package_output="$RUNNER_TEMP/package-output"
           artifact_output="$RUNNER_TEMP/release-artifact"
