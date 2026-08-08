@@ -184,6 +184,15 @@ jobs:
           # Remove signing material step.
           security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"
           security list-keychains -d user -s "$signing_keychain"
+          # Fail here, with the identity names in hand, rather than several minutes
+          # later inside codesign with only "no identity found". An import can
+          # succeed while yielding a certificate without its private key, which
+          # is not a usable signing identity.
+          security find-identity -v -p codesigning "$signing_keychain"
+          security find-identity -v -p codesigning "$signing_keychain" \
+            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
+          security find-identity -v -p codesigning "$signing_keychain" \
+            | grep -q "$BREWMDM_SIGNING_IDENTITY"
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
           printf '%s' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
