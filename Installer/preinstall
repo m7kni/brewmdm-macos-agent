@@ -14,9 +14,11 @@ fi
 # migration executable performs its own complete snapshot/read-back contract
 # after this fixed, non-mutating preflight succeeds.
 if [ ! -d /opt/homebrew ] || [ -L /opt/homebrew ]; then
+    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
     exit 65
 fi
 if [ ! -f /opt/homebrew/bin/brew ] || [ -L /opt/homebrew/bin/brew ]; then
+    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
     exit 65
 fi
 

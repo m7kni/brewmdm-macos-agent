@@ -70,6 +70,50 @@ check_installer_script_mode() {
 check_installer_script_mode "$repo_root/Installer/preinstall"
 check_installer_script_mode "$repo_root/Installer/postinstall"
 
+preinstall_diagnostic='preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
+preinstall_test_script="$temporary_root/preinstall"
+homebrew_prefix="$temporary_root/homebrew"
+
+prepare_preinstall_test_script() {
+    /usr/bin/sed \
+        -e "s#if \\[ ! -d /opt/homebrew \\] || \\[ -L /opt/homebrew \\]; then#if [ ! -d $homebrew_prefix ] || [ -L $homebrew_prefix ]; then#" \
+        -e "s#if \\[ ! -f /opt/homebrew/bin/brew \\] || \\[ -L /opt/homebrew/bin/brew \\]; then#if [ ! -f $homebrew_prefix/bin/brew ] || [ -L $homebrew_prefix/bin/brew ]; then#" \
+        -e 's#$(/usr/bin/id -u)#0#g' \
+        "$repo_root/Installer/preinstall" > "$preinstall_test_script"
+    /bin/chmod 755 "$preinstall_test_script"
+}
+
+expect_preinstall_homebrew_failure() {
+    test_name=$1
+    stderr_path="$temporary_root/preinstall-$test_name.stderr"
+
+    set +e
+    "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
+    status=$?
+    set -e
+
+    if [ "$status" -ne 65 ]; then
+        echo "preinstall $test_name expected exit 65, got $status" >&2
+        exit 1
+    fi
+    if ! /usr/bin/grep -F "$preinstall_diagnostic" "$stderr_path" >/dev/null; then
+        echo "preinstall $test_name did not write the Homebrew diagnostic to stderr" >&2
+        exit 1
+    fi
+}
+
+/bin/rm -rf -- "$homebrew_prefix"
+prepare_preinstall_test_script
+expect_preinstall_homebrew_failure directory-missing
+
+/bin/mkdir -p "$homebrew_prefix/bin"
+prepare_preinstall_test_script
+expect_preinstall_homebrew_failure brew-missing
+
+/bin/ln -s /usr/bin/true "$homebrew_prefix/bin/brew"
+prepare_preinstall_test_script
+expect_preinstall_homebrew_failure brew-symlinked
+
 for directory in \
     "$package_root/Applications/BrewMDM.app" \
     "$package_root/Applications/BrewMDM.app/Contents" \
