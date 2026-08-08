@@ -184,14 +184,24 @@ jobs:
           # Remove signing material step.
           security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"
           security list-keychains -d user -s "$signing_keychain"
-          # Fail here, with the identity names in hand, rather than several minutes
-          # later inside codesign with only "no identity found". An import can
-          # succeed while yielding a certificate without its private key, which
-          # is not a usable signing identity.
-          security find-identity -v -p codesigning "$signing_keychain"
+          # The pinned identities are issued by Apple's G2 Developer ID intermediate.
+          # A machine carrying only G1 cannot build their chain, and the identity is
+          # then simply absent from find-identity with no error saying why. A hosted
+          # runner ships both; the self-hosted account did not. Import the vendored
+          # public G2 certificate so the chain is satisfied by the keychain itself.
+          # Pins the certificate's own DER fingerprint, not the file digest, so
+          # editing the explanatory header cannot silently change what is trusted.
+          test "$("$openssl_bin" x509 -in Packaging/apple-developer-id-g2-ca.pem -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')" \
+            = 'F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A'
+          security import Packaging/apple-developer-id-g2-ca.pem -k "$signing_keychain"
+          # Fail here, with the identity list in hand, rather than several minutes
+          # later inside codesign with only "no identity found". Note the policies
+          # differ: the application certificate is a codesigning identity, while the
+          # installer certificate is not and only appears under the basic policy.
+          security find-identity -v "$signing_keychain"
           security find-identity -v -p codesigning "$signing_keychain" \
             | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
-          security find-identity -v -p codesigning "$signing_keychain" \
+          security find-identity -v "$signing_keychain" \
             | grep -q "$BREWMDM_SIGNING_IDENTITY"
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"

@@ -55,6 +55,32 @@ struct BrewMDMEndpointLogTests {
         }
     }
 
+    @Test("a transient session retry is debug while persistent and terminal refusals are loud")
+    func sessionRetrySeverityAndVocabulary() {
+        let transient = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .sessionRetryScheduled,
+            cause: .sessionTransient
+        )
+        let persistent = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .enrollmentRefused,
+            cause: .sessionPersistent
+        )
+        let terminal = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .enrollmentRefused,
+            cause: .sessionTerminal
+        )
+
+        #expect(transient.level == .debug)
+        #expect(transient.message == "event=session-retry-scheduled cause=session-transient")
+        #expect(persistent.level == .error)
+        #expect(persistent.message == "event=enrollment-refused cause=session-persistent")
+        #expect(terminal.level == .error)
+        #expect(terminal.message == "event=enrollment-refused cause=session-terminal")
+    }
+
     @Test("catalogue causes and containment dispositions render as bounded vocabulary")
     func catalogueAndContainmentVocabulary() {
         let catalogueCauses: [(BrewMDMEndpointLogCause, String)] = [

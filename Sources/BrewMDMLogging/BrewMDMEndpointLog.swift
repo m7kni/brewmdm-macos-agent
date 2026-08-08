@@ -18,6 +18,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case enrollmentAttempt = "enrollment-attempt"
     case enrollmentChallengePresented = "enrollment-challenge-presented"
     case sessionEstablished = "session-established"
+    case sessionRetryScheduled = "session-retry-scheduled"
     case enrollmentRefused = "enrollment-refused"
     case policyReconciliationAttempt = "policy-reconciliation-attempt"
     case policyConverged = "policy-converged"
@@ -44,7 +45,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
 
     fileprivate var level: BrewMDMEndpointLogLevel {
         switch self {
-        case .enrollmentAttempt, .policyReconciliationAttempt, .catalogueQuerySucceeded,
+        case .enrollmentAttempt, .sessionRetryScheduled, .policyReconciliationAttempt,
+             .catalogueQuerySucceeded,
              .rootHelperRequestCompleted:
             .debug
         case .enrollmentRefused, .policyReconciliationRefused, .convergenceBlocked,
@@ -75,6 +77,9 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case enrollmentPreapprovalOutcomeUnknown
     case enrollmentConcurrentAction
     case sessionUnavailable
+    case sessionTransient
+    case sessionPersistent
+    case sessionTerminal
     case unavailable
     case cancelled
     case policyTrustUnavailable
@@ -129,6 +134,9 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .enrollmentPreapprovalOutcomeUnknown: "enrollment-preapproval-outcome-unknown"
         case .enrollmentConcurrentAction: "enrollment-concurrent-action"
         case .sessionUnavailable: "session-unavailable"
+        case .sessionTransient: "session-transient"
+        case .sessionPersistent: "session-persistent"
+        case .sessionTerminal: "session-terminal"
         case .unavailable: "unavailable"
         case .cancelled: "cancelled"
         case .policyTrustUnavailable: "policy-trust-unavailable"

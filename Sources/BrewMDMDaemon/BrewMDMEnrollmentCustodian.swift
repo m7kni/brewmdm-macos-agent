@@ -650,12 +650,37 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         binding: BrewMDMEnrollmentBinding,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> DeviceSessionCredential {
+        var retryableFailures = 0
         while true {
             do {
                 return try await sessionMinter.mint(
                     binding: binding,
                     signingKey: signingKey
                 )
+            } catch let error as DeviceSessionAcquisitionError {
+                switch error {
+                case .retryable:
+                    retryableFailures += 1
+                    logger.record(.init(
+                        component: .daemon,
+                        event: retryableFailures == 1
+                            ? .sessionRetryScheduled
+                            : .enrollmentRefused,
+                        cause: retryableFailures == 1
+                            ? .sessionTransient
+                            : .sessionPersistent
+                    ))
+                    try await pollDelay()
+                case .terminal:
+                    logger.record(.init(
+                        component: .daemon,
+                        event: .enrollmentRefused,
+                        cause: .sessionTerminal
+                    ))
+                    try await pollDelay()
+                case .cancelled:
+                    throw CancellationError()
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

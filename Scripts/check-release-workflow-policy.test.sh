@@ -108,6 +108,17 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's#^ +openssl_bin=/opt/homebrew/opt/openssl\@3/bin/openssl\n##m' "$temporary_root/workflow.yml"
 expect_failure missing-openssl3-resolution "$temporary_root/workflow.yml" "$packager"
 
+# Dropping the G2 import leaves the pinned identities unable to chain on a machine
+# carrying only G1, and find-identity omits them with no error.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^ +security import Packaging/apple-developer-id-g2-ca\.pem -k "\$signing_keychain"\n##m' "$temporary_root/workflow.yml"
+expect_failure missing-apple-g2-import "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A/0000000000000000000000000000000000000000000000000000000000000000/' \
+    "$temporary_root/workflow.yml"
+expect_failure unpinned-apple-g2 "$temporary_root/workflow.yml" "$packager"
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"
 expect_failure conditional-cleanup "$temporary_root/workflow.yml" "$packager"

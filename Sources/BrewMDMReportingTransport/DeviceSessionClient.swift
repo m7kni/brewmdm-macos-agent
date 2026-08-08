@@ -97,7 +97,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         idempotencyKey: key
       )
       guard sessionResponse.statusCode == 200 else {
-        throw Self.httpFailure(sessionResponse)
+        throw Self.sessionHTTPFailure(sessionResponse)
       }
       try Task.checkCancellation()
       return try issuedCredential(
@@ -225,6 +225,15 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
     default:
       .terminal
     }
+  }
+
+  private static func sessionHTTPFailure(
+    _ response: AgentHTTPResponse
+  ) -> DeviceSessionAcquisitionError {
+    if response.statusCode == 401 {
+      return .retryable(retryAfter: nil)
+    }
+    return httpFailure(response)
   }
 
   private static func digest(_ data: Data) -> String {

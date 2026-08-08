@@ -149,7 +149,7 @@ struct DeviceSessionClientTests {
   }
 
   @Test(
-    "only 429 and 503 are retryable and Retry-After remains policy input",
+    "retryable statuses preserve Retry-After while a displaced session challenge retries without it",
     arguments: HTTPStatusFailure.allCases
   )
   func classifiesHTTPStatus(_ failure: HTTPStatusFailure) async throws {
@@ -216,6 +216,31 @@ struct DeviceSessionClientTests {
       _ = try await client.acquireSession()
     }
     #expect(transport.requestCounts() == [1, 1])
+  }
+
+  @Test("an overlapping challenge displaces the first session without making its 401 terminal")
+  func classifiesOverlappingChallengeDisplacement() async throws {
+    let gate = AsyncTestGate()
+    let authority = OverlappingChallengeAuthority()
+    let first = makeClient(
+      transport: authority,
+      signingKey: BlockingFirstSignatureKey(gate: gate),
+      idempotencyKey: { "first-idempotency-key" }
+    )
+    let second = makeClient(
+      transport: authority,
+      idempotencyKey: { "second-idempotency-key" }
+    )
+
+    let displaced = Task { try await first.acquireSession() }
+    await gate.waitUntilEntered()
+    _ = try await second.acquireSession()
+    gate.release()
+
+    await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
+      _ = try await displaced.value
+    }
+    #expect(await authority.requestCounts() == [2, 2])
   }
 
   @Test("cancellation after challenge stops before session transport")
@@ -324,6 +349,7 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
   case challenge429
   case challenge503
   case challenge401
+  case session401
   case session429
   case session503
   case session409
@@ -331,7 +357,7 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
   var stage: HTTPStage {
     switch self {
     case .challenge429, .challenge503, .challenge401: .challenge
-    case .session429, .session503, .session409: .session
+    case .session401, .session429, .session503, .session409: .session
     }
   }
 
@@ -339,7 +365,7 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
     switch self {
     case .challenge429, .session429: 429
     case .challenge503, .session503: 503
-    case .challenge401: 401
+    case .challenge401, .session401: 401
     case .session409: 409
     }
   }
@@ -348,14 +374,19 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
     switch self {
     case .challenge429, .session429: "120"
     case .challenge503, .session503: "Wed, 21 Oct 2037 07:28:00 GMT"
-    case .challenge401, .session409: "must-not-escape-terminal"
+    case .challenge401, .session401, .session409: "must-not-escape-terminal"
     }
   }
 
   var expectedError: DeviceSessionAcquisitionError {
-    switch statusCode {
-    case 429, 503: .retryable(retryAfter: retryAfter)
-    default: .terminal
+    switch self {
+    case .session401:
+      .retryable(retryAfter: nil)
+    default:
+      switch statusCode {
+      case 429, 503: .retryable(retryAfter: retryAfter)
+      default: .terminal
+      }
     }
   }
 
@@ -401,15 +432,17 @@ private func exactCandidateBytes() -> Data {
 
 private func challengeResponse(
   bodyDigest: String,
-  substitution: ChallengeSubstitution? = nil
+  substitution: ChallengeSubstitution? = nil,
+  challengeID: String = challengeId,
+  challengeBytes: Data = Data(0...31)
 ) throws -> Data {
   var response: [String: Any] = [
     "messageType": "proof-challenge",
     "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
     "instanceId": trustedInstanceId,
     "proofKind": "device-session",
-    "challenge": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(0...31)),
-    "challengeId": challengeId,
+    "challenge": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(challengeBytes),
+    "challengeId": challengeID,
     "deviceId": trustedDeviceId,
     "keyId": trustedKeyId,
     "method": "POST",
@@ -439,14 +472,17 @@ private func challengeResponse(
   return try jsonData(response)
 }
 
-private func issuedResponse(credentialBytes: Data) throws -> Data {
+private func issuedResponse(
+  credentialBytes: Data,
+  challengeID: String = challengeId
+) throws -> Data {
   try jsonData([
     "credentialState": "issued",
     "receipt": [
       "instanceId": trustedInstanceId,
       "deviceId": trustedDeviceId,
       "keyId": trustedKeyId,
-      "challengeId": challengeId,
+      "challengeId": challengeID,
       "sessionId": "123e4567-e89b-42d3-a456-426614174005",
       "issuedAt": "2026-08-06T07:06:40.000Z",
       "idleExpiresAt": "2026-08-06T07:11:40.000Z",
@@ -524,7 +560,8 @@ private func client(
 }
 
 private func makeClient(
-  transport: SessionTestTransport,
+  transport: any AgentHTTPTransport,
+  signingKey: any DeviceIdentitySigningKey = SessionTestSigningKey(),
   idempotencyKey: @escaping @Sendable () throws -> String = {
     "fresh-idempotency-key"
   }
@@ -533,7 +570,7 @@ private func makeClient(
     instanceId: trustedInstanceId,
     deviceId: trustedDeviceId,
     keyId: trustedKeyId,
-    proofBuilder: DeviceIdentityProofBuilder(signingKey: SessionTestSigningKey()),
+    proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
     transport: transport,
     idempotencyKey: idempotencyKey
   )
@@ -577,6 +614,124 @@ private struct SessionTestSigningKey: DeviceIdentitySigningKey {
 
   func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
     try key.signature(for: message).rawRepresentation
+  }
+}
+
+private struct BlockingFirstSignatureKey: DeviceIdentitySigningKey {
+  let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+  private let key = P256.Signing.PrivateKey()
+  private let gate: AsyncTestGate
+
+  init(gate: AsyncTestGate) {
+    self.gate = gate
+  }
+
+  func publicKeyX963() async throws -> Data {
+    key.publicKey.x963Representation
+  }
+
+  func sign(_ message: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
+    await gate.enterAndWait()
+    return try key.signature(for: message).rawRepresentation
+  }
+}
+
+private final class AsyncTestGate: @unchecked Sendable {
+  private struct State {
+    var entered = false
+    var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    var releaseWaiter: CheckedContinuation<Void, Never>?
+  }
+
+  private let state = Mutex(State())
+
+  func enterAndWait() async {
+    await withCheckedContinuation { continuation in
+      let entryWaiters = state.withLock { state in
+        state.entered = true
+        state.releaseWaiter = continuation
+        let waiters = state.entryWaiters
+        state.entryWaiters.removeAll()
+        return waiters
+      }
+      entryWaiters.forEach { $0.resume() }
+    }
+  }
+
+  func waitUntilEntered() async {
+    await withCheckedContinuation { continuation in
+      let entered = state.withLock { state in
+        if !state.entered {
+          state.entryWaiters.append(continuation)
+        }
+        return state.entered
+      }
+      if entered { continuation.resume() }
+    }
+  }
+
+  func release() {
+    state.withLock { state in
+      let waiter = state.releaseWaiter
+      state.releaseWaiter = nil
+      return waiter
+    }?.resume()
+  }
+}
+
+private actor OverlappingChallengeAuthority: AgentHTTPTransport {
+  private let challengeIDs = [
+    "123e4567-e89b-42d3-a456-426614174011",
+    "123e4567-e89b-42d3-a456-426614174012",
+  ]
+  private var currentChallengeID: String?
+  private var challenges = 0
+  private var sessions = 0
+
+  func challenge(body: Data) async throws -> AgentHTTPResponse {
+    let ordinal = challenges
+    challenges += 1
+    let challengeID = challengeIDs[ordinal]
+    currentChallengeID = challengeID
+    return AgentHTTPResponse(
+      statusCode: 200,
+      retryAfter: nil,
+      body: try challengeResponse(
+        bodyDigest: digest(body),
+        challengeID: challengeID,
+        challengeBytes: Data(repeating: UInt8(ordinal + 1), count: 32)
+      )
+    )
+  }
+
+  func session(body: Data, idempotencyKey _: String) async throws -> AgentHTTPResponse {
+    sessions += 1
+    let submission = try #require(
+      JSONSerialization.jsonObject(with: body) as? [String: Any]
+    )
+    let challengeID = try #require(submission["challengeId"] as? String)
+    guard challengeID == currentChallengeID else {
+      return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+    }
+    return AgentHTTPResponse(
+      statusCode: 200,
+      retryAfter: nil,
+      body: try issuedResponse(
+        credentialBytes: Data(repeating: 0x55, count: 32),
+        challengeID: challengeID
+      )
+    )
+  }
+
+  func inventory(
+    body _: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  func requestCounts() -> [Int] {
+    [challenges, sessions]
   }
 }
 

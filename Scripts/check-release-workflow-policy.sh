@@ -99,6 +99,16 @@ if grep -Eq '^[[:space:]]+openssl pkcs12' "$workflow"; then
     fail
 fi
 
+# The vendored Apple G2 intermediate must exist, carry the exact expected digest,
+# and be imported. Without it the pinned identities cannot chain on a machine that
+# has only G1, and find-identity omits them silently.
+apple_g2_sha256='F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A'
+apple_g2_pem=$(dirname -- "$packager")/apple-developer-id-g2-ca.pem
+test -f "$apple_g2_pem" || fail
+test "$(/usr/bin/openssl x509 -in "$apple_g2_pem" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')" = "$apple_g2_sha256" || fail
+test "$(grep -Fc "$apple_g2_sha256" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          security import Packaging/apple-developer-id-g2-ca.pem -k "$signing_keychain"' "$workflow")" -eq 1 || fail
+
 test "$(grep -Fxc '      - name: Run complete repository gate' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: Scripts/check.sh' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Upload protected package artifacts' "$workflow")" -eq 1 || fail

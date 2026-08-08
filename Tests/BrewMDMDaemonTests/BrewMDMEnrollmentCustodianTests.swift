@@ -376,6 +376,119 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("one displaced session challenge retries quietly before startup succeeds")
+    func treatsOneRetryableSessionRefusalAsTransient() async throws {
+        let signingKey = SigningKeyFixture()
+        let minter = SessionMinterFixture(results: [
+            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: "secret-header")),
+            .success(try credential(0x55)),
+        ])
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(component: .daemon, event: .enrollmentAttempt),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .sessionRetryScheduled,
+                cause: .sessionTransient
+            ),
+            BrewMDMEndpointLogRecord(component: .daemon, event: .sessionEstablished),
+        ])
+        #expect(logger.records.allSatisfy { !$0.message.contains("secret-header") })
+        #expect(!logger.records.contains { $0.level == .error })
+    }
+
+    @Test("a repeated retryable session refusal becomes a loud bounded persistent signal")
+    func escalatesPersistentRetryableSessionRefusal() async throws {
+        let signingKey = SigningKeyFixture()
+        let minter = SessionMinterFixture(results: [
+            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: nil)),
+            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: "secret-header")),
+        ])
+        let sleeps = Mutex(0)
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in
+                let attempt = sleeps.withLock { count in
+                    count += 1
+                    return count
+                }
+                if attempt == 2 { throw CancellationError() }
+            }
+        )
+
+        await #expect(throws: CancellationError.self) {
+            try await custodian.establishSession()
+        }
+
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(component: .daemon, event: .enrollmentAttempt),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .sessionRetryScheduled,
+                cause: .sessionTransient
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .enrollmentRefused,
+                cause: .sessionPersistent
+            ),
+        ])
+        #expect(logger.records.last?.level == .error)
+        #expect(logger.records.allSatisfy { !$0.message.contains("secret-header") })
+    }
+
+    @Test("a terminal session refusal is immediately loud with a bounded cause")
+    func keepsTerminalSessionRefusalLoud() async throws {
+        let signingKey = SigningKeyFixture()
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(results: [
+                .failure(DeviceSessionAcquisitionError.terminal),
+            ]),
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in throw CancellationError() }
+        )
+
+        await #expect(throws: CancellationError.self) {
+            try await custodian.establishSession()
+        }
+
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(component: .daemon, event: .enrollmentAttempt),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .enrollmentRefused,
+                cause: .sessionTerminal
+            ),
+        ])
+        #expect(logger.records.last?.level == .error)
+    }
+
     @Test("cancellation escapes an existing-binding session retry without enrollment")
     func cancelsSessionRemintAfterRestart() async throws {
         let signingKey = SigningKeyFixture()
