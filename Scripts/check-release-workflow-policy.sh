@@ -138,7 +138,28 @@ test "$(grep -Fxc ': "${BREWMDM_ENDPOINT_UPDATE_LIMITS:?set BREWMDM_ENDPOINT_UPD
 test "$(grep -Fxc ': "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"' "$packager")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \' "$packager")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNTIME_LIMITS" \' "$packager")" -eq 1 || fail
-if grep -Eiq -- '--keychain-profile|store-credentials|gh[[:space:]]+release|actions/create-release|allow_test_only|rollback.*private|private.*rollback|sign.*rollback|rollback.*sign' "$workflow" "$packager"; then
+# Test builds are supported, production builds are supported, and the two can
+# never be confused. The test-only escape hatch may appear ONLY as the gated
+# variable set by the trust_mode/roots-mode case below -- never as a literal
+# assignment, and never in the packager. A production build leaves it empty.
+test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            test:test-only) endpoint_update_allow_test_only=1 ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            production:production) endpoint_update_allow_test_only= ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fc 'trust_mode=$BREWMDM_TRUST_MODE does not match trust roots mode=$roots_mode' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      BREWMDM_TRUST_MODE: ${{ inputs.trust_mode }}' "$workflow")" -eq 1 || fail
+# The artifact name carries the build kind, so a test-signed package cannot be
+# mistaken for a production one after download.
+test "$(grep -Fxc '          name: brewmdm-macos-agent-${{ inputs.trust_mode }}-${{ github.sha }}' "$workflow")" -eq 1 || fail
+# Any OTHER appearance of the escape-hatch ENVIRONMENT VARIABLE -- a literal
+# =1, an env: entry, a second invocation -- still fails. Only the gated
+# assignment above may set it. The lowercase shell variable is separately
+# pinned by the two case arms, so it cannot be reassigned unnoticed.
+test "$(grep -Fc 'BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY' "$workflow")" -eq 1 || fail
+test "$(grep -Fc 'endpoint_update_allow_test_only' "$workflow")" -eq 3 || fail
+if grep -Eiq -- 'allow_test_only' "$packager"; then
+    fail
+fi
+if grep -Eiq -- '--keychain-profile|store-credentials|gh[[:space:]]+release|actions/create-release|rollback.*private|private.*rollback|sign.*rollback|rollback.*sign' "$workflow" "$packager"; then
     fail
 fi
 

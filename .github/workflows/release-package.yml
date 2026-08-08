@@ -42,6 +42,15 @@ on:
         description: Monotonic rollback floor
         required: true
         type: string
+      trust_mode:
+        description: >-
+          Which endpoint-update trust roots this build is for. Must match the
+          checked-in artifact's mode; the build refuses if they disagree.
+        required: true
+        type: choice
+        options:
+          - test
+          - production
 
 permissions:
   contents: read
@@ -76,6 +85,7 @@ jobs:
       BREWMDM_ENDPOINT_UPDATE_CHANNEL: ${{ inputs.channel }}
       BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING: ${{ inputs.rollout_ring }}
       BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
+      BREWMDM_TRUST_MODE: ${{ inputs.trust_mode }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,6 +205,20 @@ jobs:
             Packaging/build-package.sh
           product_package="$package_output/BrewMDM-$BREWMDM_VERSION_INPUT.pkg"
           endpoint_update_manifest="$product_package.endpoint-update-manifest.json"
+          # The requested build kind must match the checked-in trust roots. A
+          # test build signs its manifest with test-only roots, which every
+          # production endpoint verifier rejects; a production build never gets
+          # the test-only escape hatch. Disagreement fails closed here rather
+          # than producing a manifest nobody can use, or worse, one that looks
+          # production but is not.
+          roots_artifact="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-trust-roots.v1.json"
+          roots_mode=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mode"])' "$roots_artifact")
+          case "$BREWMDM_TRUST_MODE:$roots_mode" in
+            test:test-only) endpoint_update_allow_test_only=1 ;;
+            production:production) endpoint_update_allow_test_only= ;;
+            *) echo "::error::trust_mode=$BREWMDM_TRUST_MODE does not match trust roots mode=$roots_mode"; exit 1 ;;
+          esac
+          BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \
           BREWMDM_RELEASE_PACKAGE="$product_package" \
           BREWMDM_RELEASE_PROVENANCE="$product_package.provenance.json" \
           BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-limits.v1.json" \
@@ -210,7 +234,7 @@ jobs:
       - name: Upload protected package artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: brewmdm-macos-agent-${{ github.sha }}
+          name: brewmdm-macos-agent-${{ inputs.trust_mode }}-${{ github.sha }}
           path: ${{ runner.temp }}/release-artifact/
           if-no-files-found: error
           retention-days: 30

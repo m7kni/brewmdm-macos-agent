@@ -109,11 +109,37 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure missing-update-manifest-signing "$temporary_root/workflow.yml" "$packager"
 
+# Test builds are supported, but only through the gated trust_mode case. An
+# unconditional escape hatch must still fail: that is the difference between
+# "this build is declared a test build" and "any build may sign with test roots".
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's/BREWMDM_VERSION="\$BREWMDM_VERSION_INPUT" \\/BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 \\/' \
     "$temporary_root/workflow.yml"
 expect_failure test-root-release-signing "$temporary_root/workflow.yml" "$packager"
+
+# A production build must never receive the escape hatch.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/production:production\) endpoint_update_allow_test_only= ;;/production:production) endpoint_update_allow_test_only=1 ;;/' \
+    "$temporary_root/workflow.yml"
+expect_failure production-build-with-test-roots "$temporary_root/workflow.yml" "$packager"
+
+# Dropping the fail-closed arm would let a mismatched trust_mode fall through
+# silently -- a test build dispatched against production roots, or the reverse.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's{^ +\Q*) echo "::error::trust_mode\E[^\n]*\n}{}m' "$temporary_root/workflow.yml"
+expect_failure missing-trust-mode-consistency-check "$temporary_root/workflow.yml" "$packager"
+
+# The artifact name must carry the build kind so a test-signed package cannot be
+# mistaken for a production one after download.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#name: brewmdm-macos-agent-\$\{\{ inputs\.trust_mode \}\}-\$\{\{ github\.sha \}\}#name: brewmdm-macos-agent-unlabelled#' \
+    "$temporary_root/workflow.yml"
+expect_failure unlabelled-artifact "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^ +BREWMDM_TRUST_MODE: \$\{\{ inputs\.trust_mode \}\}\n##m' "$temporary_root/workflow.yml"
+expect_failure missing-trust-mode-input "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
