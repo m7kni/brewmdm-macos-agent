@@ -202,13 +202,19 @@ jobs:
             = 'F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A'
           security import Packaging/apple-developer-id-g2-ca.pem -k "$signing_keychain"
           # Fail here, with the identity list in hand, rather than several minutes
-          # later inside codesign with only "no identity found". Note the policies
-          # differ: the application certificate is a codesigning identity, while the
-          # installer certificate is not and only appears under the basic policy.
-          security find-identity -v "$signing_keychain"
+          # later inside codesign with only "no identity found".
+          #
+          # Only the codesigning policy is asserted. The basic X.509 policy reports
+          # CSSMERR_TP_NOT_TRUSTED for these G2-issued certificates on a host whose
+          # system keychains carry only the G1 intermediate, while the codeSign
+          # policy validates them correctly -- so `find-identity -v` without an
+          # explicit policy under-reports here and must not be used as the gate.
+          # The installer certificate is not a codesigning identity at all, so its
+          # presence is checked as a certificate; productsign is its real exercise.
+          security find-identity -v -p codesigning "$signing_keychain"
           security find-identity -v -p codesigning "$signing_keychain" \
             | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
-          security find-identity -v "$signing_keychain" \
+          security find-certificate -a -Z "$signing_keychain" \
             | grep -q "$BREWMDM_SIGNING_IDENTITY"
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
