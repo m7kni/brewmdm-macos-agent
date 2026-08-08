@@ -90,6 +90,15 @@ if grep -Eq '^      [A-Z0-9_]+:.*\$\{\{ secrets\.' "$workflow"; then
     fail
 fi
 
+# The signing certificate conversion must use an explicitly resolved OpenSSL 3.
+# /usr/bin/openssl is LibreSSL and silently lacks -legacy; depending on PATH made
+# the step work on a hosted runner and fail on the self-hosted one.
+test "$(grep -Fxc '          openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl' "$workflow")" -eq 1 || fail
+test "$(grep -Fc "\"\$openssl_bin\" version | grep -q '^OpenSSL 3" "$workflow")" -eq 1 || fail
+if grep -Eq '^[[:space:]]+openssl pkcs12' "$workflow"; then
+    fail
+fi
+
 test "$(grep -Fxc '      - name: Run complete repository gate' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: Scripts/check.sh' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Upload protected package artifacts' "$workflow")" -eq 1 || fail

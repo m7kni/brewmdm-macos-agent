@@ -99,6 +99,15 @@ perl -0pi -e 's/^            security list-keychains -d user -s \$\(cat "\$previ
     "$temporary_root/workflow.yml"
 expect_failure missing-keychain-restore "$temporary_root/workflow.yml" "$packager"
 
+# Falling back to PATH openssl reintroduces the LibreSSL failure.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#"\$openssl_bin" pkcs12#openssl pkcs12#' "$temporary_root/workflow.yml"
+expect_failure path-resolved-openssl "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^ +openssl_bin=/opt/homebrew/opt/openssl\@3/bin/openssl\n##m' "$temporary_root/workflow.yml"
+expect_failure missing-openssl3-resolution "$temporary_root/workflow.yml" "$packager"
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"
 expect_failure conditional-cleanup "$temporary_root/workflow.yml" "$packager"
