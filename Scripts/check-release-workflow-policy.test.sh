@@ -190,12 +190,12 @@ perl -0pi -e 's/if-no-files-found: error/if-no-files-found: warn/' \
 expect_failure optional-artifact "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's#\.private-dependencies/protocol/schema/endpoint-update-limits\.v1\.json#wrong/limits.json#' \
+perl -0pi -e 's#\.private-dependencies/protocol-[0-9a-f]+/schema/endpoint-update-limits\.v1\.json#wrong/limits.json#' \
     "$temporary_root/workflow.yml"
 expect_failure changed-package-limits-source "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's#\.private-dependencies/protocol/schema/homebrew-containment-runtime-limits\.v1\.json#wrong/containment-limits.json#' \
+perl -0pi -e 's#\.private-dependencies/protocol-[0-9a-f]+/schema/homebrew-containment-runtime-limits\.v1\.json#wrong/containment-limits.json#' \
     "$temporary_root/workflow.yml"
 expect_failure changed-containment-limits-source "$temporary_root/workflow.yml" "$packager"
 

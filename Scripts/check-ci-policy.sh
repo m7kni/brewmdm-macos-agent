@@ -33,14 +33,14 @@ test "$(grep -Fc 'uses:' "$workflow")" -eq 11 || fail
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '          path: .private-dependencies/protocol' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 3 || fail
 test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 3 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 9 || fail
 test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol"' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          path: .build' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "$swiftpm_test_cache_key" "$workflow")" -eq 1 || fail

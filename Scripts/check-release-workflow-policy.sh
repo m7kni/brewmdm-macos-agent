@@ -64,11 +64,12 @@ test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 2 || 
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          path: .private-dependencies/protocol-$protocol_revision" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-limits.v1.json" \' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '          BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/homebrew-containment-runtime-limits.v1.json" \' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$GITHUB_WORKSPACE/.private-dependencies/protocol/schema/endpoint-update-trust-roots.v1.json" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "          BREWMDM_CONTAINMENT_RUNTIME_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/homebrew-containment-runtime-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail
 
 # Exactly ONE repository secret may appear, and it must be the protocol deploy
 # key: actions/checkout needs it before any step could fetch it, and ci.yml
