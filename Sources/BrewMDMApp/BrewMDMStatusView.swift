@@ -394,28 +394,42 @@ struct BrewMDMMainView: View {
 
   private var activityPane: some View {
     VStack(alignment: .leading, spacing: 16) {
-      GroupBox("This Mac’s operations") {
+      GroupBox("Current operation") {
         VStack(alignment: .leading, spacing: 12) {
           if viewModel.daemonConnection == .disconnected {
             Text("Operation history is unavailable while the daemon is disconnected.")
               .foregroundStyle(.secondary)
           } else if let active = viewModel.activeOperation {
-            operationView(active, heading: "In progress")
+            BrewMDMOperationCard(operation: active)
           } else {
             Text("Nothing is running right now.")
               .foregroundStyle(.secondary)
           }
-          Divider()
-          if viewModel.completedOperations.isEmpty {
-            Text("Operations appear here once BrewMDM has done something on this Mac.")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      GroupBox("History · latest completed operation") {
+        VStack(alignment: .leading, spacing: 12) {
+          if viewModel.daemonConnection == .disconnected {
+            Text("Operation history is unavailable while the daemon is disconnected.")
               .foregroundStyle(.secondary)
           } else {
-            ForEach(viewModel.completedOperations, id: \.operationID) { operation in
-              operationView(operation, heading: "Last completed")
+            Text("The status connection currently carries one terminal operation.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            if viewModel.completedOperations.isEmpty {
+              Text("Operations appear here once BrewMDM has done something on this Mac.")
+                .foregroundStyle(.secondary)
+            } else {
+              ForEach(viewModel.completedOperations, id: \.operationID) { operation in
+                operationView(operation, heading: "Latest completed")
+              }
             }
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("brewmdm-operation-history")
       }
     }
   }
@@ -467,26 +481,54 @@ struct BrewMDMMainView: View {
       .fixedSize(horizontal: false, vertical: true)
       GroupBox("Local connection") {
         VStack(alignment: .leading, spacing: 8) {
-          LabeledContent(
-            "Connection",
-            value: viewModel.daemonConnection == .connected
-              ? "Connected"
-              : "Disconnected"
+          diagnosticRow(
+            "statusService",
+            viewModel.daemonConnection == .connected
+              ? "connected"
+              : "disconnected"
           )
-          LabeledContent("State", value: viewModel.statusLabel)
-          LabeledContent("Snapshot stale", value: viewModel.isSnapshotStale ? "Yes" : "No")
-          if let checkIn = viewModel.snapshot?.lastCheckInAt {
-            LabeledContent("lastCheckInAt", value: String(checkIn))
-              .monospaced()
-          }
-          if let reason = viewModel.snapshot?.blockingReason {
-            LabeledContent("blockingReason", value: reason.rawValue)
-              .monospaced()
-          }
+          diagnosticRow("appStatus", viewModel.statusLabel)
+          diagnosticRow("snapshotStale", viewModel.isSnapshotStale.description)
+          diagnosticRow("appIdentity", BrewMDMExecutableContract.appBundleIdentifier)
+          diagnosticRow("daemonIdentity", BrewMDMExecutableContract.daemonBundleIdentifier)
+          diagnosticRow(
+            "refreshInterval",
+            "\(BrewMDMStatusViewModel.statusRefreshIntervalSeconds)s"
+          )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      copyDiagnosticsButton
+      GroupBox("Status snapshot") {
+        VStack(alignment: .leading, spacing: 8) {
+          diagnosticRow("buildVariant", viewModel.snapshot?.buildVariant.rawValue)
+          diagnosticRow("state", viewModel.snapshot?.state.rawValue)
+          diagnosticRow("compliance", viewModel.snapshot?.compliance.rawValue)
+          diagnosticRow("blockingReason", viewModel.snapshot?.blockingReason?.rawValue)
+          diagnosticRow("lastCheckInAt", viewModel.snapshot?.lastCheckInAt.map(String.init))
+          diagnosticRow(
+            "activeOperation",
+            diagnosticOperation(viewModel.snapshot?.activeOperation)
+          )
+          diagnosticRow(
+            "recentOperation",
+            diagnosticOperation(viewModel.snapshot?.recentOperation)
+          )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      GroupBox("Build") {
+        VStack(alignment: .leading, spacing: 8) {
+          diagnosticRow("variant", viewModel.snapshot?.buildVariant.rawValue)
+          diagnosticRow(
+            "packageIdentifier",
+            viewModel.snapshot?.buildVariant.installerPackageIdentifier
+          )
+          diagnosticRow("macOS", ProcessInfo.processInfo.operatingSystemVersionString)
+          diagnosticRow("homebrewPrefix", "unavailable")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      copyAllDiagnosticsButton
     }
     .accessibilityIdentifier("brewmdm-diagnostics")
   }
@@ -494,10 +536,14 @@ struct BrewMDMMainView: View {
   private var settingsPane: some View {
     VStack(alignment: .leading, spacing: 16) {
       GroupBox("About") {
-        LabeledContent(
-          "Managed by",
-          value: "Your organisation's BrewMDM console"
-        )
+        VStack(alignment: .leading, spacing: 8) {
+          LabeledContent(
+            "Managed by",
+            value: "Your organisation's BrewMDM console"
+          )
+          LabeledContent("Version", value: appVersion)
+          LabeledContent("Licence", value: "Apache-2.0")
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       Text(
@@ -505,6 +551,9 @@ struct BrewMDMMainView: View {
       )
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
+      Text("Quitting BrewMDM does not stop enforcement.")
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       Button("Quit BrewMDM") { NSApp.terminate(nil) }
     }
   }
@@ -565,6 +614,21 @@ struct BrewMDMMainView: View {
         ))
     } label: {
       Label("Copy diagnostics", systemImage: "doc.on.doc")
+    }
+    .accessibilityIdentifier("brewmdm-copy-diagnostics")
+  }
+
+  private var copyAllDiagnosticsButton: some View {
+    Button {
+      copy(
+        BrewMDMNativePresentation.diagnosticsText(
+          status: viewModel.status,
+          snapshot: viewModel.snapshot,
+          connection: viewModel.daemonConnection,
+          isSnapshotStale: viewModel.isSnapshotStale
+        ))
+    } label: {
+      Label("Copy all", systemImage: "doc.on.doc")
     }
     .accessibilityIdentifier("brewmdm-copy-diagnostics")
   }
@@ -746,13 +810,13 @@ struct BrewMDMMainView: View {
 
   private func operationRow(_ operation: BrewMDMDaemonOperationSummary) -> some View {
     HStack {
-      Image(systemName: operation.state == .succeeded ? "checkmark.circle" : "arrow.down.circle")
-        .foregroundStyle(operation.state == .succeeded ? BrewMDMNativeColors.success : .secondary)
-      Text("\(operationAction(operation)) \(operation.targetIdentity)")
+      Image(systemName: operationPresentation(operation).symbol)
+        .foregroundStyle(operationPresentation(operation).tone.foregroundColor)
+      Text(operationRowTitle(operation))
       Spacer()
       BrewMDMStatusPill(
-        text: operationStateText(operation.state),
-        tone: operationTone(operation.state)
+        text: operationPresentation(operation).title,
+        tone: operationPresentation(operation).tone
       )
     }
   }
@@ -764,12 +828,19 @@ struct BrewMDMMainView: View {
     VStack(alignment: .leading) {
       Text(heading)
         .font(.subheadline)
-      Text(operationAction(operation))
-      Text(operation.targetIdentity)
-        .font(.caption.monospaced())
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-      LabeledContent("Disposition", value: operationStateText(operation.state))
+      Text(BrewMDMNativePresentation.operationTitle(operation))
+      if operation.state != .offered {
+        Text(operation.targetIdentity)
+          .font(.caption.monospaced())
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+      }
+      LabeledContent("Disposition", value: operationPresentation(operation).title)
+      if let detail = operationPresentation(operation).detail {
+        Text(detail)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
       if operation.state == .running {
         ProgressView()
           .progressViewStyle(.linear)
@@ -782,34 +853,32 @@ struct BrewMDMMainView: View {
     .accessibilityElement(children: .contain)
   }
 
-  private func operationAction(_ operation: BrewMDMDaemonOperationSummary) -> String {
-    switch operation.operation {
-    case .install: "Install"
-    case .upgrade: "Upgrade"
-    case .uninstall: "Uninstall"
-    }
+  private func diagnosticRow(_ name: String, _ value: String?) -> some View {
+    LabeledContent(name, value: value ?? "not-supplied")
+      .font(.caption.monospaced())
+      .textSelection(.enabled)
   }
 
-  private func operationStateText(_ state: BrewMDMDaemonOperationState) -> String {
-    switch state {
-    case .offered: "Preparing"
-    case .running: "Running"
-    case .succeeded: "Succeeded"
-    case .failed: "Failed"
-    case .cancelled: "Cancelled"
-    case .expired: "Expired"
-    case .denied: "Denied by policy"
-    }
+  private func diagnosticOperation(
+    _ operation: BrewMDMDaemonOperationSummary?
+  ) -> String? {
+    operation.map(BrewMDMNativePresentation.operationSummary)
   }
 
-  private func operationTone(_ state: BrewMDMDaemonOperationState) -> BrewMDMStatusTone {
-    switch state {
-    case .running: .accent
-    case .succeeded: .success
-    case .expired: .warning
-    case .failed, .denied: .ember
-    case .offered, .cancelled: .neutral
-    }
+  private func operationPresentation(
+    _ operation: BrewMDMDaemonOperationSummary
+  ) -> BrewMDMOperationStatePresentation {
+    BrewMDMNativePresentation.operationState(operation.state)
+  }
+
+  private func operationRowTitle(_ operation: BrewMDMDaemonOperationSummary) -> String {
+    let title = BrewMDMNativePresentation.operationTitle(operation)
+    return operation.state.isTerminal ? "\(title) \(operation.targetIdentity)" : title
+  }
+
+  private var appVersion: String {
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+      ?? "not-supplied"
   }
 
   private var enrollmentSummary: String {

@@ -27,6 +27,13 @@ struct BrewMDMMenuBarPresentation: Equatable, Sendable {
   let word: String?
 }
 
+struct BrewMDMOperationStatePresentation: Equatable, Sendable {
+  let title: String
+  let detail: String?
+  let symbol: String
+  let tone: BrewMDMStatusTone
+}
+
 enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
   case overview
   case software
@@ -258,6 +265,13 @@ enum BrewMDMNativePresentation {
       "connection: \(connection == .connected ? "connected" : "disconnected")",
       "state: \(statusValue)",
       "snapshotStale: \(isSnapshotStale)",
+      "appIdentity: \(BrewMDMExecutableContract.appBundleIdentifier)",
+      "daemonIdentity: \(BrewMDMExecutableContract.daemonBundleIdentifier)",
+      "refreshIntervalSeconds: \(CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds)",
+      "buildVariant: \(snapshot?.buildVariant.rawValue ?? "not-supplied")",
+      "packageIdentifier: \(snapshot?.buildVariant.installerPackageIdentifier ?? "not-supplied")",
+      "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+      "homebrewPrefix: unavailable",
       "snapshotState: \(snapshot?.state.rawValue ?? "not-supplied")",
       "compliance: \(snapshot?.compliance.rawValue ?? "not-supplied")",
       "blockingReason: \(snapshot?.blockingReason?.rawValue ?? "not-supplied")",
@@ -298,6 +312,73 @@ enum BrewMDMNativePresentation {
     }
   }
 
+  static func operationState(
+    _ state: BrewMDMDaemonOperationState
+  ) -> BrewMDMOperationStatePresentation {
+    switch state {
+    case .offered:
+      BrewMDMOperationStatePresentation(
+        title: "Preparing",
+        detail: nil,
+        symbol: "clock",
+        tone: .neutral
+      )
+    case .running:
+      BrewMDMOperationStatePresentation(
+        title: "Running",
+        detail: nil,
+        symbol: "arrow.down.circle",
+        tone: .accent
+      )
+    case .succeeded:
+      BrewMDMOperationStatePresentation(
+        title: "Succeeded",
+        detail: nil,
+        symbol: "checkmark.circle",
+        tone: .success
+      )
+    case .failed:
+      BrewMDMOperationStatePresentation(
+        title: "Failed",
+        detail: nil,
+        symbol: "xmark.circle",
+        tone: .ember
+      )
+    case .cancelled:
+      BrewMDMOperationStatePresentation(
+        title: "Cancelled",
+        detail: nil,
+        symbol: "minus.circle",
+        tone: .neutral
+      )
+    case .expired:
+      BrewMDMOperationStatePresentation(
+        title: "Expired",
+        detail: "The authorisation expired before it ran.",
+        symbol: "exclamationmark.triangle",
+        tone: .warning
+      )
+    case .denied:
+      BrewMDMOperationStatePresentation(
+        title: "Denied by policy",
+        detail: nil,
+        symbol: "xmark.circle",
+        tone: .ember
+      )
+    }
+  }
+
+  static func operationTitle(_ operation: BrewMDMDaemonOperationSummary) -> String {
+    switch operation.state {
+    case .offered:
+      operationState(.offered).title
+    case .running:
+      "\(runningOperationWord(operation.operation)) \(operation.targetIdentity)"
+    case .succeeded, .failed, .cancelled, .expired, .denied:
+      operationAction(operation.operation)
+    }
+  }
+
   private static func operationWord(_ operation: HomebrewPolicyOperationV1) -> String? {
     switch operation {
     case .install: "Installing"
@@ -306,9 +387,32 @@ enum BrewMDMNativePresentation {
     }
   }
 
-  private static func operationSummary(
+  private static func runningOperationWord(_ operation: HomebrewPolicyOperationV1) -> String {
+    switch operation {
+    case .install: "Installing"
+    case .upgrade: "Upgrading"
+    case .uninstall: "Removing"
+    }
+  }
+
+  private static func operationAction(_ operation: HomebrewPolicyOperationV1) -> String {
+    switch operation {
+    case .install: "Install"
+    case .upgrade: "Upgrade"
+    case .uninstall: "Uninstall"
+    }
+  }
+
+  static func operationSummary(
     _ operation: BrewMDMDaemonOperationSummary
   ) -> String {
-    "\(operation.operation.rawValue) \(operation.targetKind.rawValue) \(operation.targetIdentity) \(operation.state.rawValue)"
+    let finishedAt = operation.finishedAt.map(String.init) ?? "not-supplied"
+    return [
+      operation.operation.rawValue,
+      operation.targetKind.rawValue,
+      operation.targetIdentity,
+      operation.state.rawValue,
+      "finishedAt=\(finishedAt)",
+    ].joined(separator: " ")
   }
 }

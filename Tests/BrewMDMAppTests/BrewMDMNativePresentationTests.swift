@@ -7,7 +7,7 @@ import Testing
 
 @Suite("BrewMDM native presentation matrix")
 struct BrewMDMNativePresentationTests {
-  @Test("maps running operations to honest menu-bar words without inventing upgrade copy")
+  @Test("maps running operations to honest menu-bar words")
   func mapsRunningOperationMenuBarState() throws {
     for (operation, expectedWord) in [
       (HomebrewPolicyOperationV1.install, "Installing"),
@@ -34,6 +34,70 @@ struct BrewMDMNativePresentationTests {
           )
       )
     }
+  }
+
+  @Test("presents every operation state with the closed native vocabulary")
+  func mapsOperationStates() {
+    let cases: [(BrewMDMDaemonOperationState, BrewMDMOperationStatePresentation)] = [
+      (.offered, .init(title: "Preparing", detail: nil, symbol: "clock", tone: .neutral)),
+      (.running, .init(title: "Running", detail: nil, symbol: "arrow.down.circle", tone: .accent)),
+      (
+        .succeeded,
+        .init(title: "Succeeded", detail: nil, symbol: "checkmark.circle", tone: .success)
+      ),
+      (.failed, .init(title: "Failed", detail: nil, symbol: "xmark.circle", tone: .ember)),
+      (.cancelled, .init(title: "Cancelled", detail: nil, symbol: "minus.circle", tone: .neutral)),
+      (
+        .expired,
+        .init(
+          title: "Expired",
+          detail: "The authorisation expired before it ran.",
+          symbol: "exclamationmark.triangle",
+          tone: .warning
+        )
+      ),
+      (
+        .denied,
+        .init(title: "Denied by policy", detail: nil, symbol: "xmark.circle", tone: .ember)
+      ),
+    ]
+
+    for (state, expected) in cases {
+      #expect(BrewMDMNativePresentation.operationState(state) == expected)
+    }
+  }
+
+  @Test("uses action verbs only while an operation is running")
+  func scopesOperationActionVerbsToRunningState() throws {
+    let operationID = UUID()
+    let offered = try BrewMDMDaemonOperationSummary(
+      operationID: operationID,
+      operation: .install,
+      targetKind: .formula,
+      targetIdentity: "homebrew/core/example",
+      state: .offered,
+      finishedAt: nil
+    )
+    let running = try BrewMDMDaemonOperationSummary(
+      operationID: operationID,
+      operation: .upgrade,
+      targetKind: .formula,
+      targetIdentity: "homebrew/core/example",
+      state: .running,
+      finishedAt: nil
+    )
+    let terminal = try BrewMDMDaemonOperationSummary(
+      operationID: operationID,
+      operation: .uninstall,
+      targetKind: .formula,
+      targetIdentity: "homebrew/core/example",
+      state: .expired,
+      finishedAt: 1_785_751_800
+    )
+
+    #expect(BrewMDMNativePresentation.operationTitle(offered) == "Preparing")
+    #expect(BrewMDMNativePresentation.operationTitle(running) == "Upgrading homebrew/core/example")
+    #expect(BrewMDMNativePresentation.operationTitle(terminal) == "Uninstall")
   }
 
   @Test("never presents an operation retained in a stale snapshot as live")
@@ -228,8 +292,53 @@ struct BrewMDMNativePresentationTests {
     #expect(value.contains("connection: disconnected"))
     #expect(value.contains("state: unavailable"))
     #expect(value.contains("snapshotStale: true"))
+    #expect(value.contains("buildVariant: \(snapshot.buildVariant.rawValue)"))
+    #expect(
+      value.contains(
+        "packageIdentifier: \(snapshot.buildVariant.installerPackageIdentifier)"
+      )
+    )
+    #expect(value.contains("macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)"))
+    #expect(value.contains("homebrewPrefix: unavailable"))
     #expect(value.contains("snapshotState: enrolled-not-converging"))
     #expect(value.contains("blockingReason: policy-authority-changed"))
+    #expect(
+      value.contains(
+        "refreshIntervalSeconds: \(CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds)"
+      )
+    )
+  }
+
+  @Test("includes terminal completion timestamps in diagnostics")
+  func diagnosticsIncludeTerminalFinishedAt() throws {
+    let finishedAt: UInt64 = 1_785_751_800
+    let terminal = try BrewMDMDaemonOperationSummary(
+      operationID: UUID(),
+      operation: .install,
+      targetKind: .formula,
+      targetIdentity: "homebrew/core/example",
+      state: .expired,
+      finishedAt: finishedAt
+    )
+    let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: nil,
+      recentOperation: terminal
+    )
+
+    let value = BrewMDMNativePresentation.diagnosticsText(
+      status: .enrolled,
+      snapshot: snapshot,
+      connection: .connected,
+      isSnapshotStale: false
+    )
+
+    #expect(
+      value.contains(
+        "recentOperation: install formula homebrew/core/example expired finishedAt=\(finishedAt)"
+      )
+    )
   }
 
   @Test("maps catalogue rows to only authoritative execution dispositions")

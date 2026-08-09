@@ -199,18 +199,23 @@ struct BrewMDMOperationCard: View {
   var body: some View {
     BrewMDMInsetPanel {
       HStack(alignment: .top, spacing: 10) {
-        Image(systemName: "arrow.down.circle")
+        Image(systemName: statePresentation.symbol)
           .font(.title3)
-          .foregroundStyle(BrewMDMNativeColors.accent)
+          .foregroundStyle(statePresentation.tone.foregroundColor)
           .frame(width: 36, height: 36)
           .background(
-            BrewMDMNativeColors.accent.opacity(0.12),
+            statePresentation.tone.tileColor,
             in: RoundedRectangle(cornerRadius: 9)
           )
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           Text(title)
             .font(.subheadline.weight(.medium))
+          if operation.state == .running {
+            Text("Authorised by your administrator")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
         }
       }
       if operation.state == .running {
@@ -218,7 +223,7 @@ struct BrewMDMOperationCard: View {
           .progressViewStyle(.linear)
           .accessibilityLabel("Running")
       } else {
-        BrewMDMStatusPill(text: "Preparing", tone: .neutral)
+        BrewMDMStatusPill(text: statePresentation.title, tone: statePresentation.tone)
       }
     }
     .accessibilityElement(children: .contain)
@@ -226,11 +231,11 @@ struct BrewMDMOperationCard: View {
   }
 
   private var title: String {
-    switch operation.operation {
-    case .install: "Installing \(operation.targetIdentity)"
-    case .upgrade: "Upgrading \(operation.targetIdentity)"
-    case .uninstall: "Removing \(operation.targetIdentity)"
-    }
+    BrewMDMNativePresentation.operationTitle(operation)
+  }
+
+  private var statePresentation: BrewMDMOperationStatePresentation {
+    BrewMDMNativePresentation.operationState(operation.state)
   }
 }
 
