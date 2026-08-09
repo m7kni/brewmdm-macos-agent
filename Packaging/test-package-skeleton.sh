@@ -50,14 +50,31 @@ BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache
 release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
 for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle uk.brewmdm.root-helper brewmdm-cli BrewMDM
 do
-    test -f "$release_artifacts/$executable"
+    if [ ! -f "$release_artifacts/$executable" ]; then
+        echo "release artifact missing: $release_artifacts/$executable" >&2
+        exit 1
+    fi
 done
+
+protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
+BREWMDM_BUILD_VARIANT=production /usr/bin/swift package show-dependencies --format json > "$protocol_dependency_graph"
+test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
+protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
+case "$protocol_checkout" in
+    "$repo_root"/.build/checkouts/*) ;;
+    *) echo "unexpected protocol checkout path: $protocol_checkout" >&2; exit 1 ;;
+esac
+test "$(/usr/bin/plutil -extract pins.0.identity raw -o - "$repo_root/Package.resolved")" = protocol
+protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")
+test "$(git -C "$protocol_checkout" rev-parse HEAD)" = "$protocol_revision"
+containment_runtime_limits="$protocol_checkout/schema/homebrew-containment-runtime-limits.v1.json"
+test -f "$containment_runtime_limits"
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
 BREWMDM_VERSION=0.0.0 \
 BREWMDM_BUILD_VARIANT=production \
-BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
+BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$containment_runtime_limits" \
     "$repo_root/Packaging/stage-package-root.sh"
 
 check_mode() {
@@ -300,12 +317,11 @@ check_extracted_daemon_plist() {
 
 check_extracted_containment_plist() {
     path="$expanded/Payload/Library/LaunchDaemons/uk.brewmdm.containment.plist"
-    limits="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json"
     check_extracted_plist /Library/LaunchDaemons/uk.brewmdm.containment.plist
     test "$(/usr/libexec/PlistBuddy -c 'Print :Program' "$path")" = \
         "/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment"
     test "$(/usr/bin/plutil -extract StartInterval raw -o - "$path")" = \
-        "$(/usr/bin/plutil -extract scheduledReconciliationCadenceSeconds raw -o - "$limits")"
+        "$(/usr/bin/plutil -extract scheduledReconciliationCadenceSeconds raw -o - "$containment_runtime_limits")"
     test "$(/usr/bin/plutil -extract UserName raw -o - "$path")" = brewmdm
     test "$(/usr/bin/plutil -extract GroupName raw -o - "$path")" = brewmdm
 }
