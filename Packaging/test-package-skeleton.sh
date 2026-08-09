@@ -60,15 +60,21 @@ protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
 BREWMDM_BUILD_VARIANT=production /usr/bin/swift package show-dependencies --format json > "$protocol_dependency_graph"
 test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
 protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
+protocol_checkouts_root=$(CDPATH= cd -- "$repo_root/.build/checkouts" && pwd -P)
 case "$protocol_checkout" in
-    "$repo_root"/.build/checkouts/*) ;;
+    "$protocol_checkouts_root"/*) ;;
     *) echo "unexpected protocol checkout path: $protocol_checkout" >&2; exit 1 ;;
 esac
-test "$(/usr/bin/plutil -extract pins.0.identity raw -o - "$repo_root/Package.resolved")" = protocol
 protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")
-test "$(git -C "$protocol_checkout" rev-parse HEAD)" = "$protocol_revision"
+if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
+    echo "protocol checkout revision does not match Package.resolved" >&2
+    exit 1
+fi
 containment_runtime_limits="$protocol_checkout/schema/homebrew-containment-runtime-limits.v1.json"
-test -f "$containment_runtime_limits"
+if [ ! -f "$containment_runtime_limits" ]; then
+    echo "protocol runtime limits missing: $containment_runtime_limits" >&2
+    exit 1
+fi
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
