@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a`. Dependency direction is one way:
+`9fff0e8cc1723c2810b23c130c327a75fca47813`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
