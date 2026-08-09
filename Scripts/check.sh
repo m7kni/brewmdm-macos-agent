@@ -4,10 +4,20 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 
+# The packaging checks read protocol schema straight from the pinned checkout,
+# whose path depends on how the dependency was supplied. Resolve it once here so
+# the release workflow, which runs this gate with no environment of its own,
+# reaches the same checkout that ci.yml passes explicitly.
+if [ -z "${BREWMDM_PROTOCOL_ROOT:-}" ]; then
+    BREWMDM_PROTOCOL_ROOT=$(Scripts/resolve-protocol-root.sh)
+    export BREWMDM_PROTOCOL_ROOT
+fi
+
 Scripts/check-package-policy.test.sh
 Scripts/check-endpoint-update-authority-policy.test.sh
 Scripts/check-ci-policy.test.sh
 Scripts/check-release-workflow-policy.test.sh
+Scripts/resolve-protocol-root.test.sh
 Scripts/check-containment-composition.test.sh
 Scripts/check-license.sh
 Installer/test-brewmdm-uninstall.sh
