@@ -3,7 +3,7 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "9fff0e8cc1723c2810b23c130c327a75fca47813"
+let protocolRevision = "cd7be6411be06c8b97fbc230321dd2bad49866a0"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
@@ -144,6 +144,7 @@ let package = Package(
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
+                "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
@@ -173,6 +174,7 @@ let package = Package(
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
+                "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
             ],
             sources: ["main.swift"]
@@ -192,6 +194,7 @@ let package = Package(
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
+                "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
                 "main.swift",
             ],

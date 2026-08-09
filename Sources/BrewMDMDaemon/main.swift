@@ -97,6 +97,7 @@ Task {
     statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
     return
   }
+  let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
   let inventoryReporter: HomebrewInventoryReportClient
   let policyStore = DarwinAtomicPolicyTrustStore()
   do {
@@ -135,7 +136,7 @@ Task {
     ).enforcementContext(authority: authority)
     inventoryReporter = HomebrewInventoryReportClient(
       collect: {
-        try await HomebrewInventoryCollectionLoggingBoundary(
+        let snapshot = try await HomebrewInventoryCollectionLoggingBoundary(
           logger: endpointLogger
         ).collect {
           try await inventoryCollector.collect(
@@ -143,6 +144,8 @@ Task {
             catalogueFormulaIdentities: enforcementContext.catalogueFormulaIdentities
           )
         }
+        await reportedSignatureLatch.record(snapshot)
+        return snapshot
       },
       sessionAcquirer: custodian,
       transport: transport
@@ -152,12 +155,21 @@ Task {
     return
   }
   let inventoryPublisher = HomebrewInventoryPublicationPublisher(
-    report: { _ = try await inventoryReporter.report() },
+    report: { _ in
+      await reportedSignatureLatch.clear()
+      _ = try await inventoryReporter.report()
+      return await reportedSignatureLatch.consume()
+    },
     statusStore: statusStore,
     logger: endpointLogger,
     now: currentUnixSeconds
   )
-  await inventoryPublisher.publish()
+  let inventoryChangeMonitor = HomebrewInventoryChangeMonitor(
+    publisher: inventoryPublisher,
+    logger: endpointLogger
+  )
+  await inventoryChangeMonitor.publishStartupInventory()
+  let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
   await HomebrewRemoteOperationComposition(
     agentVersion: agentVersion,
     custodian: custodian,
@@ -166,9 +178,11 @@ Task {
     policyStore: policyStore,
     inventoryCollector: inventoryCollector,
     statusStore: statusStore,
-    inventoryPublisher: inventoryPublisher,
+    inventoryChangeMonitor: inventoryChangeMonitor,
     logger: endpointLogger
   ).run()
+  inventoryChangeTask.cancel()
+  await inventoryChangeTask.value
 }
 withExtendedLifetime(
   (statusListener, statusStore, custodian, catalogueSubmitter, inventoryCollector)

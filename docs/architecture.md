@@ -11,7 +11,7 @@ It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
-`9fff0e8cc1723c2810b23c130c327a75fca47813`. Dependency direction is one way:
+`cd7be6411be06c8b97fbc230321dd2bad49866a0`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends
 on the agent. This repository owns raw Homebrew JSON normalization but does
 not copy or re-export protocol schemas, canonicalisation or hashing.
@@ -58,6 +58,20 @@ and resource timeouts, retry delays, and cancellation are bounded. Credentials
 remain process-memory values supplied by `BrewMDMDeviceIdentity`; they are not
 persisted or exposed in diagnostics. The detailed request, receipt and retry
 contract is [Reporting transport](reporting-transport.md).
+
+The daemon publishes once at startup and reconciles out-of-band Homebrew state
+at the protocol-owned inventory scan cadence. The change monitor reads only
+the immediate package and version directories below fixed
+`/opt/homebrew/Cellar` and `/opt/homebrew/Caskroom` roots, without following
+symlinks, and hashes a canonical length-framed view bounded by the generated
+inventory limits. Empty package directories and non-directory entries consume
+the scan budget but are not installed state. Startup, accepted managed-operation
+results and periodic scans share one signature-aware publisher: one report may
+be active and only the latest distinct state may remain pending. Only the
+signature derived from the exact collected snapshot is acknowledged after its
+upload succeeds, so an unchanged failed state is retried by a later scan.
+This is eventual stable-state reconciliation, not an audit stream: a complete
+change between scans and same-version metadata-only changes are not observed.
 
 ## Interactive enrollment transport
 
@@ -184,8 +198,7 @@ root-helper, and macOS 26/27 host acceptance remain separately unverified.
 
 ## Explicitly absent
 
-There is no reporting daemon work loop, general report queue or stream,
-inventory-reporting cadence, graphical enrollment UI, claim/session
+There is no general report queue or audit stream, graphical enrollment UI, claim/session
 persistence, tenant authority,
 remote package-mutation endpoint, generic command executor,
 remote command dispatch, update channel, release tag, distributed binary,

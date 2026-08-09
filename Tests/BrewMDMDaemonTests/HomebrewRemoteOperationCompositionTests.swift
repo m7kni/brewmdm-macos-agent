@@ -11,6 +11,411 @@ import Testing
 @testable import BrewMDMDaemon
 
 struct HomebrewRemoteOperationCompositionTests {
+    @Test("stable-state signature changes for formula install and removal")
+    func stableStateSignatureTracksFormulaInstallAndRemoval() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cellar = prefix.appendingPathComponent("Cellar", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: cellar,
+            withIntermediateDirectories: true
+        )
+        let scanner = HomebrewInventoryStableStateScanner(testPrefix: prefix)
+        let baseline = try scanner.signature()
+
+        try FileManager.default.createDirectory(
+            at: cellar
+                .appendingPathComponent("hello", isDirectory: true)
+                .appendingPathComponent("2.12.3", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let installed = try scanner.signature()
+
+        try FileManager.default.removeItem(
+            at: cellar.appendingPathComponent("hello", isDirectory: true)
+        )
+        let removed = try scanner.signature()
+
+        #expect(installed != baseline)
+        #expect(removed == baseline)
+    }
+
+    @Test("stable-state scan rejects package counts beyond the generated boundary")
+    func stableStateSignatureRejectsPackageOverflow() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cellar = prefix.appendingPathComponent("Cellar", isDirectory: true)
+        for packageName in ["one", "two"] {
+            try FileManager.default.createDirectory(
+                at: cellar.appendingPathComponent(packageName, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 1,
+                maximumVersionsPerPackage: 1,
+                maximumVersions: 1,
+                maximumStringUTF8Bytes: 8
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
+    @Test("stable-state scan rejects version counts beyond the per-package boundary")
+    func stableStateSignatureRejectsPerPackageVersionOverflow() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let package = prefix
+            .appendingPathComponent("Cellar", isDirectory: true)
+            .appendingPathComponent("hello", isDirectory: true)
+        for version in ["1.0", "2.0"] {
+            try FileManager.default.createDirectory(
+                at: package.appendingPathComponent(version, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 2,
+                maximumVersionsPerPackage: 1,
+                maximumVersions: 2,
+                maximumStringUTF8Bytes: 8
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
+    @Test("stable-state scan rejects aggregate version counts beyond the generated boundary")
+    func stableStateSignatureRejectsAggregateVersionOverflow() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cellar = prefix.appendingPathComponent("Cellar", isDirectory: true)
+        for packageName in ["one", "two"] {
+            try FileManager.default.createDirectory(
+                at: cellar
+                    .appendingPathComponent(packageName, isDirectory: true)
+                    .appendingPathComponent("1.0", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 2,
+                maximumVersionsPerPackage: 2,
+                maximumVersions: 1,
+                maximumStringUTF8Bytes: 8
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
+    @Test("stable-state scan rejects names beyond the generated string boundary")
+    func stableStateSignatureRejectsStringOverflow() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        try FileManager.default.createDirectory(
+            at: prefix
+                .appendingPathComponent("Cellar", isDirectory: true)
+                .appendingPathComponent("too-long", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 1,
+                maximumVersionsPerPackage: 1,
+                maximumVersions: 1,
+                maximumStringUTF8Bytes: 3
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
+    @Test("stable-state scan bounds non-package directory noise")
+    func stableStateSignatureRejectsExcessDirectoryNoise() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cellar = prefix.appendingPathComponent("Cellar", isDirectory: true)
+        try FileManager.default.createDirectory(at: cellar, withIntermediateDirectories: true)
+        for fileName in ["one", "two"] {
+            try Data().write(to: cellar.appendingPathComponent(fileName))
+        }
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 1,
+                maximumVersionsPerPackage: 1,
+                maximumVersions: 1,
+                maximumStringUTF8Bytes: 8
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
+    @Test("stable-state scan applies the aggregate version budget across packages")
+    func stableStateSignatureChargesAggregateVersionNoise() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cellar = prefix.appendingPathComponent("Cellar", isDirectory: true)
+        for packageName in ["one", "two"] {
+            let package = cellar.appendingPathComponent(packageName, isDirectory: true)
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+            try Data().write(to: package.appendingPathComponent("noise"))
+        }
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 2,
+                maximumVersionsPerPackage: 1,
+                maximumVersions: 1,
+                maximumStringUTF8Bytes: 8
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
+    @Test("stable-state signature distinguishes packages from versions")
+    func stableStateSignatureFramesEntryKinds() throws {
+        let firstPrefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let secondPrefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: firstPrefix)
+            try? FileManager.default.removeItem(at: secondPrefix)
+        }
+        try FileManager.default.createDirectory(
+            at: firstPrefix
+                .appendingPathComponent("Cellar", isDirectory: true)
+                .appendingPathComponent("one", isDirectory: true)
+                .appendingPathComponent("two", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        for packageName in ["one", "two"] {
+            try FileManager.default.createDirectory(
+                at: secondPrefix
+                    .appendingPathComponent("Cellar", isDirectory: true)
+                    .appendingPathComponent(packageName, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+
+        #expect(
+            try HomebrewInventoryStableStateScanner(testPrefix: firstPrefix).signature()
+                != HomebrewInventoryStableStateScanner(testPrefix: secondPrefix).signature()
+        )
+    }
+
+    @Test("stable-state signature changes when an installed version changes")
+    func stableStateSignatureTracksVersionChanges() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let package = prefix
+            .appendingPathComponent("Cellar", isDirectory: true)
+            .appendingPathComponent("hello", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: package.appendingPathComponent("1.0", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let scanner = HomebrewInventoryStableStateScanner(testPrefix: prefix)
+        let first = try scanner.signature()
+
+        try FileManager.default.removeItem(at: package.appendingPathComponent("1.0"))
+        try FileManager.default.createDirectory(
+            at: package.appendingPathComponent("2.0", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        #expect(try scanner.signature() != first)
+    }
+
+    @Test("filesystem and uploaded inventory use the same stable-state signature")
+    func filesystemAndUploadedInventorySignaturesMatch() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        for version in ["2.12.3", "2.13.0"] {
+            try FileManager.default.createDirectory(
+                at: prefix
+                    .appendingPathComponent("Cellar", isDirectory: true)
+                    .appendingPathComponent("hello", isDirectory: true)
+                    .appendingPathComponent(version, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        try FileManager.default.createDirectory(
+            at: prefix
+                .appendingPathComponent("Caskroom", isDirectory: true)
+                .appendingPathComponent("example-app", isDirectory: true)
+                .appendingPathComponent("4.5.6", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let installed = HomebrewInventoryContentV1(
+            hashRevision: "test",
+            sourceFormat: "test",
+            formulae: [HomebrewInventoryFormulaV1(
+                identity: .init(kind: .formula, tap: "homebrew/core", token: "hello"),
+                installed: [
+                    .init(version: "2.12.3", installedOnRequest: true),
+                    .init(version: "2.13.0", installedOnRequest: false),
+                ],
+                linkedVersion: "2.13.0",
+                kegOnly: false,
+                pinned: false,
+                outdated: false
+            )],
+            casks: [HomebrewInventoryCaskV1(
+                identity: .init(kind: .cask, tap: "homebrew/cask", token: "example-app"),
+                installedVersion: "4.5.6",
+                pinned: false,
+                pinnedVersion: nil,
+                autoUpdates: false,
+                outdated: false
+            )]
+        )
+
+        #expect(
+            try HomebrewInventoryStableStateScanner(testPrefix: prefix).signature()
+                == HomebrewInventoryStableStateScanner.signature(for: installed)
+        )
+    }
+
+    @Test("stable-state signature is independent of directory creation order")
+    func stableStateSignatureIsCanonical() throws {
+        let prefixes = (0 ..< 2).map { _ in
+            FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        }
+        defer { prefixes.forEach { try? FileManager.default.removeItem(at: $0) } }
+        for (prefix, packageNames) in zip(prefixes, [["alpha", "beta"], ["beta", "alpha"]]) {
+            for packageName in packageNames {
+                try FileManager.default.createDirectory(
+                    at: prefix
+                        .appendingPathComponent("Cellar", isDirectory: true)
+                        .appendingPathComponent(packageName, isDirectory: true)
+                        .appendingPathComponent("1.0", isDirectory: true),
+                    withIntermediateDirectories: true
+                )
+            }
+        }
+
+        #expect(
+            try HomebrewInventoryStableStateScanner(testPrefix: prefixes[0]).signature()
+                == HomebrewInventoryStableStateScanner(testPrefix: prefixes[1]).signature()
+        )
+    }
+
+    @Test("stable-state scan does not follow package symlinks")
+    func stableStateSignatureIgnoresSymlinks() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let external = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: prefix)
+            try? FileManager.default.removeItem(at: external)
+        }
+        let cellar = prefix.appendingPathComponent("Cellar", isDirectory: true)
+        try FileManager.default.createDirectory(at: cellar, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: external.appendingPathComponent("1.0", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let scanner = HomebrewInventoryStableStateScanner(testPrefix: prefix)
+        let baseline = try scanner.signature()
+
+        try FileManager.default.createSymbolicLink(
+            at: cellar.appendingPathComponent("linked", isDirectory: true),
+            withDestinationURL: external
+        )
+
+        #expect(try scanner.signature() == baseline)
+    }
+
+    @Test("stable-state scan does not follow a symlinked Homebrew root")
+    func stableStateSignatureIgnoresSymlinkedRoot() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let external = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: prefix)
+            try? FileManager.default.removeItem(at: external)
+        }
+        try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: external
+                .appendingPathComponent("hello", isDirectory: true)
+                .appendingPathComponent("1.0", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            at: prefix.appendingPathComponent("Cellar", isDirectory: true),
+            withDestinationURL: external
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.unavailable) {
+            try HomebrewInventoryStableStateScanner(testPrefix: prefix).signature()
+        }
+    }
+
+    @Test("stable-state scan fails closed for a symlinked Homebrew prefix")
+    func stableStateSignatureRejectsSymlinkedPrefix() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let external = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: prefix)
+            try? FileManager.default.removeItem(at: external)
+        }
+        try FileManager.default.createDirectory(
+            at: external
+                .appendingPathComponent("Cellar", isDirectory: true)
+                .appendingPathComponent("hello", isDirectory: true)
+                .appendingPathComponent("1.0", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            at: prefix,
+            withDestinationURL: external
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.unavailable) {
+            try HomebrewInventoryStableStateScanner(testPrefix: prefix).signature()
+        }
+    }
+
     @Test("WebSocket success does not invoke long-poll")
     func webSocketOfferIsPrimary() async throws {
         let credential = try DeviceSessionCredential(bytes: Data(repeating: 7, count: 32))
@@ -110,8 +515,8 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(await probe.reportCount == 0)
     }
 
-    @Test("multiple successful receipts serialize their inventory publications")
-    func successfulReceiptsSerialize() async throws {
+    @Test("multiple successful receipts coalesce and serialize inventory publication")
+    func successfulReceiptsCoalesceAndSerialize() async throws {
         let probe = PublicationProbe(delay: .milliseconds(10))
         let publisher = publisher(probe: probe)
         let trigger = HomebrewInventoryPublicationTrigger(publisher: publisher)
@@ -122,8 +527,298 @@ struct HomebrewRemoteOperationCompositionTests {
             await trigger.resultAccepted(request: result, receipt: receipt)
         }
 
-        #expect(await eventually { await probe.reportCount == 3 })
+        #expect(await eventually { await probe.reportCount == 2 })
+        try? await Task.sleep(for: .milliseconds(25))
+        #expect(await probe.reportCount == 2)
         #expect(await probe.maximumConcurrentReports == 1)
+    }
+
+    @Test("a burst of inventory triggers retains at most one follow-up publication")
+    func inventoryTriggerBurstIsCoalesced() async {
+        let probe = PublicationProbe(delay: .milliseconds(50))
+        let publisher = publisher(probe: probe)
+
+        for _ in 0 ..< 100 {
+            await publisher.publish()
+        }
+
+        #expect(await eventually { await probe.reportCount >= 2 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await probe.reportCount == 2)
+        #expect(await probe.maximumConcurrentReports == 1)
+    }
+
+    @Test("one stable-state signature is published once across a trigger burst")
+    func stableStateSignatureIsDeduplicated() async {
+        let probe = PublicationProbe(delay: .milliseconds(25))
+        let publisher = publisher(probe: probe)
+        let signature = Data(repeating: 0x51, count: 32)
+
+        for _ in 0 ..< 10 {
+            await publisher.publish(signature: signature)
+        }
+
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(await probe.reportCount == 1)
+    }
+
+    @Test("only the signature of the uploaded inventory is acknowledged")
+    func queuedSignatureIsNotAcknowledgedForDifferentReportedState() async {
+        let probe = PublicationProbe()
+        let queued = Data(repeating: 0x61, count: 32)
+        let reported = Data(repeating: 0x62, count: 32)
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { _ in
+                try await probe.report()
+                return reported
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            now: { 123 }
+        )
+
+        await publisher.publish(signature: queued)
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(10))
+        await publisher.publish(signature: queued)
+
+        #expect(await eventually { await probe.reportCount == 2 })
+    }
+
+    @Test("the latest observed state replaces an obsolete pending signature")
+    func latestActiveStateDropsObsoletePendingSignature() async {
+        let probe = PublicationProbe(delay: .milliseconds(50))
+        let publisher = publisher(probe: probe)
+        let first = Data(repeating: 0x63, count: 32)
+        let obsolete = Data(repeating: 0x64, count: 32)
+
+        await publisher.publish(signature: first)
+        await publisher.publish(signature: obsolete)
+        await publisher.publish(signature: first)
+
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await probe.reportCount == 1)
+    }
+
+    @Test("a return to the last successful state remains pending behind a different report")
+    func lastSuccessfulStateReplacesPendingBehindDifferentActiveState() async {
+        let probe = PublicationProbe(delay: .milliseconds(25))
+        let publisher = publisher(probe: probe)
+        let first = Data(repeating: 0x65, count: 32)
+        let second = Data(repeating: 0x66, count: 32)
+
+        await publisher.publish(signature: first)
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(40))
+        await publisher.publish(signature: second)
+        await publisher.publish(signature: first)
+
+        #expect(await eventually { await probe.reportCount == 3 })
+    }
+
+    @Test("an uploaded signature satisfies the matching pending request")
+    func reportedSignatureDropsMatchingPendingRequest() async {
+        let probe = PublicationProbe(delay: .milliseconds(25))
+        let requested = Data(repeating: 0x67, count: 32)
+        let reported = Data(repeating: 0x68, count: 32)
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { _ in
+                try await probe.report()
+                return reported
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            now: { 123 }
+        )
+
+        await publisher.publish(signature: requested)
+        await publisher.publish(signature: reported)
+
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(await probe.reportCount == 1)
+    }
+
+    @Test("an active requested signature remains pending until the upload confirms it")
+    func activeRequestedSignatureWaitsForReportedConfirmation() async {
+        let probe = PublicationProbe(delay: .milliseconds(25))
+        let requested = Data(repeating: 0x69, count: 32)
+        let reported = Data(repeating: 0x6a, count: 32)
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { _ in
+                try await probe.report()
+                return reported
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            now: { 123 }
+        )
+
+        await publisher.publish(signature: requested)
+        await publisher.publish(signature: requested)
+
+        #expect(await eventually { await probe.reportCount == 2 })
+    }
+
+    @Test("a stable-state scan before a managed result produces one publication")
+    func scanBeforeManagedResultIsDeduplicated() async throws {
+        let probe = PublicationProbe(delay: .milliseconds(25))
+        let publisher = publisher(probe: probe)
+        let signature = Data(repeating: 0x52, count: 32)
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { signature },
+            publisher: publisher
+        )
+        let trigger = HomebrewInventoryPublicationTrigger(monitor: monitor)
+        let result = try resultBytes()
+
+        await monitor.scanForChanges()
+        await trigger.resultAccepted(request: result, receipt: try resultReceipt(for: result))
+
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(await probe.reportCount == 1)
+    }
+
+    @Test("a managed result before a stable-state scan produces one publication")
+    func managedResultBeforeScanIsDeduplicated() async throws {
+        let probe = PublicationProbe(delay: .milliseconds(25))
+        let publisher = publisher(probe: probe)
+        let signature = Data(repeating: 0x53, count: 32)
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { signature },
+            publisher: publisher
+        )
+        let trigger = HomebrewInventoryPublicationTrigger(monitor: monitor)
+        let result = try resultBytes()
+
+        await trigger.resultAccepted(request: result, receipt: try resultReceipt(for: result))
+        await monitor.scanForChanges()
+
+        #expect(await eventually { await probe.reportCount == 1 })
+        try? await Task.sleep(for: .milliseconds(75))
+        #expect(await probe.reportCount == 1)
+    }
+
+    @Test("a failed stable-state publication is retried by a later scan")
+    func failedStableStatePublicationIsRetried() async {
+        let probe = PublicationProbe(failures: [true, false])
+        let publisher = publisher(probe: probe)
+        let signature = Data(repeating: 0x54, count: 32)
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { signature },
+            publisher: publisher
+        )
+
+        await monitor.scanForChanges()
+        #expect(await eventually { await probe.reportCount == 1 })
+        for _ in 0 ..< 20 { await Task.yield() }
+        await monitor.scanForChanges()
+
+        #expect(await eventually { await probe.reportCount == 2 })
+    }
+
+    @Test("the first successful scan after startup scan failure publishes inventory")
+    func firstSuccessfulScanAfterStartupFailurePublishes() async {
+        let probe = PublicationProbe()
+        let publisher = publisher(probe: probe)
+        let signature = Data(repeating: 0x55, count: 32)
+        let scanner = StableStateScanProbe([
+            .failure(.unavailable),
+            .success(signature),
+        ])
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { try scanner.scan() },
+            publisher: publisher
+        )
+
+        await monitor.publishStartupInventory()
+        #expect(await eventually { await probe.reportCount == 1 })
+        for _ in 0 ..< 20 { await Task.yield() }
+        await monitor.scanForChanges()
+
+        #expect(await eventually { await probe.reportCount == 2 })
+    }
+
+    @Test("a startup fallback upload does not acknowledge an unobserved stable state")
+    func startupFallbackUploadDoesNotAcknowledgeUnobservedState() async {
+        let probe = PublicationProbe()
+        let signature = Data(repeating: 0x57, count: 32)
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { _ in
+                try await probe.report()
+                return signature
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            now: { 123 }
+        )
+        let scanner = StableStateScanProbe([
+            .failure(.unavailable),
+            .success(signature),
+        ])
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { try scanner.scan() },
+            publisher: publisher
+        )
+
+        await monitor.publishStartupInventory()
+        #expect(await eventually { await probe.reportCount == 1 })
+        for _ in 0 ..< 20 { await Task.yield() }
+        await monitor.scanForChanges()
+
+        #expect(await eventually { await probe.reportCount == 2 })
+    }
+
+    @Test("cancelling the periodic monitor prevents a later scan")
+    func periodicMonitorStopsOnCancellation() async {
+        let publicationProbe = PublicationProbe()
+        let scanProbe = StableStateScanProbe([
+            .success(Data(repeating: 0x56, count: 32)),
+        ])
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { try scanProbe.scan() },
+            publisher: publisher(probe: publicationProbe)
+        )
+
+        let task = Task { await monitor.run() }
+        for _ in 0 ..< 20 { await Task.yield() }
+        task.cancel()
+        await task.value
+
+        #expect(scanProbe.callCount == 0)
+        #expect(await publicationProbe.reportCount == 0)
+    }
+
+    @Test("cancelling during a periodic scan prevents a late publication")
+    func periodicMonitorCancellationDuringScanPreventsPublication() async {
+        let publicationProbe = PublicationProbe()
+        let logger = EndpointLogRecorder()
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { signature in
+                try await publicationProbe.report()
+                return signature
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            logger: logger,
+            now: { 123 }
+        )
+        let scanProbe = BlockingStableStateScanProbe(
+            signature: Data(repeating: 0x58, count: 32)
+        )
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { scanProbe.scan() },
+            publisher: publisher,
+            scanInterval: .zero,
+            sleep: { _ in }
+        )
+
+        let task = Task { await monitor.run() }
+        #expect(await eventually { scanProbe.hasStarted })
+        task.cancel()
+        scanProbe.release()
+        await task.value
+
+        #expect(!logger.records.contains { $0.event == .inventoryCollectionTriggered })
+        #expect(await publicationProbe.reportCount == 0)
     }
 
     @Test("publication failure records its bounded cause and does not stop later queued work")
@@ -132,7 +827,10 @@ struct HomebrewRemoteOperationCompositionTests {
         let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
         let logger = EndpointLogRecorder()
         let publisher = HomebrewInventoryPublicationPublisher(
-            report: { try await probe.report() },
+            report: { signature in
+                try await probe.report()
+                return signature
+            },
             statusStore: statusStore,
             logger: logger,
             now: { 123 }
@@ -279,7 +977,10 @@ struct HomebrewRemoteOperationCompositionTests {
         probe: PublicationProbe
     ) -> HomebrewInventoryPublicationPublisher {
         HomebrewInventoryPublicationPublisher(
-            report: { try await probe.report() },
+            report: { signature in
+                try await probe.report()
+                return signature
+            },
             statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
             now: { 123 }
         )
@@ -409,6 +1110,51 @@ private actor PublicationProbe {
 }
 
 private enum PublicationProbeError: Error { case unavailable }
+
+private final class StableStateScanProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [Result<Data, HomebrewInventoryStableStateScannerError>]
+    private var calls = 0
+
+    init(_ results: [Result<Data, HomebrewInventoryStableStateScannerError>]) {
+        self.results = results
+    }
+
+    var callCount: Int { lock.withLock { calls } }
+
+    func scan() throws -> Data {
+        try lock.withLock {
+            calls += 1
+            guard !results.isEmpty else {
+                throw HomebrewInventoryStableStateScannerError.unavailable
+            }
+            return try results.removeFirst().get()
+        }
+    }
+}
+
+private final class BlockingStableStateScanProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private let signature: Data
+    private var started = false
+
+    init(signature: Data) {
+        self.signature = signature
+    }
+
+    var hasStarted: Bool { lock.withLock { started } }
+
+    func scan() -> Data {
+        lock.withLock { started = true }
+        gate.wait()
+        return signature
+    }
+
+    func release() {
+        gate.signal()
+    }
+}
 
 private struct FailingInventoryCommandRunner: HomebrewCommandRunning {
     func run(_: HomebrewCommand) async throws -> HomebrewCommandOutput {

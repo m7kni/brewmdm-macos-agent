@@ -63,14 +63,19 @@ package enum HomebrewRemoteOperationTerminalLogDisposition {
 }
 
 package actor HomebrewInventoryPublicationPublisher {
-    package typealias Reporter = @Sendable () async throws -> Void
+    package typealias Reporter = @Sendable (Data?) async throws -> Data?
 
     private let report: Reporter
     private let statusStore: BrewMDMDaemonStatusStore
     private let logger: any BrewMDMEndpointLogging
     private let now: @Sendable () -> UInt64
-    private var pending = 0
-    private var draining = false
+    private var active: PublicationRequest?
+    private var pending: PublicationRequest?
+    private var lastSuccessfulSignature: Data?
+
+    private struct PublicationRequest: Sendable {
+        let signature: Data?
+    }
 
     package init(
         report: @escaping Reporter,
@@ -86,21 +91,38 @@ package actor HomebrewInventoryPublicationPublisher {
 
     // Enqueueing is deliberately non-blocking: result receipt handling must not wait for
     // collection or its bounded reporting retries.
-    package func publish() {
+    package func publish(signature: Data? = nil) {
+        let request = PublicationRequest(signature: signature)
+        if let signature {
+            if signature == active?.signature {
+                pending = request
+                return
+            }
+            if active == nil, signature == lastSuccessfulSignature { return }
+            if signature == pending?.signature { return }
+        }
         logger.record(.init(component: .daemon, event: .inventoryCollectionTriggered))
-        pending += 1
-        guard !draining else { return }
-        draining = true
+        guard active == nil else {
+            pending = request
+            return
+        }
+        active = request
         Task { await drain() }
     }
 
     private func drain() async {
-        while pending > 0 {
-            pending -= 1
+        while true {
+            guard let request = active else { return }
             do {
-                try await report()
+                let reportedSignature = try await report(request.signature)
                 try statusStore.recordCheckIn(at: now())
                 logger.record(.init(component: .daemon, event: .inventoryPublished))
+                if request.signature != nil, let reportedSignature {
+                    lastSuccessfulSignature = reportedSignature
+                    if reportedSignature == pending?.signature {
+                        pending = nil
+                    }
+                }
             } catch {
                 logger.record(.init(
                     component: .daemon,
@@ -113,8 +135,13 @@ package actor HomebrewInventoryPublicationPublisher {
                     statusStore.update(snapshot)
                 }
             }
+            guard let next = pending else {
+                active = nil
+                return
+            }
+            pending = nil
+            active = next
         }
-        draining = false
     }
 
     private static func logCause(_ error: any Error) -> BrewMDMEndpointLogCause {
@@ -131,10 +158,17 @@ package actor HomebrewInventoryPublicationPublisher {
 }
 
 package struct HomebrewInventoryPublicationTrigger: Sendable {
-    private let publisher: HomebrewInventoryPublicationPublisher
+    private let monitor: HomebrewInventoryChangeMonitor
 
     package init(publisher: HomebrewInventoryPublicationPublisher) {
-        self.publisher = publisher
+        monitor = HomebrewInventoryChangeMonitor(
+            scan: { throw HomebrewInventoryStableStateScannerError.unavailable },
+            publisher: publisher
+        )
+    }
+
+    package init(monitor: HomebrewInventoryChangeMonitor) {
+        self.monitor = monitor
     }
 
     package func resultAccepted(request: Data, receipt: Data) async {
@@ -150,7 +184,7 @@ package struct HomebrewInventoryPublicationTrigger: Sendable {
         else {
             return
         }
-        await publisher.publish()
+        await monitor.publishAfterManagedResult()
     }
 
     private func digestText(_ message: OperationMessageV1) throws -> String {
@@ -169,14 +203,14 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         policyStore: DarwinAtomicPolicyTrustStore,
         inventoryCollector: HomebrewInventoryCollector,
         statusStore: BrewMDMDaemonStatusStore,
-        inventoryPublisher: HomebrewInventoryPublicationPublisher,
+        inventoryChangeMonitor: HomebrewInventoryChangeMonitor,
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) {
         let authenticatedTransport = HomebrewRemoteAuthenticatedTransport(
             custodian: custodian,
             statusStore: statusStore,
             inventoryPublicationTrigger: HomebrewInventoryPublicationTrigger(
-                publisher: inventoryPublisher
+                monitor: inventoryChangeMonitor
             ),
             logger: logger,
             now: Self.unixSeconds
