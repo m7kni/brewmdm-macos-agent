@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import Darwin
 import Foundation
 import Testing
 import zlib
@@ -10,6 +11,7 @@ struct EndpointUpdatePackageAssessmentTests {
     @Test("requires Gatekeeper and both flat-package metadata authorities to match the manifest")
     func requiresIndependentAuthoritiesToAgree() throws {
         let manifest = try endpointUpdateTestVector().manifest
+        let package = try TemporaryPackageFile(data: Data("package".utf8))
         let assessor = EndpointUpdatePackageAssessor(
             gatekeeper: FixtureGatekeeperAssessor(
                 result: .init(developerTeamIdentifier: manifest.developerTeamIdentifier)
@@ -23,7 +25,7 @@ struct EndpointUpdatePackageAssessmentTests {
         )
 
         #expect(
-            try assessor.assess(packageData: Data("package".utf8), manifest: manifest)
+            try assessor.assess(packageFile: package.file, manifest: manifest)
                 == EndpointUpdatePackageAssessment(
                     packageIdentifier: manifest.packageIdentifier,
                     developerTeamIdentifier: manifest.developerTeamIdentifier,
@@ -34,7 +36,7 @@ struct EndpointUpdatePackageAssessmentTests {
         for mismatch in AssessmentMismatch.allCases {
             #expect(throws: EndpointUpdatePackageAssessmentError.rejected) {
                 try mismatch.assessor(for: manifest).assess(
-                    packageData: Data("package".utf8),
+                    packageFile: package.file,
                     manifest: manifest
                 )
             }
@@ -45,7 +47,7 @@ struct EndpointUpdatePackageAssessmentTests {
     func readsFlatPackageMetadata() throws {
         let identifier = "uk.brewmdm.agent.test"
         let version = "0.3.13-wave7.97ae42c-test"
-        let package = try makeXARPackage(
+        let package = try TemporaryPackageFile(data: makeXARPackage(
             packageInfo: Data("""
                 <?xml version="1.0" encoding="utf-8"?>
                 <pkg-info identifier="\(identifier)" version="\(version)"/>
@@ -57,10 +59,10 @@ struct EndpointUpdatePackageAssessmentTests {
                   <pkg-ref id="\(identifier)" version="\(version)">#Payload.pkg</pkg-ref>
                 </installer-gui-script>
                 """.utf8)
-        )
+        ))
 
         #expect(
-            try EndpointUpdateXARMetadataReader().readMetadata(from: package)
+            try EndpointUpdateXARMetadataReader().readMetadata(from: package.file)
                 == EndpointUpdatePackageMetadata(
                     packageIdentifier: identifier,
                     releaseVersion: version
@@ -76,21 +78,19 @@ struct EndpointUpdatePackageAssessmentTests {
         let distribution = Data("<installer-gui-script><pkg-ref id=\"\(identifier)\" version=\"\(version)\"/></installer-gui-script>".utf8)
 
         #expect(throws: EndpointUpdatePackageAssessmentError.rejected) {
-            try EndpointUpdateXARMetadataReader().readMetadata(
-                from: makeXARPackage(
+            let package = try TemporaryPackageFile(data: makeXARPackage(
                     packageInfo: packageInfo,
                     distribution: distribution,
                     packageInfoType: "symlink"
-                )
-            )
+                ))
+            _ = try EndpointUpdateXARMetadataReader().readMetadata(from: package.file)
         }
         #expect(throws: EndpointUpdatePackageAssessmentError.rejected) {
-            try EndpointUpdateXARMetadataReader().readMetadata(
-                from: makeXARPackage(
+            let package = try TemporaryPackageFile(data: makeXARPackage(
                     packageInfo: packageInfo,
                     distribution: Data("<installer-gui-script><pkg-ref id=\"uk.brewmdm.other\" version=\"\(version)\"/></installer-gui-script>".utf8)
-                )
-            )
+                ))
+            _ = try EndpointUpdateXARMetadataReader().readMetadata(from: package.file)
         }
 
         var oversizedHeader = Data("xar!".utf8)
@@ -101,7 +101,8 @@ struct EndpointUpdatePackageAssessmentTests {
         appendBigEndian(UInt32(0), to: &oversizedHeader)
         oversizedHeader.append(0)
         #expect(throws: EndpointUpdatePackageAssessmentError.rejected) {
-            try EndpointUpdateXARMetadataReader().readMetadata(from: oversizedHeader)
+            let package = try TemporaryPackageFile(data: oversizedHeader)
+            _ = try EndpointUpdateXARMetadataReader().readMetadata(from: package.file)
         }
     }
 
@@ -118,6 +119,7 @@ struct EndpointUpdatePackageAssessmentTests {
             ProcessInfo.processInfo.environment["BREWMDM_SIGNED_PACKAGE_ASSESSMENT_FIXTURE"]
         )
         let packageData = try Data(contentsOf: URL(fileURLWithPath: path))
+        let package = try TemporaryPackageFile(data: packageData)
         let manifestData = try Data(contentsOf: URL(fileURLWithPath: path + ".endpoint-update-manifest.json"))
         let manifest = try EndpointUpdateProtocolV1.decodeManifest(manifestData)
         let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
@@ -132,17 +134,17 @@ struct EndpointUpdatePackageAssessmentTests {
         )
         let metadataReader = EndpointUpdateXARMetadataReader()
         #expect(
-            try gatekeeper.assessInstallerPackage(packageData).developerTeamIdentifier
+            try gatekeeper.assessInstallerPackage(package.file).developerTeamIdentifier
                 == manifest.developerTeamIdentifier
         )
-        #expect(try metadataReader.readMetadata(from: packageData).packageIdentifier == manifest.packageIdentifier)
+        #expect(try metadataReader.readMetadata(from: package.file).packageIdentifier == manifest.packageIdentifier)
         let assessor = EndpointUpdatePackageAssessor(
             gatekeeper: gatekeeper,
             metadataReader: metadataReader
         )
 
         #expect(
-            try assessor.assess(packageData: packageData, manifest: manifest)
+            try assessor.assess(packageFile: package.file, manifest: manifest)
                 == EndpointUpdatePackageAssessment(
                     packageIdentifier: manifest.packageIdentifier,
                     developerTeamIdentifier: manifest.developerTeamIdentifier,
@@ -183,7 +185,7 @@ private enum AssessmentMismatch: CaseIterable {
 private struct FixtureGatekeeperAssessor: EndpointUpdateGatekeeperAssessing {
     let result: EndpointUpdateGatekeeperAssessment
 
-    func assessInstallerPackage(_ packageData: Data) throws -> EndpointUpdateGatekeeperAssessment {
+    func assessInstallerPackage(_ packageFile: EndpointUpdatePackageFile) throws -> EndpointUpdateGatekeeperAssessment {
         result
     }
 }
@@ -191,8 +193,27 @@ private struct FixtureGatekeeperAssessor: EndpointUpdateGatekeeperAssessing {
 private struct FixturePackageMetadataReader: EndpointUpdatePackageMetadataReading {
     let result: EndpointUpdatePackageMetadata
 
-    func readMetadata(from packageData: Data) throws -> EndpointUpdatePackageMetadata {
+    func readMetadata(from packageFile: EndpointUpdatePackageFile) throws -> EndpointUpdatePackageMetadata {
         result
+    }
+}
+
+private final class TemporaryPackageFile {
+    let file: EndpointUpdatePackageFile
+
+    init(data: Data) throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("brewmdm-assessment-\(UUID().uuidString).pkg")
+        try data.write(to: url, options: .withoutOverwriting)
+        guard chmod(url.path, S_IRUSR | S_IWUSR) == 0 else {
+            try? FileManager.default.removeItem(at: url)
+            throw EndpointUpdatePackageAssessmentError.persistence
+        }
+        file = EndpointUpdatePackageFile(url: url, size: UInt64(data.count))
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: file.url)
     }
 }
 

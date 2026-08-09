@@ -214,8 +214,10 @@ package struct EndpointUpdateStager<
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) throws -> EndpointUpdateStagedPackage {
         let manifest = admission.manifest
-        guard manifest.expiresAt > now(),
-              packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
+        guard manifest.expiresAt > now() else {
+            throw EndpointUpdateStagingError.expired
+        }
+        guard packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
               packageData.count == manifest.packageSizeBytes,
               DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: packageData))) == manifest.packageSha256 else {
             throw EndpointUpdateStagingError.rejected
@@ -241,6 +243,30 @@ package struct EndpointUpdateStager<
             throw EndpointUpdateStagingError.persistence
         }
         return staged
+    }
+
+    package func revalidate(_ admission: EndpointUpdateAdmission) throws {
+        guard admission.manifest.expiresAt > now() else {
+            throw EndpointUpdateStagingError.expired
+        }
+    }
+
+    package func stage(
+        _ admission: EndpointUpdateAdmission,
+        packageFile: EndpointUpdatePackageFile,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) throws -> EndpointUpdateStagedPackage {
+        let packageData: Data
+        do {
+            packageData = try packageFile.mappedData()
+        } catch {
+            throw EndpointUpdateStagingError.rejected
+        }
+        return try stage(
+            admission,
+            packageData: packageData,
+            rollbackAuthorization: rollbackAuthorization
+        )
     }
 
     package func stage(manifestTransport: Data, packageData: Data) throws -> EndpointUpdateStagedPackage {

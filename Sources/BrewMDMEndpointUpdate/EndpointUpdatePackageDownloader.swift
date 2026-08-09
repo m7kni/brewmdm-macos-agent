@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 
 package struct EndpointUpdatePackageResponseHead: Equatable, Sendable {
@@ -50,13 +51,19 @@ package enum EndpointUpdatePackageDownloadError: Error, Equatable, Sendable {
     case unexpectedStatus(Int)
     case unexpectedHeaders
     case rejected
+    case persistence
 }
 
 package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageTransport>: Sendable {
     private let transport: Transport
+    private let temporaryDirectory: String
 
-    package init(transport: Transport) {
+    package init(
+        transport: Transport,
+        temporaryDirectory: String = FileManager.default.temporaryDirectory.path
+    ) {
         self.transport = transport
+        self.temporaryDirectory = temporaryDirectory
     }
 
     package func downloadAndStage<
@@ -76,18 +83,20 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
         )
         let response = try await response(for: admission.manifest.manifestId)
         try validate(response.head, admission: admission)
-        let packageData = try await collect(
+        let packageFile = try await collect(
             response.body,
             expectedSize: admission.manifest.packageSizeBytes,
             expectedSHA256: admission.manifest.packageSha256
         )
+        defer { _ = unlink(packageFile.url.path) }
+        try stager.revalidate(admission)
         _ = try assessor.assess(
-            packageData: packageData,
+            packageFile: packageFile,
             manifest: admission.manifest
         )
         return try stager.stage(
             admission,
-            packageData: packageData,
+            packageFile: packageFile,
             rollbackAuthorization: rollbackAuthorization
         )
     }
@@ -129,8 +138,50 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
         _ body: AsyncThrowingStream<Data, Error>,
         expectedSize: UInt64,
         expectedSHA256: String
-    ) async throws -> Data {
-        var packageData = Data()
+    ) async throws -> EndpointUpdatePackageFile {
+        guard let canonicalTemporaryDirectory = canonicalDirectory(temporaryDirectory) else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+        let directoryDescriptor = open(
+            canonicalTemporaryDirectory,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
+        )
+        guard directoryDescriptor >= 0 else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+        defer { _ = close(directoryDescriptor) }
+        var directoryStatus = stat()
+        guard fstat(directoryDescriptor, &directoryStatus) == 0,
+              (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
+              directoryStatus.st_uid == geteuid(),
+              (directoryStatus.st_mode & (S_IWGRP | S_IWOTH)) == 0
+        else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+
+        let temporaryName = ".brewmdm-endpoint-update-\(UUID().uuidString).pkg"
+        let packageDescriptor = openat(
+            directoryDescriptor,
+            temporaryName,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            S_IRUSR | S_IWUSR
+        )
+        guard packageDescriptor >= 0 else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+        var keepFile = false
+        defer {
+            _ = close(packageDescriptor)
+            if !keepFile {
+                _ = unlinkat(directoryDescriptor, temporaryName, 0)
+            }
+        }
+        guard fchown(packageDescriptor, geteuid(), getegid()) == 0,
+              fchmod(packageDescriptor, S_IRUSR | S_IWUSR) == 0
+        else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+
         var receivedSize: UInt64 = 0
         var hasher = SHA256()
 
@@ -146,7 +197,7 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
                 else {
                     throw EndpointUpdatePackageDownloadError.rejected
                 }
-                packageData.append(chunk)
+                try writeAll(chunk, to: packageDescriptor)
                 hasher.update(data: chunk)
                 receivedSize = nextSize.partialValue
             }
@@ -165,6 +216,54 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
         else {
             throw EndpointUpdatePackageDownloadError.rejected
         }
-        return packageData
+        var packageStatus = stat()
+        guard fsync(packageDescriptor) == 0,
+              fstat(packageDescriptor, &packageStatus) == 0,
+              (packageStatus.st_mode & S_IFMT) == S_IFREG,
+              packageStatus.st_uid == geteuid(),
+              (packageStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              packageStatus.st_nlink == 1,
+              packageStatus.st_size >= 0,
+              UInt64(packageStatus.st_size) == expectedSize
+        else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+        keepFile = true
+        return EndpointUpdatePackageFile(
+            url: URL(fileURLWithPath: canonicalTemporaryDirectory, isDirectory: true)
+                .appendingPathComponent(temporaryName, isDirectory: false),
+            size: receivedSize
+        )
+    }
+
+    private func writeAll(_ data: Data, to descriptor: Int32) throws {
+        try data.withUnsafeBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else {
+                throw EndpointUpdatePackageDownloadError.persistence
+            }
+            var written = 0
+            while written < bytes.count {
+                let count = Darwin.write(
+                    descriptor,
+                    baseAddress.advanced(by: written),
+                    bytes.count - written
+                )
+                if count < 0, errno == EINTR {
+                    continue
+                }
+                guard count > 0 else {
+                    throw EndpointUpdatePackageDownloadError.persistence
+                }
+                written += count
+            }
+        }
+    }
+
+    private func canonicalDirectory(_ path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(path, &buffer) != nil,
+              let end = buffer.firstIndex(of: 0)
+        else { return nil }
+        return String(decoding: buffer[..<end].map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }

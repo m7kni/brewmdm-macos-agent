@@ -173,9 +173,10 @@ private struct CompositionAssessor: EndpointUpdatePackageAssessing {
     let expectedData: Data
 
     func assess(
-        packageData: Data,
+        packageFile: EndpointUpdatePackageFile,
         manifest: EndpointUpdateManifestV1
     ) throws -> EndpointUpdatePackageAssessment {
+        let packageData = try packageFile.mappedData()
         guard packageData == expectedData else {
             throw EndpointUpdatePackageAssessmentError.rejected
         }

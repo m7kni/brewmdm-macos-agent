@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -143,6 +144,7 @@ struct EndpointUpdatePackageDownloaderTests {
     @Test("streams the exact package and stages it")
     func stagesExactChunkedPackage() async throws {
         let fixture = try packageFixture()
+        let directory = try PackageTemporaryDirectory()
         let midpoint = fixture.packageData.index(
             fixture.packageData.startIndex,
             offsetBy: fixture.packageData.count / 2
@@ -153,12 +155,16 @@ struct EndpointUpdatePackageDownloaderTests {
             manifest: fixture.manifest,
             body: await body.stream()
         ))
-        let downloader = EndpointUpdatePackageDownloader(transport: transport)
+        let downloader = EndpointUpdatePackageDownloader(
+            transport: transport,
+            temporaryDirectory: directory.path
+        )
+        let assessor = FileBackedPackageAssessor(expectedData: fixture.packageData)
 
         let staged = try await downloader.downloadAndStage(
             manifestTransport: fixture.manifestTransport,
             stager: fixture.stager,
-            assessor: PackageFixtureAssessor()
+            assessor: assessor
         )
 
         #expect(staged.manifest == fixture.manifest)
@@ -167,6 +173,11 @@ struct EndpointUpdatePackageDownloaderTests {
         #expect(await transport.paths() == [
             "/agent/v1/endpoint-update/packages/\(fixture.manifest.manifestId)"
         ])
+        let observation = try #require(assessor.observation())
+        #expect(observation.wasPrivateRegularFile)
+        #expect(observation.data == fixture.packageData)
+        #expect(!FileManager.default.fileExists(atPath: observation.path))
+        #expect(try directory.contents().isEmpty)
     }
 
     @Test("assessment rejection cannot advance the floor or durably stage the package")
@@ -202,6 +213,46 @@ struct EndpointUpdatePackageDownloaderTests {
         #expect(try floors.current() == nil)
     }
 
+    @Test("expiry reached during transfer is rejected before assessment or durable staging")
+    func expiryAfterTransferPrecedesAssessment() async throws {
+        let fixture = try packageFixture()
+        let clock = PackageClock(now: fixture.manifest.issuedAt)
+        let store = InMemoryEndpointUpdateStore()
+        let floors = InMemoryEndpointUpdateRollbackFloorStore()
+        let stager = EndpointUpdateStager(
+            store: store,
+            rollbackFloorStore: floors,
+            verifier: PackageFixtureSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: fixture.manifest.packageIdentifier,
+                developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                agentVersion: fixture.manifest.compatibility.minimumAgentVersion,
+                macOSVersion: fixture.manifest.compatibility.minimumMacOSVersion
+            ),
+            now: { clock.read() }
+        )
+        let assessor = RecordingPackageAssessor()
+        let body = PackageBody(
+            chunks: [fixture.packageData],
+            onFinish: { clock.set(fixture.manifest.expiresAt) }
+        )
+        let transport = PackageTestTransport(response: packageResponse(
+            manifest: fixture.manifest,
+            body: await body.stream()
+        ))
+
+        await #expect(throws: EndpointUpdateStagingError.expired) {
+            try await EndpointUpdatePackageDownloader(transport: transport).downloadAndStage(
+                manifestTransport: fixture.manifestTransport,
+                stager: stager,
+                assessor: assessor
+            )
+        }
+        #expect(assessor.callCount() == 0)
+        #expect(try store.read() == nil)
+        #expect(try floors.current() == nil)
+    }
+
     @Test("overflow, short, hash, and body transport failures do not stage")
     func rejectsInvalidBodiesWithoutStaging() async throws {
         let fixture = try packageFixture()
@@ -211,7 +262,7 @@ struct EndpointUpdatePackageDownloaderTests {
             (PackageBody(chunks: [fixture.packageData, Data([0x01])]), .rejected),
             (PackageBody(chunks: [Data(fixture.packageData.dropLast())]), .rejected),
             (PackageBody(chunks: [wrongHash]), .rejected),
-            (PackageBody(chunks: [], error: .failed), .transportFailed),
+            (PackageBody(chunks: [], error: PackageTestFailure.failed), .transportFailed),
         ]
 
         for (body, expectedError) in cases {
@@ -231,6 +282,41 @@ struct EndpointUpdatePackageDownloaderTests {
                 )
             }
             #expect(try store.read() == nil)
+        }
+    }
+
+    @Test("body failure and cancellation remove the partial direct-to-disk download")
+    func removesPartialDownloadOnFailure() async throws {
+        let fixture = try packageFixture()
+        let failures: [(any Error & Sendable, EndpointUpdatePackageDownloadError)] = [
+            (PackageTestFailure.failed, .transportFailed),
+            (CancellationError(), .cancelled),
+        ]
+
+        for (failure, expected) in failures {
+            let directory = try PackageTemporaryDirectory()
+            let body = PackageBody(
+                chunks: [Data(fixture.packageData.prefix(4))],
+                error: failure
+            )
+            let transport = PackageTestTransport(response: packageResponse(
+                manifest: fixture.manifest,
+                body: await body.stream()
+            ))
+            let downloader = EndpointUpdatePackageDownloader(
+                transport: transport,
+                temporaryDirectory: directory.path
+            )
+
+            await #expect(throws: expected) {
+                try await downloader.downloadAndStage(
+                    manifestTransport: fixture.manifestTransport,
+                    stager: fixture.stager,
+                    assessor: PackageFixtureAssessor()
+                )
+            }
+            #expect(try directory.contents().isEmpty)
+            #expect(try fixture.store.read() == nil)
         }
     }
 
@@ -363,7 +449,7 @@ private struct PackageFixtureSignatureVerifier: EndpointUpdateSignatureVerifier 
 
 private struct PackageFixtureAssessor: EndpointUpdatePackageAssessing {
     func assess(
-        packageData: Data,
+        packageFile: EndpointUpdatePackageFile,
         manifest: EndpointUpdateManifestV1
     ) throws -> EndpointUpdatePackageAssessment {
         EndpointUpdatePackageAssessment(
@@ -376,10 +462,105 @@ private struct PackageFixtureAssessor: EndpointUpdatePackageAssessing {
 
 private struct RejectingPackageAssessor: EndpointUpdatePackageAssessing {
     func assess(
-        packageData: Data,
+        packageFile: EndpointUpdatePackageFile,
         manifest: EndpointUpdateManifestV1
     ) throws -> EndpointUpdatePackageAssessment {
         throw EndpointUpdatePackageAssessmentError.rejected
+    }
+}
+
+private final class RecordingPackageAssessor: EndpointUpdatePackageAssessing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+
+    func assess(
+        packageFile: EndpointUpdatePackageFile,
+        manifest: EndpointUpdateManifestV1
+    ) throws -> EndpointUpdatePackageAssessment {
+        lock.lock()
+        calls += 1
+        lock.unlock()
+        return EndpointUpdatePackageAssessment(
+            packageIdentifier: manifest.packageIdentifier,
+            developerTeamIdentifier: manifest.developerTeamIdentifier,
+            releaseVersion: manifest.releaseVersion
+        )
+    }
+
+    func callCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+}
+
+private final class FileBackedPackageAssessor: EndpointUpdatePackageAssessing, @unchecked Sendable {
+    struct Observation {
+        let path: String
+        let data: Data
+        let wasPrivateRegularFile: Bool
+    }
+
+    private let expectedData: Data
+    private let lock = NSLock()
+    private var recorded: Observation?
+
+    init(expectedData: Data) {
+        self.expectedData = expectedData
+    }
+
+    func assess(
+        packageFile: EndpointUpdatePackageFile,
+        manifest: EndpointUpdateManifestV1
+    ) throws -> EndpointUpdatePackageAssessment {
+        var status = stat()
+        let data = try packageFile.mappedData()
+        guard data == expectedData,
+              lstat(packageFile.url.path, &status) == 0
+        else {
+            throw EndpointUpdatePackageAssessmentError.rejected
+        }
+        let observation = Observation(
+            path: packageFile.url.path,
+            data: data,
+            wasPrivateRegularFile: (status.st_mode & S_IFMT) == S_IFREG
+                && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
+        )
+        lock.lock()
+        recorded = observation
+        lock.unlock()
+        return EndpointUpdatePackageAssessment(
+            packageIdentifier: manifest.packageIdentifier,
+            developerTeamIdentifier: manifest.developerTeamIdentifier,
+            releaseVersion: manifest.releaseVersion
+        )
+    }
+
+    func observation() -> Observation? {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+private final class PackageClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now: UInt64
+
+    init(now: UInt64) {
+        self.now = now
+    }
+
+    func read() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return now
+    }
+
+    func set(_ value: UInt64) {
+        lock.lock()
+        now = value
+        lock.unlock()
     }
 }
 
@@ -403,12 +584,18 @@ private actor PackageTestTransport: EndpointUpdatePackageTransport {
 
 private actor PackageBody {
     private var chunks: [Data]
-    private let error: PackageTestFailure?
+    private let error: (any Error & Sendable)?
+    private let onFinish: @Sendable () -> Void
     private var pulls = 0
 
-    init(chunks: [Data], error: PackageTestFailure? = nil) {
+    init(
+        chunks: [Data],
+        error: (any Error & Sendable)? = nil,
+        onFinish: @escaping @Sendable () -> Void = {}
+    ) {
         self.chunks = chunks
         self.error = error
+        self.onFinish = onFinish
     }
 
     func stream() -> AsyncThrowingStream<Data, Error> {
@@ -427,6 +614,7 @@ private actor PackageBody {
             if let error {
                 throw error
             }
+            onFinish()
             return nil
         }
         return chunks.removeFirst()
@@ -435,6 +623,29 @@ private actor PackageBody {
 
 private enum PackageTestFailure: Error, Sendable {
     case failed
+}
+
+private final class PackageTemporaryDirectory {
+    let path: String
+
+    init() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("brewmdm-download-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        guard chmod(url.path, S_IRWXU) == 0 else {
+            try? FileManager.default.removeItem(at: url)
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+        path = url.path
+    }
+
+    func contents() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: path)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: path)
+    }
 }
 
 private struct ThrowingPackageTestTransport: EndpointUpdatePackageTransport {

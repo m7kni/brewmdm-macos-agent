@@ -227,13 +227,23 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
     }
 
     private func writeAll(_ data: Data, to descriptor: Int32) throws {
-        var remaining = data
-        while !remaining.isEmpty {
-            let count = remaining.withUnsafeBytes { bytes in
-                Darwin.write(descriptor, bytes.baseAddress, bytes.count)
+        try data.withUnsafeBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else {
+                throw EndpointUpdateStoreError.persistence
             }
-            guard count > 0 else { throw EndpointUpdateStoreError.persistence }
-            remaining.removeFirst(count)
+            var written = 0
+            while written < bytes.count {
+                let count = Darwin.write(
+                    descriptor,
+                    baseAddress.advanced(by: written),
+                    bytes.count - written
+                )
+                if count < 0, errno == EINTR {
+                    continue
+                }
+                guard count > 0 else { throw EndpointUpdateStoreError.persistence }
+                written += count
+            }
         }
     }
 

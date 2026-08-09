@@ -45,17 +45,17 @@ package struct EndpointUpdatePackageAssessment: Equatable, Sendable {
 
 package protocol EndpointUpdatePackageAssessing: Sendable {
     func assess(
-        packageData: Data,
+        packageFile: EndpointUpdatePackageFile,
         manifest: EndpointUpdateManifestV1
     ) throws -> EndpointUpdatePackageAssessment
 }
 
 package protocol EndpointUpdateGatekeeperAssessing: Sendable {
-    func assessInstallerPackage(_ packageData: Data) throws -> EndpointUpdateGatekeeperAssessment
+    func assessInstallerPackage(_ packageFile: EndpointUpdatePackageFile) throws -> EndpointUpdateGatekeeperAssessment
 }
 
 package protocol EndpointUpdatePackageMetadataReading: Sendable {
-    func readMetadata(from packageData: Data) throws -> EndpointUpdatePackageMetadata
+    func readMetadata(from packageFile: EndpointUpdatePackageFile) throws -> EndpointUpdatePackageMetadata
 }
 
 /// Combines two independent authorities. Gatekeeper owns signature and
@@ -73,14 +73,14 @@ package struct EndpointUpdatePackageAssessor<
     }
 
     package func assess(
-        packageData: Data,
+        packageFile: EndpointUpdatePackageFile,
         manifest: EndpointUpdateManifestV1
     ) throws -> EndpointUpdatePackageAssessment {
         let gatekeeperResult: EndpointUpdateGatekeeperAssessment
         let metadata: EndpointUpdatePackageMetadata
         do {
-            gatekeeperResult = try gatekeeper.assessInstallerPackage(packageData)
-            metadata = try metadataReader.readMetadata(from: packageData)
+            gatekeeperResult = try gatekeeper.assessInstallerPackage(packageFile)
+            metadata = try metadataReader.readMetadata(from: packageFile)
         } catch {
             throw EndpointUpdatePackageAssessmentError.rejected
         }
@@ -147,8 +147,14 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
     }
 
     package func assessInstallerPackage(
-        _ packageData: Data
+        _ packageFile: EndpointUpdatePackageFile
     ) throws -> EndpointUpdateGatekeeperAssessment {
+        let packageData: Data
+        do {
+            packageData = try packageFile.mappedData()
+        } catch {
+            throw EndpointUpdatePackageAssessmentError.rejected
+        }
         guard packageData.count >= EndpointUpdateLimitsV1.minimumPackageSizeBytes,
               packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes
         else {
@@ -360,8 +366,9 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
 package struct EndpointUpdateXARMetadataReader: EndpointUpdatePackageMetadataReading {
     package init() {}
 
-    package func readMetadata(from packageData: Data) throws -> EndpointUpdatePackageMetadata {
+    package func readMetadata(from packageFile: EndpointUpdatePackageFile) throws -> EndpointUpdatePackageMetadata {
         do {
+            let packageData = try packageFile.mappedData()
             guard packageData.count >= 28,
                   packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
                   packageData.prefix(4) == Data("xar!".utf8),
