@@ -576,6 +576,8 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     private static let shell = "/usr/bin/false"
     private static let hiddenAttribute = "dsAttrTypeNative:IsHidden"
     private static let disabledAuthenticationAuthority = ";DisabledUser;"
+    private static let deletionReadbackMaximumAttempts = 3
+    private static let deletionReadbackPauseSeconds = 0.25
 
     private let node: ODNode
 
@@ -677,8 +679,12 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     private func directoryRecordIsAbsent(recordType: String) throws -> Bool {
+        let readbackNode = try ODNode(
+            session: ODSession.default(),
+            type: ODNodeType(kODNodeTypeLocalNodes)
+        )
         let query = try ODQuery(
-            node: node,
+            node: readbackNode,
             forRecordTypes: recordType,
             attribute: kODAttributeTypeRecordName,
             matchType: ODMatchType(kODMatchEqualTo),
@@ -870,11 +876,10 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         try userRecord.delete()
-        guard posixUserSnapshot() == nil,
-              try directoryRecordIsAbsent(recordType: kODRecordTypeUsers)
-        else {
-            throw BrewMDMServiceAccountLifecycleError.readbackFailed
-        }
+        try waitForDeletedRecordAbsence(
+            recordType: kODRecordTypeUsers,
+            posixRecordIsAbsent: { self.posixUserSnapshot() == nil }
+        )
     }
 
     private func deleteExactGroupRecord(groupID: gid_t) throws {
@@ -888,11 +893,26 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         try groupRecord.delete()
-        guard posixGroupSnapshot() == nil,
-              try directoryRecordIsAbsent(recordType: kODRecordTypeGroups)
-        else {
-            throw BrewMDMServiceAccountLifecycleError.readbackFailed
-        }
+        try waitForDeletedRecordAbsence(
+            recordType: kODRecordTypeGroups,
+            posixRecordIsAbsent: { self.posixGroupSnapshot() == nil }
+        )
+    }
+
+    private func waitForDeletedRecordAbsence(
+        recordType: String,
+        posixRecordIsAbsent: () -> Bool
+    ) throws {
+        try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+            maximumAttempts: Self.deletionReadbackMaximumAttempts,
+            pause: {
+                Thread.sleep(forTimeInterval: Self.deletionReadbackPauseSeconds)
+            },
+            isAbsent: {
+                guard posixRecordIsAbsent() else { return false }
+                return try self.directoryRecordIsAbsent(recordType: recordType)
+            }
+        )
     }
 
     private func allocateIdentifiers() throws -> (userID: uid_t, groupID: gid_t) {

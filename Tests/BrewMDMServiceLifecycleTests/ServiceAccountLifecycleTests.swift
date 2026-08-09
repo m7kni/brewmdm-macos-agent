@@ -235,6 +235,76 @@ struct ServiceAccountLifecycleTests {
         #expect(fixture.removeGroupCalls == 0)
         #expect(fixture.verifyCalls == 0)
     }
+
+    @Test("one removal retries stale read-back after both record deletions")
+    func oneRemovalRetriesBothRecordDeletionReadbacks() throws {
+        var state = BrewMDMServiceAccountRemovalState.exact(
+            userID: 502,
+            groupID: 702,
+            homePresent: true
+        )
+        var userObservations = [false, true]
+        var groupObservations = [false, true]
+        var removalOrder: [String] = []
+        var pauses = 0
+
+        try BrewMDMServiceAccountRemoval.perform(
+            inspectState: { state },
+            removeHomeDirectory: { _, _ in
+                removalOrder.append("home")
+                state = .exact(userID: 502, groupID: 702, homePresent: false)
+            },
+            removeUserRecord: { _, _ in
+                removalOrder.append("user")
+                state = .exactGroupOnly(groupID: 702)
+                try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+                    maximumAttempts: 3,
+                    pause: { pauses += 1 },
+                    isAbsent: { userObservations.removeFirst() }
+                )
+            },
+            removeGroupRecord: { _ in
+                removalOrder.append("group")
+                state = .absent
+                try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+                    maximumAttempts: 3,
+                    pause: { pauses += 1 },
+                    isAbsent: { groupObservations.removeFirst() }
+                )
+            },
+            verifyAbsent: {
+                guard state == .absent else {
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                }
+            }
+        )
+
+        #expect(state == .absent)
+        #expect(removalOrder == ["home", "user", "group"])
+        #expect(userObservations.isEmpty)
+        #expect(groupObservations.isEmpty)
+        #expect(pauses == 2)
+    }
+
+    @Test("record deletion read-back fails closed after its bounded attempts")
+    func recordDeletionReadbackRejectsPersistentPresence() {
+        var observations = 0
+        var pauses = 0
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+                maximumAttempts: 3,
+                pause: { pauses += 1 },
+                isAbsent: {
+                    observations += 1
+                    return false
+                }
+            )
+        }
+
+        #expect(observations == 3)
+        #expect(pauses == 2)
+    }
 }
 
 private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {

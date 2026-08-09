@@ -42,6 +42,30 @@ package enum BrewMDMServiceAccountRemoval {
     }
 }
 
+/// Waits for the fixed service record's deletion to become visible across the
+/// independent POSIX and OpenDirectory read-back paths.
+package enum BrewMDMServiceRecordDeletionReadback {
+    package static func waitForAbsence(
+        maximumAttempts: Int,
+        pause: () -> Void,
+        isAbsent: () throws -> Bool
+    ) throws {
+        guard maximumAttempts > 0 else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+
+        for attempt in 1...maximumAttempts {
+            if try isAbsent() {
+                return
+            }
+            if attempt < maximumAttempts {
+                pause()
+            }
+        }
+        throw BrewMDMServiceAccountLifecycleError.readbackFailed
+    }
+}
+
 package enum BrewMDMServiceAccountLifecycleOutcome: Equatable, Sendable {
     case created
     case alreadyPresent
