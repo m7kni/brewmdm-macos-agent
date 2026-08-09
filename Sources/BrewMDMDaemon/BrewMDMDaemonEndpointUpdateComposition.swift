@@ -2,6 +2,7 @@ import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMEndpointUpdate
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import Foundation
 
 #if BREWMDM_BUILD_VARIANT_TEST
@@ -74,26 +75,29 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
     package func runOnce() async throws -> UInt64 {
         try Task.checkCancellation()
         let origin = try await custodian.reportingOrigin()
-        let credential = try await custodian.acquireSession()
-        let transport = try BrewMDMDaemonEndpointUpdateTransport(
-            baseOrigin: origin,
-            credential: credential
-        )
-        let verifier = BrewMDMDaemonEndpointUpdateSignatureVerifier()
-        let stager = EndpointUpdateStager(
-            store: stagingStore,
-            rollbackFloorStore: rollbackFloorStore,
-            verifier: verifier,
-            target: target,
-            now: now
-        )
-        return try await EndpointUpdateStagingComposition(
-            httpTransport: transport,
-            packageTransport: transport,
-            stager: stager,
-            assessor: assessor,
-            receiptStore: receiptStore
-        ).runOnce()
+        return try await BrewMDMAuthenticatedDeviceRequest(
+            sessionAcquirer: custodian
+        ).perform { credential in
+            let transport = try BrewMDMDaemonEndpointUpdateTransport(
+                baseOrigin: origin,
+                credential: credential
+            )
+            let verifier = BrewMDMDaemonEndpointUpdateSignatureVerifier()
+            let stager = EndpointUpdateStager(
+                store: stagingStore,
+                rollbackFloorStore: rollbackFloorStore,
+                verifier: verifier,
+                target: target,
+                now: now
+            )
+            return try await EndpointUpdateStagingComposition(
+                httpTransport: transport,
+                packageTransport: transport,
+                stager: stager,
+                assessor: assessor,
+                receiptStore: receiptStore
+            ).runOnce()
+        }
     }
 }
 
@@ -125,6 +129,9 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
         let (bytes, response) = try await session.bytes(for: urlRequest)
         guard let response = response as? HTTPURLResponse else {
             throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse
+        }
+        if response.statusCode == 401 {
+            throw AgentOperationAuthenticationError.unauthorized
         }
         var body = Data()
         if response.expectedContentLength > EndpointUpdateLimitsV1.outerIngressBytes {
@@ -158,6 +165,10 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
             guard let response = response as? HTTPURLResponse else {
                 session.invalidateAndCancel()
                 throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse
+            }
+            if response.statusCode == 401 {
+                session.invalidateAndCancel()
+                throw AgentOperationAuthenticationError.unauthorized
             }
             let source = BrewMDMDaemonEndpointUpdateByteSource(
                 session: session,

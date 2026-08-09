@@ -119,6 +119,8 @@ let package = Package(
         .target(
             name: "BrewMDMDaemon",
             dependencies: [
+                "BrewMDMBuild",
+                "BrewMDMEndpointUpdate",
                 "BrewMDMLogging",
                 "BrewMDMServiceLifecycle",
                 "BrewMDMHomebrewOwnership",
@@ -141,6 +143,7 @@ let package = Package(
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
+                "BrewMDMDaemonEndpointUpdateComposition.swift",
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
@@ -167,6 +170,7 @@ let package = Package(
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
+                "BrewMDMDaemonEndpointUpdateComposition.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallLifecycleMain.swift",
@@ -188,6 +192,7 @@ let package = Package(
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
+                "BrewMDMDaemonEndpointUpdateComposition.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
@@ -322,7 +327,9 @@ let package = Package(
         .testTarget(
             name: "BrewMDMDaemonTests",
             dependencies: [
+                "BrewMDMBuild",
                 "BrewMDMDaemon",
+                "BrewMDMEndpointUpdate",
                 "BrewMDMServiceLifecycle",
                 "BrewMDMHomebrewOwnership",
                 "BrewMDMLogging",

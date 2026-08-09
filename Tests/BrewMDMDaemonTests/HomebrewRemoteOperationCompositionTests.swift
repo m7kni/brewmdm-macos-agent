@@ -510,7 +510,7 @@ struct HomebrewRemoteOperationCompositionTests {
             longPollOffer: { await probe.longPoll($0) }
         )
 
-        let reception = try await HomebrewAuthenticatedOperationRequest(
+        let reception = try await BrewMDMAuthenticatedDeviceRequest(
             sessionAcquirer: sessions
         ).perform { credential in
             try await receiver.receive(credential: credential)
@@ -539,7 +539,7 @@ struct HomebrewRemoteOperationCompositionTests {
         let requests = Mutex(0)
 
         await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
-            _ = try await HomebrewAuthenticatedOperationRequest(
+            _ = try await BrewMDMAuthenticatedDeviceRequest(
                 sessionAcquirer: sessions
             ).perform { _ -> Data in
                 requests.withLock { $0 += 1 }

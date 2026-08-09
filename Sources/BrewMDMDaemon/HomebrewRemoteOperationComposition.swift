@@ -343,7 +343,7 @@ package struct HomebrewOperationOfferReceiver: Sendable {
     }
 }
 
-package struct HomebrewAuthenticatedOperationRequest: Sendable {
+package struct BrewMDMAuthenticatedDeviceRequest: Sendable {
     package typealias Request<Result: Sendable> =
         @Sendable (DeviceSessionCredential) async throws -> Result
 
@@ -515,7 +515,7 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     ) async throws -> Result {
         let origin = try await custodian.reportingOrigin()
         let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-        return try await HomebrewAuthenticatedOperationRequest(
+        return try await BrewMDMAuthenticatedDeviceRequest(
             sessionAcquirer: custodian
         ).perform { credential in
             try await request(transport, credential)
