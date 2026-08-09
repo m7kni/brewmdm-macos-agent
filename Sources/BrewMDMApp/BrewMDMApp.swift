@@ -14,10 +14,22 @@ struct BrewMDMApp: App {
     MenuBarExtra {
       BrewMDMStatusView(viewModel: status)
     } label: {
-      Label("BrewMDM", systemImage: status.menuBarSystemImage)
-        .task {
-          await status.run()
+      Group {
+        if let word = status.menuBarPresentation.word {
+          Label {
+            Text(word)
+          } icon: {
+            Image(systemName: status.menuBarPresentation.symbol)
+              .symbolRenderingMode(.monochrome)
+          }
+          .accessibilityLabel("BrewMDM, \(word)")
+        } else {
+          Image(systemName: status.menuBarPresentation.symbol)
+            .symbolRenderingMode(.monochrome)
+            .accessibilityLabel("BrewMDM, \(status.statusLabel)")
         }
+      }
+      .task { await status.run() }
     }
     .menuBarExtraStyle(.window)
 
@@ -26,6 +38,7 @@ struct BrewMDMApp: App {
     }
     .defaultLaunchBehavior(.suppressed)
     .defaultSize(width: 940, height: 640)
+    .windowToolbarStyle(.unified)
   }
 
   private static func defaultStatusClient() -> any BrewMDMDaemonStatusRequesting {

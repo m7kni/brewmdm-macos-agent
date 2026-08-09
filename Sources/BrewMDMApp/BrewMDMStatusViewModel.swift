@@ -172,21 +172,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
   }
 
-  var menuBarSystemImage: String {
-    switch status {
-    case .enrolled where snapshot?.compliance == .nonCompliant:
-      "checkmark.shield.trianglebadge.exclamationmark"
-    case .enrolled:
-      "checkmark.shield"
-    case .notConverging:
-      "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
-    case .awaitingApproval:
-      "person.badge.clock"
-    case .starting:
-      "hourglass"
-    case .failedClosed, .unavailable:
-      "exclamationmark.shield"
-    }
+  var menuBarPresentation: BrewMDMMenuBarPresentation {
+    BrewMDMNativePresentation.menuBar(
+      status: status,
+      snapshot: snapshot,
+      connection: daemonConnection
+    )
   }
 
   var statusLabel: String {

@@ -5,7 +5,7 @@ import SwiftUI
 
 struct BrewMDMMainView: View {
   @ObservedObject var viewModel: BrewMDMStatusViewModel
-  @Environment(\.openURL) private var openURL
+  @State private var selection: BrewMDMMainDestination? = .overview
   @State private var catalogueSearch = ""
   @State private var pendingInstall: CatalogueEntryV1?
   @State private var requestKind = CataloguePackageKindV1.formula
@@ -13,25 +13,55 @@ struct BrewMDMMainView: View {
   @State private var requestJustification = ""
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading) {
-        header
+    NavigationSplitView {
+      List(selection: $selection) {
+        Section("This Mac") {
+          ForEach(BrewMDMMainDestination.allCases) { destination in
+            NavigationLink(value: destination) {
+              Label(destination.title, systemImage: destination.symbol)
+            }
+            .disabled(!isEnabled(destination))
+          }
+        }
+      }
+      .navigationSplitViewColumnWidth(min: 200, ideal: 200, max: 200)
+      .safeAreaInset(edge: .bottom) {
+        VStack(spacing: 8) {
+          Divider()
+          BrewMDMSidebarStatusLine(
+            text: sidebarStatus.text,
+            tone: sidebarStatus.tone
+          )
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+      }
+      .accessibilityIdentifier("brewmdm-sidebar")
+    } detail: {
+      VStack(spacing: 0) {
         if let presentation = viewModel.catalogueActionMessage {
           catalogueActionBanner(presentation)
+            .padding([.horizontal, .top])
         }
-        Divider()
-        statusSection
-        enrollmentSection
-        catalogueSection
-        operationsSection
-        Divider()
-        footer
+        destinationContent
       }
-      .padding()
+      .navigationTitle(currentDestination.title)
+      .toolbar {
+        ToolbarItem(placement: .primaryAction) {
+          Button(viewModel.isRefreshing ? "Refreshing…" : "Refresh") {
+            Task { await viewModel.refresh() }
+          }
+          .disabled(viewModel.isRefreshing)
+        }
+      }
     }
+    .tint(BrewMDMNativeColors.accent)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("brewmdm-main-window")
     .frame(minWidth: 860, minHeight: 560)
+    .onChange(of: viewModel.status) { _, _ in
+      keepSelectionAvailable()
+    }
     .confirmationDialog(
       "Request this install?",
       isPresented: Binding(
@@ -52,74 +82,397 @@ struct BrewMDMMainView: View {
     }
   }
 
-  private var header: some View {
-    HStack {
-      Label("BrewMDM", systemImage: viewModel.menuBarSystemImage)
-        .font(.headline)
-      Spacer()
-      Text(viewModel.statusLabel)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+  private var currentDestination: BrewMDMMainDestination {
+    selection ?? .overview
+  }
+
+  private var sidebarStatus: (text: String, tone: BrewMDMStatusTone) {
+    let base = BrewMDMNativePresentation.sidebarStatus(
+      status: viewModel.status,
+      snapshot: viewModel.snapshot,
+      connection: viewModel.daemonConnection
+    )
+    guard viewModel.daemonConnection == .connected,
+      case .enrolled = viewModel.status,
+      let checkIn = viewModel.snapshot?.lastCheckInAt,
+      viewModel.snapshot?.compliance == .compliant
+    else {
+      return base
+    }
+    return ("Enrolled · checked in \(shortTime(checkIn))", base.tone)
+  }
+
+  @ViewBuilder
+  private var destinationContent: some View {
+    switch currentDestination {
+    case .overview:
+      overview
+    case .software:
+      scrollablePane { softwarePane }
+    case .activity:
+      scrollablePane { activityPane }
+    case .enrollment:
+      scrollablePane { enrollmentPane }
+    case .diagnostics:
+      scrollablePane { diagnosticsPane }
+    case .settings:
+      scrollablePane { settingsPane }
     }
   }
 
-  private var statusSection: some View {
-    GroupBox("Health and compliance") {
-      VStack(alignment: .leading) {
+  private var overview: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        switch viewModel.status {
+        case .unavailable:
+          unavailableOverview
+        case .awaitingApproval:
+          enrollmentPane
+        case .notConverging, .failedClosed:
+          blockedOverview
+        case .starting, .enrolled:
+          normalOverview
+        }
+      }
+      .padding(24)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private var normalOverview: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      VStack(alignment: .leading, spacing: 14) {
+        BrewMDMStatusHero(presentation: windowHero)
+        if let checkIn = viewModel.snapshot?.lastCheckInAt {
+          HStack(spacing: 30) {
+            BrewMDMFigure(value: shortTime(checkIn), label: "Last check-in")
+          }
+        }
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("brewmdm-compliance-detail")
+
+      if viewModel.snapshot?.compliance == .nonCompliant {
+        BrewMDMInsetPanel(fill: BrewMDMStatusTone.warning.tintColor) {
+          Text("The daemon did not say why this Mac is not compliant.")
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("brewmdm-current-blocking-reason")
+        }
+      }
+
+      if case .enrolled = viewModel.status {
+        recentActivityPanel
+        requestSummaryPanel
+      }
+    }
+  }
+
+  private var blockedOverview: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      BrewMDMStatusHero(presentation: windowHero)
+        .accessibilityIdentifier("brewmdm-compliance-detail")
+      BrewMDMInsetPanel {
+        Text("Details for your administrator")
+          .font(.headline)
         LabeledContent(
-          "Daemon",
-          value: viewModel.isDaemonReachable
-            ? "Reachable"
-            : "Unavailable")
-        LabeledContent("Last check-in", value: lastCheckInText)
-        LabeledContent("Compliance", value: complianceText)
-        if case .needsAttention(reason: nil) = viewModel.compliancePresentation {
-          Text("The daemon did not supply a compliance reason.")
+          "Reason",
+          value: viewModel.snapshot?.blockingReason?.rawValue ?? "failed-closed"
+        )
+        .monospaced()
+        if let checkIn = viewModel.snapshot?.lastCheckInAt {
+          LabeledContent("Last check-in", value: formattedDate(checkIn))
+        }
+      }
+      copyDiagnosticsButton
+    }
+  }
+
+  private var unavailableOverview: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      BrewMDMStatusHero(presentation: windowHero)
+        .accessibilityIdentifier("brewmdm-compliance-detail")
+      BrewMDMInsetPanel {
+        Text("What is unavailable")
+          .font(.headline)
+        unavailableLine("Enrollment and compliance state", symbol: "xmark.circle")
+        unavailableLine(
+          "The software catalogue, installs and requests",
+          symbol: "xmark.circle"
+        )
+        unavailableLine("Operation history", symbol: "xmark.circle")
+        Divider()
+        unavailableLine(
+          "Enforcement continues without this app running",
+          symbol: "checkmark.circle"
+        )
+      }
+      if let lastKnown = BrewMDMNativePresentation.lastKnownState(viewModel.snapshot) {
+        LabeledContent("Last known state", value: lastKnown)
+      }
+      HStack {
+        refreshButton
+        Button("Open Diagnostics") { selection = .diagnostics }
+        copyDiagnosticsButton
+      }
+      Text(
+        "Retrying on its own in the background. If it stays like this after a restart, Diagnostics has the connection detail your administrator will ask for."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private var recentActivityPanel: some View {
+    GroupBox("Recent activity") {
+      VStack(alignment: .leading, spacing: 9) {
+        if let active = viewModel.activeOperation {
+          operationRow(active)
+        }
+        if let recent = viewModel.completedOperations.first {
+          operationRow(recent)
+        }
+        if viewModel.activeOperation == nil && viewModel.completedOperations.isEmpty {
+          Text("Operations appear here once BrewMDM has done something on this Mac.")
             .foregroundStyle(.secondary)
         }
-        if viewModel.daemonConnection == .disconnected {
-          Label(
-            "Disconnected from the local daemon. Status, operation history, and catalogue actions are unavailable.",
-            systemImage: "bolt.slash"
-          )
-          .foregroundStyle(.secondary)
-        }
       }
-      .accessibilityIdentifier("brewmdm-compliance-detail")
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 
-  private var catalogueSection: some View {
-    GroupBox("Self-service catalogue") {
-      VStack(alignment: .leading) {
-        switch viewModel.cataloguePresentation {
-        case .loading:
-          ProgressView("Loading authorised catalogue…")
-        case .available(let entries, let requests):
-          TextField("Search permitted software", text: $catalogueSearch)
-          if filteredEntries(entries).isEmpty {
-            Text("No authorised software matches this search.")
-              .foregroundStyle(.secondary)
-          } else {
-            ForEach(filteredEntries(entries), id: \.identity) { entry in
-              catalogueEntry(entry)
+  @ViewBuilder
+  private var requestSummaryPanel: some View {
+    if case .available(_, let requests) = viewModel.cataloguePresentation,
+      !requests.isEmpty
+    {
+      GroupBox("Your requests") {
+        VStack(alignment: .leading, spacing: 9) {
+          ForEach(requests, id: \.requestId) { request in
+            HStack {
+              Text(request.identity)
+                .font(.caption.monospaced())
+              Spacer()
+              requestPill(request.state)
             }
           }
-          Divider()
-          requestForm
-          requestOutcomes(requests)
-        case .unavailable(let reason):
-          Text(reason)
-          Text(
-            "Formula installation and package requests cannot be started until the daemon supplies an authorised catalogue."
-          )
-          .foregroundStyle(.secondary)
         }
-        LabeledContent("Cask install", value: "Unavailable")
-        Text("Cask install and upgrade remain fail-closed in the companion app.")
-          .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
+  }
+
+  private var softwarePane: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("Self-service catalogue") {
+        VStack(alignment: .leading, spacing: 12) {
+          switch viewModel.cataloguePresentation {
+          case .loading:
+            ProgressView("Loading authorised catalogue…")
+          case .available(let entries, let requests):
+            TextField("Search permitted software", text: $catalogueSearch)
+            if filteredEntries(entries).isEmpty {
+              Text("No authorised software matches this search.")
+                .foregroundStyle(.secondary)
+            } else {
+              ForEach(filteredEntries(entries), id: \.identity) { entry in
+                catalogueEntry(entry)
+              }
+            }
+            Divider()
+            requestForm
+            requestOutcomes(requests)
+          case .unavailable(let reason):
+            Text(reason)
+            Text(
+              "Formula installation and package requests cannot be started until the daemon supplies an authorised catalogue."
+            )
+            .foregroundStyle(.secondary)
+          }
+          LabeledContent("Cask install", value: "Unavailable")
+          Text("Cask install and upgrade remain fail-closed in the companion app.")
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+  }
+
+  private var activityPane: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("This Mac’s operations") {
+        VStack(alignment: .leading, spacing: 12) {
+          if viewModel.daemonConnection == .disconnected {
+            Text("Operation history is unavailable while the daemon is disconnected.")
+              .foregroundStyle(.secondary)
+          } else if let active = viewModel.activeOperation {
+            operationView(active, heading: "In progress")
+          } else {
+            Text("Nothing is running right now.")
+              .foregroundStyle(.secondary)
+          }
+          Divider()
+          if viewModel.completedOperations.isEmpty {
+            Text("Operations appear here once BrewMDM has done something on this Mac.")
+              .foregroundStyle(.secondary)
+          } else {
+            ForEach(viewModel.completedOperations, id: \.operationID) { operation in
+              operationView(operation, heading: "Last completed")
+            }
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+  }
+
+  private var enrollmentPane: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      BrewMDMStatusHero(presentation: windowHero)
+      GroupBox("Enrollment") {
+        VStack(alignment: .leading, spacing: 10) {
+          if case .awaitingApproval(let presentation) = viewModel.status {
+            if presentation.locatorRotated {
+              Label(
+                "Enrollment code rotated. The previous code is invalid.",
+                systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+              )
+              .foregroundStyle(.secondary)
+            }
+            LabeledContent("Enrollment code") {
+              Text(presentation.locatorCode)
+                .font(.title2.weight(.semibold).monospaced())
+                .textSelection(.enabled)
+                .accessibilityLabel(spelledOut(presentation.locatorCode))
+                .accessibilityIdentifier("brewmdm-enrollment-code")
+            }
+            LabeledContent("Expires", value: formattedDate(presentation.expiresAt))
+              .accessibilityIdentifier("brewmdm-enrollment-expiry")
+            Button("Copy code") { copy(presentation.locatorCode) }
+              .buttonStyle(.borderedProminent)
+            Text(
+              "A new code is issued when this one expires. Nothing is installed or changed until this Mac is approved."
+            )
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          } else {
+            Text(enrollmentSummary)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+  }
+
+  private var diagnosticsPane: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text(
+        "Everything the companion knows, as it received it. Read-only — nothing here changes the daemon, and no value on this screen leaves your Mac unless you copy it."
+      )
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      GroupBox("Local connection") {
+        VStack(alignment: .leading, spacing: 8) {
+          LabeledContent(
+            "Connection",
+            value: viewModel.daemonConnection == .connected
+              ? "Connected"
+              : "Disconnected"
+          )
+          LabeledContent("State", value: viewModel.statusLabel)
+          LabeledContent("Snapshot stale", value: viewModel.isSnapshotStale ? "Yes" : "No")
+          if let checkIn = viewModel.snapshot?.lastCheckInAt {
+            LabeledContent("lastCheckInAt", value: String(checkIn))
+              .monospaced()
+          }
+          if let reason = viewModel.snapshot?.blockingReason {
+            LabeledContent("blockingReason", value: reason.rawValue)
+              .monospaced()
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      copyDiagnosticsButton
+    }
+    .accessibilityIdentifier("brewmdm-diagnostics")
+  }
+
+  private var settingsPane: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("About") {
+        LabeledContent(
+          "Managed by",
+          value: "Your organisation's BrewMDM console"
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      Text(
+        "There is nothing else to configure here. Policy, catalogue and enforcement are set by your administrator, and this app cannot change them."
+      )
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      Button("Quit BrewMDM") { NSApp.terminate(nil) }
+    }
+  }
+
+  private var windowHero: BrewMDMStatusHeroPresentation {
+    BrewMDMNativePresentation.hero(
+      status: viewModel.status,
+      snapshot: viewModel.snapshot,
+      surface: .window
+    )
+  }
+
+  private func scrollablePane<Content: View>(
+    @ViewBuilder content: () -> Content
+  ) -> some View {
+    ScrollView {
+      content()
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private func isEnabled(_ destination: BrewMDMMainDestination) -> Bool {
+    destination.isEnabled(
+      status: viewModel.status,
+      connection: viewModel.daemonConnection
+    )
+  }
+
+  private func keepSelectionAvailable() {
+    guard isEnabled(currentDestination) else {
+      selection = .overview
+      return
+    }
+  }
+
+  private func unavailableLine(_ text: String, symbol: String) -> some View {
+    Label(text, systemImage: symbol)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private var refreshButton: some View {
+    Button(viewModel.isRefreshing ? "Refreshing…" : "Try again") {
+      Task { await viewModel.refresh() }
+    }
+    .buttonStyle(.borderedProminent)
+    .disabled(viewModel.isRefreshing)
+  }
+
+  private var copyDiagnosticsButton: some View {
+    Button {
+      copy(
+        BrewMDMNativePresentation.diagnosticsText(
+          status: viewModel.status,
+          snapshot: viewModel.snapshot,
+          connection: viewModel.daemonConnection,
+          isSnapshotStale: viewModel.isSnapshotStale
+        ))
+    } label: {
+      Label("Copy diagnostics", systemImage: "doc.on.doc")
+    }
+    .accessibilityIdentifier("brewmdm-copy-diagnostics")
   }
 
   private func catalogueActionBanner(
@@ -131,7 +484,11 @@ struct BrewMDMMainView: View {
           ? "xmark.octagon.fill"
           : "checkmark.circle.fill"
       )
-      .foregroundStyle(presentation.outcome == .failure ? .red : .green)
+      .foregroundStyle(
+        presentation.outcome == .failure
+          ? BrewMDMNativeColors.ember
+          : BrewMDMNativeColors.success
+      )
       VStack(alignment: .leading) {
         Text(presentation.title)
           .font(.headline)
@@ -150,8 +507,8 @@ struct BrewMDMMainView: View {
     .padding()
     .background(
       presentation.outcome == .failure
-        ? Color.red.opacity(0.12)
-        : Color.green.opacity(0.12),
+        ? BrewMDMNativeColors.emberTint
+        : BrewMDMNativeColors.successTint,
       in: RoundedRectangle(cornerRadius: 8)
     )
     .accessibilityElement(children: .contain)
@@ -174,7 +531,7 @@ struct BrewMDMMainView: View {
         }
       }
       Text(entry.identity)
-        .font(.caption)
+        .font(.caption.monospaced())
         .textSelection(.enabled)
       if let description = entry.description {
         Text(description)
@@ -248,6 +605,17 @@ struct BrewMDMMainView: View {
     }
   }
 
+  private func requestPill(_ state: CatalogueRequestStateV1) -> some View {
+    let presentation: (String, BrewMDMStatusTone) =
+      switch state {
+      case .pending: ("Pending", .warning)
+      case .approved: ("Approved", .success)
+      case .rejected: ("Rejected", .ember)
+      case .withdrawn: ("Withdrawn", .neutral)
+      }
+    return BrewMDMStatusPill(text: presentation.0, tone: presentation.1)
+  }
+
   private func filteredEntries(_ entries: [CatalogueEntryV1]) -> [CatalogueEntryV1] {
     let query = catalogueSearch.trimmingCharacters(in: .whitespacesAndNewlines)
       .localizedLowercase
@@ -259,78 +627,16 @@ struct BrewMDMMainView: View {
     }
   }
 
-  private var enrollmentSection: some View {
-    GroupBox("Enrollment") {
-      VStack(alignment: .leading) {
-        Text(enrollmentSummary)
-        if case .awaitingApproval(let presentation) = viewModel.status {
-          if presentation.locatorRotated {
-            Label(
-              "Enrollment code rotated. The previous code is invalid.",
-              systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
-            )
-            .foregroundStyle(.secondary)
-          }
-          LabeledContent("Enrollment code") {
-            Text(presentation.locatorCode)
-              .monospaced()
-              .textSelection(.enabled)
-          }
-          LabeledContent("Expires", value: formattedDate(presentation.expiresAt))
-          HStack {
-            Button("Copy code") {
-              NSPasteboard.general.clearContents()
-              NSPasteboard.general.setString(
-                presentation.locatorCode,
-                forType: .string
-              )
-            }
-            if let verificationURL = presentation.verificationURL {
-              Button("Open approval page") {
-                openURL(verificationURL)
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  private var operationsSection: some View {
-    GroupBox("This Mac’s operations") {
-      VStack(alignment: .leading) {
-        if viewModel.daemonConnection == .disconnected {
-          Text("Operation history is unavailable while the daemon is disconnected.")
-            .foregroundStyle(.secondary)
-        } else if let active = viewModel.activeOperation {
-          operationView(active, heading: "In progress")
-        } else {
-          Text("No operation is currently in progress.")
-            .foregroundStyle(.secondary)
-        }
-        Divider()
-        if viewModel.completedOperations.isEmpty {
-          Text("Completed operations will appear here after the daemon reports one.")
-            .foregroundStyle(.secondary)
-        } else {
-          ForEach(viewModel.completedOperations, id: \.operationID) { operation in
-            operationView(operation, heading: "Completed")
-          }
-        }
-      }
-    }
-  }
-
-  private var footer: some View {
+  private func operationRow(_ operation: BrewMDMDaemonOperationSummary) -> some View {
     HStack {
-      Button(viewModel.isRefreshing ? "Refreshing…" : "Refresh") {
-        Task { await viewModel.refresh() }
-      }
-      .disabled(viewModel.isRefreshing)
+      Image(systemName: operation.state == .succeeded ? "checkmark.circle" : "arrow.down.circle")
+        .foregroundStyle(operation.state == .succeeded ? BrewMDMNativeColors.success : .secondary)
+      Text("\(operationAction(operation)) \(operation.targetIdentity)")
       Spacer()
-      Button("Quit BrewMDM") {
-        NSApp.terminate(nil)
-      }
+      BrewMDMStatusPill(
+        text: operationStateText(operation.state),
+        tone: operationTone(operation.state)
+      )
     }
   }
 
@@ -341,12 +647,17 @@ struct BrewMDMMainView: View {
     VStack(alignment: .leading) {
       Text(heading)
         .font(.subheadline)
-      Text(operationDescription(operation))
+      Text(operationAction(operation))
       Text(operation.targetIdentity)
-        .font(.caption)
+        .font(.caption.monospaced())
         .foregroundStyle(.secondary)
         .textSelection(.enabled)
       LabeledContent("Disposition", value: operationStateText(operation.state))
+      if operation.state == .running {
+        ProgressView()
+          .progressViewStyle(.linear)
+          .accessibilityLabel("Running")
+      }
       if let finishedAt = operation.finishedAt {
         LabeledContent("Finished", value: formattedDate(finishedAt))
       }
@@ -354,82 +665,54 @@ struct BrewMDMMainView: View {
     .accessibilityElement(children: .contain)
   }
 
-  private var lastCheckInText: String {
-    guard let timestamp = viewModel.snapshot?.lastCheckInAt else {
-      return viewModel.isDaemonReachable ? "Not yet recorded" : "Unknown"
+  private func operationAction(_ operation: BrewMDMDaemonOperationSummary) -> String {
+    switch operation.operation {
+    case .install: "Install"
+    case .upgrade: "Upgrade"
+    case .uninstall: "Uninstall"
     }
-    return formattedDate(timestamp)
   }
 
-  private var complianceText: String {
-    switch viewModel.compliancePresentation {
-    case .unavailable:
-      return "Unknown"
-    case .notEvaluated:
-      return "Not evaluated"
-    case .compliant:
-      return "Compliant"
-    case .needsAttention:
-      return "Needs attention"
+  private func operationStateText(_ state: BrewMDMDaemonOperationState) -> String {
+    switch state {
+    case .offered: "Preparing"
+    case .running: "Running"
+    case .succeeded: "Succeeded"
+    case .failed: "Failed"
+    case .cancelled: "Cancelled"
+    case .expired: "Expired"
+    case .denied: "Denied by policy"
+    }
+  }
+
+  private func operationTone(_ state: BrewMDMDaemonOperationState) -> BrewMDMStatusTone {
+    switch state {
+    case .running: .accent
+    case .succeeded: .success
+    case .expired: .warning
+    case .failed, .denied: .ember
+    case .offered, .cancelled: .neutral
     }
   }
 
   private var enrollmentSummary: String {
     switch viewModel.status {
     case .starting:
-      return "Enrollment is starting."
+      "Enrollment is starting."
     case .awaitingApproval:
-      return "Approval is required to finish enrollment."
+      "Approval is required to finish enrollment."
     case .enrolled:
-      return "This Mac is enrolled."
+      "This Mac is enrolled."
     case .notConverging(let reason):
-      switch reason {
-      case .policyTrustUnavailable:
-        return
-          "This Mac is enrolled but policy trust is not converging. Contact your administrator."
-      case .policyAuthorityChanged:
-        return "This Mac is enrolled under a different control-plane authority. Re-enroll this Mac."
-      case .inventoryPublicationUnavailable:
-        return
-          "This Mac is enrolled but inventory publication is blocked. Contact your administrator."
-      }
+      BrewMDMNativePresentation.hero(
+        status: .notConverging(reason),
+        snapshot: viewModel.snapshot,
+        surface: .window
+      ).detail
     case .failedClosed:
-      return "Enrollment is blocked. Contact your administrator."
+      "Enrollment is blocked. Contact your administrator."
     case .unavailable:
-      return "Enrollment status is unavailable while the daemon cannot be reached."
-    }
-  }
-
-  private func operationDescription(_ operation: BrewMDMDaemonOperationSummary) -> String {
-    let action: String
-    switch operation.operation {
-    case .install:
-      action = "Install"
-    case .upgrade:
-      action = "Upgrade"
-    case .uninstall:
-      action = "Uninstall"
-    }
-    let kind = operation.targetKind == .formula ? "formula" : "cask"
-    return "\(action) \(kind)"
-  }
-
-  private func operationStateText(_ state: BrewMDMDaemonOperationState) -> String {
-    switch state {
-    case .offered:
-      return "Preparing"
-    case .running:
-      return "Running"
-    case .succeeded:
-      return "Succeeded"
-    case .failed:
-      return "Failed"
-    case .cancelled:
-      return "Cancelled"
-    case .expired:
-      return "Expired"
-    case .denied:
-      return "Denied by policy"
+      "Enrollment status is unavailable while the daemon cannot be reached."
     }
   }
 
@@ -438,5 +721,21 @@ struct BrewMDMMainView: View {
       date: .abbreviated,
       time: .standard
     )
+  }
+
+  private func shortTime(_ timestamp: UInt64) -> String {
+    Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(
+      date: .omitted,
+      time: .shortened
+    )
+  }
+
+  private func spelledOut(_ value: String) -> String {
+    value.map { $0 == "-" ? "dash" : String($0) }.joined(separator: ", ")
+  }
+
+  private func copy(_ value: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
   }
 }
