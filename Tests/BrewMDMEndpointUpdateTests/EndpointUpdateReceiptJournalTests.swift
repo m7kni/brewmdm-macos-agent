@@ -1,0 +1,385 @@
+import BrewMDMProtocol
+import Darwin
+import Foundation
+import Testing
+
+@testable import BrewMDMEndpointUpdate
+
+@Suite("endpoint update receipt journal")
+struct EndpointUpdateReceiptJournalTests {
+  @Test("stage receipt is durable before delivery and survives restart")
+  func stageReceiptSurvivesRestart() async throws {
+    let store = InMemoryEndpointUpdateReceiptStore()
+    let transport = ReceiptTransport()
+    let journal = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: transport)
+    )
+
+    try await journal.enqueueStage(manifestID: "00000000-0000-4000-8000-000000000001")
+    #expect(await transport.requestCount() == 0)
+
+    let restarted = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: ReceiptTransport())
+    )
+    #expect(try await restarted.current() == .stagePending(
+      manifestID: "00000000-0000-4000-8000-000000000001"
+    ))
+  }
+
+  @Test("each receipt phase survives a Darwin-store restart")
+  func eachPhaseSurvivesDarwinStoreRestart() async throws {
+    let fixture = try ReceiptFixture()
+    let manifestID = "00000000-0000-4000-8000-000000000001"
+    let transport = ReceiptTransport()
+    let first = fixture.journal(transport: transport)
+
+    try await first.enqueueStage(manifestID: manifestID)
+    #expect(try await fixture.journal(transport: transport).current() == .stagePending(manifestID: manifestID))
+
+    try await first.drain()
+    #expect(try await fixture.journal(transport: transport).current() == .staged(manifestID: manifestID))
+
+    try await fixture.journal(transport: transport).enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    #expect(try await fixture.journal(transport: transport).current() == .terminalPending(
+      manifestID: manifestID,
+      outcome: .applied
+    ))
+
+    try await fixture.journal(transport: transport).drain()
+    #expect(try await fixture.journal(transport: transport).current() == nil)
+  }
+
+  @Test("exact receipt replays are idempotent and conflicting identities fail closed")
+  func replaysAreIdempotentAndConflictsFailClosed() async throws {
+    let manifestID = "00000000-0000-4000-8000-000000000001"
+    let otherManifestID = "00000000-0000-4000-8000-000000000002"
+    let journal = EndpointUpdateReceiptJournal(
+      store: InMemoryEndpointUpdateReceiptStore(),
+      client: EndpointUpdateDeliveryClient(transport: ReceiptTransport())
+    )
+
+    try await journal.enqueueStage(manifestID: manifestID)
+    try await journal.enqueueStage(manifestID: manifestID)
+    await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
+      try await journal.enqueueStage(manifestID: otherManifestID)
+    }
+    await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
+      try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    }
+
+    try await journal.drain()
+    try await journal.enqueueStage(manifestID: manifestID)
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
+      try await journal.enqueueTerminal(manifestID: manifestID, outcome: .failed)
+    }
+    await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
+      try await journal.enqueueTerminal(manifestID: otherManifestID, outcome: .applied)
+    }
+  }
+
+  @Test("delivery failure retains exact state until a later successful receipt")
+  func deliveryFailureRetainsThenSuccessClears() async throws {
+    let manifestID = "00000000-0000-4000-8000-000000000001"
+    let store = InMemoryEndpointUpdateReceiptStore()
+    let transport = ReceiptTransport(outcomes: [.failure, .success, .failure, .success])
+    let journal = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: transport)
+    )
+
+    try await journal.enqueueStage(manifestID: manifestID)
+    await #expect(throws: EndpointUpdateDeliveryError.transportFailed) { try await journal.drain() }
+    #expect(try await journal.current() == .stagePending(manifestID: manifestID))
+    try await journal.drain()
+    #expect(try await journal.current() == .staged(manifestID: manifestID))
+
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .failed)
+    await #expect(throws: EndpointUpdateDeliveryError.transportFailed) { try await journal.drain() }
+    #expect(try await journal.current() == .terminalPending(manifestID: manifestID, outcome: .failed))
+    try await journal.drain()
+    #expect(try await journal.current() == nil)
+  }
+
+  @Test("unsafe, corrupt, and oversized Darwin records fail closed")
+  func DarwinStoreRejectsUnsafeAndCorruptRecords() throws {
+    let fixture = try ReceiptFixture()
+    try fixture.writeRecord(Data("not-json".utf8))
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try fixture.store().read() }
+
+    try fixture.writeRecord(Data("{\"phase\":\"staged\",\"manifestId\":\"00000000-0000-4000-8000-000000000001\",\"unexpected\":true}".utf8))
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try fixture.store().read() }
+
+    try fixture.writeRecord(Data("{\"manifestId\":\"00000000-0000-4000-8000-000000000001\",\"manifestId\":\"00000000-0000-4000-8000-000000000001\",\"phase\":\"staged\"}".utf8))
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try fixture.store().read() }
+
+    try fixture.writeRecord(Data(repeating: 0x20, count: EndpointUpdateLimitsV1.outerIngressBytes + 1))
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try fixture.store().read() }
+
+    try fixture.writeRecord(Data("{\"phase\":\"staged\",\"manifestId\":\"00000000-0000-4000-8000-000000000001\"}".utf8))
+    let replacement = fixture.directory.appending(path: "replacement")
+    try Data("replacement".utf8).write(to: replacement)
+    try FileManager.default.removeItem(at: fixture.recordURL)
+    try FileManager.default.createSymbolicLink(at: fixture.recordURL, withDestinationURL: replacement)
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try fixture.store().read() }
+  }
+
+  @Test("a safe crash-left temporary record is recovered before publication")
+  func DarwinStoreRecoversSafeTemporaryRecord() throws {
+    let fixture = try ReceiptFixture()
+    let state = EndpointUpdateReceiptState.stagePending(
+      manifestID: "00000000-0000-4000-8000-000000000001"
+    )
+    try fixture.writeTemporaryRecord(Data("crash-left".utf8))
+
+    try fixture.store().write(state)
+
+    #expect(try fixture.store().read() == state)
+    #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
+  }
+
+  @Test("a substituted temporary record fails closed")
+  func DarwinStoreRejectsSubstitutedTemporaryRecord() throws {
+    let fixture = try ReceiptFixture()
+    let replacement = fixture.directory.appending(path: "replacement")
+    try Data("replacement".utf8).write(to: replacement)
+    try FileManager.default.createSymbolicLink(
+      at: fixture.temporaryURL,
+      withDestinationURL: replacement
+    )
+
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try fixture.store().write(.stagePending(
+        manifestID: "00000000-0000-4000-8000-000000000001"
+      ))
+    }
+    #expect(try Data(contentsOf: replacement) == Data("replacement".utf8))
+  }
+
+  @Test("group-writable journal directories and malformed lock records fail closed")
+  func DarwinStoreRejectsUnsafeDirectoryAndLock() throws {
+    let unsafeDirectory = try ReceiptFixture()
+    try unsafeDirectory.setDirectoryMode(S_IRWXU | S_IWGRP | S_IXGRP)
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try unsafeDirectory.store().read()
+    }
+
+    let worldWritableDirectory = try ReceiptFixture()
+    try worldWritableDirectory.setDirectoryMode(S_IRWXU | S_IWOTH | S_IXOTH)
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try worldWritableDirectory.store().read()
+    }
+
+    let unsafeLock = try ReceiptFixture()
+    try unsafeLock.writeLock(mode: S_IRUSR | S_IWUSR | S_IWGRP)
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try unsafeLock.store().read()
+    }
+
+    let linkedLock = try ReceiptFixture()
+    try linkedLock.writeLock(mode: S_IRUSR | S_IWUSR)
+    guard link(linkedLock.lockURL.path, linkedLock.lockAliasURL.path) == 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try linkedLock.store().read()
+    }
+  }
+
+  @Test("stores reject malformed states at write and compare-and-set boundaries")
+  func storesRejectMalformedStatesAtMutationBoundaries() throws {
+    let fixture = try ReceiptFixture()
+    let malformed = EndpointUpdateReceiptState.stagePending(manifestID: "not-a-manifest-id")
+
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try fixture.store().write(malformed)
+    }
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try fixture.store().compareAndSet(expected: malformed, successor: nil)
+    }
+  }
+
+  @Test("concurrent enqueue attempts are serialized to one durable receipt")
+  func concurrentEnqueuesAreSerialized() async throws {
+    let store = InMemoryEndpointUpdateReceiptStore()
+    let journal = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: ReceiptTransport())
+    )
+    let firstID = "00000000-0000-4000-8000-000000000001"
+    let secondID = "00000000-0000-4000-8000-000000000002"
+
+    let outcomes = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+      group.addTask {
+        do { try await journal.enqueueStage(manifestID: firstID); return true }
+        catch { return false }
+      }
+      group.addTask {
+        do { try await journal.enqueueStage(manifestID: secondID); return true }
+        catch { return false }
+      }
+      var results = [Bool]()
+      for await result in group { results.append(result) }
+      return results
+    }
+    #expect(outcomes.filter { $0 }.count == 1)
+    let current = try await journal.current()
+    #expect(current == .stagePending(manifestID: firstID)
+      || current == .stagePending(manifestID: secondID))
+  }
+
+  @Test("separate journals cannot both claim an empty receipt slot")
+  func separateJournalsCannotBothClaimAnEmptyReceiptSlot() async throws {
+    let store = InMemoryEndpointUpdateReceiptStore()
+    let firstID = "00000000-0000-4000-8000-000000000001"
+    let secondID = "00000000-0000-4000-8000-000000000002"
+    let first = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: ReceiptTransport())
+    )
+    let second = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: ReceiptTransport())
+    )
+
+    let outcomes = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+      group.addTask {
+        do { try await first.enqueueStage(manifestID: firstID); return true }
+        catch { return false }
+      }
+      group.addTask {
+        do { try await second.enqueueStage(manifestID: secondID); return true }
+        catch { return false }
+      }
+      var results = [Bool]()
+      for await result in group { results.append(result) }
+      return results
+    }
+
+    #expect(outcomes.filter { $0 }.count == 1)
+  }
+
+  @Test("separate Darwin stores cannot both claim an empty receipt slot")
+  func separateDarwinStoresCannotBothClaimAnEmptyReceiptSlot() async throws {
+    let fixture = try ReceiptFixture()
+    let firstID = "00000000-0000-4000-8000-000000000001"
+    let secondID = "00000000-0000-4000-8000-000000000002"
+    let first = fixture.journal(transport: ReceiptTransport())
+    let second = fixture.journal(transport: ReceiptTransport())
+
+    let outcomes = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+      group.addTask {
+        do { try await first.enqueueStage(manifestID: firstID); return true }
+        catch { return false }
+      }
+      group.addTask {
+        do { try await second.enqueueStage(manifestID: secondID); return true }
+        catch { return false }
+      }
+      var results = [Bool]()
+      for await result in group { results.append(result) }
+      return results
+    }
+
+    #expect(outcomes.filter { $0 }.count == 1)
+    let current = try fixture.store().read()
+    #expect(current == .stagePending(manifestID: firstID)
+      || current == .stagePending(manifestID: secondID))
+  }
+}
+
+private enum ReceiptTransportOutcome: Sendable {
+  case success
+  case failure
+}
+
+private enum ReceiptTransportError: Error {
+  case unavailable
+}
+
+private actor ReceiptTransport: EndpointUpdateHTTPTransport {
+  private var outcomes: [ReceiptTransportOutcome]
+  private var requests = 0
+
+  init(outcomes: [ReceiptTransportOutcome] = []) {
+    self.outcomes = outcomes
+  }
+
+  func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
+    requests += 1
+    let outcome = outcomes.isEmpty ? .success : outcomes.removeFirst()
+    guard outcome == .success else { throw ReceiptTransportError.unavailable }
+    return EndpointUpdateHTTPResponse(
+      statusCode: 204,
+      contentType: nil,
+      contentEncoding: nil,
+      cacheControl: "no-store",
+      body: Data()
+    )
+  }
+
+  func requestCount() -> Int { requests }
+}
+
+private final class ReceiptFixture: @unchecked Sendable {
+  let directory: URL
+  var recordURL: URL { directory.appending(path: "endpoint-update-receipt-v1.json") }
+  var temporaryURL: URL { directory.appending(path: ".endpoint-update-receipt-v1.json.tmp") }
+  var lockURL: URL { directory.appending(path: ".endpoint-update-receipt-v1.lock") }
+  var lockAliasURL: URL { directory.appending(path: ".endpoint-update-receipt-v1.lock.alias") }
+
+  init() throws {
+    directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+      .appending(path: "brewmdm-receipt-journal-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    guard chown(directory.path, geteuid(), getegid()) == 0,
+          chmod(directory.path, S_IRWXU) == 0
+    else { throw POSIXError(.EPERM) }
+  }
+
+  deinit { try? FileManager.default.removeItem(at: directory) }
+
+  func store() -> DarwinEndpointUpdateReceiptStore {
+    DarwinEndpointUpdateReceiptStore(
+      testDirectory: directory.path,
+      expectedOwnerID: geteuid(),
+      expectedGroupID: getegid()
+    )
+  }
+
+  func journal(transport: ReceiptTransport) -> EndpointUpdateReceiptJournal<DarwinEndpointUpdateReceiptStore> {
+    EndpointUpdateReceiptJournal(
+      store: store(),
+      client: EndpointUpdateDeliveryClient(transport: transport)
+    )
+  }
+
+  func writeRecord(_ data: Data) throws {
+    try? FileManager.default.removeItem(at: recordURL)
+    try data.write(to: recordURL)
+    guard chown(recordURL.path, geteuid(), getegid()) == 0,
+          chmod(recordURL.path, S_IRUSR | S_IWUSR) == 0
+    else { throw POSIXError(.EPERM) }
+  }
+
+  func writeTemporaryRecord(_ data: Data) throws {
+    try data.write(to: temporaryURL)
+    guard chown(temporaryURL.path, geteuid(), getegid()) == 0,
+          chmod(temporaryURL.path, S_IRUSR | S_IWUSR) == 0
+    else { throw POSIXError(.EPERM) }
+  }
+
+  func writeLock(mode: mode_t) throws {
+    try Data().write(to: lockURL)
+    guard chown(lockURL.path, geteuid(), getegid()) == 0,
+          chmod(lockURL.path, mode) == 0
+    else { throw POSIXError(.EPERM) }
+  }
+
+  func setDirectoryMode(_ mode: mode_t) throws {
+    guard chmod(directory.path, mode) == 0 else { throw POSIXError(.EPERM) }
+  }
+}
