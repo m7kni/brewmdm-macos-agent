@@ -286,12 +286,13 @@ struct BrewMDMEnrollmentCustodianTests {
             == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
     }
 
-    @Test("concurrent reporting acquisitions share one remint after release")
-    func concurrentReportingAcquisitionsShareOneRemint() async throws {
+    @Test("concurrent reporting acquisitions share one remint after rejection")
+    func concurrentReportingAcquisitionsShareOneRemintAfterRejection() async throws {
         let signingKey = SigningKeyFixture()
         let keyProvider = ConcurrentAcquisitionKeyProviderFixture(signingKey)
+        let rejected = try credential(0x55)
         let minter = SessionMinterFixture(results: [
-            .success(try credential(0x55)),
+            .success(rejected),
             .success(try credential(0x66)),
             .success(try credential(0x77)),
         ])
@@ -305,7 +306,7 @@ struct BrewMDMEnrollmentCustodianTests {
             sleep: { _ in }
         )
         try await custodian.establishSession()
-        await custodian.releaseEstablishedSession()
+        await custodian.invalidateSession(rejectedCredential: rejected)
 
         async let first = custodian.acquireSession()
         async let second = custodian.acquireSession()
@@ -317,6 +318,46 @@ struct BrewMDMEnrollmentCustodianTests {
                 == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes)
         })
         #expect(await custodian.hasActiveSession())
+
+        await custodian.invalidateSession(rejectedCredential: rejected)
+        #expect(await custodian.hasActiveSession())
+        #expect(minter.callCount == 2)
+    }
+
+    @Test("inventory unauthorized invalidates cached authority before reacquisition")
+    func inventoryUnauthorizedInvalidatesCachedAuthorityBeforeReacquisition() async throws {
+        let signingKey = SigningKeyFixture()
+        let initial = try credential(0x55)
+        let reminted = try credential(0x66)
+        let minter = SessionMinterFixture(results: [
+            .success(initial),
+            .success(reminted),
+        ])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+        let transport = ExpiredSessionInventoryTransport(rejected: initial)
+        let client = HomebrewInventoryReportClient(
+            collect: { try sessionRepairInventorySnapshot() },
+            sessionAcquirer: custodian,
+            transport: transport,
+            sleep: { _ in }
+        )
+
+        _ = try await client.report()
+
+        #expect(minter.callCount == 2)
+        let credentials = await transport.credentials
+        #expect(credentials.count == 2)
+        #expect(credentials[0] === initial)
+        #expect(credentials[1] === reminted)
     }
 
     @Test("cancelling a shared-remint follower does not wait for or cancel the leader")
@@ -1217,6 +1258,80 @@ private final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @uncheck
             return waiter
         }?.resume()
     }
+}
+
+private actor ExpiredSessionInventoryTransport: AgentHTTPTransport {
+    private let rejected: DeviceSessionCredential
+    private(set) var credentials: [DeviceSessionCredential] = []
+
+    init(rejected: DeviceSessionCredential) {
+        self.rejected = rejected
+    }
+
+    func challenge(body: Data) throws -> AgentHTTPResponse {
+        throw AgentHTTPTransportError.invalidRequest
+    }
+
+    func session(body: Data, idempotencyKey: String) throws -> AgentHTTPResponse {
+        throw AgentHTTPTransportError.invalidRequest
+    }
+
+    func inventory(
+        body: Data,
+        credential: DeviceSessionCredential
+    ) throws -> AgentHTTPResponse {
+        credentials.append(credential)
+        guard credential !== rejected else {
+            return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+        }
+        return AgentHTTPResponse(
+            statusCode: 200,
+            retryAfter: nil,
+            body: try sessionRepairInventoryReceipt()
+        )
+    }
+}
+
+private func sessionRepairInventorySnapshot() throws -> HomebrewInventorySnapshotV2 {
+    let installed = HomebrewInventoryContentV1(
+        hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+        sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+        formulae: [],
+        casks: []
+    )
+    let content = HomebrewInventoryContentV2(
+        hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+        installed: installed,
+        outdated: .init(
+            sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+            formulae: [],
+            casks: []
+        ),
+        catalogueMetadata: []
+    )
+    return HomebrewInventorySnapshotV2(
+        collectedAt: "2026-08-09T12:28:40.496Z",
+        agentVersion: "0.3.13",
+        endpointUpdateVariant: .test,
+        sourceVersions: .init(homebrewVersion: "6.0.14", workbrewVersion: nil),
+        content: content,
+        contentHash: try HomebrewInventoryConformance.contentHash(for: content)
+    )
+}
+
+private func sessionRepairInventoryReceipt() throws -> Data {
+    try JSONSerialization.data(
+        withJSONObject: [
+            "status": "committed",
+            "receipt": [
+                "id": "123e4567-e89b-42d3-a456-426614174001",
+                "collectedAt": "2026-08-09T12:28:40.496Z",
+                "acceptedAt": "2026-08-09T12:33:28.217Z",
+                "becameCurrent": true,
+            ],
+        ],
+        options: [.sortedKeys]
+    )
 }
 
 private enum SessionMinterFixtureError: Error {

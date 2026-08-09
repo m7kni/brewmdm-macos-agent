@@ -76,6 +76,7 @@ struct HomebrewContainmentReportClientTests {
     #expect(result.status == .replayed)
     #expect(result.receipt.complianceStatus == .nonCompliant)
     #expect(await sessions.count == 3)
+    #expect(await sessions.invalidationCount == 1)
     #expect(await transport.bodies.count == 3)
     #expect(await sleeps.values == [600, 600])
   }
@@ -156,6 +157,7 @@ private actor ContainmentTestSessions: DeviceSessionAcquiring {
 private actor ContainmentRetryingSessions: DeviceSessionAcquiring {
   private var results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]
   private(set) var count = 0
+  private(set) var invalidationCount = 0
 
   init(results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]) {
     self.results = results
@@ -164,6 +166,10 @@ private actor ContainmentRetryingSessions: DeviceSessionAcquiring {
   func acquireSession() throws -> DeviceSessionCredential {
     count += 1
     return try results.removeFirst().get()
+  }
+
+  func invalidateSession(rejectedCredential _: DeviceSessionCredential) {
+    invalidationCount += 1
   }
 }
 

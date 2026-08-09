@@ -101,7 +101,13 @@ public struct HomebrewInventoryReportClient: Sendable {
                     switch response.statusCode {
                     case 200:
                         return try Self.decodeResult(response.body)
-                    case 401 where !sawUnauthorized && acquisitionCycle < 3:
+                    case 401:
+                        await sessionAcquirer.invalidateSession(
+                            rejectedCredential: credential
+                        )
+                        guard !sawUnauthorized, acquisitionCycle < 3 else {
+                            throw HomebrewInventoryReportError.terminal
+                        }
                         sawUnauthorized = true
                         break
                     case 429 where uploadAttempts < 5, 503 where uploadAttempts < 5:

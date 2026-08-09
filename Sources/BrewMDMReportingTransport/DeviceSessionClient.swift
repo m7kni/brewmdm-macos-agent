@@ -5,6 +5,11 @@ import Foundation
 
 public protocol DeviceSessionAcquiring: Sendable {
   func acquireSession() async throws -> DeviceSessionCredential
+  func invalidateSession(rejectedCredential: DeviceSessionCredential) async
+}
+
+extension DeviceSessionAcquiring {
+  public func invalidateSession(rejectedCredential: DeviceSessionCredential) async {}
 }
 
 public struct DeviceSessionRetryAfter: Equatable, Sendable {

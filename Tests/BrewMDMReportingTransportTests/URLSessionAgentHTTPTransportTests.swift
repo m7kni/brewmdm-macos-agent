@@ -195,6 +195,11 @@ struct URLSessionAgentHTTPTransportTests {
     await #expect(throws: AgentHTTPTransportError.invalidResponse) {
       _ = try await transport.longPollOperationOffer(credential: credential)
     }
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 401, bodyChunks: []))
+    await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
+      _ = try await transport.longPollOperationOffer(credential: credential)
+    }
   }
 
   @Test("remote operation poll cancellation invalidates the URLSession with a fixed error")
@@ -329,6 +334,15 @@ struct URLSessionAgentHTTPTransportTests {
       #expect(closure.cancelPendingTasks == true)
     }
 
+    let unauthorized = AgentWebSocketStubConnection(plan: .unauthorized)
+    let unauthorizedTransport = try makeWebSocketTransport(
+      factory: AgentWebSocketStubFactory(connection: unauthorized)
+    )
+    await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
+      _ = try await unauthorizedTransport.webSocketOperationOffer(credential: credential)
+    }
+    #expect(unauthorized.closeSnapshot().code == .protocolError)
+
     let secret = "connection-server-secret"
     let unavailable = AgentWebSocketStubConnection(
       plan: .failure(AgentWebSocketStubFailure(secret: secret))
@@ -391,14 +405,21 @@ struct URLSessionAgentHTTPTransportTests {
     }
   }
 
-  @Test("operation stream retains a native authentication rejection as fail-closed")
-  func operationStreamAuthenticationRejectionFailsClosed() throws {
+  @Test("operation stream retains a native authentication rejection as unauthorized")
+  func operationStreamAuthenticationRejectionIsUnauthorized() throws {
     let delegate = AgentWebSocketHandshakeDelegate()
     let session = URLSession(configuration: .ephemeral)
     defer { session.invalidateAndCancel() }
-    let task = session.dataTask(
-      with: try #require(URL(string: "https://brewmdm.uk/agent/v1/operations/stream"))
+    let streamURL = try #require(
+      URL(string: "https://brewmdm.uk/agent/v1/operations/stream")
     )
+    let task = session.dataTask(with: streamURL)
+    let unauthorizedResponse = try #require(HTTPURLResponse(
+      url: streamURL,
+      statusCode: 401,
+      httpVersion: "HTTP/1.1",
+      headerFields: nil
+    ))
     let challenge = URLAuthenticationChallenge(
       protectionSpace: URLProtectionSpace(
         host: "brewmdm.uk",
@@ -409,7 +430,7 @@ struct URLSessionAgentHTTPTransportTests {
       ),
       proposedCredential: nil,
       previousFailureCount: 0,
-      failureResponse: nil,
+      failureResponse: unauthorizedResponse,
       error: nil,
       sender: AgentAuthenticationChallengeSender()
     )
@@ -422,7 +443,35 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(disposition.withLock { $0 } == .cancelAuthenticationChallenge)
     #expect(
       delegate.receiveFailureDisposition(
-        hasHTTPResponse: false,
+        httpStatusCode: nil,
+        closeCode: .invalid,
+        error: URLError(.userAuthenticationRequired)
+      ) == .unauthorized
+    )
+    let responseDelegate = AgentWebSocketHandshakeDelegate()
+    #expect(
+      responseDelegate.receiveFailureDisposition(
+        httpStatusCode: 401,
+        closeCode: .invalid,
+        error: URLError(.badServerResponse)
+      ) == .unauthorized
+    )
+    let unsupportedChallengeDelegate = AgentWebSocketHandshakeDelegate()
+    unsupportedChallengeDelegate.urlSession(
+      session,
+      task: task,
+      didReceive: URLAuthenticationChallenge(
+        protectionSpace: challenge.protectionSpace,
+        proposedCredential: nil,
+        previousFailureCount: 0,
+        failureResponse: nil,
+        error: nil,
+        sender: AgentAuthenticationChallengeSender()
+      )
+    ) { _, _ in }
+    #expect(
+      unsupportedChallengeDelegate.receiveFailureDisposition(
+        httpStatusCode: nil,
         closeCode: .invalid,
         error: URLError(.userAuthenticationRequired)
       ) == .invalidResponse
@@ -527,7 +576,7 @@ struct URLSessionAgentHTTPTransportTests {
 
     #expect(
       delegate.receiveFailureDisposition(
-        hasHTTPResponse: true,
+        httpStatusCode: 101,
         closeCode: .goingAway,
         error: NSError(domain: "BrewMDMUnknownReceiveFailure", code: 1)
       ) == .transportFailed
@@ -547,7 +596,7 @@ struct URLSessionAgentHTTPTransportTests {
 
     #expect(
       delegate.receiveFailureDisposition(
-        hasHTTPResponse: true,
+        httpStatusCode: 101,
         closeCode: .protocolError,
         error: URLError(.networkConnectionLost)
       ) == .invalidResponse
@@ -605,6 +654,10 @@ struct URLSessionAgentHTTPTransportTests {
 
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 201, bodyChunks: []))
     await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
+    }
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 401, bodyChunks: []))
+    await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
       _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
     }
     let atLimit = Data(repeating: 3, count: commandLimit)
@@ -1144,6 +1197,7 @@ private final class AgentAuthenticationChallengeSender: NSObject,
 private enum AgentWebSocketStubPlan: Sendable {
   case message(URLSessionWebSocketTask.Message)
   case invalidResponse
+  case unauthorized
   case failure(AgentWebSocketStubFailure)
   case blockUntilClosed
 }
@@ -1188,6 +1242,8 @@ private final class AgentWebSocketStubConnection: AgentWebSocketConnection,
       return message
     case .invalidResponse:
       throw AgentWebSocketConnectionError.invalidResponse
+    case .unauthorized:
+      throw AgentWebSocketConnectionError.unauthorized
     case .failure(let error):
       throw error
     case .blockUntilClosed:

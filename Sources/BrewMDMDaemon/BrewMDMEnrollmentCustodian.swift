@@ -434,6 +434,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         activeSession = nil
     }
 
+    package func invalidateSession(rejectedCredential: DeviceSessionCredential) async {
+        guard activeSession === rejectedCredential else { return }
+        activeSession = nil
+    }
+
     package func reportingOrigin() async throws -> URL {
         guard runState == .established else {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)

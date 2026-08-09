@@ -22,11 +22,17 @@ protocol AgentWebSocketConnection: Sendable {
 
 enum AgentWebSocketConnectionError: Error, Sendable {
   case invalidResponse
+  case unauthorized
 }
 
 enum AgentWebSocketReceiveFailureDisposition: Equatable, Sendable {
   case invalidResponse
   case transportFailed
+  case unauthorized
+}
+
+package enum AgentOperationAuthenticationError: Error, Equatable, Sendable {
+  case unauthorized
 }
 
 public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport {
@@ -251,6 +257,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       return response.body
     case 204 where response.body.isEmpty:
       return nil
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
     default:
       throw AgentHTTPTransportError.invalidResponse
     }
@@ -304,7 +312,10 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       @unknown default:
         throw AgentHTTPTransportError.invalidResponse
       }
-    } catch is AgentWebSocketConnectionError {
+    } catch AgentWebSocketConnectionError.unauthorized {
+      connection.close(with: .protocolError, cancelPendingTasks: true)
+      throw AgentOperationAuthenticationError.unauthorized
+    } catch AgentWebSocketConnectionError.invalidResponse {
       connection.close(with: .protocolError, cancelPendingTasks: true)
       throw AgentHTTPTransportError.invalidResponse
     } catch let error as AgentHTTPTransportError {
@@ -571,6 +582,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       timeoutInterval: Self.operationMessageTimeout,
       resourceTimeoutInterval: Self.operationMessageTimeout
     )
+    if response.statusCode == 401 {
+      throw AgentOperationAuthenticationError.unauthorized
+    }
     guard response.statusCode == 200 else {
       throw AgentHTTPTransportError.invalidResponse
     }
@@ -656,7 +670,7 @@ final class AgentHTTPRedirectDenyingDelegate: NSObject, URLSessionTaskDelegate {
 
 final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelegate {
   private let opened = Mutex(false)
-  private let authenticationRejected = Mutex(false)
+  private let unauthorizedResponse = Mutex(false)
 
   static func authenticationDisposition(
     for method: String
@@ -678,8 +692,10 @@ final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelega
     let disposition = Self.authenticationDisposition(
       for: challenge.protectionSpace.authenticationMethod
     )
-    if disposition == .cancelAuthenticationChallenge {
-      authenticationRejected.withLock { $0 = true }
+    if disposition == .cancelAuthenticationChallenge,
+      (challenge.failureResponse as? HTTPURLResponse)?.statusCode == 401
+    {
+      unauthorizedResponse.withLock { $0 = true }
     }
     completionHandler(
       disposition,
@@ -710,12 +726,12 @@ final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelega
   }
 
   func receiveFailureDisposition(
-    hasHTTPResponse: Bool,
+    httpStatusCode: Int?,
     closeCode: URLSessionWebSocketTask.CloseCode,
     error: Error
   ) -> AgentWebSocketReceiveFailureDisposition {
-    if authenticationRejected.withLock({ $0 }) {
-      return .invalidResponse
+    if unauthorizedResponse.withLock({ $0 }) || httpStatusCode == 401 {
+      return .unauthorized
     }
     if wasOpened() {
       switch closeCode {
@@ -729,7 +745,7 @@ final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelega
         return .invalidResponse
       }
     }
-    if hasHTTPResponse {
+    if httpStatusCode != nil {
       return .invalidResponse
     }
     return Self.isConnectionAvailabilityFailure(error)
@@ -815,14 +831,18 @@ final class FoundationAgentWebSocketConnection: AgentWebSocketConnection,
     } catch is CancellationError {
       throw CancellationError()
     } catch {
-      if delegate.receiveFailureDisposition(
-        hasHTTPResponse: task.response is HTTPURLResponse,
+      switch delegate.receiveFailureDisposition(
+        httpStatusCode: (task.response as? HTTPURLResponse)?.statusCode,
         closeCode: task.closeCode,
         error: error
-      ) == .invalidResponse {
+      ) {
+      case .unauthorized:
+        throw AgentWebSocketConnectionError.unauthorized
+      case .invalidResponse:
         throw AgentWebSocketConnectionError.invalidResponse
+      case .transportFailed:
+        throw error
       }
-      throw error
     }
   }
 

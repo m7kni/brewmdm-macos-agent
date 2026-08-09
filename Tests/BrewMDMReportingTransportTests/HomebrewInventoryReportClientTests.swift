@@ -79,6 +79,7 @@ struct HomebrewInventoryReportClientTests {
         #expect(result.status == .replayed)
         #expect(await collection.count == 1)
         #expect(await sessions.count == 2)
+        #expect(await sessions.invalidationCount == 1)
         #expect(await transport.inventoryBodies.count == 2)
         #expect(await transport.inventoryBodies[0] == transport.inventoryBodies[1])
     }
@@ -231,6 +232,7 @@ struct HomebrewInventoryReportClientTests {
             _ = try await client.report()
         }
         #expect(await sessions.count == 2)
+        #expect(await sessions.invalidationCount == 2)
         #expect(await transport.inventoryBodies.count == 2)
     }
 
@@ -253,10 +255,16 @@ private actor ReportTestCollection {
 private actor ReportTestSessions: DeviceSessionAcquiring {
     private let credential = try! DeviceSessionCredential(bytes: Data(0 ..< 32))
     private(set) var count = 0
+    private(set) var invalidationCount = 0
 
     func acquireSession() -> DeviceSessionCredential {
         count += 1
         return credential
+    }
+
+    func invalidateSession(rejectedCredential: DeviceSessionCredential) {
+        #expect(rejectedCredential === credential)
+        invalidationCount += 1
     }
 }
 

@@ -343,6 +343,37 @@ package struct HomebrewOperationOfferReceiver: Sendable {
     }
 }
 
+package struct HomebrewAuthenticatedOperationRequest: Sendable {
+    package typealias Request<Result: Sendable> =
+        @Sendable (DeviceSessionCredential) async throws -> Result
+
+    private let sessionAcquirer: any DeviceSessionAcquiring
+
+    package init(sessionAcquirer: any DeviceSessionAcquiring) {
+        self.sessionAcquirer = sessionAcquirer
+    }
+
+    package func perform<Result: Sendable>(
+        _ request: Request<Result>
+    ) async throws -> Result {
+        let credential = try await sessionAcquirer.acquireSession()
+        do {
+            return try await request(credential)
+        } catch AgentOperationAuthenticationError.unauthorized {
+            await sessionAcquirer.invalidateSession(rejectedCredential: credential)
+            let replacement = try await sessionAcquirer.acquireSession()
+            do {
+                return try await request(replacement)
+            } catch AgentOperationAuthenticationError.unauthorized {
+                await sessionAcquirer.invalidateSession(
+                    rejectedCredential: replacement
+                )
+                throw AgentOperationAuthenticationError.unauthorized
+            }
+        }
+    }
+}
+
 package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     let custodian: BrewMDMEnrollmentCustodian
     let statusStore: BrewMDMDaemonStatusStore
@@ -362,11 +393,17 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     }
 
     func submitContainmentReport(_ report: HomebrewContainmentReportV1) async throws {
-        let (transport, credential) = try await authenticatedRequestContext()
-        let response = try await transport.containment(
-            body: try encodeHomebrewContainmentReportTransportV1(report),
-            credential: credential
-        )
+        let body = try encodeHomebrewContainmentReportTransportV1(report)
+        let response = try await authenticatedRequest { transport, credential in
+            let response = try await transport.containment(
+                body: body,
+                credential: credential
+            )
+            if response.statusCode == 401 {
+                throw AgentOperationAuthenticationError.unauthorized
+            }
+            return response
+        }
         guard response.statusCode == 200 else {
             throw HomebrewRemoteOperationCompositionError.unavailable
         }
@@ -389,11 +426,12 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     }
 
     private func receiveOffer() async throws -> Data? {
-        let (transport, credential) = try await authenticatedRequestContext()
-        let reception = try await HomebrewOperationOfferReceiver(
-            webSocketOffer: { try await transport.webSocketOperationOffer(credential: $0) },
-            longPollOffer: { try await transport.longPollOperationOffer(credential: $0) }
-        ).receive(credential: credential)
+        let reception = try await authenticatedRequest { transport, credential in
+            try await HomebrewOperationOfferReceiver(
+                webSocketOffer: { try await transport.webSocketOperationOffer(credential: $0) },
+                longPollOffer: { try await transport.longPollOperationOffer(credential: $0) }
+            ).receive(credential: credential)
+        }
         try statusStore.recordCheckIn(at: now())
         if reception.transport == .longPoll {
             logger.record(.init(component: .daemon, event: .operationOfferLongPollFallback))
@@ -412,31 +450,31 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         _ body: Data,
         kind: OperationRequestKind
     ) async throws -> Data {
-        let (transport, credential) = try await authenticatedRequestContext()
-        let receipt: Data
-        switch kind {
-        case .acknowledge:
-            receipt = try await transport.acknowledgeOperation(
-                body: body,
-                credential: credential
-            )
-        case .start:
-            receipt = try await transport.startOperation(body: body, credential: credential)
-        case .outputChunk:
-            receipt = try await transport.sendOperationOutputChunk(
-                body: body,
-                credential: credential
-            )
-        case .result:
-            receipt = try await transport.sendOperationResult(
-                body: body,
-                credential: credential
-            )
-        case .failure:
-            receipt = try await transport.sendOperationFailure(
-                body: body,
-                credential: credential
-            )
+        let receipt = try await authenticatedRequest { transport, credential in
+            switch kind {
+            case .acknowledge:
+                try await transport.acknowledgeOperation(
+                    body: body,
+                    credential: credential
+                )
+            case .start:
+                try await transport.startOperation(body: body, credential: credential)
+            case .outputChunk:
+                try await transport.sendOperationOutputChunk(
+                    body: body,
+                    credential: credential
+                )
+            case .result:
+                try await transport.sendOperationResult(
+                    body: body,
+                    credential: credential
+                )
+            case .failure:
+                try await transport.sendOperationFailure(
+                    body: body,
+                    credential: credential
+                )
+            }
         }
         if case .result = kind {
             await inventoryPublicationTrigger.resultAccepted(request: body, receipt: receipt)
@@ -469,12 +507,19 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         return receipt
     }
 
-    private func authenticatedRequestContext() async throws
-        -> (URLSessionAgentHTTPTransport, DeviceSessionCredential)
-    {
+    private func authenticatedRequest<Result: Sendable>(
+        _ request: @escaping @Sendable (
+            URLSessionAgentHTTPTransport,
+            DeviceSessionCredential
+        ) async throws -> Result
+    ) async throws -> Result {
         let origin = try await custodian.reportingOrigin()
-        let credential = try await custodian.acquireSession()
-        return (try URLSessionAgentHTTPTransport(baseOrigin: origin), credential)
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        return try await HomebrewAuthenticatedOperationRequest(
+            sessionAcquirer: custodian
+        ).perform { credential in
+            try await request(transport, credential)
+        }
     }
 }
 

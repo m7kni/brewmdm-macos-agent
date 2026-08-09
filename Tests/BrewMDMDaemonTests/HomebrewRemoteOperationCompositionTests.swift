@@ -6,6 +6,7 @@ import BrewMDMProtocol
 import BrewMDMReportingTransport
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMDaemon
@@ -490,6 +491,65 @@ struct HomebrewRemoteOperationCompositionTests {
         ))
         #expect(await probe.webSocketCredential === credential)
         #expect(await probe.longPollCredential === credential)
+    }
+
+    @Test("stream unauthorized remints once then preserves WebSocket-to-long-poll fallback")
+    func streamUnauthorizedRemintsBeforeTransportFallback() async throws {
+        let rejected = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+        let replacement = try DeviceSessionCredential(bytes: Data(repeating: 9, count: 32))
+        let sessions = OperationSessionRepairFixture(
+            rejected: rejected,
+            replacement: replacement
+        )
+        let probe = SessionRepairOfferProbe(
+            rejected: rejected,
+            replacement: replacement
+        )
+        let receiver = HomebrewOperationOfferReceiver(
+            webSocketOffer: { try await probe.webSocket($0) },
+            longPollOffer: { await probe.longPoll($0) }
+        )
+
+        let reception = try await HomebrewAuthenticatedOperationRequest(
+            sessionAcquirer: sessions
+        ).perform { credential in
+            try await receiver.receive(credential: credential)
+        }
+
+        #expect(reception == HomebrewOperationOfferReception(
+            bytes: Data("fallback".utf8), transport: .longPoll
+        ))
+        #expect(await sessions.acquisitionCount == 2)
+        #expect(await sessions.invalidationCount == 1)
+        let webSocketCredentials = await probe.webSocketCredentials
+        #expect(webSocketCredentials.count == 2)
+        #expect(webSocketCredentials[0] === rejected)
+        #expect(webSocketCredentials[1] === replacement)
+        #expect(await probe.longPollCredential === replacement)
+    }
+
+    @Test("a second stream unauthorized clears authority without a third mint")
+    func repeatedStreamUnauthorizedIsBounded() async throws {
+        let rejected = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+        let replacement = try DeviceSessionCredential(bytes: Data(repeating: 9, count: 32))
+        let sessions = OperationSessionRepairFixture(
+            rejected: rejected,
+            replacement: replacement
+        )
+        let requests = Mutex(0)
+
+        await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
+            _ = try await HomebrewAuthenticatedOperationRequest(
+                sessionAcquirer: sessions
+            ).perform { _ -> Data in
+                requests.withLock { $0 += 1 }
+                throw AgentOperationAuthenticationError.unauthorized
+            }
+        }
+
+        #expect(requests.withLock { $0 } == 2)
+        #expect(await sessions.acquisitionCount == 2)
+        #expect(await sessions.invalidationCount == 2)
     }
 
     @Test(
@@ -1118,6 +1178,66 @@ private actor OfferReceptionProbe {
     func longPoll(_ credential: DeviceSessionCredential) throws -> Data? {
         longPollCredential = credential
         return try longPollResult.get()
+    }
+}
+
+private actor OperationSessionRepairFixture: DeviceSessionAcquiring {
+    private let rejected: DeviceSessionCredential
+    private let replacement: DeviceSessionCredential
+    private var active: DeviceSessionCredential?
+    private(set) var acquisitionCount = 0
+    private(set) var invalidationCount = 0
+
+    init(
+        rejected: DeviceSessionCredential,
+        replacement: DeviceSessionCredential
+    ) {
+        self.rejected = rejected
+        self.replacement = replacement
+        active = rejected
+    }
+
+    func acquireSession() throws -> DeviceSessionCredential {
+        acquisitionCount += 1
+        guard let active else { throw DeviceSessionAcquisitionError.terminal }
+        return active
+    }
+
+    func invalidateSession(rejectedCredential: DeviceSessionCredential) {
+        guard active === rejectedCredential else { return }
+        invalidationCount += 1
+        active = rejectedCredential === rejected ? replacement : nil
+    }
+}
+
+private actor SessionRepairOfferProbe {
+    private let rejected: DeviceSessionCredential
+    private let replacement: DeviceSessionCredential
+    private(set) var webSocketCredentials: [DeviceSessionCredential] = []
+    private(set) var longPollCredential: DeviceSessionCredential?
+
+    init(
+        rejected: DeviceSessionCredential,
+        replacement: DeviceSessionCredential
+    ) {
+        self.rejected = rejected
+        self.replacement = replacement
+    }
+
+    func webSocket(_ credential: DeviceSessionCredential) throws -> Data {
+        webSocketCredentials.append(credential)
+        if credential === rejected {
+            throw AgentOperationAuthenticationError.unauthorized
+        }
+        guard credential === replacement else {
+            throw AgentHTTPTransportError.invalidRequest
+        }
+        throw AgentHTTPTransportError.transportFailed
+    }
+
+    func longPoll(_ credential: DeviceSessionCredential) -> Data? {
+        longPollCredential = credential
+        return Data("fallback".utf8)
     }
 }
 
