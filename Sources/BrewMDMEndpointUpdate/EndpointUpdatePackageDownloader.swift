@@ -99,6 +99,8 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
             )
         } catch is CancellationError {
             throw EndpointUpdatePackageDownloadError.cancelled
+        } catch let error as EndpointUpdateAuthenticationError {
+            throw error
         } catch {
             throw EndpointUpdatePackageDownloadError.transportFailed
         }

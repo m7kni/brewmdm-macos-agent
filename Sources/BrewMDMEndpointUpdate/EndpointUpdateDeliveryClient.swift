@@ -48,6 +48,10 @@ package enum EndpointUpdateDeliveryError: Error, Equatable, Sendable {
   case strictDecodeFailed
 }
 
+package enum EndpointUpdateAuthenticationError: Error, Equatable, Sendable {
+  case unauthorized
+}
+
 package struct EndpointUpdateDeliveryClient: Sendable {
   private let transport: any EndpointUpdateHTTPTransport
 
@@ -131,6 +135,8 @@ package struct EndpointUpdateDeliveryClient: Sendable {
       return try await transport.send(request)
     } catch is CancellationError {
       throw EndpointUpdateDeliveryError.cancelled
+    } catch let error as EndpointUpdateAuthenticationError {
+      throw error
     } catch {
       throw EndpointUpdateDeliveryError.transportFailed
     }

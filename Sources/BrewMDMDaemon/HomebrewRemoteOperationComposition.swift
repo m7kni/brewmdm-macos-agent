@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMEndpointUpdate
 import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
@@ -359,18 +360,30 @@ package struct BrewMDMAuthenticatedDeviceRequest: Sendable {
         let credential = try await sessionAcquirer.acquireSession()
         do {
             return try await request(credential)
-        } catch AgentOperationAuthenticationError.unauthorized {
+        } catch {
+            guard Self.isUnauthorized(error) else { throw error }
             await sessionAcquirer.invalidateSession(rejectedCredential: credential)
             let replacement = try await sessionAcquirer.acquireSession()
             do {
                 return try await request(replacement)
-            } catch AgentOperationAuthenticationError.unauthorized {
+            } catch {
+                guard Self.isUnauthorized(error) else { throw error }
                 await sessionAcquirer.invalidateSession(
                     rejectedCredential: replacement
                 )
-                throw AgentOperationAuthenticationError.unauthorized
+                throw error
             }
         }
+    }
+
+    private static func isUnauthorized(_ error: any Error) -> Bool {
+        if case AgentOperationAuthenticationError.unauthorized = error {
+            return true
+        }
+        if case EndpointUpdateAuthenticationError.unauthorized = error {
+            return true
+        }
+        return false
     }
 }
 

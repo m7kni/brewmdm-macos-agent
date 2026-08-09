@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMEndpointUpdate
 import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
@@ -550,6 +551,29 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(requests.withLock { $0 } == 2)
         #expect(await sessions.acquisitionCount == 2)
         #expect(await sessions.invalidationCount == 2)
+    }
+
+    @Test("endpoint update unauthorized remints the shared device session")
+    func endpointUpdateUnauthorizedRemintsSharedSession() async throws {
+        let rejected = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+        let replacement = try DeviceSessionCredential(bytes: Data(repeating: 9, count: 32))
+        let sessions = OperationSessionRepairFixture(
+            rejected: rejected,
+            replacement: replacement
+        )
+
+        let result = try await BrewMDMAuthenticatedDeviceRequest(
+            sessionAcquirer: sessions
+        ).perform { credential in
+            guard credential === replacement else {
+                throw EndpointUpdateAuthenticationError.unauthorized
+            }
+            return true
+        }
+
+        #expect(result)
+        #expect(await sessions.acquisitionCount == 2)
+        #expect(await sessions.invalidationCount == 1)
     }
 
     @Test(

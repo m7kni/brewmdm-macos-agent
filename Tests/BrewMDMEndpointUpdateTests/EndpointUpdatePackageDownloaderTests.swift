@@ -260,6 +260,25 @@ struct EndpointUpdatePackageDownloaderTests {
         }
         #expect(try fixture.store.read() == nil)
     }
+
+    @Test("authentication rejection remains visible to the session owner")
+    func preservesAuthenticationRejection() async throws {
+        let fixture = try packageFixture()
+        let downloader = EndpointUpdatePackageDownloader(
+            transport: ThrowingPackageTestTransport(
+                error: EndpointUpdateAuthenticationError.unauthorized
+            )
+        )
+
+        await #expect(throws: EndpointUpdateAuthenticationError.unauthorized) {
+            try await downloader.downloadAndStage(
+                manifestTransport: fixture.manifestTransport,
+                stager: fixture.stager,
+                assessor: PackageFixtureAssessor()
+            )
+        }
+        #expect(try fixture.store.read() == nil)
+    }
 }
 
 private func packageResponse(

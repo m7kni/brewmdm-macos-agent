@@ -131,7 +131,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
             throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse
         }
         if response.statusCode == 401 {
-            throw AgentOperationAuthenticationError.unauthorized
+            throw EndpointUpdateAuthenticationError.unauthorized
         }
         var body = Data()
         if response.expectedContentLength > EndpointUpdateLimitsV1.outerIngressBytes {
@@ -168,7 +168,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
             }
             if response.statusCode == 401 {
                 session.invalidateAndCancel()
-                throw AgentOperationAuthenticationError.unauthorized
+                throw EndpointUpdateAuthenticationError.unauthorized
             }
             let source = BrewMDMDaemonEndpointUpdateByteSource(
                 session: session,

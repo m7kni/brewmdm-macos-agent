@@ -63,6 +63,56 @@ struct EndpointUpdateStagingCompositionTests {
         #expect(await package.paths().isEmpty)
         #expect(try fixture.store.read()?.manifest == fixture.manifest)
     }
+
+    @Test(
+        "authentication rejection survives every authenticated staging phase",
+        arguments: [
+            CompositionAuthenticationFailure.resolve,
+            CompositionAuthenticationFailure.package,
+            CompositionAuthenticationFailure.stageReceipt,
+        ]
+    )
+    func preservesAuthenticationRejection(
+        failure: CompositionAuthenticationFailure
+    ) async throws {
+        let fixture = try compositionFixture()
+        let http = CompositionHTTPTransport(
+            resolveBody: try resolveBody(fixture.manifest),
+            unauthorizedPath: failure.httpPath
+        )
+        let package = CompositionPackageTransport(
+            response: packageResponse(fixture: fixture),
+            unauthorized: failure == .package
+        )
+        let composition = EndpointUpdateStagingComposition(
+            httpTransport: http,
+            packageTransport: package,
+            stager: fixture.stager,
+            assessor: CompositionAssessor(expectedData: fixture.packageData),
+            receiptStore: InMemoryEndpointUpdateReceiptStore()
+        )
+
+        await #expect(throws: EndpointUpdateAuthenticationError.unauthorized) {
+            try await composition.runOnce()
+        }
+    }
+}
+
+enum CompositionAuthenticationFailure: Sendable {
+    case resolve
+    case package
+    case stageReceipt
+
+    var httpPath: String? {
+        switch self {
+        case .resolve:
+            "/agent/v1/endpoint-update/resolve"
+        case .package:
+            nil
+        case .stageReceipt:
+            "/agent/v1/endpoint-update/stages"
+        }
+    }
 }
 
 private func compositionFixture() throws -> CompositionFixture {
@@ -139,14 +189,19 @@ private struct CompositionAssessor: EndpointUpdatePackageAssessing {
 
 private actor CompositionHTTPTransport: EndpointUpdateHTTPTransport {
     private let resolveBody: Data
+    private let unauthorizedPath: String?
     private var recorded: [EndpointUpdateHTTPRequest] = []
 
-    init(resolveBody: Data) {
+    init(resolveBody: Data, unauthorizedPath: String? = nil) {
         self.resolveBody = resolveBody
+        self.unauthorizedPath = unauthorizedPath
     }
 
     func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
         recorded.append(request)
+        if request.path == unauthorizedPath {
+            throw EndpointUpdateAuthenticationError.unauthorized
+        }
         switch request.path {
         case "/agent/v1/endpoint-update/resolve":
             return EndpointUpdateHTTPResponse(
@@ -174,14 +229,19 @@ private actor CompositionHTTPTransport: EndpointUpdateHTTPTransport {
 
 private actor CompositionPackageTransport: EndpointUpdatePackageTransport {
     private let response: EndpointUpdatePackageResponse
+    private let unauthorized: Bool
     private var requestedPaths: [String] = []
 
-    init(response: EndpointUpdatePackageResponse) {
+    init(response: EndpointUpdatePackageResponse, unauthorized: Bool = false) {
         self.response = response
+        self.unauthorized = unauthorized
     }
 
     func get(path: String) async throws -> EndpointUpdatePackageResponse {
         requestedPaths.append(path)
+        if unauthorized {
+            throw EndpointUpdateAuthenticationError.unauthorized
+        }
         return response
     }
 

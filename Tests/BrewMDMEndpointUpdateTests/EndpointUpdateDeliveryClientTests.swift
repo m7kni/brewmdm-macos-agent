@@ -266,6 +266,18 @@ struct EndpointUpdateDeliveryClientTests {
       try await cancelled.resolve()
     }
   }
+
+  @Test("authentication rejection remains visible to the session owner")
+  func preservesAuthenticationRejection() async {
+    let client = EndpointUpdateDeliveryClient(
+      transport: ThrowingEndpointUpdateTestTransport(
+        error: EndpointUpdateAuthenticationError.unauthorized
+      ))
+
+    await #expect(throws: EndpointUpdateAuthenticationError.unauthorized) {
+      try await client.resolve()
+    }
+  }
 }
 
 private func resolveResponse(body: Data) -> EndpointUpdateHTTPResponse {
