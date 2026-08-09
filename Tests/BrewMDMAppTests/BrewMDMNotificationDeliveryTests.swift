@@ -19,8 +19,23 @@ struct BrewMDMNotificationDeliveryTests {
         #expect(await center.deliveries.isEmpty)
     }
 
-    @Test("first use requests authorization and delivers only when granted")
-    func requestsAndDeliversWhenGranted() async {
+    @Test("undecided authorization suppresses delivery without prompting")
+    func undecidedAuthorizationSuppressesDelivery() async {
+        let center = NotificationCenterFixture(status: .notDetermined, grantsRequest: true)
+        let delivery = BrewMDMUserNotificationDelivery(center: center)
+        let notification = BrewMDMCompanionNotification(
+            title: "Enrollment approved",
+            body: "This Mac is now enrolled with BrewMDM."
+        )
+
+        await delivery.deliver(notification)
+
+        #expect(await center.authorizationRequests == 0)
+        #expect(await center.deliveries.isEmpty)
+    }
+
+    @Test("explicit preparation requests once and then delivers when granted")
+    func explicitlyPreparesThenDeliversWhenGranted() async {
         let center = NotificationCenterFixture(status: .notDetermined, grantsRequest: true)
         let delivery = BrewMDMUserNotificationDelivery(center: center)
         let notification = BrewMDMCompanionNotification(

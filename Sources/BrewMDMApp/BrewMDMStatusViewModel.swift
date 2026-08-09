@@ -206,7 +206,6 @@ final class BrewMDMStatusViewModel: ObservableObject {
   }
 
   func run() async {
-    await prepareNotifications()
     while !Task.isCancelled {
       await refresh()
       do {

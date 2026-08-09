@@ -4,11 +4,18 @@ import SwiftUI
 @main
 struct BrewMDMApp: App {
   static let mainWindowID = "brewmdm-main-window"
+  static let firstRunWindowID = "brewmdm-first-run"
+
+  private let firstRunLaunchPolicy: BrewMDMFirstRunLaunchPolicy
 
   @StateObject private var status = BrewMDMStatusViewModel(
     client: BrewMDMApp.defaultStatusClient(),
     notifications: BrewMDMUserNotificationDelivery()
   )
+
+  init() {
+    firstRunLaunchPolicy = BrewMDMFirstRunLaunchPolicy()
+  }
 
   var body: some Scene {
     MenuBarExtra {
@@ -39,6 +46,12 @@ struct BrewMDMApp: App {
     .defaultLaunchBehavior(.suppressed)
     .defaultSize(width: 940, height: 640)
     .windowToolbarStyle(.unified)
+
+    Window("Welcome to BrewMDM", id: Self.firstRunWindowID) {
+      BrewMDMFirstRunView(status: status, launchPolicy: firstRunLaunchPolicy)
+    }
+    .defaultLaunchBehavior(firstRunLaunchPolicy.shouldPresent ? .presented : .suppressed)
+    .defaultSize(width: 620, height: 520)
   }
 
   private static func defaultStatusClient() -> any BrewMDMDaemonStatusRequesting {

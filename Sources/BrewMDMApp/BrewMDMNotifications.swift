@@ -46,7 +46,7 @@ actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
         case .denied:
             return
         case .notDetermined:
-            guard (try? await center.requestAuthorization()) == true else { return }
+            return
         case .authorized:
             break
         }

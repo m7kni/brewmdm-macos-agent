@@ -1,0 +1,384 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+struct BrewMDMFirstRunLaunchPolicy {
+  static let shownKey = "uk.brewmdm.app.first-run.v1.shown"
+
+  private let defaults: UserDefaults
+  let shouldPresent: Bool
+
+  init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    shouldPresent = !defaults.bool(forKey: Self.shownKey)
+  }
+
+  func markShown() {
+    defaults.set(true, forKey: Self.shownKey)
+  }
+}
+
+enum BrewMDMFirstRunStep: Equatable {
+  case whatItIs
+  case whatItWillNotDo
+  case notifications
+  case live
+  case enrolled(newlyApproved: Bool)
+}
+
+@MainActor
+final class BrewMDMFirstRunFlow: ObservableObject {
+  @Published private(set) var step: BrewMDMFirstRunStep
+  @Published private(set) var isPreparingNotifications = false
+
+  private var observedAwaitingApproval = false
+
+  init(step: BrewMDMFirstRunStep = .whatItIs) {
+    self.step = step
+  }
+
+  func continueFromExplanation() {
+    switch step {
+    case .whatItIs:
+      step = .whatItWillNotDo
+    case .whatItWillNotDo:
+      step = .notifications
+    case .notifications, .live, .enrolled:
+      return
+    }
+  }
+
+  func back() {
+    switch step {
+    case .whatItWillNotDo:
+      step = .whatItIs
+    case .notifications:
+      step = .whatItWillNotDo
+    case .whatItIs, .live, .enrolled:
+      return
+    }
+  }
+
+  func notNow(status: BrewMDMAppStatus) {
+    guard step == .notifications else { return }
+    enterLive(status: status)
+  }
+
+  func allowNotifications(
+    currentStatus: @escaping @MainActor () -> BrewMDMAppStatus,
+    prepare: @escaping @MainActor () async -> Void
+  ) async {
+    guard step == .notifications, !isPreparingNotifications else { return }
+    isPreparingNotifications = true
+    await prepare()
+    isPreparingNotifications = false
+    enterLive(status: currentStatus())
+  }
+
+  func observe(status: BrewMDMAppStatus) {
+    if case .awaitingApproval = status {
+      observedAwaitingApproval = true
+    }
+    guard step == .live else { return }
+    if case .enrolled = status {
+      step = .enrolled(newlyApproved: observedAwaitingApproval)
+    }
+  }
+
+  private func enterLive(status: BrewMDMAppStatus) {
+    if case .awaitingApproval = status {
+      observedAwaitingApproval = true
+    }
+    if case .enrolled = status {
+      step = .enrolled(newlyApproved: observedAwaitingApproval)
+    } else {
+      step = .live
+    }
+  }
+}
+
+enum BrewMDMFirstRunCopy {
+  static let whatItIsSymbol = "checkmark.shield"
+  static let whatItIsRowSymbols = [
+    "arrow.down.circle", "trash", "list.bullet.clipboard",
+  ]
+  static let whatItWillNotDoSymbol = "checkmark.circle.fill"
+  static let notificationsSymbol = "bell.badge"
+  static let enrolledSymbol = "checkmark.circle.fill"
+
+  static let rotation =
+    "A new code is issued when this one expires. Anything you shared before then stops working."
+  static let menuBarHandoff =
+    "BrewMDM lives in the menu bar from now on. Open it any time to see what is installed or ask for something new."
+  static let alreadyEnrolledTitle = "This Mac is already enrolled"
+}
+
+enum BrewMDMFirstRunPresentation {
+  static func countdown(expiresAt: UInt64, now: Date) -> String {
+    let remaining = max(0, Int64(expiresAt) - Int64(now.timeIntervalSince1970))
+    return "\(remaining / 60)m \(remaining % 60)s"
+  }
+
+  static func spelledOut(_ value: String) -> String {
+    value.map { $0 == "-" ? "dash" : String($0) }.joined(separator: ", ")
+  }
+}
+
+struct BrewMDMFirstRunView: View {
+  @ObservedObject var status: BrewMDMStatusViewModel
+  let launchPolicy: BrewMDMFirstRunLaunchPolicy
+  @StateObject private var flow = BrewMDMFirstRunFlow()
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 20) {
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      footer
+    }
+    .padding(28)
+    .onAppear {
+      launchPolicy.markShown()
+      flow.observe(status: status.status)
+    }
+    .onChange(of: status.status) { _, nextStatus in
+      flow.observe(status: nextStatus)
+    }
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    switch flow.step {
+    case .whatItIs:
+      whatItIs
+    case .whatItWillNotDo:
+      whatItWillNotDo
+    case .notifications:
+      notifications
+    case .live:
+      liveStatus
+    case .enrolled(let newlyApproved):
+      enrolled(newlyApproved: newlyApproved)
+    }
+  }
+
+  private var whatItIs: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Image(systemName: BrewMDMFirstRunCopy.whatItIsSymbol)
+        .font(.largeTitle)
+        .foregroundStyle(BrewMDMNativeColors.accent)
+        .accessibilityHidden(true)
+      Text("BrewMDM manages Homebrew on this Mac")
+        .font(.title2.weight(.semibold))
+      Text(
+        "Your organisation decides which command-line software is required, permitted and prohibited. BrewMDM keeps this Mac in line with that, and gives you a catalogue you can install from without raising a ticket."
+      )
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 10) {
+        firstRunRow(
+          "Installs the packages your policy requires",
+          symbol: BrewMDMFirstRunCopy.whatItIsRowSymbols[0]
+        )
+        firstRunRow(
+          "Removes the ones it prohibits",
+          symbol: BrewMDMFirstRunCopy.whatItIsRowSymbols[1]
+        )
+        firstRunRow(
+          "Reports what is installed, so your administrator can see it",
+          symbol: BrewMDMFirstRunCopy.whatItIsRowSymbols[2]
+        )
+      }
+    }
+  }
+
+  private var whatItWillNotDo: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("What it will not do")
+        .font(.title2.weight(.semibold))
+      Text("Worth reading once, so you know what is running on your Mac.")
+        .foregroundStyle(.secondary)
+      GroupBox {
+        VStack(alignment: .leading, spacing: 10) {
+          reassurance("Nothing is installed or removed unless the server authorises that exact package first.")
+          reassurance("It reads your Homebrew inventory with fixed read-only commands. It does not read your files, your browsing or your keystrokes.")
+          reassurance("There is no remote shell. Your administrator cannot run arbitrary commands on this Mac through BrewMDM.")
+          reassurance("Software you installed yourself that policy permits is left alone.")
+        }
+      }
+    }
+  }
+
+  private var notifications: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Image(systemName: BrewMDMFirstRunCopy.notificationsSymbol)
+        .font(.largeTitle)
+        .foregroundStyle(BrewMDMNativeColors.accent)
+        .accessibilityHidden(true)
+      Text("Let BrewMDM tell you when something changes")
+        .font(.title2.weight(.semibold))
+      Text(
+        "Three things, and nothing else: your enrollment was approved, a software request was answered, or this Mac’s compliance changed. macOS will ask you to confirm."
+      )
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      GroupBox {
+        Text("Without them, the menu-bar icon is the only signal. You can change this later in macOS Settings.")
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var liveStatus: some View {
+    switch status.status {
+    case .awaitingApproval(let presentation):
+      awaitingApproval(presentation)
+    case .enrolled:
+      enrolled(newlyApproved: false)
+    case .starting, .notConverging, .failedClosed, .unavailable:
+      BrewMDMStatusHero(
+        presentation: BrewMDMNativePresentation.hero(
+          status: status.status,
+          snapshot: status.snapshot,
+          surface: .window
+        )
+      )
+    }
+  }
+
+  private func awaitingApproval(_ presentation: BrewMDMEnrollmentPresentation) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Send this code to your administrator")
+        .font(.title2.weight(.semibold))
+      Text(
+        "They approve this Mac in the BrewMDM console. It cannot be approved here, and nothing happens until they do."
+      )
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      TimelineView(.periodic(from: .now, by: 1)) { context in
+        let countdown = BrewMDMFirstRunPresentation.countdown(
+          expiresAt: presentation.expiresAt,
+          now: context.date
+        )
+        GroupBox {
+          VStack(spacing: 12) {
+            VStack(spacing: 12) {
+              Text(presentation.locatorCode)
+                .font(.title.monospaced().weight(.semibold))
+                .textSelection(.enabled)
+              LabeledContent("Expires in", value: countdown)
+                .accessibilityRespondsToUserInteraction(false)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+              "Enrollment code, \(BrewMDMFirstRunPresentation.spelledOut(presentation.locatorCode)), expires in \(countdown)"
+            )
+            .accessibilityIdentifier("brewmdm-enrollment-code")
+            Button("Copy code") { copy(presentation.locatorCode) }
+              .buttonStyle(.borderedProminent)
+              .tint(BrewMDMNativeColors.accent)
+          }
+          .frame(maxWidth: .infinity)
+        }
+      }
+      GroupBox {
+        Text(BrewMDMFirstRunCopy.rotation)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Text("You can close this. The menu bar keeps waiting.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func enrolled(newlyApproved: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Image(systemName: BrewMDMFirstRunCopy.enrolledSymbol)
+        .font(.largeTitle)
+        .foregroundStyle(BrewMDMNativeColors.accent)
+        .accessibilityHidden(true)
+      Text(newlyApproved ? "This Mac is enrolled" : BrewMDMFirstRunCopy.alreadyEnrolledTitle)
+        .font(.title2.weight(.semibold))
+      if newlyApproved {
+        Text("Policy is being applied now. Required packages install in the background, and you will see them in Activity.")
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      GroupBox {
+        Text(BrewMDMFirstRunCopy.menuBarHandoff)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var footer: some View {
+    HStack {
+      Text("Step \(stepNumber) of 5")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      Spacer()
+      switch flow.step {
+      case .whatItIs:
+        Button("Continue") { flow.continueFromExplanation() }
+          .buttonStyle(.borderedProminent)
+          .tint(BrewMDMNativeColors.accent)
+      case .whatItWillNotDo:
+        Button("Back") { flow.back() }
+          .buttonStyle(.bordered)
+        Button("Continue") { flow.continueFromExplanation() }
+          .buttonStyle(.borderedProminent)
+          .tint(BrewMDMNativeColors.accent)
+      case .notifications:
+        Button("Not now") { flow.notNow(status: status.status) }
+          .buttonStyle(.bordered)
+        Button("Allow notifications") {
+          Task {
+            await flow.allowNotifications(currentStatus: { status.status }) {
+              await status.prepareNotifications()
+            }
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(BrewMDMNativeColors.accent)
+        .disabled(flow.isPreparingNotifications)
+      case .live:
+        EmptyView()
+      case .enrolled:
+        Button("Done") { dismiss() }
+          .buttonStyle(.borderedProminent)
+          .tint(BrewMDMNativeColors.accent)
+      }
+    }
+  }
+
+  private var stepNumber: Int {
+    switch flow.step {
+    case .whatItIs: 1
+    case .whatItWillNotDo: 2
+    case .notifications: 3
+    case .live: 4
+    case .enrolled: 5
+    }
+  }
+
+  private func firstRunRow(_ title: String, symbol: String) -> some View {
+    Label(title, systemImage: symbol)
+      .foregroundStyle(.primary)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func reassurance(_ title: String) -> some View {
+    Label(title, systemImage: BrewMDMFirstRunCopy.whatItWillNotDoSymbol)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func copy(_ value: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
+  }
+}

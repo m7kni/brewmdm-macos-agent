@@ -21,6 +21,41 @@ struct BrewMDMStatusViewModelTests {
         }
     }
 
+    @Test("run refreshes and sleeps without preparing notification authorization")
+    @MainActor
+    func runsWithoutPreparingNotifications() async {
+        let notifications = NotificationRecorder()
+        let sleeper = SleepRecorder()
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            notifications: notifications,
+            sleep: { try await sleeper.sleep(seconds: $0) }
+        )
+
+        await model.run()
+
+        #expect(await notifications.prepareCount == 0)
+        #expect(await sleeper.values == [
+            BrewMDMStatusViewModel.statusRefreshIntervalSeconds,
+        ])
+    }
+
+    @Test("prepares notification authorization only when explicitly requested")
+    @MainActor
+    func explicitlyPreparesNotifications() async {
+        let notifications = NotificationRecorder()
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)),
+            notifications: notifications
+        )
+
+        await model.prepareNotifications()
+
+        #expect(await notifications.prepareCount == 1)
+    }
+
     @Test("presents enrolled non-convergence with its closed blocking reason")
     @MainActor
     func rendersNonConvergence() async throws {
@@ -789,8 +824,11 @@ private actor RefreshGate {
 
 private actor NotificationRecorder: BrewMDMNotificationDelivering {
     private(set) var values: [BrewMDMCompanionNotification] = []
+    private(set) var prepareCount = 0
 
-    func prepare() async {}
+    func prepare() async {
+        prepareCount += 1
+    }
 
     func deliver(_ notification: BrewMDMCompanionNotification) async {
         values.append(notification)
