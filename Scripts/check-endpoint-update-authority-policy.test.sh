@@ -41,4 +41,8 @@ cp "$repo_root"/Sources/BrewMDMEndpointUpdate/*.swift "$temporary_root/source/"
 printf '%s\n' 'let forbidden = Process()' >>"$temporary_root/source/EndpointUpdateDeliveryClient.swift"
 expect_failure process-launch "$repo_root/Package.swift" "$temporary_root/source"
 
+cp "$repo_root"/Sources/BrewMDMEndpointUpdate/*.swift "$temporary_root/source/"
+printf '%s\n' 'let forbidden = try Process.run(URL(fileURLWithPath: "/bin/sh"), arguments: [])' >>"$temporary_root/source/EndpointUpdateDeliveryClient.swift"
+expect_failure process-run-launch "$repo_root/Package.swift" "$temporary_root/source"
+
 echo 'endpoint update authority policy tests passed'

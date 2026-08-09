@@ -21,7 +21,7 @@ expected_dependencies='letendpointUpdateDependencies:[Target.Dependency]=[.produ
 test "$dependency_block" = "$expected_dependencies" || fail
 
 if grep -ERq \
-  'BrewMDMXPC|BrewMDMRootHelper|BrewMDMServiceLifecycle|BrewMDMMacOSProcess|BrewMDMDaemon|BrewMDMReportingTransport|/usr/sbin/installer|Process[[:space:]]*\(|NSTask|posix_spawn|execv|system[[:space:]]*\(|NSXPC|mach_service|executable(URL|Path)' \
+  'BrewMDMXPC|BrewMDMRootHelper|BrewMDMServiceLifecycle|BrewMDMMacOSProcess|BrewMDMDaemon|BrewMDMReportingTransport|/usr/sbin/installer|(^|[^[:alnum:]_])Process([^[:alnum:]_]|$)|NSTask|posix_spawn|execv|system[[:space:]]*\(|NSXPC|mach_service|executable(URL|Path)' \
   "$source_root"; then
   fail
 fi
