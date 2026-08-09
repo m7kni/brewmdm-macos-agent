@@ -121,10 +121,13 @@ package struct HomebrewInventoryStableStateScanner: Sendable {
                 guard versionEntryCount <= limits.maximumVersions else {
                     throw HomebrewInventoryStableStateScannerError.limitExceeded
                 }
-                if !versionEntries.names.isEmpty {
+                let stateVersions = rootName == "Caskroom"
+                    ? versionEntries.names.filter { $0 != ".metadata" }
+                    : versionEntries.names
+                if !stateVersions.isEmpty {
                     packageStates.append(PackageState(
                         name: packageName,
-                        versions: versionEntries.names
+                        versions: stateVersions
                     ))
                 }
             }

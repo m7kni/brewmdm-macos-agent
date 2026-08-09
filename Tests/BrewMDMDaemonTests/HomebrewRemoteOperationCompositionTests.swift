@@ -97,6 +97,35 @@ struct HomebrewRemoteOperationCompositionTests {
         }
     }
 
+    @Test("stable-state cask scan charges ignored metadata against version bounds")
+    func stableStateSignatureChargesCaskMetadataAgainstVersionBounds() throws {
+        let prefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        let cask = prefix
+            .appendingPathComponent("Caskroom", isDirectory: true)
+            .appendingPathComponent("example-app", isDirectory: true)
+        for entry in [".metadata", "4.5.6"] {
+            try FileManager.default.createDirectory(
+                at: cask.appendingPathComponent(entry, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        let scanner = HomebrewInventoryStableStateScanner(
+            testPrefix: prefix,
+            limits: .init(
+                maximumPackages: 1,
+                maximumVersionsPerPackage: 1,
+                maximumVersions: 1,
+                maximumStringUTF8Bytes: 16
+            )
+        )
+
+        #expect(throws: HomebrewInventoryStableStateScannerError.limitExceeded) {
+            try scanner.signature()
+        }
+    }
+
     @Test("stable-state scan rejects aggregate version counts beyond the generated boundary")
     func stableStateSignatureRejectsAggregateVersionOverflow() throws {
         let prefix = FileManager.default.temporaryDirectory
@@ -280,6 +309,13 @@ struct HomebrewRemoteOperationCompositionTests {
                 .appendingPathComponent("4.5.6", isDirectory: true),
             withIntermediateDirectories: true
         )
+        try FileManager.default.createDirectory(
+            at: prefix
+                .appendingPathComponent("Caskroom", isDirectory: true)
+                .appendingPathComponent("example-app", isDirectory: true)
+                .appendingPathComponent(".metadata", isDirectory: true),
+            withIntermediateDirectories: true
+        )
         let installed = HomebrewInventoryContentV1(
             hashRevision: "test",
             sourceFormat: "test",
@@ -304,10 +340,11 @@ struct HomebrewRemoteOperationCompositionTests {
             )]
         )
 
-        #expect(
-            try HomebrewInventoryStableStateScanner(testPrefix: prefix).signature()
-                == HomebrewInventoryStableStateScanner.signature(for: installed)
-        )
+        let scanner = HomebrewInventoryStableStateScanner(testPrefix: prefix)
+        let reportedSignature = HomebrewInventoryStableStateScanner.signature(for: installed)
+
+        #expect(try scanner.signature() == reportedSignature)
+        #expect(try scanner.signature() == reportedSignature)
     }
 
     @Test("stable-state signature is independent of directory creation order")

@@ -10,7 +10,7 @@ test "$#" -eq 1 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-revision='5a4587ec25f32306de44147406845dfe119cf616'
+revision='d1f8576e2a8a29db65a80678abd26ff7eacf93a2'
 cache_action='actions/cache@5a3ec84eff668545956fd18022155c47e93e2684'
 swiftpm_test_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}"
 swiftpm_release_cache_key="          key: swiftpm-v1-\${{ runner.os }}-\${{ runner.arch }}-release-\${{ hashFiles('Package.swift', 'Package.resolved') }}"

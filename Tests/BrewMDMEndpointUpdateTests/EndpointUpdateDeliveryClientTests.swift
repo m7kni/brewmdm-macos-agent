@@ -8,6 +8,8 @@ import Testing
   import BrewMDMProtocolTestTrust
 #endif
 
+private let pollAfterSeconds = EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds
+
 @Suite("endpoint update delivery client")
 struct EndpointUpdateDeliveryClientTests {
   @Test("resolve sends the closed request and strictly decodes an idle assignment")
@@ -18,7 +20,9 @@ struct EndpointUpdateDeliveryClientTests {
         contentType: "application/json",
         contentEncoding: nil,
         cacheControl: "no-store",
-        body: Data(#"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300}"#.utf8)
+        body: Data(
+          #"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":\#(pollAfterSeconds)}"#
+            .utf8)
       ))
     let client = EndpointUpdateDeliveryClient(transport: transport)
 
@@ -26,7 +30,7 @@ struct EndpointUpdateDeliveryClientTests {
 
     #expect(response.assignment == nil)
     #expect(response.rollbackAssignment == nil)
-    #expect(response.pollAfterSeconds == 300)
+    #expect(response.pollAfterSeconds == pollAfterSeconds)
     #expect(
       await transport.requests() == [
         EndpointUpdateHTTPRequest(
@@ -98,7 +102,7 @@ struct EndpointUpdateDeliveryClientTests {
       let fixture = try EndpointUpdatePublishedTestVectorsV1.endpointUpdateV1()
       let manifest = try JSONEncoder().encode(fixture.manifest)
       let body = Data(
-        #"{"assignment":{"manifest":\#(String(decoding: manifest, as: UTF8.self))},"rollbackAssignment":null,"pollAfterSeconds":300}"#
+        #"{"assignment":{"manifest":\#(String(decoding: manifest, as: UTF8.self))},"rollbackAssignment":null,"pollAfterSeconds":\#(pollAfterSeconds)}"#
           .utf8
       )
       let client = EndpointUpdateDeliveryClient(
@@ -116,7 +120,7 @@ struct EndpointUpdateDeliveryClientTests {
       let directive = try JSONEncoder().encode(fixture.rollbackDirective)
       let manifest = try JSONEncoder().encode(fixture.rollbackManifest)
       let body = Data(
-        #"{"assignment":null,"rollbackAssignment":{"directive":\#(String(decoding: directive, as: UTF8.self)),"destinationManifest":\#(String(decoding: manifest, as: UTF8.self))},"pollAfterSeconds":300}"#
+        #"{"assignment":null,"rollbackAssignment":{"directive":\#(String(decoding: directive, as: UTF8.self)),"destinationManifest":\#(String(decoding: manifest, as: UTF8.self))},"pollAfterSeconds":\#(pollAfterSeconds)}"#
           .utf8
       )
       let client = EndpointUpdateDeliveryClient(
@@ -163,7 +167,9 @@ struct EndpointUpdateDeliveryClientTests {
       contentType: contentType,
       contentEncoding: contentEncoding,
       cacheControl: cacheControl,
-      body: Data(#"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300}"#.utf8)
+      body: Data(
+        #"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":\#(pollAfterSeconds)}"#
+          .utf8)
     )
     let client = EndpointUpdateDeliveryClient(
       transport: EndpointUpdateTestTransport(response: response))
@@ -179,11 +185,13 @@ struct EndpointUpdateDeliveryClientTests {
       Data("not-json".utf8),
       Data(repeating: 0x20, count: EndpointUpdateLimitsV1.outerIngressBytes + 1),
       Data(
-        #"{"assignment":null,"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300}"#
+        #"{"assignment":null,"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":\#(pollAfterSeconds)}"#
           .utf8),
-      Data(#"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":299}"#.utf8),
       Data(
-        #"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300,"extra":true}"#.utf8),
+        #"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":\#(pollAfterSeconds - 1)}"#
+          .utf8),
+      Data(
+        #"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":\#(pollAfterSeconds),"extra":true}"#.utf8),
     ])
   func rejectsInvalidResolveBody(body: Data) async {
     let client = EndpointUpdateDeliveryClient(
@@ -204,7 +212,7 @@ struct EndpointUpdateDeliveryClientTests {
       let destination = String(
         decoding: try JSONEncoder().encode(fixture.rollbackManifest), as: UTF8.self)
       let body = Data(
-        #"{"assignment":{"manifest":\#(forward)},"rollbackAssignment":{"directive":\#(directive),"destinationManifest":\#(destination)},"pollAfterSeconds":300}"#
+        #"{"assignment":{"manifest":\#(forward)},"rollbackAssignment":{"directive":\#(directive),"destinationManifest":\#(destination)},"pollAfterSeconds":\#(pollAfterSeconds)}"#
           .utf8
       )
       let client = EndpointUpdateDeliveryClient(

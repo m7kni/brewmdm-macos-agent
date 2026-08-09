@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
+import Darwin
 import Foundation
 import Synchronization
 
@@ -21,6 +22,11 @@ protocol AgentWebSocketConnection: Sendable {
 
 enum AgentWebSocketConnectionError: Error, Sendable {
   case invalidResponse
+}
+
+enum AgentWebSocketReceiveFailureDisposition: Equatable, Sendable {
+  case invalidResponse
+  case transportFailed
 }
 
 public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport {
@@ -650,6 +656,7 @@ final class AgentHTTPRedirectDenyingDelegate: NSObject, URLSessionTaskDelegate {
 
 final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelegate {
   private let opened = Mutex(false)
+  private let authenticationRejected = Mutex(false)
 
   static func authenticationDisposition(
     for method: String
@@ -668,8 +675,14 @@ final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelega
         URLSession.AuthChallengeDisposition, URLCredential?
       ) -> Void
   ) {
+    let disposition = Self.authenticationDisposition(
+      for: challenge.protectionSpace.authenticationMethod
+    )
+    if disposition == .cancelAuthenticationChallenge {
+      authenticationRejected.withLock { $0 = true }
+    }
     completionHandler(
-      Self.authenticationDisposition(for: challenge.protectionSpace.authenticationMethod),
+      disposition,
       nil
     )
   }
@@ -695,14 +708,73 @@ final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelega
   func wasOpened() -> Bool {
     opened.withLock { $0 }
   }
+
+  func receiveFailureDisposition(
+    hasHTTPResponse: Bool,
+    closeCode: URLSessionWebSocketTask.CloseCode,
+    error: Error
+  ) -> AgentWebSocketReceiveFailureDisposition {
+    if authenticationRejected.withLock({ $0 }) {
+      return .invalidResponse
+    }
+    if wasOpened() {
+      switch closeCode {
+      case .goingAway:
+        return .transportFailed
+      case .invalid:
+        return Self.isConnectionAvailabilityFailure(error)
+          ? .transportFailed
+          : .invalidResponse
+      default:
+        return .invalidResponse
+      }
+    }
+    if hasHTTPResponse {
+      return .invalidResponse
+    }
+    return Self.isConnectionAvailabilityFailure(error)
+      ? .transportFailed
+      : .invalidResponse
+  }
+
+  private static func isConnectionAvailabilityFailure(_ error: Error) -> Bool {
+    let error = error as NSError
+    if error.domain == NSURLErrorDomain {
+      return [
+        URLError.timedOut,
+        .cannotFindHost,
+        .cannotConnectToHost,
+        .networkConnectionLost,
+        .dnsLookupFailed,
+        .resourceUnavailable,
+        .notConnectedToInternet,
+      ].contains(URLError.Code(rawValue: error.code))
+    }
+    if error.domain == NSPOSIXErrorDomain {
+      return [
+        ECONNABORTED,
+        ECONNREFUSED,
+        ECONNRESET,
+        EHOSTDOWN,
+        EHOSTUNREACH,
+        ENETDOWN,
+        ENETRESET,
+        ENETUNREACH,
+        ENOTCONN,
+        ETIMEDOUT,
+      ].contains(Int32(error.code))
+    }
+    return false
+  }
 }
 
-private final class FoundationAgentWebSocketConnection: AgentWebSocketConnection,
+final class FoundationAgentWebSocketConnection: AgentWebSocketConnection,
   @unchecked Sendable
 {
   private let session: URLSession
   private let task: URLSessionWebSocketTask
   private let delegate: AgentWebSocketHandshakeDelegate
+  private let receiveMessage: @Sendable () async throws -> URLSessionWebSocketTask.Message
   private let closed = Mutex(false)
 
   init(
@@ -721,16 +793,33 @@ private final class FoundationAgentWebSocketConnection: AgentWebSocketConnection
     self.session = session
     self.task = task
     self.delegate = delegate
+    self.receiveMessage = { try await task.receive() }
     task.resume()
+  }
+
+  init(
+    session: URLSession,
+    task: URLSessionWebSocketTask,
+    delegate: AgentWebSocketHandshakeDelegate,
+    receiveMessage: @escaping @Sendable () async throws -> URLSessionWebSocketTask.Message
+  ) {
+    self.session = session
+    self.task = task
+    self.delegate = delegate
+    self.receiveMessage = receiveMessage
   }
 
   func receive() async throws -> URLSessionWebSocketTask.Message {
     do {
-      return try await task.receive()
+      return try await receiveMessage()
     } catch is CancellationError {
       throw CancellationError()
     } catch {
-      if delegate.wasOpened() || task.response is HTTPURLResponse {
+      if delegate.receiveFailureDisposition(
+        hasHTTPResponse: task.response is HTTPURLResponse,
+        closeCode: task.closeCode,
+        error: error
+      ) == .invalidResponse {
         throw AgentWebSocketConnectionError.invalidResponse
       }
       throw error

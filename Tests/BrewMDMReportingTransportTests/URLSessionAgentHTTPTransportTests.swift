@@ -391,6 +391,169 @@ struct URLSessionAgentHTTPTransportTests {
     }
   }
 
+  @Test("operation stream retains a native authentication rejection as fail-closed")
+  func operationStreamAuthenticationRejectionFailsClosed() throws {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.dataTask(
+      with: try #require(URL(string: "https://brewmdm.uk/agent/v1/operations/stream"))
+    )
+    let challenge = URLAuthenticationChallenge(
+      protectionSpace: URLProtectionSpace(
+        host: "brewmdm.uk",
+        port: 443,
+        protocol: "https",
+        realm: "operation-stream",
+        authenticationMethod: NSURLAuthenticationMethodHTTPBasic
+      ),
+      proposedCredential: nil,
+      previousFailureCount: 0,
+      failureResponse: nil,
+      error: nil,
+      sender: AgentAuthenticationChallengeSender()
+    )
+    let disposition = Mutex<URLSession.AuthChallengeDisposition?>(nil)
+
+    delegate.urlSession(session, task: task, didReceive: challenge) { value, _ in
+      disposition.withLock { $0 = value }
+    }
+
+    #expect(disposition.withLock { $0 } == .cancelAuthenticationChallenge)
+    #expect(
+      delegate.receiveFailureDisposition(
+        hasHTTPResponse: false,
+        closeCode: .invalid,
+        error: URLError(.userAuthenticationRequired)
+      ) == .invalidResponse
+    )
+  }
+
+  @Test("operation stream permits fallback only for a concrete native availability failure")
+  func operationStreamPostOpenAvailabilityFailureIsTransportFailure() async throws {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(
+      configuration: .ephemeral,
+      delegate: delegate,
+      delegateQueue: nil
+    )
+    defer { session.invalidateAndCancel() }
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+
+    delegate.urlSession(session, webSocketTask: task, didOpenWithProtocol: nil)
+    let connection = FoundationAgentWebSocketConnection(
+      session: session,
+      task: task,
+      delegate: delegate
+    ) {
+      throw URLError(.networkConnectionLost)
+    }
+
+    await #expect(throws: URLError.self) {
+      _ = try await connection.receive()
+    }
+  }
+
+  @Test("operation stream keeps native local receive failures fail-closed")
+  func operationStreamPostOpenLocalReceiveFailureFailsClosed() async throws {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(
+      configuration: .ephemeral,
+      delegate: delegate,
+      delegateQueue: nil
+    )
+    defer { session.invalidateAndCancel() }
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+
+    delegate.urlSession(session, webSocketTask: task, didOpenWithProtocol: nil)
+    let connection = FoundationAgentWebSocketConnection(
+      session: session,
+      task: task,
+      delegate: delegate
+    ) {
+      throw NSError(
+        domain: "BrewMDMMaximumMessageSize",
+        code: 1,
+        userInfo: nil
+      )
+    }
+
+    await #expect(throws: AgentWebSocketConnectionError.self) {
+      _ = try await connection.receive()
+    }
+  }
+
+  @Test("operation stream keeps native TLS receive failures fail-closed")
+  func operationStreamPostOpenTLSReceiveFailureFailsClosed() async throws {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(
+      configuration: .ephemeral,
+      delegate: delegate,
+      delegateQueue: nil
+    )
+    defer { session.invalidateAndCancel() }
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+
+    delegate.urlSession(session, webSocketTask: task, didOpenWithProtocol: nil)
+    let connection = FoundationAgentWebSocketConnection(
+      session: session,
+      task: task,
+      delegate: delegate
+    ) {
+      throw URLError(.secureConnectionFailed)
+    }
+
+    await #expect(throws: AgentWebSocketConnectionError.self) {
+      _ = try await connection.receive()
+    }
+  }
+
+  @Test("operation stream treats a native post-open server restart as transport failure")
+  func operationStreamPostOpenServerRestartIsTransportFailure() throws {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+
+    delegate.urlSession(session, webSocketTask: task, didOpenWithProtocol: nil)
+
+    #expect(
+      delegate.receiveFailureDisposition(
+        hasHTTPResponse: true,
+        closeCode: .goingAway,
+        error: NSError(domain: "BrewMDMUnknownReceiveFailure", code: 1)
+      ) == .transportFailed
+    )
+  }
+
+  @Test("operation stream keeps a native post-open protocol close fail-closed")
+  func operationStreamPostOpenProtocolCloseFailsClosed() throws {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+
+    delegate.urlSession(session, webSocketTask: task, didOpenWithProtocol: nil)
+
+    #expect(
+      delegate.receiveFailureDisposition(
+        hasHTTPResponse: true,
+        closeCode: .protocolError,
+        error: URLError(.networkConnectionLost)
+      ) == .invalidResponse
+    )
+  }
+
   @Test("remote operation bodies are bounded and strictly decoded before a route exists")
   func remoteOperationRequestValidation() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
@@ -966,6 +1129,16 @@ private final class AgentWebSocketStubFactory: @unchecked Sendable {
 private struct AgentWebSocketStubFailure: Error, Sendable, CustomStringConvertible {
   let secret: String
   var description: String { secret }
+}
+
+private final class AgentAuthenticationChallengeSender: NSObject,
+  URLAuthenticationChallengeSender
+{
+  func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+  func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+  func cancel(_ challenge: URLAuthenticationChallenge) {}
+  func performDefaultHandling(for challenge: URLAuthenticationChallenge) {}
+  func rejectProtectionSpaceAndContinue(with challenge: URLAuthenticationChallenge) {}
 }
 
 private enum AgentWebSocketStubPlan: Sendable {
