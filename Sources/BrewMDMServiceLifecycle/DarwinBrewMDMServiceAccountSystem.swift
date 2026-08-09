@@ -51,28 +51,60 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
 /// The home-directory operation is kept separate so its creation can be
 /// recorded before later ownership or validation work runs.
 package enum BrewMDMServiceAccountCreation {
-    package static func perform(
+    package static func perform<CreatedHome>(
         createRecords: (_ registerRollback: (@escaping () -> Void) -> Void) throws -> Void,
-        createHomeDirectory: (_ createdHomeDirectory: inout Bool) throws -> Void,
-        removeHomeDirectory: () -> Void,
+        createHomeDirectory: (_ createdHomeDirectory: inout CreatedHome?) throws -> Void,
+        removeHomeDirectory: (_ createdHomeDirectory: CreatedHome) throws -> Void,
         verify: () throws -> Void
     ) throws {
         var recordRollbacks: [() -> Void] = []
-        var createdHomeDirectory = false
+        var createdHomeDirectory: CreatedHome?
         do {
             try createRecords { recordRollbacks.append($0) }
             try createHomeDirectory(&createdHomeDirectory)
             try verify()
-        } catch {
-            if createdHomeDirectory {
-                removeHomeDirectory()
+        } catch let operationError {
+            var cleanupError: (any Error)?
+            if let createdHomeDirectory {
+                do {
+                    try removeHomeDirectory(createdHomeDirectory)
+                } catch {
+                    cleanupError = error
+                }
             }
             for rollback in recordRollbacks.reversed() {
                 rollback()
             }
-            throw error
+            throw cleanupError ?? operationError
         }
     }
+}
+
+package struct BrewMDMServiceHomeDirectoryRemovalLimits: Equatable, Sendable {
+    package let maximumTraversalDepth: Int
+    package let maximumTraversalEntries: Int
+
+    package init(maximumTraversalDepth: Int, maximumTraversalEntries: Int) {
+        self.maximumTraversalDepth = maximumTraversalDepth
+        self.maximumTraversalEntries = maximumTraversalEntries
+    }
+
+    package static let production = Self(
+        maximumTraversalDepth: 128,
+        maximumTraversalEntries: 1_000_000
+    )
+}
+
+/// Exact identity captured immediately after the fixed service home is
+/// created. It binds creation rollback to that inode and to only the known
+/// pre- and post-ownership states.
+package struct BrewMDMServiceHomeDirectoryCreationIdentity: Equatable, Sendable {
+    fileprivate let deviceID: dev_t
+    fileprivate let inode: ino_t
+    fileprivate let initialUserID: uid_t
+    fileprivate let initialGroupID: gid_t
+    fileprivate let intendedUserID: uid_t
+    fileprivate let intendedGroupID: gid_t
 }
 
 /// Descriptor-relative verifier for the one fixed service home directory.
@@ -103,11 +135,127 @@ package enum BrewMDMServiceHomeDirectory {
             && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
     }
 
+    package static func create(
+        parentDescriptor: Int32,
+        intendedUserID: uid_t,
+        intendedGroupID: gid_t,
+        createdIdentity: inout BrewMDMServiceHomeDirectoryCreationIdentity?,
+        changeOwner: (Int32, uid_t, gid_t) -> Int32 = { fchown($0, $1, $2) }
+    ) throws {
+        guard createdIdentity == nil else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+        var existingStatus = stat()
+        if name.withCString({
+            fstatat(parentDescriptor, $0, &existingStatus, AT_SYMLINK_NOFOLLOW)
+        }) == 0 {
+            throw BrewMDMServiceAccountLifecycleError.conflictingAccount
+        }
+        guard errno == ENOENT,
+              name.withCString({ mkdirat(parentDescriptor, $0, S_IRWXU) }) == 0
+        else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+
+        var createdStatus = stat()
+        guard name.withCString({
+            fstatat(parentDescriptor, $0, &createdStatus, AT_SYMLINK_NOFOLLOW)
+        }) == 0,
+            (createdStatus.st_mode & S_IFMT) == S_IFDIR,
+            (createdStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+        else {
+            _ = name.withCString { unlinkat(parentDescriptor, $0, AT_REMOVEDIR) }
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+        let identity = BrewMDMServiceHomeDirectoryCreationIdentity(
+            deviceID: createdStatus.st_dev,
+            inode: createdStatus.st_ino,
+            initialUserID: createdStatus.st_uid,
+            initialGroupID: createdStatus.st_gid,
+            intendedUserID: intendedUserID,
+            intendedGroupID: intendedGroupID
+        )
+        createdIdentity = identity
+
+        let descriptor = openat(
+            parentDescriptor,
+            name,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+        defer { _ = close(descriptor) }
+
+        var openedStatus = stat()
+        guard fstat(descriptor, &openedStatus) == 0,
+              stableIdentity(openedStatus) == (identity.deviceID, identity.inode),
+              openedStatus.st_uid == identity.initialUserID,
+              openedStatus.st_gid == identity.initialGroupID,
+              changeOwner(descriptor, intendedUserID, intendedGroupID) == 0,
+              fstat(descriptor, &openedStatus) == 0,
+              stableIdentity(openedStatus) == (identity.deviceID, identity.inode),
+              openedStatus.st_uid == intendedUserID,
+              openedStatus.st_gid == intendedGroupID,
+              (openedStatus.st_mode & S_IFMT) == S_IFDIR,
+              (openedStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+        else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+    }
+
+    package static func removeCreatedIfExact(
+        parentDescriptor: Int32,
+        identity: BrewMDMServiceHomeDirectoryCreationIdentity
+    ) throws {
+        let descriptor = openat(
+            parentDescriptor,
+            name,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        defer { _ = close(descriptor) }
+
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              stableIdentity(status) == (identity.deviceID, identity.inode),
+              (status.st_mode & S_IFMT) == S_IFDIR,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU,
+              (status.st_uid == identity.initialUserID
+                  && status.st_gid == identity.initialGroupID)
+                || (status.st_uid == identity.intendedUserID
+                  && status.st_gid == identity.intendedGroupID),
+              try directoryEntryNames(
+                  descriptor,
+                  budget: TraversalBudget(maximumEntries: 0)
+              ).isEmpty
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        try removeOpenedEntry(
+            parentDescriptor: parentDescriptor,
+            name: name,
+            openedDescriptor: descriptor,
+            expectedStatus: status,
+            expectedKind: S_IFDIR,
+            expectedUserID: status.st_uid,
+            expectedGroupID: status.st_gid
+        )
+    }
+
     package static func removeIfExact(
         parentDescriptor: Int32,
         expectedUserID: uid_t,
-        expectedGroupID: gid_t
+        expectedGroupID: gid_t,
+        limits: BrewMDMServiceHomeDirectoryRemovalLimits = .production
     ) throws {
+        guard limits.maximumTraversalDepth > 0,
+              limits.maximumTraversalEntries >= 0
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
         let descriptor = openat(
             parentDescriptor,
             name,
@@ -124,87 +272,141 @@ package enum BrewMDMServiceHomeDirectory {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
 
-        try removeOwnedContents(
+        try validateContents(
             directoryDescriptor: descriptor,
             expectedDevice: status.st_dev,
-            userID: expectedUserID,
-            groupID: expectedGroupID
+            depth: 0,
+            limits: limits,
+            budget: TraversalBudget(maximumEntries: limits.maximumTraversalEntries)
+        )
+        try removeContents(
+            directoryDescriptor: descriptor,
+            expectedDevice: status.st_dev,
+            depth: 0,
+            limits: limits,
+            budget: TraversalBudget(maximumEntries: limits.maximumTraversalEntries)
         )
         try removeOpenedEntry(
             parentDescriptor: parentDescriptor,
             name: name,
             openedDescriptor: descriptor,
             expectedStatus: status,
-            directory: true,
-            userID: expectedUserID,
-            groupID: expectedGroupID
+            expectedKind: S_IFDIR,
+            expectedUserID: expectedUserID,
+            expectedGroupID: expectedGroupID
         )
     }
 
-    private static func removeOwnedContents(
+    private static func validateContents(
         directoryDescriptor: Int32,
         expectedDevice: dev_t,
-        userID: uid_t,
-        groupID: gid_t
+        depth: Int,
+        limits: BrewMDMServiceHomeDirectoryRemovalLimits,
+        budget: TraversalBudget
     ) throws {
-        for childName in try directoryEntryNames(directoryDescriptor) {
-            var childStatus = stat()
-            guard childName.withCString({
-                fstatat(directoryDescriptor, $0, &childStatus, AT_SYMLINK_NOFOLLOW)
-            }) == 0,
-                childStatus.st_dev == expectedDevice,
-                childStatus.st_uid == userID,
-                childStatus.st_gid == groupID
-            else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
-            }
-
-            let kind = childStatus.st_mode & S_IFMT
-            let isDirectory = kind == S_IFDIR
-            guard isDirectory || kind == S_IFREG else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
-            }
-            let childDescriptor = childName.withCString {
-                openat(
-                    directoryDescriptor,
-                    $0,
-                    O_RDONLY | (isDirectory ? O_DIRECTORY : O_NONBLOCK)
-                        | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
-                )
-            }
-            guard childDescriptor >= 0 else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
-            }
+        guard depth < limits.maximumTraversalDepth else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        for childName in try directoryEntryNames(directoryDescriptor, budget: budget) {
+            let child = try openChild(
+                parentDescriptor: directoryDescriptor,
+                name: childName,
+                expectedDevice: expectedDevice
+            )
+            let childDescriptor = child.descriptor
             defer { _ = close(childDescriptor) }
-
-            var openedStatus = stat()
-            guard fstat(childDescriptor, &openedStatus) == 0,
-                  stableIdentity(openedStatus) == stableIdentity(childStatus),
-                  openedStatus.st_dev == expectedDevice,
-                  openedStatus.st_uid == userID,
-                  openedStatus.st_gid == groupID,
-                  (openedStatus.st_mode & S_IFMT) == kind
-            else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
-            }
-            if isDirectory {
-                try removeOwnedContents(
+            if child.kind == S_IFDIR {
+                try validateContents(
                     directoryDescriptor: childDescriptor,
                     expectedDevice: expectedDevice,
-                    userID: userID,
-                    groupID: groupID
+                    depth: depth + 1,
+                    limits: limits,
+                    budget: budget
+                )
+            }
+        }
+    }
+
+    private static func removeContents(
+        directoryDescriptor: Int32,
+        expectedDevice: dev_t,
+        depth: Int,
+        limits: BrewMDMServiceHomeDirectoryRemovalLimits,
+        budget: TraversalBudget
+    ) throws {
+        guard depth < limits.maximumTraversalDepth else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        for childName in try directoryEntryNames(directoryDescriptor, budget: budget) {
+            let child = try openChild(
+                parentDescriptor: directoryDescriptor,
+                name: childName,
+                expectedDevice: expectedDevice
+            )
+            let childDescriptor = child.descriptor
+            defer { _ = close(childDescriptor) }
+            if child.kind == S_IFDIR {
+                try removeContents(
+                    directoryDescriptor: childDescriptor,
+                    expectedDevice: expectedDevice,
+                    depth: depth + 1,
+                    limits: limits,
+                    budget: budget
                 )
             }
             try removeOpenedEntry(
                 parentDescriptor: directoryDescriptor,
                 name: childName,
                 openedDescriptor: childDescriptor,
-                expectedStatus: openedStatus,
-                directory: isDirectory,
-                userID: userID,
-                groupID: groupID
+                expectedStatus: child.status,
+                expectedKind: child.kind,
+                expectedUserID: nil,
+                expectedGroupID: nil
             )
         }
+    }
+
+    private static func openChild(
+        parentDescriptor: Int32,
+        name: String,
+        expectedDevice: dev_t
+    ) throws -> (descriptor: Int32, status: stat, kind: mode_t) {
+        var status = stat()
+        guard name.withCString({
+            fstatat(parentDescriptor, $0, &status, AT_SYMLINK_NOFOLLOW)
+        }) == 0,
+            status.st_dev == expectedDevice
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+
+        let kind = status.st_mode & S_IFMT
+        let flags: Int32
+        switch kind {
+        case S_IFDIR:
+            flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        case S_IFREG:
+            flags = O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        case S_IFLNK:
+            flags = O_RDONLY | O_SYMLINK | O_CLOEXEC | O_RESOLVE_BENEATH
+        default:
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        let descriptor = name.withCString { openat(parentDescriptor, $0, flags) }
+        guard descriptor >= 0 else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+
+        var openedStatus = stat()
+        guard fstat(descriptor, &openedStatus) == 0,
+              stableIdentity(openedStatus) == stableIdentity(status),
+              openedStatus.st_dev == expectedDevice,
+              (openedStatus.st_mode & S_IFMT) == kind
+        else {
+            _ = close(descriptor)
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        return (descriptor, openedStatus, kind)
     }
 
     private static func removeOpenedEntry(
@@ -212,9 +414,9 @@ package enum BrewMDMServiceHomeDirectory {
         name: String,
         openedDescriptor: Int32,
         expectedStatus: stat,
-        directory: Bool,
-        userID: uid_t,
-        groupID: gid_t
+        expectedKind: mode_t,
+        expectedUserID: uid_t?,
+        expectedGroupID: gid_t?
     ) throws {
         let quarantineName = ".brewmdm-removing-\(UUID().uuidString)"
         let renameFlags = UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY | RENAME_RESOLVE_BENEATH)
@@ -231,9 +433,9 @@ package enum BrewMDMServiceHomeDirectory {
             fstatat(parentDescriptor, $0, &quarantinedStatus, AT_SYMLINK_NOFOLLOW)
         } == 0
             && stableIdentity(quarantinedStatus) == stableIdentity(expectedStatus)
-            && quarantinedStatus.st_uid == userID
-            && quarantinedStatus.st_gid == groupID
-            && (quarantinedStatus.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG)
+            && (expectedUserID == nil || quarantinedStatus.st_uid == expectedUserID)
+            && (expectedGroupID == nil || quarantinedStatus.st_gid == expectedGroupID)
+            && (quarantinedStatus.st_mode & S_IFMT) == expectedKind
         guard quarantineIsExact else {
             try? restoreQuarantinedEntry(
                 parentDescriptor: parentDescriptor,
@@ -245,7 +447,7 @@ package enum BrewMDMServiceHomeDirectory {
         }
 
         let removed = quarantineName.withCString {
-            unlinkat(parentDescriptor, $0, directory ? AT_REMOVEDIR : 0)
+            unlinkat(parentDescriptor, $0, expectedKind == S_IFDIR ? AT_REMOVEDIR : 0)
         } == 0
         var openedReadback = stat()
         guard removed,
@@ -281,10 +483,20 @@ package enum BrewMDMServiceHomeDirectory {
         }
     }
 
-    private static func directoryEntryNames(_ descriptor: Int32) throws -> [String] {
-        let duplicate = fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
-        guard duplicate >= 0, let directory = fdopendir(duplicate) else {
-            if duplicate >= 0 { _ = close(duplicate) }
+    private static func directoryEntryNames(
+        _ descriptor: Int32,
+        budget: TraversalBudget
+    ) throws -> [String] {
+        // `dup` shares a directory stream offset with the opened descriptor,
+        // which would make the validation pass consume the removal pass.
+        // Re-open `.` beneath the already-validated directory instead.
+        let streamDescriptor = openat(
+            descriptor,
+            ".",
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        )
+        guard streamDescriptor >= 0, let directory = fdopendir(streamDescriptor) else {
+            if streamDescriptor >= 0 { _ = close(streamDescriptor) }
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         defer { _ = closedir(directory) }
@@ -305,6 +517,7 @@ package enum BrewMDMServiceHomeDirectory {
             guard !entryName.isEmpty, !entryName.contains("/") else {
                 throw BrewMDMServiceAccountLifecycleError.readbackFailed
             }
+            try budget.consume()
             names.append(entryName)
         }
     }
@@ -333,6 +546,22 @@ package enum BrewMDMServiceHomeDirectory {
     private static func stableIdentity(_ status: stat) -> (device: dev_t, inode: ino_t) {
         (status.st_dev, status.st_ino)
     }
+
+    private final class TraversalBudget {
+        private let maximumEntries: Int
+        private var consumedEntries = 0
+
+        init(maximumEntries: Int) {
+            self.maximumEntries = maximumEntries
+        }
+
+        func consume() throws {
+            guard consumedEntries < maximumEntries else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            consumedEntries += 1
+        }
+    }
 }
 
 /// macOS implementation of the closed fixed-account boundary.
@@ -342,8 +571,11 @@ package enum BrewMDMServiceHomeDirectory {
 /// created if a later fixed-contract step fails.
 package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSystem, @unchecked Sendable {
     private static let accountName = "brewmdm"
+    private static let fullName = "BrewMDM Service"
     private static let homeDirectory = "/var/db/brewmdm"
     private static let shell = "/usr/bin/false"
+    private static let hiddenAttribute = "dsAttrTypeNative:IsHidden"
+    private static let disabledAuthenticationAuthority = ";DisabledUser;"
 
     private let node: ODNode
 
@@ -352,15 +584,14 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     package func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState {
-        let group = getgrnam(Self.accountName)
-        let user = getpwnam(Self.accountName)
-
-        switch (group, user) {
-        case (nil, nil):
+        switch try removalState() {
+        case .absent:
             return .absent
-        case let (.some(group), .some(user)):
-            return isExact(group: group, user: user) ? .exact : .conflicting
-        case (.some, nil), (nil, .some):
+        case .exact(_, _, homePresent: true):
+            return .exact
+        case .exact(_, _, homePresent: false), .exactGroupOnly:
+            return .teardownInProgress
+        case .conflicting:
             return .conflicting
         }
     }
@@ -409,7 +640,9 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
                     createdHomeDirectory: &createdHomeDirectory
                 )
             },
-            removeHomeDirectory: { _ = rmdir(Self.homeDirectory) },
+            removeHomeDirectory: { createdHomeDirectory in
+                try removeCreatedHomeDirectory(identity: createdHomeDirectory)
+            },
             verify: {
                 guard try inspectBrewMDMServiceAccount() == .exact else {
                     throw BrewMDMServiceAccountLifecycleError.readbackFailed
@@ -419,31 +652,23 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     package func removeBrewMDMServiceAccountIfExact() throws {
-        switch try inspectBrewMDMServiceAccount() {
-        case .absent:
-            guard try serviceDirectoryRecordsAreAbsent(), homeDirectoryIsAbsent() else {
-                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        try BrewMDMServiceAccountRemoval.perform(
+            inspectState: { try self.removalState() },
+            removeHomeDirectory: { userID, groupID in
+                try self.removeExactHomeDirectory(userID: userID, groupID: groupID)
+            },
+            removeUserRecord: { userID, groupID in
+                try self.deleteExactUserRecord(userID: userID, groupID: groupID)
+            },
+            removeGroupRecord: { groupID in
+                try self.deleteExactGroupRecord(groupID: groupID)
+            },
+            verifyAbsent: {
+                guard try self.removalState() == .absent else {
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                }
             }
-            return
-        case .conflicting:
-            throw BrewMDMServiceAccountLifecycleError.readbackFailed
-        case .exact:
-            break
-        }
-        guard let user = getpwnam(Self.accountName),
-              let group = getgrnam(Self.accountName)
-        else {
-            throw BrewMDMServiceAccountLifecycleError.readbackFailed
-        }
-
-        try removeExactHomeDirectory(userID: user.pointee.pw_uid, groupID: group.pointee.gr_gid)
-        let userRecord = try node.record(withRecordType: kODRecordTypeUsers, name: Self.accountName, attributes: nil)
-        let groupRecord = try node.record(withRecordType: kODRecordTypeGroups, name: Self.accountName, attributes: nil)
-        try userRecord.delete()
-        try groupRecord.delete()
-        guard try serviceDirectoryRecordsAreAbsent(), homeDirectoryIsAbsent() else {
-            throw BrewMDMServiceAccountLifecycleError.readbackFailed
-        }
+        )
     }
 
     private func serviceDirectoryRecordsAreAbsent() throws -> Bool {
@@ -470,24 +695,204 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         return errno == ENOENT
     }
 
-    private func isExact(group: UnsafeMutablePointer<group>, user: UnsafeMutablePointer<passwd>) -> Bool {
-        guard String(cString: group.pointee.gr_name) == Self.accountName
-            && String(cString: user.pointee.pw_name) == Self.accountName
-            && user.pointee.pw_gid == group.pointee.gr_gid
-            && String(cString: user.pointee.pw_dir) == Self.homeDirectory
-            && String(cString: user.pointee.pw_shell) == Self.shell
-        else { return false }
-        return (try? exactDirectoryAttributes()) ?? false
-            && hasExactHomeDirectory(userID: user.pointee.pw_uid, groupID: group.pointee.gr_gid)
+    private struct POSIXGroupSnapshot {
+        let name: String
+        let groupID: gid_t
     }
 
-    private func exactDirectoryAttributes() throws -> Bool {
-        let record = try node.record(withRecordType: kODRecordTypeUsers, name: Self.accountName, attributes: nil)
-        let hidden = try record.values(forAttribute: "dsAttrTypeNative:IsHidden")
-        let authorities = try record.values(forAttribute: kODAttributeTypeAuthenticationAuthority)
-        return hidden.count == 1
-            && (hidden.first as? String) == "1"
-            && authorities.contains { ($0 as? String) == ";DisabledUser;" }
+    private struct POSIXUserSnapshot {
+        let name: String
+        let userID: uid_t
+        let groupID: gid_t
+        let homeDirectory: String
+        let shell: String
+    }
+
+    private func removalState() throws -> BrewMDMServiceAccountRemovalState {
+        let group = posixGroupSnapshot()
+        let user = posixUserSnapshot()
+
+        switch (group, user) {
+        case (nil, nil):
+            guard try serviceDirectoryRecordsAreAbsent(), homeDirectoryIsAbsent() else {
+                return .conflicting
+            }
+            return .absent
+        case let (.some(group), .some(user)):
+            guard posixRecordsAreExact(group: group, user: user),
+                  try exactGroupRecord(groupID: group.groupID) != nil,
+                  try exactUserRecord(userID: user.userID, groupID: group.groupID) != nil
+            else {
+                return .conflicting
+            }
+            if homeDirectoryIsAbsent() {
+                return .exact(
+                    userID: user.userID,
+                    groupID: group.groupID,
+                    homePresent: false
+                )
+            }
+            guard hasExactHomeDirectory(userID: user.userID, groupID: group.groupID) else {
+                return .conflicting
+            }
+            return .exact(
+                userID: user.userID,
+                groupID: group.groupID,
+                homePresent: true
+            )
+        case let (.some(group), nil):
+            guard try directoryRecordIsAbsent(recordType: kODRecordTypeUsers),
+                  group.name == Self.accountName,
+                  try exactGroupRecord(groupID: group.groupID) != nil,
+                  homeDirectoryIsAbsent()
+            else {
+                return .conflicting
+            }
+            return .exactGroupOnly(groupID: group.groupID)
+        case (nil, .some):
+            return .conflicting
+        }
+    }
+
+    private func posixGroupSnapshot() -> POSIXGroupSnapshot? {
+        guard let group = getgrnam(Self.accountName) else { return nil }
+        return POSIXGroupSnapshot(
+            name: String(cString: group.pointee.gr_name),
+            groupID: group.pointee.gr_gid
+        )
+    }
+
+    private func posixUserSnapshot() -> POSIXUserSnapshot? {
+        guard let user = getpwnam(Self.accountName) else { return nil }
+        return POSIXUserSnapshot(
+            name: String(cString: user.pointee.pw_name),
+            userID: user.pointee.pw_uid,
+            groupID: user.pointee.pw_gid,
+            homeDirectory: String(cString: user.pointee.pw_dir),
+            shell: String(cString: user.pointee.pw_shell)
+        )
+    }
+
+    private func posixRecordsAreExact(
+        group: POSIXGroupSnapshot,
+        user: POSIXUserSnapshot
+    ) -> Bool {
+        group.name == Self.accountName
+            && user.name == Self.accountName
+            && user.groupID == group.groupID
+            && user.homeDirectory == Self.homeDirectory
+            && user.shell == Self.shell
+    }
+
+    private func exactGroupRecord(groupID: gid_t) throws -> ODRecord? {
+        let record = try node.record(
+            withRecordType: kODRecordTypeGroups,
+            name: Self.accountName,
+            attributes: [
+                kODAttributeTypeRecordName,
+                kODAttributeTypeFullName,
+                kODAttributeTypePrimaryGroupID,
+            ]
+        )
+        guard try hasExactValue(
+            Self.accountName,
+            forAttribute: kODAttributeTypeRecordName,
+            in: record
+        ), try hasExactValue(
+            Self.fullName,
+            forAttribute: kODAttributeTypeFullName,
+            in: record
+        ), try hasExactValue(
+            String(groupID),
+            forAttribute: kODAttributeTypePrimaryGroupID,
+            in: record
+        ) else {
+            return nil
+        }
+        return record
+    }
+
+    private func exactUserRecord(userID: uid_t, groupID: gid_t) throws -> ODRecord? {
+        let record = try node.record(
+            withRecordType: kODRecordTypeUsers,
+            name: Self.accountName,
+            attributes: [
+                kODAttributeTypeRecordName,
+                kODAttributeTypeFullName,
+                kODAttributeTypeNFSHomeDirectory,
+                kODAttributeTypePrimaryGroupID,
+                kODAttributeTypeUniqueID,
+                kODAttributeTypeUserShell,
+                kODAttributeTypeAuthenticationAuthority,
+                Self.hiddenAttribute,
+            ]
+        )
+        let expectedValues = [
+            (kODAttributeTypeRecordName, Self.accountName),
+            (kODAttributeTypeFullName, Self.fullName),
+            (kODAttributeTypeNFSHomeDirectory, Self.homeDirectory),
+            (kODAttributeTypePrimaryGroupID, String(groupID)),
+            (kODAttributeTypeUniqueID, String(userID)),
+            (kODAttributeTypeUserShell, Self.shell),
+            (kODAttributeTypeAuthenticationAuthority, Self.disabledAuthenticationAuthority),
+            (Self.hiddenAttribute, "1"),
+        ]
+        for (attribute, expectedValue) in expectedValues {
+            guard try hasExactValue(
+                expectedValue,
+                forAttribute: attribute,
+                in: record
+            ) else {
+                return nil
+            }
+        }
+        return record
+    }
+
+    private func hasExactValue(
+        _ expectedValue: String,
+        forAttribute attribute: String,
+        in record: ODRecord
+    ) throws -> Bool {
+        let values = try record.values(forAttribute: attribute)
+        return values.count == 1 && (values.first as? String) == expectedValue
+    }
+
+    private func deleteExactUserRecord(userID: uid_t, groupID: gid_t) throws {
+        guard let group = posixGroupSnapshot(),
+              let user = posixUserSnapshot(),
+              group.groupID == groupID,
+              user.userID == userID,
+              posixRecordsAreExact(group: group, user: user),
+              try exactGroupRecord(groupID: groupID) != nil,
+              let userRecord = try exactUserRecord(userID: userID, groupID: groupID)
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        try userRecord.delete()
+        guard posixUserSnapshot() == nil,
+              try directoryRecordIsAbsent(recordType: kODRecordTypeUsers)
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+    }
+
+    private func deleteExactGroupRecord(groupID: gid_t) throws {
+        guard posixUserSnapshot() == nil,
+              try directoryRecordIsAbsent(recordType: kODRecordTypeUsers),
+              let group = posixGroupSnapshot(),
+              group.name == Self.accountName,
+              group.groupID == groupID,
+              let groupRecord = try exactGroupRecord(groupID: groupID)
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        try groupRecord.delete()
+        guard posixGroupSnapshot() == nil,
+              try directoryRecordIsAbsent(recordType: kODRecordTypeGroups)
+        else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
     }
 
     private func allocateIdentifiers() throws -> (userID: uid_t, groupID: gid_t) {
@@ -505,28 +910,22 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     private func createHomeDirectory(
         userID: uid_t,
         groupID: gid_t,
-        createdHomeDirectory: inout Bool
+        createdHomeDirectory: inout BrewMDMServiceHomeDirectoryCreationIdentity?
     ) throws {
-        var status = stat()
-        if lstat(Self.homeDirectory, &status) == 0 {
-            throw BrewMDMServiceAccountLifecycleError.conflictingAccount
-        }
-        guard errno == ENOENT else {
+        let parent = open(
+            "/private/var/db",
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
+        )
+        guard parent >= 0 else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
-        guard mkdir(Self.homeDirectory, S_IRWXU) == 0 else {
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
-        }
-        createdHomeDirectory = true
-        guard lchown(Self.homeDirectory, userID, groupID) == 0,
-              lstat(Self.homeDirectory, &status) == 0,
-              (status.st_mode & S_IFMT) == S_IFDIR,
-              status.st_uid == userID,
-              status.st_gid == groupID,
-              (status.st_mode & S_IRWXU) == S_IRWXU
-        else {
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
-        }
+        defer { _ = close(parent) }
+        try BrewMDMServiceHomeDirectory.create(
+            parentDescriptor: parent,
+            intendedUserID: userID,
+            intendedGroupID: groupID,
+            createdIdentity: &createdHomeDirectory
+        )
     }
 
     private func hasExactHomeDirectory(userID: uid_t, groupID: gid_t) -> Bool {
@@ -548,6 +947,23 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             parentDescriptor: parent,
             expectedUserID: userID,
             expectedGroupID: groupID
+        )
+    }
+
+    private func removeCreatedHomeDirectory(
+        identity: BrewMDMServiceHomeDirectoryCreationIdentity
+    ) throws {
+        let parent = open(
+            "/private/var/db",
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
+        )
+        guard parent >= 0 else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        defer { _ = close(parent) }
+        try BrewMDMServiceHomeDirectory.removeCreatedIfExact(
+            parentDescriptor: parent,
+            identity: identity
         )
     }
 }

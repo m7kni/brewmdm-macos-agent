@@ -2,32 +2,57 @@ import BrewMDMDaemon
 import BrewMDMHomebrewOwnership
 import BrewMDMServiceLifecycle
 import Darwin
+import OSLog
 
 @main
 struct BrewMDMInstallLifecycleMain {
     static func main() {
+        let logger = Logger(subsystem: "uk.brewmdm", category: "installer-lifecycle")
         let arguments = Array(CommandLine.arguments.dropFirst())
-        guard let command = BrewMDMInstallLifecycleCommand.parse(arguments), geteuid() == 0 else {
+        guard let command = BrewMDMInstallLifecycleCommand.parse(arguments) else {
+            let message = BrewMDMInstallLifecycleFailureLog.message(
+                command: nil,
+                stage: .admission
+            )
+            logger.error(
+                "\(message, privacy: .public)"
+            )
+            exit(EX_USAGE)
+        }
+        guard geteuid() == 0 else {
+            let message = BrewMDMInstallLifecycleFailureLog.message(
+                command: command,
+                stage: .admission
+            )
+            logger.error(
+                "\(message, privacy: .public)"
+            )
             exit(EX_USAGE)
         }
 
+        let stages = BrewMDMInstallLifecycleStageRecorder(
+            initialStage: .serviceAccountComposition
+        )
         do {
             let serviceAccounts = try DarwinBrewMDMServiceAccountSystem()
+            let lifecycle = BrewMDMInstallLifecycle(
+                serviceSystem: serviceAccounts,
+                ownershipSystem: DarwinHomebrewOwnershipMigrationSystem(),
+                stateStore: DarwinBrewMDMInstallStateStore(),
+                stageRecorder: stages
+            )
             switch command {
-            case .install:
-                try BrewMDMInstallLifecycle(
-                    serviceSystem: serviceAccounts,
-                    ownershipSystem: DarwinHomebrewOwnershipMigrationSystem(),
-                    stateStore: DarwinBrewMDMInstallStateStore()
-                ).install()
-            case .uninstall:
-                try BrewMDMInstallLifecycle(
-                    serviceSystem: serviceAccounts,
-                    ownershipSystem: DarwinHomebrewOwnershipMigrationSystem(),
-                    stateStore: DarwinBrewMDMInstallStateStore()
-                ).uninstall()
+            case .install: try lifecycle.install()
+            case .uninstall: try lifecycle.uninstall()
             }
         } catch {
+            let message = BrewMDMInstallLifecycleFailureLog.message(
+                command: command,
+                stage: stages.stage
+            )
+            logger.error(
+                "\(message, privacy: .public)"
+            )
             exit(EX_SOFTWARE)
         }
     }

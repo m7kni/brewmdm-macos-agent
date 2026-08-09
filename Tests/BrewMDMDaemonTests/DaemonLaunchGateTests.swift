@@ -370,6 +370,7 @@ private final class OwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @u
     func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws {
         events.values.append("restore-homebrew")
         if restoreFails { throw FixtureError.restore }
+        migrated = false
     }
 }
 

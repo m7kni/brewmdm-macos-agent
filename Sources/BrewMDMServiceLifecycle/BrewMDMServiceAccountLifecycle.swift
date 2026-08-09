@@ -1,7 +1,45 @@
 package enum BrewMDMServiceAccountState: Equatable, Sendable {
     case absent
     case exact
+    case teardownInProgress
     case conflicting
+}
+
+/// Closed removal states for the fixed BrewMDM identity. The two partial
+/// states are reachable only in the removal order below and are therefore
+/// safe to resume after a late failure.
+package enum BrewMDMServiceAccountRemovalState: Equatable, Sendable {
+    case absent
+    case exact(userID: UInt32, groupID: UInt32, homePresent: Bool)
+    case exactGroupOnly(groupID: UInt32)
+    case conflicting
+}
+
+package enum BrewMDMServiceAccountRemoval {
+    package static func perform(
+        inspectState: () throws -> BrewMDMServiceAccountRemovalState,
+        removeHomeDirectory: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
+        removeUserRecord: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
+        removeGroupRecord: (_ groupID: UInt32) throws -> Void,
+        verifyAbsent: () throws -> Void
+    ) throws {
+        switch try inspectState() {
+        case .absent:
+            try verifyAbsent()
+        case let .exact(userID, groupID, homePresent):
+            if homePresent {
+                try removeHomeDirectory(userID, groupID)
+            }
+            try removeUserRecord(userID, groupID)
+            try removeGroupRecord(groupID)
+            try verifyAbsent()
+        case let .exactGroupOnly(groupID):
+            try removeGroupRecord(groupID)
+            try verifyAbsent()
+        case .conflicting:
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+    }
 }
 
 package enum BrewMDMServiceAccountLifecycleOutcome: Equatable, Sendable {
@@ -36,7 +74,7 @@ package struct BrewMDMServiceAccountLifecycle: Sendable {
         switch try inspectForPreflight() {
         case .exact:
             return try confirm(.alreadyPresent)
-        case .conflicting:
+        case .teardownInProgress, .conflicting:
             throw BrewMDMServiceAccountLifecycleError.conflictingAccount
         case .absent:
             do {

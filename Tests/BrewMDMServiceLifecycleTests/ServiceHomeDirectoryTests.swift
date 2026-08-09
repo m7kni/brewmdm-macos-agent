@@ -13,6 +13,21 @@ struct ServiceHomeDirectoryTests {
         #expect(fixture.isExact(expectedUserID: geteuid(), expectedGroupID: getegid()))
     }
 
+    @Test("creation rollback refuses a replacement at the fixed home name")
+    func creationRollbackRejectsReplacement() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        let identity = try fixture.createWithIdentity(
+            intendedUserID: geteuid(),
+            intendedGroupID: getegid()
+        )
+        try fixture.replaceHomeDirectory()
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try fixture.removeCreatedIfExact(identity: identity)
+        }
+        #expect(!fixture.homeIsAbsent())
+    }
+
     @Test("a missing service home is rejected")
     func missingHomeIsRejected() throws {
         let fixture = try ServiceHomeDirectoryFixture()
@@ -66,8 +81,8 @@ struct ServiceHomeDirectoryTests {
         #expect(fixture.homeIsAbsent())
     }
 
-    @Test("a symlink in the service home fails closed without touching its target")
-    func descendantSymlinkIsRejectedWithoutFollowingIt() throws {
+    @Test("a symlink in the service home is unlinked without touching its target")
+    func descendantSymlinkIsRemovedWithoutFollowingIt() throws {
         let fixture = try ServiceHomeDirectoryFixture()
         try fixture.createHome(mode: S_IRWXU)
         let outsideDirectory = fixture.parentURL.appending(path: "outside", directoryHint: .isDirectory)
@@ -79,11 +94,10 @@ struct ServiceHomeDirectoryTests {
             withDestinationURL: outsideDirectory
         )
 
-        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
-            try fixture.removeIfExact(expectedUserID: geteuid(), expectedGroupID: getegid())
-        }
+        try fixture.removeIfExact(expectedUserID: geteuid(), expectedGroupID: getegid())
+
         #expect(FileManager.default.fileExists(atPath: outsideFile.path))
-        #expect(!fixture.homeIsAbsent())
+        #expect(fixture.homeIsAbsent())
     }
 
     @Test("an unsupported service-home entry fails closed")
@@ -97,6 +111,47 @@ struct ServiceHomeDirectoryTests {
             try fixture.removeIfExact(expectedUserID: geteuid(), expectedGroupID: getegid())
         }
         #expect(FileManager.default.fileExists(atPath: fifo.path))
+        #expect(!fixture.homeIsAbsent())
+    }
+
+    @Test("the entry bound is checked before any service-home content is removed")
+    func entryBoundFailsBeforeRemoval() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        try fixture.createHome(mode: S_IRWXU)
+        let first = fixture.homeURL.appending(path: "first")
+        let second = fixture.homeURL.appending(path: "second")
+        try Data("first".utf8).write(to: first)
+        try Data("second".utf8).write(to: second)
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try fixture.removeIfExact(
+                expectedUserID: geteuid(),
+                expectedGroupID: getegid(),
+                limits: .init(maximumTraversalDepth: 4, maximumTraversalEntries: 1)
+            )
+        }
+
+        #expect(FileManager.default.fileExists(atPath: first.path))
+        #expect(FileManager.default.fileExists(atPath: second.path))
+        #expect(!fixture.homeIsAbsent())
+    }
+
+    @Test("the depth bound is checked before any service-home content is removed")
+    func depthBoundFailsBeforeRemoval() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        try fixture.createHome(mode: S_IRWXU)
+        let nested = fixture.homeURL.appending(path: "nested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try fixture.removeIfExact(
+                expectedUserID: geteuid(),
+                expectedGroupID: getegid(),
+                limits: .init(maximumTraversalDepth: 1, maximumTraversalEntries: 2)
+            )
+        }
+
+        #expect(FileManager.default.fileExists(atPath: nested.path))
         #expect(!fixture.homeIsAbsent())
     }
 }
@@ -121,6 +176,30 @@ private final class ServiceHomeDirectoryFixture {
         else { throw POSIXError(.EIO) }
     }
 
+    func createWithIdentity(
+        intendedUserID: uid_t,
+        intendedGroupID: gid_t
+    ) throws -> BrewMDMServiceHomeDirectoryCreationIdentity {
+        let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(parent) }
+        var identity: BrewMDMServiceHomeDirectoryCreationIdentity?
+        try BrewMDMServiceHomeDirectory.create(
+            parentDescriptor: parent,
+            intendedUserID: intendedUserID,
+            intendedGroupID: intendedGroupID,
+            createdIdentity: &identity
+        )
+        guard let identity else { throw POSIXError(.EIO) }
+        return identity
+    }
+
+    func replaceHomeDirectory() throws {
+        let original = parentURL.appending(path: "original", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: homeURL, to: original)
+        try createHome(mode: S_IRWXU)
+    }
+
     func isExact(expectedUserID: uid_t, expectedGroupID: gid_t) -> Bool {
         let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard parent >= 0 else { return false }
@@ -132,14 +211,31 @@ private final class ServiceHomeDirectoryFixture {
         )
     }
 
-    func removeIfExact(expectedUserID: uid_t, expectedGroupID: gid_t) throws {
+    func removeIfExact(
+        expectedUserID: uid_t,
+        expectedGroupID: gid_t,
+        limits: BrewMDMServiceHomeDirectoryRemovalLimits = .production
+    ) throws {
         let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard parent >= 0 else { throw POSIXError(.EIO) }
         defer { _ = close(parent) }
         try BrewMDMServiceHomeDirectory.removeIfExact(
             parentDescriptor: parent,
             expectedUserID: expectedUserID,
-            expectedGroupID: expectedGroupID
+            expectedGroupID: expectedGroupID,
+            limits: limits
+        )
+    }
+
+    func removeCreatedIfExact(
+        identity: BrewMDMServiceHomeDirectoryCreationIdentity
+    ) throws {
+        let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(parent) }
+        try BrewMDMServiceHomeDirectory.removeCreatedIfExact(
+            parentDescriptor: parent,
+            identity: identity
         )
     }
 

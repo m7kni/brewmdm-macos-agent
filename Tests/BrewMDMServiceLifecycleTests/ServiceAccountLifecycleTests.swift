@@ -118,7 +118,32 @@ struct ServiceAccountLifecycleTests {
                 createHomeDirectory: { createdHomeDirectory in
                     try fixture.createHomeThenFail(createdHomeDirectory: &createdHomeDirectory)
                 },
-                removeHomeDirectory: { fixture.removeHomeDirectory() },
+                removeHomeDirectory: { _ in fixture.removeHomeDirectory() },
+                verify: {}
+            )
+        }
+
+        #expect(fixture.homeDirectoryIsAbsent())
+        #expect(!fixture.recordsArePresent)
+    }
+
+    @Test("a failed ownership change removes the exact pre-chown home and account records")
+    func ownershipFailureRollsBackExactCreatedHomeAndRecords() throws {
+        let fixture = try ServiceAccountCreationFixture()
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.creationFailed) {
+            try BrewMDMServiceAccountCreation.perform(
+                createRecords: { registerRollback in
+                    fixture.createRecords(registerRollback: registerRollback)
+                },
+                createHomeDirectory: { createdHomeDirectory in
+                    try fixture.createHomeWithFailingOwnership(
+                        createdHomeDirectory: &createdHomeDirectory
+                    )
+                },
+                removeHomeDirectory: { createdHomeDirectory in
+                    try fixture.removeCreatedHomeDirectory(createdHomeDirectory)
+                },
                 verify: {}
             )
         }
@@ -138,10 +163,10 @@ struct ServiceAccountLifecycleTests {
                 createRecords: { registerRollback in
                     fixture.createRecords(registerRollback: registerRollback)
                 },
-                createHomeDirectory: { _ in
+                createHomeDirectory: { (_: inout ServiceAccountCreationFixture.CreatedHome?) in
                     throw ServiceAccountCreationFixtureError.preMkdir
                 },
-                removeHomeDirectory: {
+                removeHomeDirectory: { _ in
                     removeHomeDirectoryCalled = true
                     fixture.removeHomeDirectory()
                 },
@@ -152,6 +177,63 @@ struct ServiceAccountLifecycleTests {
         #expect(!removeHomeDirectoryCalled)
         #expect(fixture.homeDirectoryExists())
         #expect(!fixture.recordsArePresent)
+    }
+
+    @Test("account removal resumes after the home was removed but user deletion failed")
+    func removalResumesAfterHomeRemoval() throws {
+        let fixture = ServiceAccountRemovalFixture(
+            state: .exact(userID: 502, groupID: 702, homePresent: true),
+            failure: .user
+        )
+
+        #expect(throws: ServiceAccountRemovalFixtureError.injected) {
+            try fixture.remove()
+        }
+        #expect(fixture.state == .exact(userID: 502, groupID: 702, homePresent: false))
+
+        fixture.failure = nil
+        try fixture.remove()
+
+        #expect(fixture.state == .absent)
+        #expect(fixture.removeHomeCalls == 1)
+        #expect(fixture.removeUserCalls == 2)
+        #expect(fixture.removeGroupCalls == 1)
+        #expect(fixture.verifyCalls == 1)
+    }
+
+    @Test("account removal resumes after the user was removed but group deletion failed")
+    func removalResumesAfterUserRemoval() throws {
+        let fixture = ServiceAccountRemovalFixture(
+            state: .exact(userID: 502, groupID: 702, homePresent: false),
+            failure: .group
+        )
+
+        #expect(throws: ServiceAccountRemovalFixtureError.injected) {
+            try fixture.remove()
+        }
+        #expect(fixture.state == .exactGroupOnly(groupID: 702))
+
+        fixture.failure = nil
+        try fixture.remove()
+
+        #expect(fixture.state == .absent)
+        #expect(fixture.removeHomeCalls == 0)
+        #expect(fixture.removeUserCalls == 1)
+        #expect(fixture.removeGroupCalls == 2)
+        #expect(fixture.verifyCalls == 1)
+    }
+
+    @Test("account removal refuses an unclassified partial record state")
+    func removalRejectsConflictingPartialState() {
+        let fixture = ServiceAccountRemovalFixture(state: .conflicting)
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try fixture.remove()
+        }
+        #expect(fixture.removeHomeCalls == 0)
+        #expect(fixture.removeUserCalls == 0)
+        #expect(fixture.removeGroupCalls == 0)
+        #expect(fixture.verifyCalls == 0)
     }
 }
 
@@ -188,6 +270,10 @@ private enum FixtureError: Error {
 }
 
 private final class ServiceAccountCreationFixture {
+    enum CreatedHome {
+        case created
+    }
+
     private let parentURL: URL
     private let homeURL: URL
     private var groupRecordPresent = false
@@ -211,12 +297,39 @@ private final class ServiceAccountCreationFixture {
         registerRollback { self.userRecordPresent = false }
     }
 
-    func createHomeThenFail(createdHomeDirectory: inout Bool) throws {
+    func createHomeThenFail(createdHomeDirectory: inout CreatedHome?) throws {
         guard mkdir(homeURL.path, S_IRWXU) == 0 else {
             throw ServiceAccountCreationFixtureError.mkdir
         }
-        createdHomeDirectory = true
+        createdHomeDirectory = .created
         throw ServiceAccountCreationFixtureError.postMkdir
+    }
+
+    func createHomeWithFailingOwnership(
+        createdHomeDirectory: inout BrewMDMServiceHomeDirectoryCreationIdentity?
+    ) throws {
+        let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(parent) }
+        try BrewMDMServiceHomeDirectory.create(
+            parentDescriptor: parent,
+            intendedUserID: geteuid() + 1,
+            intendedGroupID: getegid() + 1,
+            createdIdentity: &createdHomeDirectory,
+            changeOwner: { _, _, _ in -1 }
+        )
+    }
+
+    func removeCreatedHomeDirectory(
+        _ createdHomeDirectory: BrewMDMServiceHomeDirectoryCreationIdentity
+    ) throws {
+        let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(parent) }
+        try BrewMDMServiceHomeDirectory.removeCreatedIfExact(
+            parentDescriptor: parent,
+            identity: createdHomeDirectory
+        )
     }
 
     func createExistingHomeDirectory() throws {
@@ -245,4 +358,79 @@ private enum ServiceAccountCreationFixtureError: Error {
     case mkdir
     case preMkdir
     case postMkdir
+}
+
+private final class ServiceAccountRemovalFixture {
+    enum Failure {
+        case user
+        case group
+    }
+
+    var state: BrewMDMServiceAccountRemovalState
+    var failure: Failure?
+    private(set) var removeHomeCalls = 0
+    private(set) var removeUserCalls = 0
+    private(set) var removeGroupCalls = 0
+    private(set) var verifyCalls = 0
+
+    init(state: BrewMDMServiceAccountRemovalState, failure: Failure? = nil) {
+        self.state = state
+        self.failure = failure
+    }
+
+    func remove() throws {
+        try BrewMDMServiceAccountRemoval.perform(
+            inspectState: { self.state },
+            removeHomeDirectory: { userID, groupID in
+                self.removeHomeCalls += 1
+                guard self.state == .exact(
+                    userID: userID,
+                    groupID: groupID,
+                    homePresent: true
+                ) else {
+                    throw ServiceAccountRemovalFixtureError.invalidTransition
+                }
+                self.state = .exact(
+                    userID: userID,
+                    groupID: groupID,
+                    homePresent: false
+                )
+            },
+            removeUserRecord: { userID, groupID in
+                self.removeUserCalls += 1
+                guard self.state == .exact(
+                    userID: userID,
+                    groupID: groupID,
+                    homePresent: false
+                ) else {
+                    throw ServiceAccountRemovalFixtureError.invalidTransition
+                }
+                if self.failure == .user {
+                    throw ServiceAccountRemovalFixtureError.injected
+                }
+                self.state = .exactGroupOnly(groupID: groupID)
+            },
+            removeGroupRecord: { groupID in
+                self.removeGroupCalls += 1
+                guard self.state == .exactGroupOnly(groupID: groupID) else {
+                    throw ServiceAccountRemovalFixtureError.invalidTransition
+                }
+                if self.failure == .group {
+                    throw ServiceAccountRemovalFixtureError.injected
+                }
+                self.state = .absent
+            },
+            verifyAbsent: {
+                self.verifyCalls += 1
+                guard self.state == .absent else {
+                    throw ServiceAccountRemovalFixtureError.invalidTransition
+                }
+            }
+        )
+    }
+}
+
+private enum ServiceAccountRemovalFixtureError: Error {
+    case injected
+    case invalidTransition
 }
