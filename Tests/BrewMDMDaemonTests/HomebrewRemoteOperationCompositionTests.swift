@@ -3,6 +3,7 @@ import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import CryptoKit
 import Foundation
 import Testing
@@ -10,6 +11,69 @@ import Testing
 @testable import BrewMDMDaemon
 
 struct HomebrewRemoteOperationCompositionTests {
+    @Test("WebSocket success does not invoke long-poll")
+    func webSocketOfferIsPrimary() async throws {
+        let credential = try DeviceSessionCredential(bytes: Data(repeating: 7, count: 32))
+        let probe = OfferReceptionProbe(webSocketResult: .success(Data("offer".utf8)))
+        let receiver = HomebrewOperationOfferReceiver(
+            webSocketOffer: { try await probe.webSocket($0) },
+            longPollOffer: { try await probe.longPoll($0) }
+        )
+
+        let reception = try await receiver.receive(credential: credential)
+
+        #expect(reception == HomebrewOperationOfferReception(
+            bytes: Data("offer".utf8), transport: .webSocket
+        ))
+        #expect(await probe.webSocketCredential === credential)
+        #expect(await probe.longPollCredential == nil)
+    }
+
+    @Test("connection failure falls back once with the same credential object")
+    func unavailableWebSocketFallsBackWithSameCredential() async throws {
+        let credential = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+        let probe = OfferReceptionProbe(
+            webSocketResult: .failure(AgentHTTPTransportError.transportFailed),
+            longPollResult: .success(Data("fallback".utf8))
+        )
+        let receiver = HomebrewOperationOfferReceiver(
+            webSocketOffer: { try await probe.webSocket($0) },
+            longPollOffer: { try await probe.longPoll($0) }
+        )
+
+        let reception = try await receiver.receive(credential: credential)
+
+        #expect(reception == HomebrewOperationOfferReception(
+            bytes: Data("fallback".utf8), transport: .longPoll
+        ))
+        #expect(await probe.webSocketCredential === credential)
+        #expect(await probe.longPollCredential === credential)
+    }
+
+    @Test(
+        "invalid frames, authorization responses, bounds failures, and cancellation do not fall back",
+        arguments: [
+            AgentHTTPTransportError.invalidResponse,
+            AgentHTTPTransportError.responseTooLarge,
+            AgentHTTPTransportError.cancelled,
+        ]
+    )
+    func failClosedWebSocketErrorsDoNotFallBack(
+        error: AgentHTTPTransportError
+    ) async throws {
+        let credential = try DeviceSessionCredential(bytes: Data(repeating: 9, count: 32))
+        let probe = OfferReceptionProbe(webSocketResult: .failure(error))
+        let receiver = HomebrewOperationOfferReceiver(
+            webSocketOffer: { try await probe.webSocket($0) },
+            longPollOffer: { try await probe.longPoll($0) }
+        )
+
+        await #expect(throws: error) {
+            _ = try await receiver.receive(credential: credential)
+        }
+        #expect(await probe.longPollCredential == nil)
+    }
+
     @Test("a succeeded result receipt queues exactly one inventory publication")
     func succeededReceiptQueuesOnePublication() async throws {
         let probe = PublicationProbe()
@@ -291,6 +355,31 @@ struct HomebrewRemoteOperationCompositionTests {
             try? await Task.sleep(for: .milliseconds(1))
         }
         return false
+    }
+}
+
+private actor OfferReceptionProbe {
+    private let webSocketResult: Result<Data, AgentHTTPTransportError>
+    private let longPollResult: Result<Data?, AgentHTTPTransportError>
+    private(set) var webSocketCredential: DeviceSessionCredential?
+    private(set) var longPollCredential: DeviceSessionCredential?
+
+    init(
+        webSocketResult: Result<Data, AgentHTTPTransportError>,
+        longPollResult: Result<Data?, AgentHTTPTransportError> = .success(nil)
+    ) {
+        self.webSocketResult = webSocketResult
+        self.longPollResult = longPollResult
+    }
+
+    func webSocket(_ credential: DeviceSessionCredential) throws -> Data {
+        webSocketCredential = credential
+        return try webSocketResult.get()
+    }
+
+    func longPoll(_ credential: DeviceSessionCredential) throws -> Data? {
+        longPollCredential = credential
+        return try longPollResult.get()
     }
 }
 

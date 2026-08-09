@@ -1,6 +1,27 @@
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import Foundation
+import Synchronization
+
+typealias AgentWebSocketConnectionFactory =
+  @Sendable (
+    _ request: URLRequest,
+    _ configuration: URLSessionConfiguration,
+    _ maximumMessageSize: Int
+  ) -> any AgentWebSocketConnection
+
+protocol AgentWebSocketConnection: Sendable {
+  func receive() async throws -> URLSessionWebSocketTask.Message
+
+  func close(
+    with code: URLSessionWebSocketTask.CloseCode,
+    cancelPendingTasks: Bool
+  )
+}
+
+enum AgentWebSocketConnectionError: Error, Sendable {
+  case invalidResponse
+}
 
 public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport {
   private static let challengePath = "/agent/v1/authentication/challenges"
@@ -13,6 +34,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let operationPollPath = "/agent/v1/operations/poll"
+  private static let operationStreamPath = "/agent/v1/operations/stream"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
@@ -31,21 +53,47 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
 
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?
+  private let webSocketConnectionFactory: AgentWebSocketConnectionFactory
 
   public init(baseOrigin: URL) throws {
-    try self.init(baseOrigin: baseOrigin, protocolClasses: nil)
+    try self.init(
+      baseOrigin: baseOrigin,
+      protocolClasses: nil,
+      webSocketConnectionFactory: Self.makeWebSocketConnection
+    )
   }
 
   init(baseOrigin: URL, protocolClasses: [AnyClass]) throws {
-    try self.init(baseOrigin: baseOrigin, protocolClasses: Optional(protocolClasses))
+    try self.init(
+      baseOrigin: baseOrigin,
+      protocolClasses: Optional(protocolClasses),
+      webSocketConnectionFactory: Self.makeWebSocketConnection
+    )
   }
 
-  private init(baseOrigin: URL, protocolClasses: [AnyClass]?) throws {
+  init(
+    baseOrigin: URL,
+    protocolClasses: [AnyClass],
+    webSocketConnectionFactory: @escaping AgentWebSocketConnectionFactory
+  ) throws {
+    try self.init(
+      baseOrigin: baseOrigin,
+      protocolClasses: Optional(protocolClasses),
+      webSocketConnectionFactory: webSocketConnectionFactory
+    )
+  }
+
+  private init(
+    baseOrigin: URL,
+    protocolClasses: [AnyClass]?,
+    webSocketConnectionFactory: @escaping AgentWebSocketConnectionFactory
+  ) throws {
     guard Self.isExactHTTPSOrigin(baseOrigin) else {
       throw AgentHTTPTransportError.invalidOrigin
     }
     self.baseOrigin = baseOrigin
     self.protocolClasses = protocolClasses
+    self.webSocketConnectionFactory = webSocketConnectionFactory
   }
 
   public func challenge(body: Data) async throws -> AgentHTTPResponse {
@@ -199,6 +247,76 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       return nil
     default:
       throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  package func webSocketOperationOffer(
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    guard !Task.isCancelled else {
+      throw AgentHTTPTransportError.cancelled
+    }
+
+    var request = URLRequest(url: webSocketEndpoint(path: Self.operationStreamPath))
+    request.httpMethod = "GET"
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    let token = credential.withUnsafeBytes {
+      Data($0).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    }
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+    let connection = webSocketConnectionFactory(
+      request,
+      Self.makeConfiguration(protocolClasses: nil),
+      Self.operationOfferBodyLimit
+    )
+
+    do {
+      let message = try await withTaskCancellationHandler {
+        try await connection.receive()
+      } onCancel: {
+        connection.close(with: .goingAway, cancelPendingTasks: true)
+      }
+      guard !Task.isCancelled else {
+        throw AgentHTTPTransportError.cancelled
+      }
+
+      switch message {
+      case .string(let text):
+        let body = Data(text.utf8)
+        guard body.count <= Self.operationOfferBodyLimit else {
+          throw AgentHTTPTransportError.responseTooLarge
+        }
+        connection.close(with: .normalClosure, cancelPendingTasks: false)
+        return body
+      case .data:
+        connection.close(with: .unsupportedData, cancelPendingTasks: false)
+        throw AgentHTTPTransportError.invalidResponse
+      @unknown default:
+        throw AgentHTTPTransportError.invalidResponse
+      }
+    } catch is AgentWebSocketConnectionError {
+      connection.close(with: .protocolError, cancelPendingTasks: true)
+      throw AgentHTTPTransportError.invalidResponse
+    } catch let error as AgentHTTPTransportError {
+      connection.close(
+        with: Self.webSocketCloseCode(for: error),
+        cancelPendingTasks: error == .cancelled
+      )
+      throw error
+    } catch is CancellationError {
+      connection.close(with: .goingAway, cancelPendingTasks: true)
+      throw AgentHTTPTransportError.cancelled
+    } catch {
+      if Task.isCancelled {
+        connection.close(with: .goingAway, cancelPendingTasks: true)
+        throw AgentHTTPTransportError.cancelled
+      }
+      connection.close(with: .protocolError, cancelPendingTasks: true)
+      throw AgentHTTPTransportError.transportFailed
     }
   }
 
@@ -393,6 +511,43 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     return components.url!
   }
 
+  private func webSocketEndpoint(path: String) -> URL {
+    var components = URLComponents(
+      url: baseOrigin,
+      resolvingAgainstBaseURL: false
+    )!
+    components.scheme = "wss"
+    components.percentEncodedPath = path
+    return components.url!
+  }
+
+  private static func makeWebSocketConnection(
+    request: URLRequest,
+    configuration: URLSessionConfiguration,
+    maximumMessageSize: Int
+  ) -> any AgentWebSocketConnection {
+    FoundationAgentWebSocketConnection(
+      request: request,
+      configuration: configuration,
+      maximumMessageSize: maximumMessageSize
+    )
+  }
+
+  private static func webSocketCloseCode(
+    for error: AgentHTTPTransportError
+  ) -> URLSessionWebSocketTask.CloseCode {
+    switch error {
+    case .responseTooLarge:
+      .messageTooBig
+    case .invalidResponse:
+      .unsupportedData
+    case .cancelled:
+      .goingAway
+    default:
+      .protocolError
+    }
+  }
+
   private func sendOperationReceipt(
     body: Data,
     operationID: String,
@@ -490,5 +645,118 @@ final class AgentHTTPRedirectDenyingDelegate: NSObject, URLSessionTaskDelegate {
     completionHandler: @escaping (URLRequest?) -> Void
   ) {
     completionHandler(nil)
+  }
+}
+
+final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelegate {
+  private let opened = Mutex(false)
+
+  static func authenticationDisposition(
+    for method: String
+  ) -> URLSession.AuthChallengeDisposition {
+    method == NSURLAuthenticationMethodServerTrust
+      ? .performDefaultHandling
+      : .cancelAuthenticationChallenge
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler:
+      @escaping @Sendable (
+        URLSession.AuthChallengeDisposition, URLCredential?
+      ) -> Void
+  ) {
+    completionHandler(
+      Self.authenticationDisposition(for: challenge.protectionSpace.authenticationMethod),
+      nil
+    )
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    webSocketTask: URLSessionWebSocketTask,
+    didOpenWithProtocol protocol: String?
+  ) {
+    opened.withLock { $0 = true }
+  }
+
+  func wasOpened() -> Bool {
+    opened.withLock { $0 }
+  }
+}
+
+private final class FoundationAgentWebSocketConnection: AgentWebSocketConnection,
+  @unchecked Sendable
+{
+  private let session: URLSession
+  private let task: URLSessionWebSocketTask
+  private let delegate: AgentWebSocketHandshakeDelegate
+  private let closed = Mutex(false)
+
+  init(
+    request: URLRequest,
+    configuration: URLSessionConfiguration,
+    maximumMessageSize: Int
+  ) {
+    let delegate = AgentWebSocketHandshakeDelegate()
+    let session = URLSession(
+      configuration: configuration,
+      delegate: delegate,
+      delegateQueue: nil
+    )
+    let task = session.webSocketTask(with: request)
+    task.maximumMessageSize = maximumMessageSize
+    self.session = session
+    self.task = task
+    self.delegate = delegate
+    task.resume()
+  }
+
+  func receive() async throws -> URLSessionWebSocketTask.Message {
+    do {
+      return try await task.receive()
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      if delegate.wasOpened() || task.response is HTTPURLResponse {
+        throw AgentWebSocketConnectionError.invalidResponse
+      }
+      throw error
+    }
+  }
+
+  func close(
+    with code: URLSessionWebSocketTask.CloseCode,
+    cancelPendingTasks: Bool
+  ) {
+    let shouldClose = closed.withLock { closed in
+      guard !closed else {
+        return false
+      }
+      closed = true
+      return true
+    }
+    guard shouldClose else {
+      return
+    }
+
+    task.cancel(with: code, reason: nil)
+    if cancelPendingTasks {
+      session.invalidateAndCancel()
+    } else {
+      session.finishTasksAndInvalidate()
+    }
   }
 }

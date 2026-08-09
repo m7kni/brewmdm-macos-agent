@@ -741,7 +741,7 @@ private final class JournalFixture {
         journal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
         let client = HomebrewRemoteOperationClient(
             ports: HomebrewRemoteOperationHTTPPorts(
-                longPollOffer: { nil },
+                receiveOffer: { nil },
                 acknowledge: { _ in Data() },
                 start: { _ in Data() },
                 outputChunk: { _ in Data() },
@@ -859,7 +859,7 @@ private final class JournalFixture {
         failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
     ) -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
-            longPollOffer: { nil }, acknowledge: acknowledge, start: start,
+            receiveOffer: { nil }, acknowledge: acknowledge, start: start,
             outputChunk: outputChunk, result: result, failure: failure
         )
     }

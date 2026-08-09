@@ -225,11 +225,11 @@ struct HomebrewRemoteOperationClientTests {
     func expiredOfferFailsClosed() async throws {
         let offer = try operationOffer(offeredAt: 1, leaseExpiresAt: 2)
         let client = HomebrewRemoteOperationClient(
-            ports: ports(longPollOffer: { try JSONEncoder().encode(offer) }), now: { 2 }
+            ports: ports(receiveOffer: { try JSONEncoder().encode(offer) }), now: { 2 }
         )
 
         await #expect(throws: HomebrewRemoteOperationClientError.invalidOffer) {
-            _ = try await client.pollOffer()
+            _ = try await client.receiveOffer()
         }
     }
 
@@ -314,7 +314,7 @@ struct HomebrewRemoteOperationClientTests {
     }
 
     private func ports(
-        longPollOffer: @escaping @Sendable () async throws -> Data? = { nil },
+        receiveOffer: @escaping @Sendable () async throws -> Data? = { nil },
         acknowledge: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         start: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         outputChunk: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
@@ -322,7 +322,7 @@ struct HomebrewRemoteOperationClientTests {
         failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
     ) -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
-            longPollOffer: longPollOffer, acknowledge: acknowledge, start: start,
+            receiveOffer: receiveOffer, acknowledge: acknowledge, start: start,
             outputChunk: outputChunk, result: result, failure: failure
         )
     }

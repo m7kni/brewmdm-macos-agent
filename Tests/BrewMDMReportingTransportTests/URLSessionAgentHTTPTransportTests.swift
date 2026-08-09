@@ -222,6 +222,175 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(AgentHTTPStubURLProtocol.stopCount() == 1)
   }
 
+  @Test("operation stream uses only the fixed authenticated WebSocket request")
+  func operationStreamRequest() async throws {
+    let connection = AgentWebSocketStubConnection(plan: .message(.string("offer")))
+    let factory = AgentWebSocketStubFactory(connection: connection)
+    let transport = try makeWebSocketTransport(
+      factory: factory,
+      baseOrigin: "https://brewmdm.uk:8443"
+    )
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+
+    #expect(
+      try await transport.webSocketOperationOffer(credential: credential) == Data("offer".utf8)
+    )
+
+    let creation = try #require(factory.creation())
+    #expect(creation.method == "GET")
+    #expect(creation.scheme == "wss")
+    #expect(creation.host == "brewmdm.uk")
+    #expect(creation.port == 8443)
+    #expect(creation.path == "/agent/v1/operations/stream")
+    #expect(creation.query == nil)
+    #expect(
+      creation.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+    )
+    #expect(creation.contentType == nil)
+    #expect(creation.contentEncoding == nil)
+    #expect(creation.cookie == nil)
+    #expect(creation.webSocketExtensions == nil)
+    #expect(creation.body == nil)
+    #expect(
+      creation.maximumMessageSize == Int(OperationTransportLimitsV1.offerIngressBytes)
+    )
+    #expect(creation.requestCachePolicy == .reloadIgnoringLocalCacheData)
+    #expect(creation.hasURLCache == false)
+    #expect(creation.hasCookieStorage == false)
+    #expect(creation.shouldSetCookies == false)
+    #expect(creation.cookieAcceptPolicy == .never)
+    #expect(creation.hasCredentialStorage == false)
+    #expect(creation.protocolClassCount == 0)
+
+    let closure = connection.closeSnapshot()
+    #expect(closure.count == 1)
+    #expect(closure.code == .normalClosure)
+    #expect(closure.cancelPendingTasks == false)
+  }
+
+  @Test("operation stream accepts only a protocol-bounded text frame")
+  func operationStreamFrames() async throws {
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+    let limit = Int(OperationTransportLimitsV1.offerIngressBytes)
+    let textAtLimit = String(repeating: "a", count: limit)
+
+    let accepted = AgentWebSocketStubConnection(plan: .message(.string(textAtLimit)))
+    let acceptedTransport = try makeWebSocketTransport(
+      factory: AgentWebSocketStubFactory(connection: accepted)
+    )
+    #expect(
+      try await acceptedTransport.webSocketOperationOffer(credential: credential)
+        == Data(textAtLimit.utf8)
+    )
+    #expect(accepted.closeSnapshot().code == .normalClosure)
+
+    let binary = AgentWebSocketStubConnection(plan: .message(.data(Data("offer".utf8))))
+    let binaryTransport = try makeWebSocketTransport(
+      factory: AgentWebSocketStubFactory(connection: binary)
+    )
+    await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      _ = try await binaryTransport.webSocketOperationOffer(credential: credential)
+    }
+    #expect(binary.closeSnapshot().code == .unsupportedData)
+
+    let oversized = AgentWebSocketStubConnection(
+      plan: .message(.string(String(repeating: "b", count: limit + 1)))
+    )
+    let oversizedTransport = try makeWebSocketTransport(
+      factory: AgentWebSocketStubFactory(connection: oversized)
+    )
+    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+      _ = try await oversizedTransport.webSocketOperationOffer(credential: credential)
+    }
+    #expect(oversized.closeSnapshot().code == .messageTooBig)
+  }
+
+  @Test("operation stream handshake and framing failures fail closed without reflecting details")
+  func operationStreamFailures() async throws {
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 3, count: 32))
+
+    for failureKind in ["redirect", "non-101", "authentication", "malformed-frame"] {
+      let connection = AgentWebSocketStubConnection(
+        plan: .invalidResponse
+      )
+      let transport = try makeWebSocketTransport(
+        factory: AgentWebSocketStubFactory(connection: connection)
+      )
+
+      do {
+        _ = try await transport.webSocketOperationOffer(credential: credential)
+        Issue.record("expected \(failureKind) to fail closed")
+      } catch {
+        #expect(error as? AgentHTTPTransportError == .invalidResponse)
+      }
+      let closure = connection.closeSnapshot()
+      #expect(closure.count == 1)
+      #expect(closure.code == .protocolError)
+      #expect(closure.cancelPendingTasks == true)
+    }
+
+    let secret = "connection-server-secret"
+    let unavailable = AgentWebSocketStubConnection(
+      plan: .failure(AgentWebSocketStubFailure(secret: secret))
+    )
+    let unavailableTransport = try makeWebSocketTransport(
+      factory: AgentWebSocketStubFactory(connection: unavailable)
+    )
+    do {
+      _ = try await unavailableTransport.webSocketOperationOffer(credential: credential)
+      Issue.record("expected connection failure")
+    } catch {
+      #expect(error as? AgentHTTPTransportError == .transportFailed)
+      #expect(!String(describing: error).contains(secret))
+      #expect(!String(reflecting: error).contains(secret))
+    }
+  }
+
+  @Test("operation stream cancellation closes and invalidates the in-flight socket")
+  func operationStreamCancellation() async throws {
+    let connection = AgentWebSocketStubConnection(plan: .blockUntilClosed)
+    let factory = AgentWebSocketStubFactory(connection: connection)
+    let transport = try makeWebSocketTransport(factory: factory)
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 4, count: 32))
+    let task = Task {
+      try await transport.webSocketOperationOffer(credential: credential)
+    }
+    await connection.waitForReceive()
+    task.cancel()
+
+    do {
+      _ = try await task.value
+      Issue.record("expected cancellation")
+    } catch {
+      #expect(error as? AgentHTTPTransportError == .cancelled)
+      #expect(String(describing: error) == "cancelled")
+    }
+    let closure = connection.closeSnapshot()
+    #expect(closure.count == 1)
+    #expect(closure.code == .goingAway)
+    #expect(closure.cancelPendingTasks == true)
+  }
+
+  @Test("operation stream denies ambient authentication except server trust evaluation")
+  func operationStreamAuthenticationDisposition() {
+    #expect(
+      AgentWebSocketHandshakeDelegate.authenticationDisposition(
+        for: NSURLAuthenticationMethodServerTrust
+      ) == .performDefaultHandling
+    )
+    for method in [
+      NSURLAuthenticationMethodHTTPBasic,
+      NSURLAuthenticationMethodHTTPDigest,
+      NSURLAuthenticationMethodClientCertificate,
+      NSURLAuthenticationMethodNTLM,
+    ] {
+      #expect(
+        AgentWebSocketHandshakeDelegate.authenticationDisposition(for: method)
+          == .cancelAuthenticationChallenge
+      )
+    }
+  }
+
   @Test("remote operation bodies are bounded and strictly decoded before a route exists")
   func remoteOperationRequestValidation() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
@@ -463,6 +632,19 @@ struct URLSessionAgentHTTPTransportTests {
     }
 
     #expect(followed == nil)
+
+    let webSocketDelegate = AgentWebSocketHandshakeDelegate()
+    let webSocketFollowed = await withCheckedContinuation { continuation in
+      webSocketDelegate.urlSession(
+        session,
+        task: task,
+        willPerformHTTPRedirection: redirectResponse,
+        newRequest: proposed
+      ) { request in
+        continuation.resume(returning: request)
+      }
+    }
+    #expect(webSocketFollowed == nil)
     session.invalidateAndCancel()
   }
 
@@ -565,6 +747,17 @@ struct URLSessionAgentHTTPTransportTests {
     try URLSessionAgentHTTPTransport(
       baseOrigin: #require(URL(string: "https://brewmdm.uk")),
       protocolClasses: [AgentHTTPStubURLProtocol.self]
+    )
+  }
+
+  private func makeWebSocketTransport(
+    factory: AgentWebSocketStubFactory,
+    baseOrigin: String = "https://brewmdm.uk"
+  ) throws -> URLSessionAgentHTTPTransport {
+    try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: baseOrigin)),
+      protocolClasses: [AgentHTTPStubURLProtocol.self],
+      webSocketConnectionFactory: factory.makeConnection
     )
   }
 
@@ -688,6 +881,189 @@ private struct CapturedAgentHTTPRequest: Sendable {
         return result
       }
       result.append(contentsOf: buffer.prefix(count))
+    }
+  }
+}
+
+private struct CapturedAgentWebSocketCreation: Sendable {
+  let method: String?
+  let scheme: String?
+  let host: String?
+  let port: Int?
+  let path: String
+  let query: String?
+  let authorization: String?
+  let contentType: String?
+  let contentEncoding: String?
+  let cookie: String?
+  let webSocketExtensions: String?
+  let body: Data?
+  let maximumMessageSize: Int
+  let requestCachePolicy: NSURLRequest.CachePolicy
+  let hasURLCache: Bool
+  let hasCookieStorage: Bool
+  let shouldSetCookies: Bool
+  let cookieAcceptPolicy: HTTPCookie.AcceptPolicy
+  let hasCredentialStorage: Bool
+  let protocolClassCount: Int
+
+  init(
+    request: URLRequest,
+    configuration: URLSessionConfiguration,
+    maximumMessageSize: Int
+  ) {
+    method = request.httpMethod
+    scheme = request.url?.scheme
+    host = request.url?.host
+    port = request.url?.port
+    path = request.url?.path ?? ""
+    query = request.url?.query
+    authorization = request.value(forHTTPHeaderField: "Authorization")
+    contentType = request.value(forHTTPHeaderField: "Content-Type")
+    contentEncoding = request.value(forHTTPHeaderField: "Content-Encoding")
+    cookie = request.value(forHTTPHeaderField: "Cookie")
+    webSocketExtensions = request.value(forHTTPHeaderField: "Sec-WebSocket-Extensions")
+    body = request.httpBody
+    self.maximumMessageSize = maximumMessageSize
+    requestCachePolicy = configuration.requestCachePolicy
+    hasURLCache = configuration.urlCache != nil
+    hasCookieStorage = configuration.httpCookieStorage != nil
+    shouldSetCookies = configuration.httpShouldSetCookies
+    cookieAcceptPolicy = configuration.httpCookieAcceptPolicy
+    hasCredentialStorage = configuration.urlCredentialStorage != nil
+    protocolClassCount = configuration.protocolClasses?.count ?? 0
+  }
+}
+
+private final class AgentWebSocketStubFactory: @unchecked Sendable {
+  private let connection: AgentWebSocketStubConnection
+  private let capturedCreation = Mutex<CapturedAgentWebSocketCreation?>(nil)
+
+  init(connection: AgentWebSocketStubConnection) {
+    self.connection = connection
+  }
+
+  func makeConnection(
+    request: URLRequest,
+    configuration: URLSessionConfiguration,
+    maximumMessageSize: Int
+  ) -> any AgentWebSocketConnection {
+    capturedCreation.withLock {
+      $0 = CapturedAgentWebSocketCreation(
+        request: request,
+        configuration: configuration,
+        maximumMessageSize: maximumMessageSize
+      )
+    }
+    return connection
+  }
+
+  func creation() -> CapturedAgentWebSocketCreation? {
+    capturedCreation.withLock { $0 }
+  }
+}
+
+private struct AgentWebSocketStubFailure: Error, Sendable, CustomStringConvertible {
+  let secret: String
+  var description: String { secret }
+}
+
+private enum AgentWebSocketStubPlan: Sendable {
+  case message(URLSessionWebSocketTask.Message)
+  case invalidResponse
+  case failure(AgentWebSocketStubFailure)
+  case blockUntilClosed
+}
+
+private struct AgentWebSocketStubState: Sendable {
+  var receiveContinuation: CheckedContinuation<URLSessionWebSocketTask.Message, any Error>?
+  var receiveWaiters: [CheckedContinuation<Void, Never>] = []
+  var receiveStarted = false
+  var closeCount = 0
+  var closeCode: URLSessionWebSocketTask.CloseCode?
+  var cancelPendingTasks = false
+}
+
+private struct AgentWebSocketCloseSnapshot: Sendable {
+  let count: Int
+  let code: URLSessionWebSocketTask.CloseCode?
+  let cancelPendingTasks: Bool
+}
+
+private final class AgentWebSocketStubConnection: AgentWebSocketConnection,
+  @unchecked Sendable
+{
+  private let plan: AgentWebSocketStubPlan
+  private let state = Mutex(AgentWebSocketStubState())
+
+  init(plan: AgentWebSocketStubPlan) {
+    self.plan = plan
+  }
+
+  func receive() async throws -> URLSessionWebSocketTask.Message {
+    let waiters = state.withLock { state in
+      state.receiveStarted = true
+      defer { state.receiveWaiters.removeAll() }
+      return state.receiveWaiters
+    }
+    for waiter in waiters {
+      waiter.resume()
+    }
+
+    switch plan {
+    case .message(let message):
+      return message
+    case .invalidResponse:
+      throw AgentWebSocketConnectionError.invalidResponse
+    case .failure(let error):
+      throw error
+    case .blockUntilClosed:
+      return try await withCheckedThrowingContinuation { continuation in
+        state.withLock { $0.receiveContinuation = continuation }
+      }
+    }
+  }
+
+  func close(
+    with code: URLSessionWebSocketTask.CloseCode,
+    cancelPendingTasks: Bool
+  ) {
+    let continuation: CheckedContinuation<URLSessionWebSocketTask.Message, any Error>? =
+      state.withLock { state in
+        guard state.closeCount == 0 else {
+          return nil
+        }
+        state.closeCount += 1
+        state.closeCode = code
+        state.cancelPendingTasks = cancelPendingTasks
+        defer { state.receiveContinuation = nil }
+        return state.receiveContinuation
+      }
+    continuation?.resume(throwing: CancellationError())
+  }
+
+  func waitForReceive() async {
+    await withCheckedContinuation { continuation in
+      let alreadyStarted = state.withLock { state in
+        if state.receiveStarted {
+          return true
+        }
+        state.receiveWaiters.append(continuation)
+        return false
+      }
+      if alreadyStarted {
+        continuation.resume()
+      }
+    }
+  }
+
+  func closeSnapshot() -> AgentWebSocketCloseSnapshot {
+    state.withLock {
+      AgentWebSocketCloseSnapshot(
+        count: $0.closeCount,
+        code: $0.closeCode,
+        cancelPendingTasks: $0.cancelPendingTasks
+      )
     }
   }
 }

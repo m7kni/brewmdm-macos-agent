@@ -98,7 +98,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
 
         let offer: OperationOfferV1?
         do {
-            offer = try await client.pollOffer()
+            offer = try await client.receiveOffer()
         } catch {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }

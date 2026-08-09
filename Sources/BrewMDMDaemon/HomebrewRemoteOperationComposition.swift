@@ -262,6 +262,53 @@ package struct HomebrewRemoteOperationComposition: Sendable {
     }
 }
 
+package enum HomebrewOperationOfferTransport: Equatable, Sendable {
+    case webSocket
+    case longPoll
+}
+
+package struct HomebrewOperationOfferReception: Equatable, Sendable {
+    package let bytes: Data?
+    package let transport: HomebrewOperationOfferTransport
+
+    package init(bytes: Data?, transport: HomebrewOperationOfferTransport) {
+        self.bytes = bytes
+        self.transport = transport
+    }
+}
+
+package struct HomebrewOperationOfferReceiver: Sendable {
+    package typealias WebSocketOffer = @Sendable (DeviceSessionCredential) async throws -> Data
+    package typealias LongPollOffer = @Sendable (DeviceSessionCredential) async throws -> Data?
+
+    private let webSocketOffer: WebSocketOffer
+    private let longPollOffer: LongPollOffer
+
+    package init(
+        webSocketOffer: @escaping WebSocketOffer,
+        longPollOffer: @escaping LongPollOffer
+    ) {
+        self.webSocketOffer = webSocketOffer
+        self.longPollOffer = longPollOffer
+    }
+
+    package func receive(
+        credential: DeviceSessionCredential
+    ) async throws -> HomebrewOperationOfferReception {
+        do {
+            return HomebrewOperationOfferReception(
+                bytes: try await webSocketOffer(credential),
+                transport: .webSocket
+            )
+        } catch AgentHTTPTransportError.transportFailed {
+            return HomebrewOperationOfferReception(
+                bytes: try await longPollOffer(credential),
+                transport: .longPoll
+            )
+        }
+    }
+}
+
 package struct HomebrewRemoteAuthenticatedTransport: Sendable {
     let custodian: BrewMDMEnrollmentCustodian
     let statusStore: BrewMDMDaemonStatusStore
@@ -271,7 +318,7 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
 
     func operationPorts() -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
-            longPollOffer: { try await longPollOffer() },
+            receiveOffer: { try await receiveOffer() },
             acknowledge: { try await operationRequest($0, kind: .acknowledge) },
             start: { try await operationRequest($0, kind: .start) },
             outputChunk: { try await operationRequest($0, kind: .outputChunk) },
@@ -307,14 +354,24 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         case failure
     }
 
-    private func longPollOffer() async throws -> Data? {
+    private func receiveOffer() async throws -> Data? {
         let (transport, credential) = try await authenticatedRequestContext()
-        let offer = try await transport.longPollOperationOffer(credential: credential)
+        let reception = try await HomebrewOperationOfferReceiver(
+            webSocketOffer: { try await transport.webSocketOperationOffer(credential: $0) },
+            longPollOffer: { try await transport.longPollOperationOffer(credential: $0) }
+        ).receive(credential: credential)
         try statusStore.recordCheckIn(at: now())
-        if offer != nil {
-            logger.record(.init(component: .daemon, event: .operationOfferReceived))
+        if reception.transport == .longPoll {
+            logger.record(.init(component: .daemon, event: .operationOfferLongPollFallback))
         }
-        return offer
+        if reception.bytes != nil {
+            logger.record(.init(
+                component: .daemon,
+                event: reception.transport == .webSocket
+                    ? .operationOfferWebSocketReceived : .operationOfferLongPollReceived
+            ))
+        }
+        return reception.bytes
     }
 
     private func operationRequest(

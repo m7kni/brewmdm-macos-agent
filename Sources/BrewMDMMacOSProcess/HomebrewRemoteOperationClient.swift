@@ -4,7 +4,7 @@ import Foundation
 // The operation protocol intentionally owns message bytes but not HTTP routes or
 // device authentication. The daemon supplies authenticated, route-bound closures.
 package struct HomebrewRemoteOperationHTTPPorts: Sendable {
-    package let longPollOffer: @Sendable () async throws -> Data?
+    package let receiveOffer: @Sendable () async throws -> Data?
     package let acknowledge: @Sendable (Data) async throws -> Data
     package let start: @Sendable (Data) async throws -> Data
     package let outputChunk: @Sendable (Data) async throws -> Data
@@ -12,7 +12,7 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
     package let failure: @Sendable (Data) async throws -> Data
 
     package init(
-        longPollOffer: @escaping @Sendable () async throws -> Data?,
+        receiveOffer: @escaping @Sendable () async throws -> Data?,
         acknowledge: @escaping @Sendable (Data) async throws -> Data,
         start: @escaping @Sendable (Data) async throws -> Data,
         outputChunk: @escaping @Sendable (Data) async throws -> Data,
@@ -21,7 +21,7 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
             throw HomebrewRemoteOperationClientError.deliveryFailed
         }
     ) {
-        self.longPollOffer = longPollOffer
+        self.receiveOffer = receiveOffer
         self.acknowledge = acknowledge
         self.start = start
         self.outputChunk = outputChunk
@@ -58,8 +58,8 @@ package struct HomebrewRemoteOperationClient: Sendable {
         self.wait = wait
     }
 
-    package func pollOffer() async throws -> OperationOfferV1? {
-        guard let bytes = try await retry(ports.longPollOffer) else { return nil }
+    package func receiveOffer() async throws -> OperationOfferV1? {
+        guard let bytes = try await retry(ports.receiveOffer) else { return nil }
         do {
             let offer = try decodeOperationOfferV1(bytes)
             guard offer.leaseExpiresAt > now() else {

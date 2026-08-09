@@ -28,7 +28,9 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case inventoryCollectionFailed = "inventory-collection-failed"
     case inventoryPublished = "inventory-published"
     case inventoryPublicationFailed = "inventory-publication-failed"
-    case operationOfferReceived = "operation-offer-received"
+    case operationOfferWebSocketReceived = "operation-offer-websocket-received"
+    case operationOfferLongPollReceived = "operation-offer-long-poll-received"
+    case operationOfferLongPollFallback = "operation-offer-long-poll-fallback"
     case operationStarted = "operation-started"
     case operationTerminal = "operation-terminal"
     case catalogueQuerySucceeded = "catalogue-query-succeeded"
@@ -57,7 +59,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
             .error
         case .daemonStarted, .enrollmentChallengePresented, .sessionEstablished,
              .policyConverged, .inventoryCollectionTriggered, .inventoryPublished,
-             .operationOfferReceived, .operationStarted, .operationTerminal,
+             .operationOfferWebSocketReceived, .operationOfferLongPollReceived,
+             .operationOfferLongPollFallback, .operationStarted, .operationTerminal,
              .catalogueRequestSucceeded, .selfInstallRequestSucceeded,
              .containmentStarted, .containmentTerminal, .rootHelperStarted:
             .info

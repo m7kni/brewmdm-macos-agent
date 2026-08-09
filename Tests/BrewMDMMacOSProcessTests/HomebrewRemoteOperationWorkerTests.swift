@@ -7,18 +7,18 @@ import Testing
 
 @Suite("remote operation worker")
 struct HomebrewRemoteOperationWorkerTests {
-    @Test("an empty long poll returns immediate repoll without creating a journal")
-    func emptyPollImmediatelyRepolls() async throws {
+    @Test("an empty offer reception returns immediate retry without creating a journal")
+    func emptyReceptionImmediatelyRetries() async throws {
         let fixture = try WorkerFixture(poll: { nil })
 
         #expect(await fixture.worker(runner: WorkerRunner(
             journal: nil, events: fixture.events, disposition: .terminalReplay
         )).runCycle() == .immediateRepoll)
         #expect(try fixture.journal.read() == nil)
-        #expect(await fixture.events.values == ["poll"])
+        #expect(await fixture.events.values == ["receive"])
     }
 
-    @Test("a polled offer is durable before the adapter receives it")
+    @Test("a received offer is durable before the adapter receives it")
     func offerIsPersistedBeforeAdapterRun() async throws {
         let fixture = try WorkerFixture(poll: { try fixtureOffer() })
         let runner = WorkerRunner(
@@ -28,10 +28,10 @@ struct HomebrewRemoteOperationWorkerTests {
         )
 
         #expect(await fixture.worker(runner: runner).runCycle() == .operationProcessed)
-        #expect(await fixture.events.values == ["poll", "run-received"])
+        #expect(await fixture.events.values == ["receive", "run-received"])
     }
 
-    @Test("a preexisting journal runs before another offer is polled")
+    @Test("a preexisting journal runs before another offer is received")
     func recoveredJournalPrecedesPoll() async throws {
         let fixture = try WorkerFixture(poll: { nil })
         _ = try fixture.committer.persistReceivedOffer(fixture.offer)
@@ -42,7 +42,7 @@ struct HomebrewRemoteOperationWorkerTests {
         )
 
         #expect(await fixture.worker(runner: runner).runCycle() == .immediateRepoll)
-        #expect(await fixture.events.values == ["run-received", "poll"])
+        #expect(await fixture.events.values == ["run-received", "receive"])
     }
 
     @Test("an unresolved recovered operation waits at the protocol recovery cadence")
@@ -90,7 +90,7 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(await fixture.worker(runner: WorkerRunner(
             journal: nil, events: fixture.events, disposition: .terminalReplay
         )).runCycle() == .immediateRepoll)
-        #expect(await fixture.events.values == ["failure", "poll"])
+        #expect(await fixture.events.values == ["failure", "receive"])
     }
 
     @Test("a post-recovery terminal failure blocks a successor offer before polling")
@@ -119,7 +119,7 @@ struct HomebrewRemoteOperationWorkerTests {
         let bodies = WorkerBodies()
         let restartedClient = HomebrewRemoteOperationClient(
             ports: HomebrewRemoteOperationHTTPPorts(
-                longPollOffer: { nil }, acknowledge: { _ in Data() }, start: { _ in Data() },
+                receiveOffer: { nil }, acknowledge: { _ in Data() }, start: { _ in Data() },
                 outputChunk: { _ in Data() }, result: { _ in Data() }, failure: { bytes in
                     await bodies.append(bytes)
                     return try workerFailureReceipt(for: bytes)
@@ -156,8 +156,8 @@ private final class WorkerFixture: @unchecked Sendable {
         journal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
         offer = try fixtureOffer()
         let ports = HomebrewRemoteOperationHTTPPorts(
-            longPollOffer: { [events] in
-                await events.append("poll")
+            receiveOffer: { [events] in
+                await events.append("receive")
                 return try await poll().map { try JSONEncoder().encode($0) }
             },
             acknowledge: { _ in Data() }, start: { _ in Data() },
@@ -197,7 +197,7 @@ private final class WorkerFixture: @unchecked Sendable {
         _ = try committer.persistReceivedOffer(offer)
         let setupClient = HomebrewRemoteOperationClient(
             ports: HomebrewRemoteOperationHTTPPorts(
-                longPollOffer: { nil },
+                receiveOffer: { nil },
                 acknowledge: { try workerAcknowledgementReceipt(for: $0) },
                 start: { try workerStartReceipt(for: $0) },
                 outputChunk: { _ in Data() }, result: { _ in Data() }
