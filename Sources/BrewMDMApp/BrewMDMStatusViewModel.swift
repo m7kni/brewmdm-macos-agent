@@ -68,7 +68,11 @@ enum BrewMDMCompliancePresentation: Equatable, Sendable {
 
 enum BrewMDMCataloguePresentation: Equatable, Sendable {
   case loading
-  case available(entries: [CatalogueEntryV1], requests: [CatalogueRequestV1])
+  case available(
+    entries: [CatalogueEntryV1],
+    requests: [CatalogueRequestV1],
+    justificationUTF8BytesMaximum: UInt64
+  )
   case unavailable(reason: String)
 }
 
@@ -332,10 +336,15 @@ final class BrewMDMStatusViewModel: ObservableObject {
         outcome: .success,
         message: "Request submitted."
       )
-      if case .available(let entries, let requests) = cataloguePresentation {
+      if case .available(
+        let entries,
+        let requests,
+        let justificationUTF8BytesMaximum
+      ) = cataloguePresentation {
         cataloguePresentation = .available(
           entries: entries,
-          requests: [request] + requests.filter { $0.requestId != request.requestId }
+          requests: [request] + requests.filter { $0.requestId != request.requestId },
+          justificationUTF8BytesMaximum: justificationUTF8BytesMaximum
         )
       }
     } catch let error as BrewMDMDaemonCatalogueClientError {
@@ -374,7 +383,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
       )
       cataloguePresentation = .available(
         entries: catalogue.entries,
-        requests: catalogue.requests
+        requests: catalogue.requests,
+        justificationUTF8BytesMaximum: catalogue.justificationUTF8BytesMaximum
       )
     } catch let error as BrewMDMDaemonCatalogueClientError {
       guard generation == refreshGeneration else { return }

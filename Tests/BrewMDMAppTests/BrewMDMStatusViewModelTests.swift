@@ -353,7 +353,9 @@ struct BrewMDMStatusViewModelTests {
         await model.refresh()
         #expect(model.cataloguePresentation == .available(
             entries: [entry],
-            requests: [request]
+            requests: [request],
+            justificationUTF8BytesMaximum:
+                UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
         ))
 
         await model.install(entry)
@@ -524,7 +526,9 @@ struct BrewMDMStatusViewModelTests {
         ))
         #expect(model.cataloguePresentation == .available(
             entries: [entry],
-            requests: [created, approved]
+            requests: [created, approved],
+            justificationUTF8BytesMaximum:
+                UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
         ))
     }
 

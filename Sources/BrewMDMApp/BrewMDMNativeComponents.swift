@@ -1,4 +1,5 @@
 import AppKit
+import BrewMDMProtocol
 import BrewMDMXPC
 import SwiftUI
 
@@ -229,6 +230,165 @@ struct BrewMDMOperationCard: View {
     case .install: "Installing \(operation.targetIdentity)"
     case .upgrade: "Upgrading \(operation.targetIdentity)"
     case .uninstall: "Removing \(operation.targetIdentity)"
+    }
+  }
+}
+
+enum BrewMDMCatalogueDisposition: Equatable {
+  case installed(version: String?)
+  case installing
+  case installable
+  case caskManaged
+  case unavailable(String)
+
+  init(
+    entry: CatalogueEntryV1,
+    activeOperation: BrewMDMDaemonOperationSummary?
+  ) {
+    if activeOperation?.state == .running,
+      activeOperation?.operation == .install,
+      activeOperation?.targetIdentity == entry.identity,
+      activeOperation?.targetKind.rawValue == entry.kind.rawValue
+    {
+      self = .installing
+    } else if entry.kind == .formula, entry.selfInstallable {
+      self = .installable
+    } else if entry.kind == .cask {
+      self = .caskManaged
+    } else {
+      self = .unavailable(entry.selfInstallUnavailableReason ?? "Self-install unavailable.")
+    }
+  }
+}
+
+struct BrewMDMCatalogueEntryID: Hashable {
+  let kind: String
+  let identity: String
+}
+
+extension CatalogueEntryV1 {
+  var brewMDMStableID: BrewMDMCatalogueEntryID {
+    BrewMDMCatalogueEntryID(kind: kind.rawValue, identity: identity)
+  }
+}
+
+struct BrewMDMCatalogueRow: View {
+  let entry: CatalogueEntryV1
+  let disposition: BrewMDMCatalogueDisposition
+  let install: () -> Void
+  let installDisabled: Bool
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 10) {
+      rowContent
+      if disposition == .installable {
+        Button("Install", action: install)
+          .disabled(installDisabled)
+      }
+    }
+  }
+
+  private var rowContent: some View {
+    HStack(alignment: .center, spacing: 10) {
+      Text(entry.kind == .formula ? "f" : "c")
+        .font(.caption.monospaced().weight(.medium))
+        .frame(width: 30, height: 30)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(entry.displayName)
+          .font(.subheadline.weight(.medium))
+        Text(entry.description ?? entry.identity)
+          .font(entry.description == nil ? .caption.monospaced() : .caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 12)
+      if disposition != .installable {
+        trailing
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(rowAccessibilityLabel)
+  }
+
+  @ViewBuilder
+  private var trailing: some View {
+    switch disposition {
+    case .installed(let version):
+      BrewMDMStatusPill(
+        text: version.map { "Installed \($0)" } ?? "Installed",
+        tone: .success
+      )
+    case .installing:
+      ProgressView()
+        .accessibilityLabel("Installing")
+    case .installable:
+      EmptyView()
+    case .caskManaged:
+      Text("Casks are installed by your administrator")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.trailing)
+        .fixedSize(horizontal: false, vertical: true)
+    case .unavailable(let reason):
+      Text(reason)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.trailing)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private var rowAccessibilityLabel: String {
+    let description = entry.description ?? entry.identity
+    let dispositionText =
+      switch disposition {
+      case .installed(let version):
+        version.map { "Installed \($0)" } ?? "Installed"
+      case .installing:
+        "Installing"
+      case .installable:
+        "Available to install"
+      case .caskManaged:
+        "Casks are installed by your administrator"
+      case .unavailable(let reason):
+        reason
+      }
+    return "\(entry.displayName), \(description), \(dispositionText)"
+  }
+}
+
+struct BrewMDMCatalogueSectionHeader: View {
+  let title: String
+  let count: Int
+  let note: String?
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline) {
+      Text("\(title) · \(count)")
+        .font(.caption.weight(.semibold))
+        .textCase(.uppercase)
+      Spacer()
+      if let note {
+        Text(note)
+          .font(.caption2)
+          .foregroundStyle(.tertiary)
+      }
+    }
+  }
+}
+
+enum BrewMDMSoftwareTab: String, CaseIterable, Identifiable {
+  case catalogue
+  case requests
+
+  var id: Self { self }
+
+  var title: String {
+    switch self {
+    case .catalogue: "Catalogue"
+    case .requests: "Requests"
     }
   }
 }

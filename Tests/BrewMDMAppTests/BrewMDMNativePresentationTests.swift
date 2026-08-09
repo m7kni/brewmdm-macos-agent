@@ -232,6 +232,55 @@ struct BrewMDMNativePresentationTests {
     #expect(value.contains("blockingReason: policy-authority-changed"))
   }
 
+  @Test("maps catalogue rows to only authoritative execution dispositions")
+  func mapsCatalogueDispositions() throws {
+    let formula = catalogueEntry(
+      identity: "homebrew/core/jq",
+      kind: .formula,
+      selfInstallable: true,
+      selfInstallUnavailableReason: nil
+    )
+    let cask = catalogueEntry(
+      identity: "homebrew/cask/firefox",
+      kind: .cask,
+      selfInstallable: false,
+      selfInstallUnavailableReason: "Cask self-install is unavailable."
+    )
+    let unavailable = catalogueEntry(
+      identity: "homebrew/core/locked",
+      kind: .formula,
+      selfInstallable: false,
+      selfInstallUnavailableReason: "This formula is managed by policy."
+    )
+    let active = try runningOperation(.install, target: formula.identity)
+
+    #expect(
+      BrewMDMCatalogueDisposition(entry: formula, activeOperation: nil)
+        == .installable
+    )
+    #expect(
+      BrewMDMCatalogueDisposition(entry: cask, activeOperation: nil)
+        == .caskManaged
+    )
+    #expect(
+      BrewMDMCatalogueDisposition(entry: unavailable, activeOperation: nil)
+        == .unavailable("This formula is managed by policy.")
+    )
+    #expect(
+      BrewMDMCatalogueDisposition(entry: formula, activeOperation: active)
+        == .installing
+    )
+    #expect(
+      formula.brewMDMStableID
+        != catalogueEntry(
+          identity: formula.identity,
+          kind: .cask,
+          selfInstallable: false,
+          selfInstallUnavailableReason: "Cask self-install is unavailable."
+        ).brewMDMStableID
+    )
+  }
+
   private func enabledDestinations(
     status: BrewMDMAppStatus,
     connection: BrewMDMDaemonConnectionPresentation
@@ -243,15 +292,35 @@ struct BrewMDMNativePresentationTests {
   }
 
   private func runningOperation(
-    _ operation: HomebrewPolicyOperationV1
+    _ operation: HomebrewPolicyOperationV1,
+    target: String = "homebrew/core/example"
   ) throws -> BrewMDMDaemonOperationSummary {
     try BrewMDMDaemonOperationSummary(
       operationID: UUID(),
       operation: operation,
       targetKind: operation == .uninstall ? .cask : .formula,
-      targetIdentity: "homebrew/core/example",
+      targetIdentity: target,
       state: .running,
       finishedAt: nil
+    )
+  }
+
+  private func catalogueEntry(
+    identity: String,
+    kind: CataloguePackageKindV1,
+    selfInstallable: Bool,
+    selfInstallUnavailableReason: String?
+  ) -> CatalogueEntryV1 {
+    CatalogueEntryV1(
+      identity: identity,
+      kind: kind,
+      displayName: identity,
+      description: nil,
+      homepage: nil,
+      availableVersion: "1.0",
+      required: false,
+      selfInstallable: selfInstallable,
+      selfInstallUnavailableReason: selfInstallUnavailableReason
     )
   }
 }

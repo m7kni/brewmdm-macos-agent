@@ -8,6 +8,7 @@ struct BrewMDMMainView: View {
   @State private var selection: BrewMDMMainDestination? = .overview
   @State private var catalogueSearch = ""
   @State private var pendingInstall: CatalogueEntryV1?
+  @State private var softwareTab = BrewMDMSoftwareTab.catalogue
   @State private var requestKind = CataloguePackageKindV1.formula
   @State private var requestIdentity = ""
   @State private var requestJustification = ""
@@ -108,7 +109,7 @@ struct BrewMDMMainView: View {
     case .overview:
       overview
     case .software:
-      scrollablePane { softwarePane }
+      softwarePane
     case .activity:
       scrollablePane { activityPane }
     case .enrollment:
@@ -243,7 +244,7 @@ struct BrewMDMMainView: View {
 
   @ViewBuilder
   private var requestSummaryPanel: some View {
-    if case .available(_, let requests) = viewModel.cataloguePresentation,
+    if case .available(_, let requests, _) = viewModel.cataloguePresentation,
       !requests.isEmpty
     {
       GroupBox("Your requests") {
@@ -263,39 +264,132 @@ struct BrewMDMMainView: View {
   }
 
   private var softwarePane: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      GroupBox("Self-service catalogue") {
-        VStack(alignment: .leading, spacing: 12) {
-          switch viewModel.cataloguePresentation {
-          case .loading:
-            ProgressView("Loading authorised catalogue…")
-          case .available(let entries, let requests):
-            TextField("Search permitted software", text: $catalogueSearch)
-            if filteredEntries(entries).isEmpty {
-              Text("No authorised software matches this search.")
-                .foregroundStyle(.secondary)
-            } else {
-              ForEach(filteredEntries(entries), id: \.identity) { entry in
-                catalogueEntry(entry)
-              }
-            }
-            Divider()
-            requestForm
-            requestOutcomes(requests)
-          case .unavailable(let reason):
-            Text(reason)
-            Text(
-              "Formula installation and package requests cannot be started until the daemon supplies an authorised catalogue."
-            )
-            .foregroundStyle(.secondary)
-          }
-          LabeledContent("Cask install", value: "Unavailable")
-          Text("Cask install and upgrade remain fail-closed in the companion app.")
-            .foregroundStyle(.secondary)
+    VStack(spacing: 0) {
+      Picker("Software", selection: $softwareTab) {
+        ForEach(BrewMDMSoftwareTab.allCases) { tab in
+          Text(tab.title).tag(tab)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .pickerStyle(.segmented)
+      .padding()
+
+      switch softwareTab {
+      case .catalogue:
+        catalogueList
+      case .requests:
+        requestList
       }
     }
+  }
+
+  private var catalogueList: some View {
+    List {
+      switch viewModel.cataloguePresentation {
+      case .loading:
+        ProgressView("Loading authorised catalogue…")
+      case .available(let entries, _, _):
+        let filtered = filteredEntries(entries)
+        let required = filtered.filter(\.required)
+        let available = filtered.filter { !$0.required }
+
+        if entries.isEmpty {
+          Text("Your administrator has not authorised any software for this Mac yet.")
+            .foregroundStyle(.secondary)
+        } else if filtered.isEmpty {
+          Text("No authorised software matches this search.")
+            .foregroundStyle(.secondary)
+        } else {
+          Section {
+            ForEach(required, id: \.brewMDMStableID) { entry in
+              BrewMDMCatalogueRow(
+                entry: entry,
+                disposition: catalogueDisposition(for: entry),
+                install: { pendingInstall = entry },
+                installDisabled: viewModel.isCatalogueActionRunning
+              )
+            }
+          } header: {
+            BrewMDMCatalogueSectionHeader(
+              title: "Required by policy",
+              count: required.count,
+              note: "Installed for you automatically"
+            )
+            .accessibilityIdentifier("brewmdm-catalogue-section-required")
+          }
+
+          Section {
+            ForEach(available, id: \.brewMDMStableID) { entry in
+              BrewMDMCatalogueRow(
+                entry: entry,
+                disposition: catalogueDisposition(for: entry),
+                install: { pendingInstall = entry },
+                installDisabled: viewModel.isCatalogueActionRunning
+              )
+            }
+          } header: {
+            BrewMDMCatalogueSectionHeader(
+              title: "Available to install",
+              count: available.count,
+              note: "Approved for you already — no ticket needed"
+            )
+            .accessibilityIdentifier("brewmdm-catalogue-section-available")
+          }
+        }
+
+        Section {
+          Text("Nothing installs until the server authorises it.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } footer: {
+          Text(catalogueCountText(filteredCount: filtered.count, totalCount: entries.count))
+        }
+      case .unavailable(let reason):
+        Text(reason)
+        Text(
+          "Formula installation and package requests cannot be started until the daemon supplies an authorised catalogue."
+        )
+        .foregroundStyle(.secondary)
+      }
+    }
+    .listStyle(.inset)
+    .searchable(
+      text: $catalogueSearch,
+      prompt: "Search \(catalogueSearchCount) packages"
+    )
+    .accessibilityIdentifier("brewmdm-catalogue-list")
+  }
+
+  private var requestList: some View {
+    List {
+      switch viewModel.cataloguePresentation {
+      case .loading:
+        ProgressView("Loading authorised catalogue…")
+      case .available(_, let requests, let justificationUTF8BytesMaximum):
+        Section {
+          requestForm(justificationUTF8BytesMaximum: justificationUTF8BytesMaximum)
+        }
+        .accessibilityIdentifier("brewmdm-request-form")
+
+        Section("Your requests") {
+          if requests.isEmpty {
+            Text("You have not asked for anything yet.")
+              .foregroundStyle(.secondary)
+          } else {
+            ForEach(requests, id: \.requestId) { request in
+              requestOutcome(request)
+            }
+          }
+        }
+      case .unavailable(let reason):
+        Text(reason)
+        Text(
+          "Formula installation and package requests cannot be started until the daemon supplies an authorised catalogue."
+        )
+        .foregroundStyle(.secondary)
+      }
+    }
+    .listStyle(.inset)
+    .accessibilityIdentifier("brewmdm-request-list")
   }
 
   private var activityPane: some View {
@@ -519,49 +613,26 @@ struct BrewMDMMainView: View {
     )
   }
 
-  private func catalogueEntry(_ entry: CatalogueEntryV1) -> some View {
+  private func requestForm(justificationUTF8BytesMaximum: UInt64) -> some View {
     VStack(alignment: .leading) {
-      HStack {
-        Text(entry.displayName)
-          .font(.subheadline)
-        if entry.required {
-          Text("Required")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      }
-      Text(entry.identity)
-        .font(.caption.monospaced())
-        .textSelection(.enabled)
-      if let description = entry.description {
-        Text(description)
-          .foregroundStyle(.secondary)
-      }
-      if entry.selfInstallable, entry.kind == .formula {
-        Button("Install") { pendingInstall = entry }
-          .disabled(viewModel.isCatalogueActionRunning)
-      } else {
-        Text(entry.selfInstallUnavailableReason ?? "Self-install unavailable.")
-          .foregroundStyle(.secondary)
-      }
-    }
-    .padding(.vertical, 2)
-  }
-
-  private var requestForm: some View {
-    VStack(alignment: .leading) {
-      Text("Request other software")
-        .font(.subheadline)
-      Picker("Package kind", selection: $requestKind) {
+      Text("Ask for something that is not in the catalogue")
+        .font(.headline)
+      Text("Your administrator decides. Nothing is installed by submitting this.")
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      Picker("Kind", selection: $requestKind) {
         Text("Formula").tag(CataloguePackageKindV1.formula)
         Text("Cask").tag(CataloguePackageKindV1.cask)
       }
       .pickerStyle(.segmented)
-      TextField("Tap/package identity", text: $requestIdentity)
+      TextField("Package identity", text: $requestIdentity)
       TextField("Why you need it", text: $requestJustification, axis: .vertical)
         .lineLimit(2...4)
-      Text("Justification limit: \(CatalogueLimitsV1.justificationUtf8BytesMaximum) UTF-8 bytes.")
+      Text("Plain language is fine. Your administrator sees this.")
         .font(.caption)
+        .foregroundStyle(.secondary)
+      Text("\(requestJustification.utf8.count) / \(justificationUTF8BytesMaximum) bytes")
+        .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
       Button("Submit request") {
         let kind = requestKind
@@ -580,29 +651,27 @@ struct BrewMDMMainView: View {
           || requestIdentity.isEmpty
           || requestJustification.isEmpty
           || UInt64(requestJustification.utf8.count)
-            > CatalogueLimitsV1.justificationUtf8BytesMaximum
+            > justificationUTF8BytesMaximum
       )
     }
   }
 
-  @ViewBuilder
-  private func requestOutcomes(_ requests: [CatalogueRequestV1]) -> some View {
-    if !requests.isEmpty {
-      Divider()
-      Text("Your requests")
-        .font(.subheadline)
-      ForEach(requests, id: \.requestId) { request in
-        VStack(alignment: .leading) {
-          Text(request.identity)
+  private func requestOutcome(_ request: CatalogueRequestV1) -> some View {
+    HStack(alignment: .top) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(request.identity)
+          .font(.subheadline.monospaced())
+        if let detail = requestDetail(request) {
+          Text(detail)
             .font(.caption)
-          LabeledContent("State", value: request.state.rawValue.capitalized)
-          if let reason = request.rejectionReason {
-            Text(reason)
-              .foregroundStyle(.secondary)
-          }
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
+      Spacer(minLength: 12)
+      requestPill(request.state)
     }
+    .accessibilityElement(children: .contain)
   }
 
   private func requestPill(_ state: CatalogueRequestStateV1) -> some View {
@@ -624,6 +693,54 @@ struct BrewMDMMainView: View {
       $0.displayName.localizedLowercase.contains(query)
         || $0.identity.localizedLowercase.contains(query)
         || ($0.description?.localizedLowercase.contains(query) ?? false)
+    }
+  }
+
+  private var catalogueSearchCount: Int {
+    guard case .available(let entries, _, _) = viewModel.cataloguePresentation else {
+      return 0
+    }
+    return entries.count
+  }
+
+  private func catalogueDisposition(
+    for entry: CatalogueEntryV1
+  ) -> BrewMDMCatalogueDisposition {
+    BrewMDMCatalogueDisposition(
+      entry: entry,
+      activeOperation: viewModel.activeOperation
+    )
+  }
+
+  private func catalogueCountText(filteredCount: Int, totalCount: Int) -> String {
+    guard filteredCount > 0 else { return "Showing 0-0 of \(totalCount)" }
+    return "Showing 1-\(filteredCount) of \(totalCount)"
+  }
+
+  private func requestDetail(_ request: CatalogueRequestV1) -> String? {
+    switch request.state {
+    case .pending:
+      "Submitted \(relativeTime(request.createdAt))"
+    case .approved:
+      "Added to your catalogue. Install it from Catalogue."
+    case .rejected:
+      request.rejectionReason
+    case .withdrawn:
+      "Withdrawn before it was decided."
+    }
+  }
+
+  private func relativeTime(_ timestamp: UInt64) -> String {
+    let elapsed = max(0, Int(Date().timeIntervalSince1970) - Int(timestamp))
+    return switch elapsed {
+    case 0..<60:
+      "0m ago"
+    case 60..<3_600:
+      "\(elapsed / 60)m ago"
+    case 3_600..<86_400:
+      "\(elapsed / 3_600)h ago"
+    default:
+      "\(elapsed / 86_400)d ago"
     }
   }
 
