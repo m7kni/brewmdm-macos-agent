@@ -58,6 +58,31 @@ struct EndpointUpdateTestRootVerifierTests {
         )
     }
 
+    @Test("accepts a signed manifest with server-assigned channel and rollout ring")
+    func admitsServerAssignedChannelAndRolloutRing() throws {
+        let fixture = try endpointUpdateActiveStagingFixture()
+        let packageData = try #require(Data(base64Encoded: fixture.packageBase64))
+        let stager = EndpointUpdateStager(
+            store: InMemoryEndpointUpdateStore(),
+            rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
+            verifier: EndpointUpdateTestRootSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: fixture.manifest.packageIdentifier,
+                developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                agentVersion: fixture.manifest.releaseVersion,
+                macOSVersion: fixture.manifest.compatibility.minimumMacOSVersion
+            ),
+            now: { fixture.manifest.issuedAt + 1 }
+        )
+
+        let staged = try stager.stage(
+            manifestTransport: try JSONEncoder().encode(fixture.manifest),
+            packageData: packageData
+        )
+
+        #expect(staged.manifest == fixture.manifest)
+    }
+
     @Test("proves signed staging update and rollback through the real floor while keeping roots separate")
     func provesStagingUpdateAndRollbackEndToEnd() throws {
         let fixture = try endpointUpdateActiveStagingFixture()
@@ -91,9 +116,7 @@ struct EndpointUpdateTestRootVerifierTests {
                 packageIdentifier: fixture.manifest.packageIdentifier,
                 developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
                 agentVersion: fixture.manifest.releaseVersion,
-                macOSVersion: fixture.manifest.compatibility.minimumMacOSVersion,
-                channel: fixture.manifest.channel,
-                rolloutRing: fixture.manifest.rolloutRing
+                macOSVersion: fixture.manifest.compatibility.minimumMacOSVersion
             ),
             now: { fixture.manifest.issuedAt + 1 }
         )

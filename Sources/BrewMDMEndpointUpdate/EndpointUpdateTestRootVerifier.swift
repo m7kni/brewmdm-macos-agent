@@ -17,23 +17,17 @@ package struct EndpointUpdateTarget: Equatable, Sendable {
     package let developerTeamIdentifier: String
     package let agentVersion: String
     package let macOSVersion: String
-    package let channel: EndpointUpdateChannelV1
-    package let rolloutRing: EndpointUpdateRolloutRingV1
 
     package init(
         packageIdentifier: String,
         developerTeamIdentifier: String,
         agentVersion: String,
-        macOSVersion: String,
-        channel: EndpointUpdateChannelV1,
-        rolloutRing: EndpointUpdateRolloutRingV1
+        macOSVersion: String
     ) {
         self.packageIdentifier = packageIdentifier
         self.developerTeamIdentifier = developerTeamIdentifier
         self.agentVersion = agentVersion
         self.macOSVersion = macOSVersion
-        self.channel = channel
-        self.rolloutRing = rolloutRing
     }
 }
 
@@ -287,8 +281,6 @@ package struct EndpointUpdateStager<
     private func matchesTarget(_ manifest: EndpointUpdateManifestV1) -> Bool {
         manifest.packageIdentifier == target.packageIdentifier
             && manifest.developerTeamIdentifier == target.developerTeamIdentifier
-            && manifest.channel == target.channel
-            && manifest.rolloutRing == target.rolloutRing
             && Self.version(target.agentVersion, isWithin: manifest.compatibility.minimumAgentVersion...manifest.compatibility.maximumAgentVersion)
             && Self.version(target.macOSVersion, isWithin: manifest.compatibility.minimumMacOSVersion...manifest.compatibility.maximumMacOSVersion)
     }

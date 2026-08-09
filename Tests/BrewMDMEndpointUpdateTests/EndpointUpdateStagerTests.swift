@@ -55,7 +55,7 @@ struct EndpointUpdateStagerTests {
         )
     }
 
-    @Test("requires the exact package, team, compatibility, channel, and ring target")
+    @Test("requires the exact package, team, and compatibility target")
     func requiresExactTarget() throws {
         let fixture = try stagingFixture()
         let substitutions: [EndpointUpdateTarget] = [
@@ -63,49 +63,25 @@ struct EndpointUpdateStagerTests {
                 packageIdentifier: "io.brewmdm.other",
                 developerTeamIdentifier: fixture.target.developerTeamIdentifier,
                 agentVersion: fixture.target.agentVersion,
-                macOSVersion: fixture.target.macOSVersion,
-                channel: fixture.target.channel,
-                rolloutRing: fixture.target.rolloutRing
+                macOSVersion: fixture.target.macOSVersion
             ),
             EndpointUpdateTarget(
                 packageIdentifier: fixture.target.packageIdentifier,
                 developerTeamIdentifier: "ZYXWV98765",
                 agentVersion: fixture.target.agentVersion,
-                macOSVersion: fixture.target.macOSVersion,
-                channel: fixture.target.channel,
-                rolloutRing: fixture.target.rolloutRing
+                macOSVersion: fixture.target.macOSVersion
             ),
             EndpointUpdateTarget(
                 packageIdentifier: fixture.target.packageIdentifier,
                 developerTeamIdentifier: fixture.target.developerTeamIdentifier,
                 agentVersion: "0.1.0",
-                macOSVersion: fixture.target.macOSVersion,
-                channel: fixture.target.channel,
-                rolloutRing: fixture.target.rolloutRing
+                macOSVersion: fixture.target.macOSVersion
             ),
             EndpointUpdateTarget(
                 packageIdentifier: fixture.target.packageIdentifier,
                 developerTeamIdentifier: fixture.target.developerTeamIdentifier,
                 agentVersion: fixture.target.agentVersion,
-                macOSVersion: "28.0",
-                channel: fixture.target.channel,
-                rolloutRing: fixture.target.rolloutRing
-            ),
-            EndpointUpdateTarget(
-                packageIdentifier: fixture.target.packageIdentifier,
-                developerTeamIdentifier: fixture.target.developerTeamIdentifier,
-                agentVersion: fixture.target.agentVersion,
-                macOSVersion: fixture.target.macOSVersion,
-                channel: .beta,
-                rolloutRing: fixture.target.rolloutRing
-            ),
-            EndpointUpdateTarget(
-                packageIdentifier: fixture.target.packageIdentifier,
-                developerTeamIdentifier: fixture.target.developerTeamIdentifier,
-                agentVersion: fixture.target.agentVersion,
-                macOSVersion: fixture.target.macOSVersion,
-                channel: fixture.target.channel,
-                rolloutRing: .early
+                macOSVersion: "28.0"
             ),
         ]
 
@@ -265,9 +241,7 @@ private func makeStager(
             packageIdentifier: manifest.packageIdentifier,
             developerTeamIdentifier: manifest.developerTeamIdentifier,
             agentVersion: manifest.compatibility.minimumAgentVersion,
-            macOSVersion: manifest.compatibility.minimumMacOSVersion,
-            channel: manifest.channel,
-            rolloutRing: manifest.rolloutRing
+            macOSVersion: manifest.compatibility.minimumMacOSVersion
         ),
         now: { manifest.issuedAt }
     )
@@ -299,9 +273,7 @@ private func stagingFixture() throws -> StagingFixture {
             packageIdentifier: manifest.packageIdentifier,
             developerTeamIdentifier: manifest.developerTeamIdentifier,
             agentVersion: manifest.compatibility.minimumAgentVersion,
-            macOSVersion: manifest.compatibility.minimumMacOSVersion,
-            channel: manifest.channel,
-            rolloutRing: manifest.rolloutRing
+            macOSVersion: manifest.compatibility.minimumMacOSVersion
         )
     )
 }

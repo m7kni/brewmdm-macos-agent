@@ -1,0 +1,139 @@
+import BrewMDMProtocol
+import Foundation
+
+package enum EndpointUpdateHTTPMethod: Equatable, Sendable {
+  case get
+  case post
+}
+
+package struct EndpointUpdateHTTPRequest: Equatable, Sendable {
+  package let method: EndpointUpdateHTTPMethod
+  package let path: String
+  package let contentType: String?
+  package let body: Data?
+}
+
+package struct EndpointUpdateHTTPResponse: Equatable, Sendable {
+  package let statusCode: Int
+  package let contentType: String?
+  package let contentEncoding: String?
+  package let cacheControl: String?
+  package let body: Data
+}
+
+package protocol EndpointUpdateHTTPTransport: Sendable {
+  func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse
+}
+
+package enum EndpointUpdateDeliveryError: Error, Equatable, Sendable {
+  case invalidRequest
+  case transportFailed
+  case cancelled
+  case unexpectedStatus(Int)
+  case unexpectedHeaders
+  case strictDecodeFailed
+}
+
+package struct EndpointUpdateDeliveryClient: Sendable {
+  private let transport: any EndpointUpdateHTTPTransport
+
+  package init(transport: any EndpointUpdateHTTPTransport) {
+    self.transport = transport
+  }
+
+  package func resolve() async throws -> EndpointUpdateResolveResponseV1 {
+    let response = try await send(
+      EndpointUpdateHTTPRequest(
+        method: .get,
+        path: "/agent/v1/endpoint-update/resolve",
+        contentType: nil,
+        body: nil
+      ))
+    guard response.statusCode == 200 else {
+      throw EndpointUpdateDeliveryError.unexpectedStatus(response.statusCode)
+    }
+    guard response.contentType == "application/json",
+      response.contentEncoding == nil,
+      response.cacheControl == "no-store"
+    else {
+      throw EndpointUpdateDeliveryError.unexpectedHeaders
+    }
+    do {
+      return try EndpointUpdateProtocolV1.decodeResolveResponse(response.body)
+    } catch {
+      throw EndpointUpdateDeliveryError.strictDecodeFailed
+    }
+  }
+
+  package func reportStaged(manifestID: String) async throws {
+    let body: Data
+    do {
+      body = try JSONSerialization.data(
+        withJSONObject: ["manifestId": manifestID],
+        options: [.sortedKeys]
+      )
+      _ = try EndpointUpdateProtocolV1.decodeStageRequest(body)
+    } catch {
+      throw EndpointUpdateDeliveryError.invalidRequest
+    }
+    let response = try await send(
+      EndpointUpdateHTTPRequest(
+        method: .post,
+        path: "/agent/v1/endpoint-update/stages",
+        contentType: "application/json",
+        body: body
+      ))
+    try validateReceipt(response)
+  }
+
+  package func reportTerminalOutcome(
+    manifestID: String,
+    outcome: EndpointUpdateTerminalOutcomeV1
+  ) async throws {
+    let body: Data
+    do {
+      body = try JSONSerialization.data(
+        withJSONObject: ["manifestId": manifestID, "outcome": outcome.rawValue],
+        options: [.sortedKeys]
+      )
+      _ = try EndpointUpdateProtocolV1.decodeTerminalOutcomeRequest(body)
+    } catch {
+      throw EndpointUpdateDeliveryError.invalidRequest
+    }
+    let response = try await send(
+      EndpointUpdateHTTPRequest(
+        method: .post,
+        path: "/agent/v1/endpoint-update/outcomes",
+        contentType: "application/json",
+        body: body
+      ))
+    try validateReceipt(response)
+  }
+
+  private func send(_ request: EndpointUpdateHTTPRequest) async throws
+    -> EndpointUpdateHTTPResponse
+  {
+    do {
+      return try await transport.send(request)
+    } catch is CancellationError {
+      throw EndpointUpdateDeliveryError.cancelled
+    } catch {
+      throw EndpointUpdateDeliveryError.transportFailed
+    }
+  }
+
+  private func validateReceipt(_ response: EndpointUpdateHTTPResponse) throws {
+    guard response.statusCode == 204 else {
+      throw EndpointUpdateDeliveryError.unexpectedStatus(response.statusCode)
+    }
+    guard response.contentType == nil,
+      response.contentEncoding == nil,
+      response.cacheControl == "no-store"
+    else {
+      throw EndpointUpdateDeliveryError.unexpectedHeaders
+    }
+    guard response.body.isEmpty else {
+      throw EndpointUpdateDeliveryError.strictDecodeFailed
+    }
+  }
+}
