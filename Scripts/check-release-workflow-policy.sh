@@ -67,9 +67,10 @@ test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$protocol_revision" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          BREWMDM_CONTAINMENT_RUNTIME_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/homebrew-containment-runtime-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail
 
 # Exactly ONE repository secret may appear, and it must be the protocol deploy
 # key: actions/checkout needs it before any step could fetch it, and ci.yml
@@ -144,23 +145,23 @@ for input in \
     minimum_macos_version \
     maximum_macos_version \
     channel \
-    rollout_ring \
     rollback_floor
 do
     variable=$(printf '%s' "$input" | tr '[:lower:]' '[:upper:]')
     test "$(grep -Fxc "      BREWMDM_ENDPOINT_UPDATE_$variable: \${{ inputs.$input }}" "$workflow")" -eq 1 || fail
 done
-test "$(grep -Fxc '          - canary' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          - early' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          - broad' "$workflow")" -eq 1 || fail
-if grep -Fq '          - general' "$workflow"; then
+if grep -Fq 'rollout_ring:' "$workflow" || grep -Fq 'inputs.rollout_ring' "$workflow"; then
     fail
 fi
 test "$(grep -Fxc '          test -n "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          printf '\''%s'\'' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            xcrun swift Packaging/generate-endpoint-update-manifest.swift' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            "$endpoint_update_manifest" "$artifact_output/"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          for rollout_ring in canary early broad; do' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            endpoint_update_manifest="$product_package.$rollout_ring.endpoint-update-manifest.json"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING="$rollout_ring" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '              xcrun swift Packaging/generate-endpoint-update-manifest.swift' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            cp "$endpoint_update_manifest" "$artifact_output/"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          done' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fxc '/usr/bin/xcrun notarytool submit "$product_pkg" \' "$packager")" -eq 1 || fail
 test "$(grep -Fxc '    --key "$BREWMDM_NOTARY_KEY" \' "$packager")" -eq 1 || fail
@@ -175,7 +176,7 @@ test "$(grep -Fxc 'BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNT
 # never be confused. The test-only escape hatch may appear ONLY as the gated
 # variable set by the build-variant case below -- never as a literal
 # assignment, and never in the packager. A production build leaves it empty.
-test "$(grep -Fxc '          BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            test) expected_root_eligibility=test-only; endpoint_update_allow_test_only=1 ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            production) expected_root_eligibility=production; endpoint_update_allow_test_only= ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT"; exit 1 ;;' "$workflow")" -eq 1 || fail

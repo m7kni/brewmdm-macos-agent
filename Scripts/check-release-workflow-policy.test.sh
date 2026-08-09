@@ -14,6 +14,25 @@ expect_failure() {
     candidate_workflow=$2
     candidate_packager=$3
     candidate_preinstall=${4:-$preinstall}
+    if [ "$candidate_workflow" != "$workflow" ]; then
+        if cmp -s "$workflow" "$candidate_workflow"; then
+            echo "release workflow policy mutation made no change: $name" >&2
+            exit 1
+        fi
+    elif [ "$candidate_packager" != "$packager" ]; then
+        if cmp -s "$packager" "$candidate_packager"; then
+            echo "release workflow policy mutation made no change: $name" >&2
+            exit 1
+        fi
+    elif [ "$candidate_preinstall" != "$preinstall" ]; then
+        if cmp -s "$preinstall" "$candidate_preinstall"; then
+            echo "release workflow policy mutation made no change: $name" >&2
+            exit 1
+        fi
+    else
+        echo "release workflow policy mutation has no candidate: $name" >&2
+        exit 1
+    fi
     if "$checker" "$candidate_workflow" "$candidate_packager" "$candidate_preinstall" \
         >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
         echo "release workflow policy unexpectedly accepted $name" >&2
@@ -141,12 +160,33 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure missing-update-manifest-signing "$temporary_root/workflow.yml" "$packager"
 
+# A dispatch must not choose one ring: release creation requires three manifests
+# for the same package, and the fixed loop must produce each one.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/for rollout_ring in canary early broad; do/for rollout_ring in canary broad; do/' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-early-release-manifest "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/endpoint_update_manifest="\$product_package\.\$rollout_ring\.endpoint-update-manifest\.json"/endpoint_update_manifest="\$product_package.endpoint-update-manifest.json"/' \
+    "$temporary_root/workflow.yml"
+expect_failure non-distinct-release-manifest-paths "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING="\$rollout_ring"/BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING=canary/' \
+    "$temporary_root/workflow.yml"
+expect_failure fixed-release-manifest-ring "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+printf '\n      rollout_ring:\n' >> "$temporary_root/workflow.yml"
+expect_failure restored-dispatch-ring "$temporary_root/workflow.yml" "$packager"
+
 # Test builds are supported, but only through the gated build-variant case. An
 # unconditional escape hatch must still fail: that is the difference between
 # "this build is declared a test build" and "any build may sign with test roots".
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/BREWMDM_VERSION="\$BREWMDM_VERSION_INPUT" \\/BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 \\/' \
+    's/BREWMDM_VERSION="\$BREWMDM_VERSION_INPUT" \\\n/BREWMDM_VERSION="\$BREWMDM_VERSION_INPUT" \\\n            BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 \\\n/' \
     "$temporary_root/workflow.yml"
 expect_failure test-root-release-signing "$temporary_root/workflow.yml" "$packager"
 
