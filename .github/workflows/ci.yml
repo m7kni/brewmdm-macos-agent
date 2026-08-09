@@ -119,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           Packaging/test-package-skeleton.sh
-          Packaging/test-release-metadata.sh
+          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-6bf9e86ef2e2b2f8363be0f005e8560cbe6e214a" Packaging/test-release-metadata.sh
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})

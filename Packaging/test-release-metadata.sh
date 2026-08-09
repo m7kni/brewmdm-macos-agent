@@ -4,7 +4,8 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-release-metadata-test.XXXXXX")
 trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
-limits="$repo_root/.build/checkouts/protocol/schema/endpoint-update-limits.v1.json"
+protocol_root=${BREWMDM_PROTOCOL_ROOT:-"$repo_root/.build/checkouts/protocol"}
+limits="$protocol_root/schema/endpoint-update-limits.v1.json"
 test -f "$limits"
 maximum_package_size=$(/usr/bin/plutil -extract maximumPackageSizeBytes raw -o - "$limits")
 
