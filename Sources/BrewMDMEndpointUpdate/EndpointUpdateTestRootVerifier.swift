@@ -175,7 +175,10 @@ package struct EndpointUpdateStager<
         self.now = now
     }
 
-    package func admit(manifestTransport: Data) throws -> EndpointUpdateAdmission {
+    package func admit(
+        manifestTransport: Data,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) throws -> EndpointUpdateAdmission {
         guard let manifest = verifier.verifyManifestTransport(manifestTransport) else {
             throw EndpointUpdateStagingError.rejected
         }
@@ -184,6 +187,23 @@ package struct EndpointUpdateStager<
         }
         guard matchesTarget(manifest) else {
             throw EndpointUpdateStagingError.rejected
+        }
+        if let rollbackAuthorization {
+            guard rollbackAuthorization.directive.toManifestDigest
+                == (try? EndpointUpdateProtocolV1.manifestDigest(manifest))
+            else {
+                throw EndpointUpdateStagingError.rejected
+            }
+        } else {
+            let currentFloor: UInt64?
+            do {
+                currentFloor = try rollbackFloorStore.current()
+            } catch {
+                throw EndpointUpdateStagingError.persistence
+            }
+            guard currentFloor.map({ manifest.rollbackFloor >= $0 }) ?? true else {
+                throw EndpointUpdateStagingError.rollbackFloor
+            }
         }
         return EndpointUpdateAdmission(manifest: manifest)
     }
@@ -194,7 +214,8 @@ package struct EndpointUpdateStager<
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) throws -> EndpointUpdateStagedPackage {
         let manifest = admission.manifest
-        guard packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
+        guard manifest.expiresAt > now(),
+              packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
               packageData.count == manifest.packageSizeBytes,
               DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: packageData))) == manifest.packageSha256 else {
             throw EndpointUpdateStagingError.rejected
@@ -297,11 +318,32 @@ package struct EndpointUpdateStager<
             && compare(parsedCandidate, parsedMaximum) != .orderedDescending
     }
 
-    private static func parseVersion(_ value: String) -> [UInt64]? {
-        let components = value.split(separator: ".", omittingEmptySubsequences: false)
+    private struct ParsedVersion {
+        let core: [UInt64]
+        let prerelease: [VersionIdentifier]?
+    }
+
+    private enum VersionIdentifier {
+        case numeric(UInt64)
+        case text(String)
+    }
+
+    private static func parseVersion(_ value: String) -> ParsedVersion? {
+        let buildParts = value.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
+        guard !buildParts[0].isEmpty,
+              buildParts.count == 1 || !buildParts[1].isEmpty
+        else {
+            return nil
+        }
+        let releaseParts = buildParts[0].split(
+            separator: "-",
+            maxSplits: 1,
+            omittingEmptySubsequences: false
+        )
+        let components = releaseParts[0].split(separator: ".", omittingEmptySubsequences: false)
         guard !components.isEmpty else { return nil }
-        var parsed: [UInt64] = []
-        parsed.reserveCapacity(components.count)
+        var core: [UInt64] = []
+        core.reserveCapacity(components.count)
         for component in components {
             guard !component.isEmpty,
                   component.allSatisfy({ $0.isASCII && $0.isNumber }),
@@ -309,23 +351,89 @@ package struct EndpointUpdateStager<
             else {
                 return nil
             }
-            parsed.append(numeric)
+            core.append(numeric)
         }
-        return parsed
+
+        let prerelease: [VersionIdentifier]?
+        if releaseParts.count == 1 {
+            prerelease = nil
+        } else {
+            let identifiers = releaseParts[1].split(
+                separator: ".",
+                omittingEmptySubsequences: false
+            )
+            guard !identifiers.isEmpty,
+                  identifiers.allSatisfy({ identifier in
+                      !identifier.isEmpty
+                          && identifier.allSatisfy({
+                              $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-")
+                          })
+                  })
+            else {
+                return nil
+            }
+            prerelease = identifiers.map { identifier in
+                if identifier.allSatisfy({ $0.isNumber }), let numeric = UInt64(identifier) {
+                    return .numeric(numeric)
+                }
+                return .text(String(identifier))
+            }
+        }
+        return ParsedVersion(core: core, prerelease: prerelease)
     }
 
-    private static func compare(_ lhs: [UInt64], _ rhs: [UInt64]) -> ComparisonResult {
-        let shared = min(lhs.count, rhs.count)
-        for index in lhs.indices.prefix(shared) {
-            if lhs[index] < rhs[index] { return .orderedAscending }
-            if lhs[index] > rhs[index] { return .orderedDescending }
+    private static func compare(_ lhs: ParsedVersion, _ rhs: ParsedVersion) -> ComparisonResult {
+        let sharedCore = min(lhs.core.count, rhs.core.count)
+        for index in lhs.core.indices.prefix(sharedCore) {
+            if lhs.core[index] < rhs.core[index] { return .orderedAscending }
+            if lhs.core[index] > rhs.core[index] { return .orderedDescending }
         }
-        if lhs.count == rhs.count { return .orderedSame }
-        let remainder = lhs.count > rhs.count ? lhs.dropFirst(shared) : rhs.dropFirst(shared)
-        guard remainder.allSatisfy({ $0 == 0 }) else {
-            return lhs.count > rhs.count ? .orderedDescending : .orderedAscending
+        if lhs.core.count != rhs.core.count {
+            let remainder = lhs.core.count > rhs.core.count
+                ? lhs.core.dropFirst(sharedCore) : rhs.core.dropFirst(sharedCore)
+            if !remainder.allSatisfy({ $0 == 0 }) {
+                return lhs.core.count > rhs.core.count ? .orderedDescending : .orderedAscending
+            }
         }
-        return .orderedSame
+
+        switch (lhs.prerelease, rhs.prerelease) {
+        case (nil, nil):
+            return .orderedSame
+        case (nil, .some):
+            return .orderedDescending
+        case (.some, nil):
+            return .orderedAscending
+        case let (.some(lhsIdentifiers), .some(rhsIdentifiers)):
+            let sharedIdentifiers = min(lhsIdentifiers.count, rhsIdentifiers.count)
+            for index in lhsIdentifiers.indices.prefix(sharedIdentifiers) {
+                let comparison = compare(
+                    lhsIdentifiers[index],
+                    rhsIdentifiers[index]
+                )
+                if comparison != .orderedSame { return comparison }
+            }
+            if lhsIdentifiers.count == rhsIdentifiers.count { return .orderedSame }
+            return lhsIdentifiers.count < rhsIdentifiers.count
+                ? .orderedAscending : .orderedDescending
+        }
+    }
+
+    private static func compare(
+        _ lhs: VersionIdentifier,
+        _ rhs: VersionIdentifier
+    ) -> ComparisonResult {
+        switch (lhs, rhs) {
+        case let (.numeric(lhsValue), .numeric(rhsValue)):
+            if lhsValue == rhsValue { return .orderedSame }
+            return lhsValue < rhsValue ? .orderedAscending : .orderedDescending
+        case (.numeric, .text):
+            return .orderedAscending
+        case (.text, .numeric):
+            return .orderedDescending
+        case let (.text(lhsValue), .text(rhsValue)):
+            if lhsValue == rhsValue { return .orderedSame }
+            return lhsValue < rhsValue ? .orderedAscending : .orderedDescending
+        }
     }
 }
 

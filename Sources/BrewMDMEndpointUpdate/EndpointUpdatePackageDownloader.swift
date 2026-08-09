@@ -62,19 +62,28 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
     package func downloadAndStage<
         Store: EndpointUpdateStagingStore,
         Floor: EndpointUpdateRollbackFloorStore,
-        Verifier: EndpointUpdateSignatureVerifier
+        Verifier: EndpointUpdateSignatureVerifier,
+        Assessor: EndpointUpdatePackageAssessing
     >(
         manifestTransport: Data,
         stager: EndpointUpdateStager<Store, Floor, Verifier>,
+        assessor: Assessor,
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) async throws -> EndpointUpdateStagedPackage {
-        let admission = try stager.admit(manifestTransport: manifestTransport)
+        let admission = try stager.admit(
+            manifestTransport: manifestTransport,
+            rollbackAuthorization: rollbackAuthorization
+        )
         let response = try await response(for: admission.manifest.manifestId)
         try validate(response.head, admission: admission)
         let packageData = try await collect(
             response.body,
             expectedSize: admission.manifest.packageSizeBytes,
             expectedSHA256: admission.manifest.packageSha256
+        )
+        _ = try assessor.assess(
+            packageData: packageData,
+            manifest: admission.manifest
         )
         return try stager.stage(
             admission,

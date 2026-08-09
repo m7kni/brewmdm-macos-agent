@@ -19,6 +19,20 @@ package struct EndpointUpdateHTTPResponse: Equatable, Sendable {
   package let contentEncoding: String?
   package let cacheControl: String?
   package let body: Data
+
+  package init(
+    statusCode: Int,
+    contentType: String?,
+    contentEncoding: String?,
+    cacheControl: String?,
+    body: Data
+  ) {
+    self.statusCode = statusCode
+    self.contentType = contentType
+    self.contentEncoding = contentEncoding
+    self.cacheControl = cacheControl
+    self.body = body
+  }
 }
 
 package protocol EndpointUpdateHTTPTransport: Sendable {

@@ -16,11 +16,46 @@ struct EndpointUpdatePackageDownloaderTests {
         await #expect(throws: EndpointUpdateStagingError.rejected) {
             try await downloader.downloadAndStage(
                 manifestTransport: Data("not-a-manifest".utf8),
-                stager: fixture.stager
+                stager: fixture.stager,
+                assessor: PackageFixtureAssessor()
             )
         }
         #expect(await transport.paths().isEmpty)
         #expect(try fixture.store.read() == nil)
+    }
+
+    @Test("rollback-floor rejection does not invoke the package transport")
+    func rollbackFloorFailureDoesNotFetch() async throws {
+        let fixture = try packageFixture()
+        let floorStore = InMemoryEndpointUpdateRollbackFloorStore()
+        #expect(try floorStore.advance(to: fixture.manifest.rollbackFloor + 1) == .advanced)
+        let store = InMemoryEndpointUpdateStore()
+        let stager = EndpointUpdateStager(
+            store: store,
+            rollbackFloorStore: floorStore,
+            verifier: PackageFixtureSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: fixture.manifest.packageIdentifier,
+                developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                agentVersion: fixture.manifest.compatibility.minimumAgentVersion,
+                macOSVersion: fixture.manifest.compatibility.minimumMacOSVersion
+            ),
+            now: { fixture.manifest.issuedAt }
+        )
+        let transport = PackageTestTransport(response: packageResponse(
+            manifest: fixture.manifest,
+            body: await PackageBody(chunks: [fixture.packageData]).stream()
+        ))
+
+        await #expect(throws: EndpointUpdateStagingError.rollbackFloor) {
+            try await EndpointUpdatePackageDownloader(transport: transport).downloadAndStage(
+                manifestTransport: fixture.manifestTransport,
+                stager: stager,
+                assessor: PackageFixtureAssessor()
+            )
+        }
+        #expect(await transport.paths().isEmpty)
+        #expect(try store.read() == nil)
     }
 
     @Test("rejects every invalid response head before consuming its body")
@@ -96,7 +131,8 @@ struct EndpointUpdatePackageDownloaderTests {
             await #expect(throws: EndpointUpdatePackageDownloadError.self) {
                 try await downloader.downloadAndStage(
                     manifestTransport: fixture.manifestTransport,
-                    stager: fixture.stager
+                    stager: fixture.stager,
+                    assessor: PackageFixtureAssessor()
                 )
             }
             #expect(await body.pullCount() == 0)
@@ -121,7 +157,8 @@ struct EndpointUpdatePackageDownloaderTests {
 
         let staged = try await downloader.downloadAndStage(
             manifestTransport: fixture.manifestTransport,
-            stager: fixture.stager
+            stager: fixture.stager,
+            assessor: PackageFixtureAssessor()
         )
 
         #expect(staged.manifest == fixture.manifest)
@@ -130,6 +167,39 @@ struct EndpointUpdatePackageDownloaderTests {
         #expect(await transport.paths() == [
             "/agent/v1/endpoint-update/packages/\(fixture.manifest.manifestId)"
         ])
+    }
+
+    @Test("assessment rejection cannot advance the floor or durably stage the package")
+    func assessmentPrecedesDurableStaging() async throws {
+        let fixture = try packageFixture()
+        let store = InMemoryEndpointUpdateStore()
+        let floors = InMemoryEndpointUpdateRollbackFloorStore()
+        let stager = EndpointUpdateStager(
+            store: store,
+            rollbackFloorStore: floors,
+            verifier: PackageFixtureSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: fixture.manifest.packageIdentifier,
+                developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                agentVersion: fixture.manifest.compatibility.minimumAgentVersion,
+                macOSVersion: fixture.manifest.compatibility.minimumMacOSVersion
+            ),
+            now: { fixture.manifest.issuedAt }
+        )
+        let transport = PackageTestTransport(response: packageResponse(
+            manifest: fixture.manifest,
+            body: await PackageBody(chunks: [fixture.packageData]).stream()
+        ))
+
+        await #expect(throws: EndpointUpdatePackageAssessmentError.rejected) {
+            try await EndpointUpdatePackageDownloader(transport: transport).downloadAndStage(
+                manifestTransport: fixture.manifestTransport,
+                stager: stager,
+                assessor: RejectingPackageAssessor()
+            )
+        }
+        #expect(try store.read() == nil)
+        #expect(try floors.current() == nil)
     }
 
     @Test("overflow, short, hash, and body transport failures do not stage")
@@ -156,7 +226,8 @@ struct EndpointUpdatePackageDownloaderTests {
             await #expect(throws: expectedError) {
                 try await downloader.downloadAndStage(
                     manifestTransport: fixture.manifestTransport,
-                    stager: stager
+                    stager: stager,
+                    assessor: PackageFixtureAssessor()
                 )
             }
             #expect(try store.read() == nil)
@@ -176,13 +247,15 @@ struct EndpointUpdatePackageDownloaderTests {
         await #expect(throws: EndpointUpdatePackageDownloadError.transportFailed) {
             try await failed.downloadAndStage(
                 manifestTransport: fixture.manifestTransport,
-                stager: fixture.stager
+                stager: fixture.stager,
+                assessor: PackageFixtureAssessor()
             )
         }
         await #expect(throws: EndpointUpdatePackageDownloadError.cancelled) {
             try await cancelled.downloadAndStage(
                 manifestTransport: fixture.manifestTransport,
-                stager: fixture.stager
+                stager: fixture.stager,
+                assessor: PackageFixtureAssessor()
             )
         }
         #expect(try fixture.store.read() == nil)
@@ -266,6 +339,28 @@ private struct PackageFixtureSignatureVerifier: EndpointUpdateSignatureVerifier 
 
     func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
         try? EndpointUpdateProtocolV1.decodeRollbackDirective(data)
+    }
+}
+
+private struct PackageFixtureAssessor: EndpointUpdatePackageAssessing {
+    func assess(
+        packageData: Data,
+        manifest: EndpointUpdateManifestV1
+    ) throws -> EndpointUpdatePackageAssessment {
+        EndpointUpdatePackageAssessment(
+            packageIdentifier: manifest.packageIdentifier,
+            developerTeamIdentifier: manifest.developerTeamIdentifier,
+            releaseVersion: manifest.releaseVersion
+        )
+    }
+}
+
+private struct RejectingPackageAssessor: EndpointUpdatePackageAssessing {
+    func assess(
+        packageData: Data,
+        manifest: EndpointUpdateManifestV1
+    ) throws -> EndpointUpdatePackageAssessment {
+        throw EndpointUpdatePackageAssessmentError.rejected
     }
 }
 

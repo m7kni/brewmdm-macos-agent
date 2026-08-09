@@ -170,6 +170,14 @@ Task {
   )
   await inventoryChangeMonitor.publishStartupInventory()
   let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
+  let endpointUpdateTask = Task {
+    await BrewMDMDaemonEndpointUpdateComposition(
+      agentVersion: agentVersion,
+      developerTeamIdentifier: statusConfiguration.mutationClientIdentity.teamIdentifier,
+      custodian: custodian,
+      now: currentUnixSeconds
+    ).run()
+  }
   await HomebrewRemoteOperationComposition(
     agentVersion: agentVersion,
     custodian: custodian,
@@ -181,6 +189,8 @@ Task {
     inventoryChangeMonitor: inventoryChangeMonitor,
     logger: endpointLogger
   ).run()
+  endpointUpdateTask.cancel()
+  await endpointUpdateTask.value
   inventoryChangeTask.cancel()
   await inventoryChangeTask.value
 }

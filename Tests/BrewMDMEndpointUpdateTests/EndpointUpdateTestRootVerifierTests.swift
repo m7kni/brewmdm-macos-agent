@@ -132,7 +132,10 @@ struct EndpointUpdateTestRootVerifierTests {
             directiveTransport,
             from: fixture.manifest
         )
-        let rollbackAdmission = try stager.admit(manifestTransport: rollbackManifestTransport)
+        let rollbackAdmission = try stager.admit(
+            manifestTransport: rollbackManifestTransport,
+            rollbackAuthorization: rollbackAuthorization
+        )
         let rolledBack = try stager.stage(
             rollbackAdmission,
             packageData: rollbackPackageData,

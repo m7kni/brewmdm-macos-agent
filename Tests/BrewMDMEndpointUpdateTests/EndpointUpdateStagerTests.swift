@@ -100,6 +100,32 @@ struct EndpointUpdateStagerTests {
         }
     }
 
+    @Test("admits a prerelease agent at its numeric release upper bound")
+    func admitsPrereleaseAgentWithinCompatibilityRange() throws {
+        var fixture = try stagingFixture()
+        fixture.manifest.compatibility.minimumAgentVersion = "0.3.12"
+        fixture.manifest.compatibility.maximumAgentVersion = "0.3.13"
+        fixture.manifestTransport = try JSONEncoder().encode(fixture.manifest)
+        let issuedAt = fixture.manifest.issuedAt
+        let stager = EndpointUpdateStager(
+            store: InMemoryEndpointUpdateStore(),
+            rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
+            verifier: FixtureSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: fixture.manifest.packageIdentifier,
+                developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                agentVersion: "0.3.13-wave7.97ae42c",
+                macOSVersion: fixture.target.macOSVersion
+            ),
+            now: { issuedAt }
+        )
+
+        #expect(
+            try stager.admit(manifestTransport: fixture.manifestTransport).manifest
+                == fixture.manifest
+        )
+    }
+
     @Test("rejects malformed, duplicate-key, unknown-field, oversized, and signature-tampered transports")
     func rejectsMalformedTransports() throws {
         let fixture = try stagingFixture()
@@ -205,7 +231,10 @@ struct EndpointUpdateStagerTests {
             fixture.rollbackDirectiveTransport,
             from: staged.manifest
         )
-        let rollbackAdmission = try stager.admit(manifestTransport: fixture.rollbackManifestTransport)
+        let rollbackAdmission = try stager.admit(
+            manifestTransport: fixture.rollbackManifestTransport,
+            rollbackAuthorization: authorization
+        )
         #expect(
             try stager.stage(rollbackAdmission, packageData: fixture.packageData, rollbackAuthorization: authorization)
                 .manifest == fixture.rollbackManifest
@@ -279,8 +308,8 @@ private func stagingFixture() throws -> StagingFixture {
 }
 
 private struct StagingFixture {
-    let manifest: EndpointUpdateManifestV1
-    let manifestTransport: Data
+    var manifest: EndpointUpdateManifestV1
+    var manifestTransport: Data
     let rollbackDirective: RollbackDirectiveV1
     let rollbackDirectiveTransport: Data
     let rollbackManifest: EndpointUpdateManifestV1

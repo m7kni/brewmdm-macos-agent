@@ -1,0 +1,341 @@
+import BrewMDMBuild
+import BrewMDMDeviceIdentity
+import BrewMDMEndpointUpdate
+import BrewMDMProtocol
+import Foundation
+
+#if BREWMDM_BUILD_VARIANT_TEST
+private typealias BrewMDMDaemonEndpointUpdateSignatureVerifier =
+    EndpointUpdateTestRootSignatureVerifier
+#else
+private typealias BrewMDMDaemonEndpointUpdateSignatureVerifier =
+    EndpointUpdateProductionRootSignatureVerifier
+#endif
+
+package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
+    private let custodian: BrewMDMEnrollmentCustodian
+    private let target: EndpointUpdateTarget
+    private let stagingStore: DarwinEndpointUpdateStore
+    private let rollbackFloorStore: DarwinEndpointUpdateRollbackFloorStore
+    private let receiptStore: DarwinEndpointUpdateReceiptStore
+    private let assessor: EndpointUpdatePackageAssessor<
+        DarwinEndpointUpdateGatekeeperAssessor,
+        EndpointUpdateXARMetadataReader
+    >
+    private let now: @Sendable () -> UInt64
+
+    package init(
+        agentVersion: String,
+        developerTeamIdentifier: String,
+        custodian: BrewMDMEnrollmentCustodian,
+        now: @escaping @Sendable () -> UInt64
+    ) {
+        let operatingSystem = ProcessInfo.processInfo.operatingSystemVersion
+        target = EndpointUpdateTarget(
+            packageIdentifier: BrewMDMAgentBuild.variant.installerPackageIdentifier,
+            developerTeamIdentifier: developerTeamIdentifier,
+            agentVersion: agentVersion,
+            macOSVersion: "\(operatingSystem.majorVersion).\(operatingSystem.minorVersion).\(operatingSystem.patchVersion)"
+        )
+        self.custodian = custodian
+        stagingStore = DarwinEndpointUpdateStore()
+        rollbackFloorStore = DarwinEndpointUpdateRollbackFloorStore()
+        receiptStore = DarwinEndpointUpdateReceiptStore()
+        assessor = EndpointUpdatePackageAssessor(
+            gatekeeper: DarwinEndpointUpdateGatekeeperAssessor(),
+            metadataReader: EndpointUpdateXARMetadataReader()
+        )
+        self.now = now
+    }
+
+    package func run() async {
+        while !Task.isCancelled {
+            var pollAfterSeconds = UInt64(
+                EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds
+            )
+            do {
+                pollAfterSeconds = try await runOnce()
+            } catch is CancellationError {
+                return
+            } catch {
+                // Delivery and assessment are fail-closed. The generated poll
+                // floor prevents a bad assignment or transient failure from
+                // becoming a hot loop.
+            }
+            do {
+                try await Task.sleep(for: .seconds(Int64(pollAfterSeconds)))
+            } catch {
+                return
+            }
+        }
+    }
+
+    @discardableResult
+    package func runOnce() async throws -> UInt64 {
+        try Task.checkCancellation()
+        let origin = try await custodian.reportingOrigin()
+        let credential = try await custodian.acquireSession()
+        let transport = try BrewMDMDaemonEndpointUpdateTransport(
+            baseOrigin: origin,
+            credential: credential
+        )
+        let verifier = BrewMDMDaemonEndpointUpdateSignatureVerifier()
+        let stager = EndpointUpdateStager(
+            store: stagingStore,
+            rollbackFloorStore: rollbackFloorStore,
+            verifier: verifier,
+            target: target,
+            now: now
+        )
+        return try await EndpointUpdateStagingComposition(
+            httpTransport: transport,
+            packageTransport: transport,
+            stager: stager,
+            assessor: assessor,
+            receiptStore: receiptStore
+        ).runOnce()
+    }
+}
+
+private struct BrewMDMDaemonEndpointUpdateTransport:
+    EndpointUpdateHTTPTransport,
+    EndpointUpdatePackageTransport,
+    Sendable
+{
+    private let baseOrigin: URL
+    private let credential: DeviceSessionCredential
+
+    init(baseOrigin: URL, credential: DeviceSessionCredential) throws {
+        guard Self.isExactHTTPSOrigin(baseOrigin) else {
+            throw BrewMDMDaemonEndpointUpdateTransportError.invalidRequest
+        }
+        self.baseOrigin = baseOrigin
+        self.credential = credential
+    }
+
+    func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
+        let urlRequest = try makeRequest(request)
+        let delegate = BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate()
+        let session = URLSession(
+            configuration: Self.configuration(),
+            delegate: delegate,
+            delegateQueue: nil
+        )
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: urlRequest)
+        guard let response = response as? HTTPURLResponse else {
+            throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse
+        }
+        var body = Data()
+        if response.expectedContentLength > EndpointUpdateLimitsV1.outerIngressBytes {
+            throw BrewMDMDaemonEndpointUpdateTransportError.responseTooLarge
+        }
+        for try await byte in bytes {
+            guard body.count < EndpointUpdateLimitsV1.outerIngressBytes else {
+                throw BrewMDMDaemonEndpointUpdateTransportError.responseTooLarge
+            }
+            body.append(byte)
+        }
+        return EndpointUpdateHTTPResponse(
+            statusCode: response.statusCode,
+            contentType: response.value(forHTTPHeaderField: "Content-Type"),
+            contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
+            cacheControl: response.value(forHTTPHeaderField: "Cache-Control"),
+            body: body
+        )
+    }
+
+    func get(path: String) async throws -> EndpointUpdatePackageResponse {
+        let request = try makeRequest(method: "GET", path: path, contentType: nil, body: nil)
+        let delegate = BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate()
+        let session = URLSession(
+            configuration: Self.configuration(),
+            delegate: delegate,
+            delegateQueue: nil
+        )
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let response = response as? HTTPURLResponse else {
+                session.invalidateAndCancel()
+                throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse
+            }
+            let source = BrewMDMDaemonEndpointUpdateByteSource(
+                session: session,
+                iterator: bytes.makeAsyncIterator()
+            )
+            return EndpointUpdatePackageResponse(
+                head: EndpointUpdatePackageResponseHead(
+                    status: response.statusCode,
+                    contentType: response.value(forHTTPHeaderField: "Content-Type"),
+                    contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
+                    cacheControl: response.value(forHTTPHeaderField: "Cache-Control"),
+                    contentLength: Self.canonicalContentLength(response),
+                    redirected: false
+                ),
+                body: AsyncThrowingStream(unfolding: { try await source.nextChunk() })
+            )
+        } catch {
+            session.invalidateAndCancel()
+            throw error
+        }
+    }
+
+    private func makeRequest(_ request: EndpointUpdateHTTPRequest) throws -> URLRequest {
+        switch request.method {
+        case .get:
+            guard request.contentType == nil, request.body == nil else {
+                throw BrewMDMDaemonEndpointUpdateTransportError.invalidRequest
+            }
+            return try makeRequest(
+                method: "GET",
+                path: request.path,
+                contentType: nil,
+                body: nil
+            )
+        case .post:
+            guard request.contentType == "application/json",
+                  let body = request.body,
+                  body.count <= EndpointUpdateLimitsV1.outerIngressBytes
+            else {
+                throw BrewMDMDaemonEndpointUpdateTransportError.invalidRequest
+            }
+            return try makeRequest(
+                method: "POST",
+                path: request.path,
+                contentType: request.contentType,
+                body: body
+            )
+        }
+    }
+
+    private func makeRequest(
+        method: String,
+        path: String,
+        contentType: String?,
+        body: Data?
+    ) throws -> URLRequest {
+        guard let url = URL(string: path, relativeTo: baseOrigin)?.absoluteURL,
+              path.hasPrefix("/"),
+              url.path == path,
+              url.query == nil,
+              url.fragment == nil,
+              url.scheme == baseOrigin.scheme,
+              url.host == baseOrigin.host,
+              url.port == baseOrigin.port,
+              url.user == nil,
+              url.password == nil
+        else {
+            throw BrewMDMDaemonEndpointUpdateTransportError.invalidRequest
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpBody = body
+        if let contentType {
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        let token = credential.withUnsafeBytes {
+            Data($0).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private static func canonicalContentLength(_ response: HTTPURLResponse) -> UInt64? {
+        guard let value = response.value(forHTTPHeaderField: "Content-Length"),
+              !value.isEmpty,
+              value.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let parsed = UInt64(value),
+              String(parsed) == value
+        else {
+            return nil
+        }
+        return parsed
+    }
+
+    private static func configuration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCredentialStorage = nil
+        return configuration
+    }
+
+    private static func isExactHTTPSOrigin(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/"
+        else {
+            return false
+        }
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.path = ""
+        return components?.url?.absoluteString == url.absoluteString
+            || components?.url?.appendingPathComponent("").absoluteString == url.absoluteString
+    }
+}
+
+private actor BrewMDMDaemonEndpointUpdateByteSource {
+    private let session: URLSession
+    private var iterator: URLSession.AsyncBytes.Iterator
+    private var reading = false
+
+    init(session: URLSession, iterator: URLSession.AsyncBytes.Iterator) {
+        self.session = session
+        self.iterator = iterator
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    func nextChunk() async throws -> Data? {
+        guard !reading else {
+            throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse
+        }
+        reading = true
+        defer { reading = false }
+        var localIterator = iterator
+        var chunk = Data()
+        chunk.reserveCapacity(EndpointUpdateLimitsV1.outerIngressBytes)
+        while chunk.count < EndpointUpdateLimitsV1.outerIngressBytes {
+            guard let byte = try await localIterator.next() else {
+                iterator = localIterator
+                session.finishTasksAndInvalidate()
+                return chunk.isEmpty ? nil : chunk
+            }
+            chunk.append(byte)
+        }
+        iterator = localIterator
+        return chunk
+    }
+}
+
+private final class BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate:
+    NSObject,
+    URLSessionTaskDelegate,
+    @unchecked Sendable
+{
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+private enum BrewMDMDaemonEndpointUpdateTransportError: Error, Sendable {
+    case invalidRequest
+    case invalidResponse
+    case responseTooLarge
+}
