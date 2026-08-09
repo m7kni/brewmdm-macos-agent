@@ -1,0 +1,824 @@
+import BrewMDMEndpointUpdate
+import BrewMDMProtocol
+import CryptoKit
+import Darwin
+import Foundation
+import Testing
+@testable import BrewMDMEndpointApply
+
+@Suite("Endpoint update apply composition")
+struct EndpointUpdateApplyCompositionTests {
+    @Test("the root reader uses the exact packaged release identity")
+    func rootReaderUsesExactPackagedReleaseIdentity() throws {
+        let directory = try ApplyTestDirectory()
+        let infoPath = directory.path + "/Info.plist"
+        try writeDaemonInfo(
+            to: infoPath,
+            values: [
+                "CFBundleShortVersionString": "0.3.14",
+                "BrewMDMEndpointUpdateReleaseVersion": "0.3.14-wave7.abcdef0-test",
+            ]
+        )
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: infoPath,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(try system.installedReleaseVersion() == "0.3.14-wave7.abcdef0-test")
+    }
+
+    @Test("the root reader fails closed when the exact packaged release identity is absent")
+    func rootReaderRefusesCompatibilityVersionFallback() throws {
+        let directory = try ApplyTestDirectory()
+        let infoPath = directory.path + "/Info.plist"
+        try writeDaemonInfo(
+            to: infoPath,
+            values: ["CFBundleShortVersionString": "0.3.14"]
+        )
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: infoPath,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try system.installedReleaseVersion()
+        }
+    }
+
+    @Test("the concrete root copy creates only the fixed private package file")
+    func concreteRootCopyCreatesFixedPrivateFile() throws {
+        let directory = try ApplyTestDirectory()
+        let infoPath = directory.path + "/Info.plist"
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: infoPath,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let data = Data([0x01, 0x02, 0x03, 0x04])
+        let path = directory.path + "/endpoint-update-apply-v1.pkg"
+
+        let package = try system.copyVerifiedPackage(data, to: path)
+
+        #expect(package.url.path == path)
+        #expect(package.size == UInt64(data.count))
+        #expect(try Data(contentsOf: package.url) == data)
+        var status = stat()
+        #expect(lstat(path, &status) == 0)
+        #expect((status.st_mode & S_IFMT) == S_IFREG)
+        #expect((status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR)
+        #expect(status.st_uid == geteuid())
+        #expect(status.st_gid == getegid())
+        #expect(status.st_nlink == 1)
+    }
+
+    @Test("the concrete root copy refuses a symlink at the fixed package path")
+    func concreteRootCopyRefusesSymlink() throws {
+        let directory = try ApplyTestDirectory()
+        let infoPath = directory.path + "/Info.plist"
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: infoPath,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let target = directory.path + "/target"
+        let path = directory.path + "/endpoint-update-apply-v1.pkg"
+        let original = Data([0xAA])
+        try original.write(to: URL(fileURLWithPath: target))
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: target)
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try system.copyVerifiedPackage(Data([0xBB]), to: path)
+        }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: target)) == original)
+    }
+
+    @Test("the concrete root copy refuses a non-private root directory")
+    func concreteRootCopyRefusesNonPrivateDirectory() throws {
+        let directory = try ApplyTestDirectory()
+        guard chmod(directory.path, S_IRWXU | S_IRGRP | S_IXGRP) == 0 else {
+            throw EndpointUpdateApplyError.persistence
+        }
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: directory.path + "/Info.plist",
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try system.copyVerifiedPackage(
+                Data([0x01]),
+                to: directory.path + "/endpoint-update-apply-v1.pkg"
+            )
+        }
+    }
+
+    @Test("non-root execution is refused before any privileged boundary")
+    func refusesNonRootBeforeBoundaries() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 501,
+                boundaries: boundaries
+            )
+        )
+
+        #expect(throws: EndpointUpdateApplyError.notRoot) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == [])
+    }
+
+    @Test("root execution reads the staged slot while holding the exclusive apply lock")
+    func rootReadIsExclusivelyLocked() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries)
+        )
+
+        #expect(try composition.runOnce() == .noStagedPackage)
+        #expect(boundaries.events == ["lock", "read", "unlock"])
+    }
+
+    @Test("an independently unverifiable staged manifest is rejected before privileged mutation")
+    func rejectsUnverifiableManifestBeforeMutation() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(
+                boundaries: boundaries,
+                staged: fixture.staged
+            ),
+            verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: nil)
+        )
+
+        #expect(throws: EndpointUpdateApplyError.rejected) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
+    }
+
+    @Test("an expired independently verified manifest is rejected before privileged mutation")
+    func rejectsExpiredManifestBeforeMutation() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            now: fixture.manifest.expiresAt
+        )
+
+        #expect(throws: EndpointUpdateApplyError.expired) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
+    }
+
+    @Test("expiry reached during assessment is rechecked before installer spawn")
+    func rechecksExpiryImmediatelyBeforeSpawn() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let clock = ApplySequenceClock([
+            fixture.manifest.issuedAt,
+            fixture.manifest.expiresAt,
+        ])
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            clock: { clock.read() }
+        )
+
+        #expect(throws: EndpointUpdateApplyError.expired) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == [
+            "lock", "read", "verify", "copy", "assess", "version", "unlock",
+        ])
+    }
+
+    @Test("a staged package with a different size is rejected before privileged mutation")
+    func rejectsPackageSizeMismatchBeforeMutation() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let staged = EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: Data(fixture.staged.packageData.dropLast())
+        )
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(throws: EndpointUpdateApplyError.rejected) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
+    }
+
+    @Test("a staged package with a different SHA-256 is rejected before privileged mutation")
+    func rejectsPackageDigestMismatchBeforeMutation() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        var packageData = fixture.staged.packageData
+        packageData[packageData.startIndex] ^= 0xFF
+        let staged = EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: packageData
+        )
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(throws: EndpointUpdateApplyError.rejected) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
+    }
+
+    @Test("verified bytes are copied to the fixed root path before package assessment")
+    func copiesVerifiedBytesBeforeAssessment() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .installed)
+        #expect(boundaries.copies == [RecordedApplyCopy(
+            data: fixture.staged.packageData,
+            path: EndpointUpdateApplyComposition<
+                RecordingApplyReader,
+                RecordingApplyVerifier,
+                RecordingApplyAssessor,
+                InMemoryEndpointUpdateRollbackFloorStore,
+                RecordingAttemptStore,
+                InMemoryEndpointUpdateApplyFailureStore,
+                RecordingApplySystem
+            >.fixedPackagePath
+        )])
+        #expect(boundaries.events == [
+            "lock", "read", "verify", "copy", "assess", "version", "attempt", "spawn", "unlock",
+        ])
+    }
+
+    @Test("an already installed release is a no-op recovery without consuming an attempt")
+    func equalInstalledReleaseIsNoOpRecovery() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 0,
+                boundaries: boundaries,
+                installedVersion: fixture.manifest.releaseVersion
+            ),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .alreadyInstalled)
+        #expect(boundaries.events == [
+            "lock", "read", "verify", "copy", "assess", "version", "unlock",
+        ])
+    }
+
+    @Test("a non-forward release is rejected before consuming an attempt")
+    func rejectsNonForwardRelease() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 0,
+                boundaries: boundaries,
+                installedVersion: "3.0.0"
+            ),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == [
+            "lock", "read", "verify", "copy", "assess", "version", "unlock",
+        ])
+    }
+
+    @Test("a forward release consumes an attempt using only the generated per-manifest limit")
+    func forwardReleaseUsesGeneratedAttemptLimit() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let attempts = RecordingAttemptStore(
+            boundaries: boundaries,
+            acceptance: .allowed(attempt: 1)
+        )
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            attempts: attempts,
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .installed)
+        #expect(boundaries.attempts == [RecordedApplyAttempt(
+            manifestID: fixture.manifest.manifestId,
+            maximumAttempts: EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
+        )])
+        #expect(boundaries.events == [
+            "lock", "read", "verify", "copy", "assess", "version", "attempt", "spawn", "unlock",
+        ])
+    }
+
+    @Test("an exhausted manifest records a durable failed result without spawning installer")
+    func exhaustedManifestRecordsFailure() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            attempts: RecordingAttemptStore(
+                boundaries: boundaries,
+                acceptance: .exhausted
+            ),
+            failureStore: failureStore,
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId
+        ))
+        #expect(!boundaries.events.contains("spawn"))
+    }
+
+    @Test("attempt exhaustion remains per manifest across process restart")
+    func attemptsPersistPerManifest() throws {
+        let directory = try ApplyTestDirectory()
+        let firstManifestID = "00000000-0000-4000-8000-000000000001"
+        let secondManifestID = "00000000-0000-4000-8000-000000000002"
+        let first = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        #expect(try first.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+
+        let restarted = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .allowed(attempt: 2))
+        #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .exhausted)
+        #expect(try restarted.consumeAttempt(manifestID: secondManifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+        #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .exhausted)
+    }
+
+    @Test("installer receives only the fixed root package path and closed arguments")
+    func spawnsInstallerWithFixedInvocation() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .installed)
+        #expect(boundaries.invocations == [EndpointUpdateInstallerInvocation(
+            executablePath: "/usr/sbin/installer",
+            arguments: [
+                "-pkg",
+                "/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg",
+                "-target",
+                "/",
+            ],
+            environment: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
+        )])
+    }
+
+    @Test("the final failed installer attempt records the durable failed result")
+    func finalInstallerFailureRecordsResult() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 0,
+                boundaries: boundaries,
+                spawnStatus: 1
+            ),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            attempts: RecordingAttemptStore(
+                boundaries: boundaries,
+                acceptance: .allowed(
+                    attempt: EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
+                )
+            ),
+            failureStore: failureStore,
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId
+        ))
+    }
+}
+
+private func applyComposition(
+    system: RecordingApplySystem,
+    reader: RecordingApplyReader? = nil,
+    verifier: RecordingApplyVerifier? = nil,
+    assessor: RecordingApplyAssessor? = nil,
+    attempts: RecordingAttemptStore? = nil,
+    failureStore: InMemoryEndpointUpdateApplyFailureStore? = nil,
+    now: UInt64 = 0,
+    clock: (@Sendable () -> UInt64)? = nil
+) -> EndpointUpdateApplyComposition<
+    RecordingApplyReader,
+    RecordingApplyVerifier,
+    RecordingApplyAssessor,
+    InMemoryEndpointUpdateRollbackFloorStore,
+    RecordingAttemptStore,
+    InMemoryEndpointUpdateApplyFailureStore,
+    RecordingApplySystem
+> {
+    EndpointUpdateApplyComposition(
+        reader: reader ?? RecordingApplyReader(boundaries: system.boundaries),
+        verifier: verifier ?? RecordingApplyVerifier(
+            boundaries: system.boundaries,
+            accepted: nil
+        ),
+        assessor: assessor ?? RecordingApplyAssessor(
+            boundaries: system.boundaries,
+            assessment: nil
+        ),
+        floorStore: InMemoryEndpointUpdateRollbackFloorStore(),
+        attempts: attempts ?? RecordingAttemptStore(
+            boundaries: system.boundaries,
+            acceptance: .allowed(attempt: 1)
+        ),
+        failureStore: failureStore ?? InMemoryEndpointUpdateApplyFailureStore(),
+        system: system,
+        now: clock ?? { now }
+    )
+}
+
+private final class ApplyBoundaryRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    private var copyStorage: [RecordedApplyCopy] = []
+    private var attemptStorage: [RecordedApplyAttempt] = []
+    private var invocationStorage: [EndpointUpdateInstallerInvocation] = []
+
+    var events: [String] { lock.withLock { storage } }
+    var copies: [RecordedApplyCopy] { lock.withLock { copyStorage } }
+    var attempts: [RecordedApplyAttempt] { lock.withLock { attemptStorage } }
+    var invocations: [EndpointUpdateInstallerInvocation] { lock.withLock { invocationStorage } }
+
+    func record(_ event: String) {
+        lock.withLock { storage.append(event) }
+    }
+
+    func recordCopy(data: Data, path: String) {
+        lock.withLock {
+            storage.append("copy")
+            copyStorage.append(RecordedApplyCopy(data: data, path: path))
+        }
+    }
+
+    func recordAttempt(manifestID: String, maximumAttempts: Int) {
+        lock.withLock {
+            storage.append("attempt")
+            attemptStorage.append(RecordedApplyAttempt(
+                manifestID: manifestID,
+                maximumAttempts: maximumAttempts
+            ))
+        }
+    }
+
+    func recordInvocation(_ invocation: EndpointUpdateInstallerInvocation) {
+        lock.withLock {
+            storage.append("spawn")
+            invocationStorage.append(invocation)
+        }
+    }
+}
+
+private final class ApplySequenceClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [UInt64]
+
+    init(_ values: [UInt64]) {
+        self.values = values
+    }
+
+    func read() -> UInt64 {
+        lock.withLock {
+            guard !values.isEmpty else { return 0 }
+            return values.removeFirst()
+        }
+    }
+}
+
+private struct RecordedApplyCopy: Equatable {
+    let data: Data
+    let path: String
+}
+
+private struct RecordedApplyAttempt: Equatable {
+    let manifestID: String
+    let maximumAttempts: Int
+}
+
+private final class RecordingApplyLock: EndpointUpdateApplyLockHandle, @unchecked Sendable {
+    private let boundaries: ApplyBoundaryRecorder
+
+    init(boundaries: ApplyBoundaryRecorder) {
+        self.boundaries = boundaries
+    }
+
+    deinit {
+        boundaries.record("unlock")
+    }
+}
+
+private struct RecordingApplySystem: EndpointUpdateApplySystem {
+    let userID: uid_t
+    let boundaries: ApplyBoundaryRecorder
+    var installedVersion = "1.0.0"
+    var spawnStatus: Int32 = 0
+
+    func effectiveUserID() -> uid_t { userID }
+
+    func acquireExclusiveLock() throws -> any EndpointUpdateApplyLockHandle {
+        boundaries.record("lock")
+        return RecordingApplyLock(boundaries: boundaries)
+    }
+
+    func installedReleaseVersion() throws -> String {
+        boundaries.record("version")
+        return installedVersion
+    }
+
+    func copyVerifiedPackage(_ data: Data, to path: String) throws -> EndpointUpdatePackageFile {
+        boundaries.recordCopy(data: data, path: path)
+        return EndpointUpdatePackageFile(url: URL(fileURLWithPath: path), size: UInt64(data.count))
+    }
+
+    func spawn(_ invocation: EndpointUpdateInstallerInvocation) throws -> Int32 {
+        boundaries.recordInvocation(invocation)
+        return spawnStatus
+    }
+}
+
+private struct RecordingApplyReader: EndpointUpdateStagedPackageReading {
+    let boundaries: ApplyBoundaryRecorder
+    var staged: EndpointUpdateStagedPackage? = nil
+
+    func read() throws -> EndpointUpdateStagedPackage? {
+        boundaries.record("read")
+        return staged
+    }
+}
+
+private struct RecordingApplyVerifier: EndpointUpdateSignatureVerifier {
+    let boundaries: ApplyBoundaryRecorder
+    let accepted: EndpointUpdateManifestV1?
+
+    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        boundaries.record("verify")
+        return accepted
+    }
+
+    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? { nil }
+}
+
+private struct RecordingApplyAssessor: EndpointUpdatePackageAssessing {
+    let boundaries: ApplyBoundaryRecorder
+    let assessment: EndpointUpdatePackageAssessment?
+
+    func assess(
+        packageFile: EndpointUpdatePackageFile,
+        manifest: EndpointUpdateManifestV1
+    ) throws -> EndpointUpdatePackageAssessment {
+        boundaries.record("assess")
+        guard let assessment else { throw EndpointUpdateApplyError.rejected }
+        return assessment
+    }
+}
+
+private struct RecordingAttemptStore: EndpointUpdateApplyAttemptStoring {
+    let boundaries: ApplyBoundaryRecorder
+    let acceptance: EndpointUpdateApplyAttemptAcceptance
+
+    func consumeAttempt(
+        manifestID: String,
+        maximumAttempts: Int
+    ) throws -> EndpointUpdateApplyAttemptAcceptance {
+        boundaries.recordAttempt(
+            manifestID: manifestID,
+            maximumAttempts: maximumAttempts
+        )
+        return acceptance
+    }
+}
+
+private func applyFixture() throws -> ApplyFixture {
+    var manifest = try JSONDecoder().decode(EndpointUpdateManifestV1.self, from: Data("""
+    {
+      "schemaId":"urn:brewmdm:protocol:endpoint-update-manifest:v1",
+      "protocolVersion":1,
+      "manifestId":"00000000-0000-4000-8000-000000000001",
+      "projectTrustRootId":"brewmdm-project-release-v1",
+      "packageIdentifier":"io.brewmdm.agent",
+      "developerTeamIdentifier":"ABCDE12345",
+      "releaseVersion":"2.0.0",
+      "packageSizeBytes":4,
+      "packageSha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "compatibility":{
+        "minimumAgentVersion":"1.0.0",
+        "maximumAgentVersion":"1.9.9",
+        "minimumMacOSVersion":"26.0",
+        "maximumMacOSVersion":"27.99"
+      },
+      "channel":"stable",
+      "rolloutRing":"canary",
+      "rollbackFloor":2,
+      "issuedAt":100,
+      "expiresAt":200,
+      "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+    """.utf8))
+    let packageData = Data([0x01, 0x02, 0x03, 0x04])
+    manifest.packageSha256 = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+        Data(SHA256.hash(data: packageData))
+    )
+    return ApplyFixture(
+        manifest: manifest,
+        staged: EndpointUpdateStagedPackage(
+            manifest: manifest,
+            packageData: packageData
+        )
+    )
+}
+
+private struct ApplyFixture {
+    let manifest: EndpointUpdateManifestV1
+    let staged: EndpointUpdateStagedPackage
+}
+
+private func writeDaemonInfo(to path: String, values: [String: String]) throws {
+    let data = try PropertyListSerialization.data(
+        fromPropertyList: values,
+        format: .xml,
+        options: 0
+    )
+    try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    guard chown(path, geteuid(), getegid()) == 0,
+          chmod(path, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == 0
+    else {
+        throw EndpointUpdateApplyError.persistence
+    }
+}
+
+private final class ApplyTestDirectory {
+    let path: String
+
+    init() throws {
+        let url = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        guard chown(url.path, geteuid(), getegid()) == 0,
+              chmod(url.path, S_IRWXU) == 0
+        else {
+            throw EndpointUpdateApplyError.persistence
+        }
+        path = url.path
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: path)
+    }
+}

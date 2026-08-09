@@ -60,7 +60,7 @@ if BREWMDM_TEST_LAUNCHD_STATE="$state" BREWMDM_TEST_LAUNCHD_FAIL_ONCE="$fail_onc
     echo 'postinstall unexpectedly hid injected bootstrap failure' >&2
     exit 1
 fi
-for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment uk.brewmdm.user-agent
+for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment uk.brewmdm.apply uk.brewmdm.user-agent
 do
     grep -Fx "$label" "$state" >/dev/null
 done

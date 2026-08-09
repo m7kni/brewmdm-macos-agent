@@ -92,7 +92,10 @@ Task {
   guard
     let agentVersion = Bundle.main.object(
       forInfoDictionaryKey: "CFBundleShortVersionString"
-    ) as? String, !agentVersion.isEmpty
+    ) as? String, !agentVersion.isEmpty,
+    let endpointUpdateReleaseVersion = Bundle.main.object(
+      forInfoDictionaryKey: "BrewMDMEndpointUpdateReleaseVersion"
+    ) as? String, !endpointUpdateReleaseVersion.isEmpty
   else {
     statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
     return
@@ -173,6 +176,7 @@ Task {
   let endpointUpdateTask = Task {
     await BrewMDMDaemonEndpointUpdateComposition(
       agentVersion: agentVersion,
+      installedReleaseVersion: endpointUpdateReleaseVersion,
       developerTeamIdentifier: statusConfiguration.mutationClientIdentity.teamIdentifier,
       custodian: custodian,
       now: currentUnixSeconds

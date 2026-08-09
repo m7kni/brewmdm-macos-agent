@@ -16,8 +16,10 @@ private typealias BrewMDMDaemonEndpointUpdateSignatureVerifier =
 package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
     private let custodian: BrewMDMEnrollmentCustodian
     private let target: EndpointUpdateTarget
+    private let installedReleaseVersion: String
     private let stagingStore: DarwinEndpointUpdateStore
     private let receiptStore: DarwinEndpointUpdateReceiptStore
+    private let failureStore: DarwinEndpointUpdateApplyFailureStore
     private let assessor: EndpointUpdatePackageAssessor<
         DarwinEndpointUpdateGatekeeperAssessor,
         EndpointUpdateXARMetadataReader
@@ -26,6 +28,7 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
 
     package init(
         agentVersion: String,
+        installedReleaseVersion: String,
         developerTeamIdentifier: String,
         custodian: BrewMDMEnrollmentCustodian,
         now: @escaping @Sendable () -> UInt64
@@ -37,9 +40,11 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
             agentVersion: agentVersion,
             macOSVersion: "\(operatingSystem.majorVersion).\(operatingSystem.minorVersion).\(operatingSystem.patchVersion)"
         )
+        self.installedReleaseVersion = installedReleaseVersion
         self.custodian = custodian
         stagingStore = DarwinEndpointUpdateStore()
         receiptStore = DarwinEndpointUpdateReceiptStore()
+        failureStore = DarwinEndpointUpdateApplyFailureStore()
         assessor = EndpointUpdatePackageAssessor(
             gatekeeper: DarwinEndpointUpdateGatekeeperAssessor(),
             metadataReader: EndpointUpdateXARMetadataReader()
@@ -87,6 +92,20 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                 target: target,
                 now: now
             )
+            let journal = EndpointUpdateReceiptJournal(
+                store: receiptStore,
+                client: EndpointUpdateDeliveryClient(transport: transport),
+                terminalCleanup: {
+                    try stager.clear()
+                    try failureStore.clear()
+                }
+            )
+            try await journal.drain()
+            _ = try await EndpointUpdateTerminalOutcomeComposition(
+                stager: stager,
+                failureStore: failureStore,
+                installedReleaseVersion: { installedReleaseVersion }
+            ).reconcile(with: journal)
             return try await EndpointUpdateStagingComposition(
                 httpTransport: transport,
                 packageTransport: transport,

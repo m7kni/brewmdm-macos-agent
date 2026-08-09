@@ -16,5 +16,7 @@
     <string>1</string>
     <key>BrewMDMBuildVariant</key>
     <string>__BREWMDM_BUILD_VARIANT__</string>
+    <key>BrewMDMEndpointUpdateReleaseVersion</key>
+    <string>__BREWMDM_ENDPOINT_UPDATE_RELEASE_VERSION__</string>
 </dict>
 </plist>

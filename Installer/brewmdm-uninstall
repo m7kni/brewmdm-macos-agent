@@ -10,6 +10,9 @@ fi
 
 # All launchd targets are fixed. A loaded root service must stop successfully
 # before ownership is restored; an absent service is already safely stopped.
+if /bin/launchctl print system/uk.brewmdm.apply >/dev/null 2>&1; then
+    /bin/launchctl bootout system/uk.brewmdm.apply
+fi
 if /bin/launchctl print system/uk.brewmdm.containment >/dev/null 2>&1; then
     /bin/launchctl bootout system/uk.brewmdm.containment
 fi
@@ -72,6 +75,7 @@ remove_app_bundle_and_prove_absent() {
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.root-helper.plist"
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.daemon.plist"
 remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.containment.plist"
+remove_and_prove_absent "/Library/LaunchDaemons/uk.brewmdm.apply.plist"
 remove_and_prove_absent "/Library/LaunchAgents/uk.brewmdm.user-agent.plist"
 remove_and_prove_absent "/Library/PrivilegedHelperTools/uk.brewmdm.root-helper"
 remove_daemon_bundle_and_prove_absent
@@ -80,4 +84,12 @@ remove_app_bundle_and_prove_absent
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
 remove_and_prove_absent "/usr/local/bin/brewmdm"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-endpoint-apply"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-v1.lock"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.json.tmp"
+remove_and_prove_absent "/private/var/db/brewmdm/endpoint-update-apply-failure-v1.json"
+remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.lock"
+remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"

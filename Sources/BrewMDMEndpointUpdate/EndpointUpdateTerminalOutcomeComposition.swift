@@ -1,0 +1,347 @@
+import BrewMDMProtocol
+import Darwin
+import Foundation
+
+package struct EndpointUpdateApplyFailureDrop: Equatable, Sendable {
+    package let manifestID: String
+
+    package init(manifestID: String) {
+        self.manifestID = manifestID
+    }
+}
+
+package protocol EndpointUpdateApplyFailureStoring: Sendable {
+    func read() throws -> EndpointUpdateApplyFailureDrop?
+    func write(_ drop: EndpointUpdateApplyFailureDrop) throws
+    func clear() throws
+}
+
+package final class InMemoryEndpointUpdateApplyFailureStore:
+    EndpointUpdateApplyFailureStoring,
+    @unchecked Sendable
+{
+    private let lock = NSLock()
+    private var drop: EndpointUpdateApplyFailureDrop?
+
+    package init(_ drop: EndpointUpdateApplyFailureDrop? = nil) {
+        self.drop = drop
+    }
+
+    package func read() throws -> EndpointUpdateApplyFailureDrop? {
+        lock.withLock { drop }
+    }
+
+    package func write(_ drop: EndpointUpdateApplyFailureDrop) throws {
+        lock.withLock { self.drop = drop }
+    }
+
+    package func clear() throws {
+        lock.withLock { drop = nil }
+    }
+}
+
+package final class DarwinEndpointUpdateApplyFailureStore:
+    EndpointUpdateApplyFailureStoring,
+    @unchecked Sendable
+{
+    private static let recordName = "endpoint-update-apply-failure-v1.json"
+    private static let temporaryName = ".endpoint-update-apply-failure-v1.json.tmp"
+    private static let lockName = ".endpoint-update-apply-failure-v1.lock"
+    private static let processLock = NSLock()
+
+    private let directory: String
+    private let expectedOwnerID: uid_t
+    private let expectedGroupID: gid_t
+
+    package init() {
+        directory = "/private/var/db/brewmdm"
+        expectedOwnerID = geteuid()
+        expectedGroupID = getegid()
+    }
+
+    package init(rootWriterForServiceAccount: ()) throws {
+        guard geteuid() == 0,
+              let user = getpwnam("brewmdm"),
+              let group = getgrnam("brewmdm"),
+              group.pointee.gr_gid == user.pointee.pw_gid
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        directory = "/private/var/db/brewmdm"
+        expectedOwnerID = user.pointee.pw_uid
+        expectedGroupID = user.pointee.pw_gid
+    }
+
+    package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+    }
+
+    package func read() throws -> EndpointUpdateApplyFailureDrop? {
+        try withExclusiveLock { directoryDescriptor in
+            try readUnlocked(directoryDescriptor: directoryDescriptor)
+        }
+    }
+
+    package func write(_ drop: EndpointUpdateApplyFailureDrop) throws {
+        let encoded = try encode(drop)
+        try withExclusiveLock { directoryDescriptor in
+            try removeSafeTemporaryRecord(directoryDescriptor: directoryDescriptor)
+            let descriptor = openat(
+                directoryDescriptor,
+                Self.temporaryName,
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                S_IRUSR | S_IWUSR
+            )
+            guard descriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+            var published = false
+            defer {
+                _ = close(descriptor)
+                if !published {
+                    _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
+                }
+            }
+            guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+                  fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+                  try isSafeFile(descriptor, allowsEmpty: true)
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            try writeAll(encoded, descriptor: descriptor)
+            guard fsync(descriptor) == 0,
+                  renameat(
+                    directoryDescriptor,
+                    Self.temporaryName,
+                    directoryDescriptor,
+                    Self.recordName
+                  ) == 0,
+                  fsync(directoryDescriptor) == 0
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            published = true
+        }
+    }
+
+    package func clear() throws {
+        try withExclusiveLock { directoryDescriptor in
+            guard unlinkat(directoryDescriptor, Self.recordName, 0) == 0 || errno == ENOENT,
+                  fsync(directoryDescriptor) == 0
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+        }
+    }
+
+    private func withExclusiveLock<Result>(
+        _ body: (Int32) throws -> Result
+    ) throws -> Result {
+        try Self.processLock.withLock {
+            let directoryDescriptor = open(
+                directory,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
+            )
+            guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+            defer { _ = close(directoryDescriptor) }
+            var directoryStatus = stat()
+            guard fstat(directoryDescriptor, &directoryStatus) == 0,
+                  (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
+                  directoryStatus.st_uid == expectedOwnerID,
+                  directoryStatus.st_gid == expectedGroupID,
+                  (directoryStatus.st_mode & (S_IWGRP | S_IWOTH)) == 0
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            let lockDescriptor = openat(
+                directoryDescriptor,
+                Self.lockName,
+                O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                S_IRUSR | S_IWUSR
+            )
+            guard lockDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
+            defer { _ = close(lockDescriptor) }
+            guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
+                  fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
+                  try isSafeFile(lockDescriptor, allowsEmpty: true),
+                  flock(lockDescriptor, LOCK_EX) == 0
+            else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            defer { _ = flock(lockDescriptor, LOCK_UN) }
+            return try body(directoryDescriptor)
+        }
+    }
+
+    private func readUnlocked(directoryDescriptor: Int32) throws -> EndpointUpdateApplyFailureDrop? {
+        let descriptor = openat(
+            directoryDescriptor,
+            Self.recordName,
+            O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw EndpointUpdateStoreError.persistence
+        }
+        defer { _ = close(descriptor) }
+        guard try isSafeFile(descriptor, allowsEmpty: false) else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        return try decode(readAll(descriptor))
+    }
+
+    private func removeSafeTemporaryRecord(directoryDescriptor: Int32) throws {
+        let descriptor = openat(
+            directoryDescriptor,
+            Self.temporaryName,
+            O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return }
+            throw EndpointUpdateStoreError.persistence
+        }
+        defer { _ = close(descriptor) }
+        guard try isSafeFile(descriptor, allowsEmpty: true),
+              unlinkat(directoryDescriptor, Self.temporaryName, 0) == 0,
+              fsync(directoryDescriptor) == 0
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+    }
+
+    private func isSafeFile(_ descriptor: Int32, allowsEmpty: Bool) throws -> Bool {
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        return (status.st_mode & S_IFMT) == S_IFREG
+            && status.st_uid == expectedOwnerID
+            && status.st_gid == expectedGroupID
+            && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
+            && status.st_nlink == 1
+            && status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
+            && (allowsEmpty || status.st_size > 0)
+    }
+
+    private func readAll(_ descriptor: Int32) throws -> Data {
+        var output = Data()
+        var buffer = [UInt8](
+            repeating: 0,
+            count: EndpointUpdateLimitsV1.outerIngressBytes
+        )
+        while true {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
+            guard count >= 0 else { throw EndpointUpdateStoreError.persistence }
+            if count == 0 { return output }
+            guard output.count <= EndpointUpdateLimitsV1.outerIngressBytes - count else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            output.append(buffer, count: count)
+        }
+    }
+
+    private func writeAll(_ data: Data, descriptor: Int32) throws {
+        try data.withUnsafeBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(
+                    descriptor,
+                    baseAddress.advanced(by: offset),
+                    bytes.count - offset
+                )
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw EndpointUpdateStoreError.persistence }
+                offset += count
+            }
+        }
+    }
+
+    private func encode(_ drop: EndpointUpdateApplyFailureDrop) throws -> Data {
+        let data = try JSONSerialization.data(
+            withJSONObject: ["manifestId": drop.manifestID],
+            options: [.sortedKeys]
+        )
+        guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes,
+              (try? EndpointUpdateProtocolV1.decodeStageRequest(data)) != nil
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        return data
+    }
+
+    private func decode(_ data: Data) throws -> EndpointUpdateApplyFailureDrop {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["manifestId"],
+              let manifestID = object["manifestId"] as? String
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        let drop = EndpointUpdateApplyFailureDrop(manifestID: manifestID)
+        guard try encode(drop) == data else { throw EndpointUpdateStoreError.persistence }
+        return drop
+    }
+}
+
+package struct EndpointUpdateTerminalOutcomeCandidate: Equatable, Sendable {
+    package let manifestID: String
+    package let outcome: EndpointUpdateTerminalOutcomeV1
+
+    package init(manifestID: String, outcome: EndpointUpdateTerminalOutcomeV1) {
+        self.manifestID = manifestID
+        self.outcome = outcome
+    }
+}
+
+package struct EndpointUpdateTerminalOutcomeComposition<
+    Store: EndpointUpdateStagingStore,
+    Verifier: EndpointUpdateSignatureVerifier,
+    FailureStore: EndpointUpdateApplyFailureStoring
+>: Sendable {
+    private let stager: EndpointUpdateStager<Store, Verifier>
+    private let failureStore: FailureStore
+    private let installedReleaseVersion: @Sendable () throws -> String
+
+    package init(
+        stager: EndpointUpdateStager<Store, Verifier>,
+        failureStore: FailureStore,
+        installedReleaseVersion: @escaping @Sendable () throws -> String
+    ) {
+        self.stager = stager
+        self.failureStore = failureStore
+        self.installedReleaseVersion = installedReleaseVersion
+    }
+
+    package func compose() throws -> EndpointUpdateTerminalOutcomeCandidate? {
+        guard let staged = try stager.stagedForTerminalOutcome() else { return nil }
+        if try installedReleaseVersion() == staged.releaseVersion {
+            return EndpointUpdateTerminalOutcomeCandidate(
+                manifestID: staged.manifestID,
+                outcome: .applied
+            )
+        }
+        guard try failureStore.read()?.manifestID == staged.manifestID else { return nil }
+        return EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: staged.manifestID,
+            outcome: .failed
+        )
+    }
+
+    @discardableResult
+    package func reconcile<ReceiptStore: EndpointUpdateReceiptStoring>(
+        with journal: EndpointUpdateReceiptJournal<ReceiptStore>
+    ) async throws -> Bool {
+        guard let candidate = try compose() else { return false }
+        try await journal.enqueueStage(manifestID: candidate.manifestID)
+        try await journal.drain()
+        try await journal.enqueueTerminal(
+            manifestID: candidate.manifestID,
+            outcome: candidate.outcome
+        )
+        try await journal.drain()
+        return true
+    }
+}

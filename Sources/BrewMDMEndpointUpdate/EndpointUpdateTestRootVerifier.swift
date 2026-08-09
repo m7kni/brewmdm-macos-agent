@@ -41,6 +41,16 @@ package struct EndpointUpdateStagedPackage: Equatable, Sendable {
     }
 }
 
+package struct EndpointUpdateTerminalStagedManifest: Equatable, Sendable {
+    package let manifestID: String
+    package let releaseVersion: String
+
+    package init(manifestID: String, releaseVersion: String) {
+        self.manifestID = manifestID
+        self.releaseVersion = releaseVersion
+    }
+}
+
 package struct EndpointUpdateAdmission: Equatable, Sendable {
     package let manifest: EndpointUpdateManifestV1
 
@@ -293,6 +303,31 @@ package struct EndpointUpdateStager<
             throw EndpointUpdateStagingError.rejected
         }
         return staged
+    }
+
+    package func stagedForTerminalOutcome() throws -> EndpointUpdateTerminalStagedManifest? {
+        let staged: EndpointUpdateStagedPackage?
+        do {
+            staged = try store.read()
+        } catch {
+            throw EndpointUpdateStagingError.persistence
+        }
+        guard let staged else { return nil }
+        guard verifies(staged.manifest) else {
+            throw EndpointUpdateStagingError.rejected
+        }
+        guard staged.packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
+              staged.packageData.count == staged.manifest.packageSizeBytes,
+              DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+                  Data(SHA256.hash(data: staged.packageData))
+              ) == staged.manifest.packageSha256
+        else {
+            throw EndpointUpdateStagingError.rejected
+        }
+        return EndpointUpdateTerminalStagedManifest(
+            manifestID: staged.manifest.manifestId,
+            releaseVersion: staged.manifest.releaseVersion
+        )
     }
 
     package func clear() throws {

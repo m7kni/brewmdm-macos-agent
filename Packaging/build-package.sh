@@ -33,6 +33,11 @@ fi
 : "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+endpoint_update_limits_directory=$(
+    CDPATH= cd -- "$(dirname -- "$BREWMDM_ENDPOINT_UPDATE_LIMITS")" && pwd
+)
+endpoint_update_apply_limits="$endpoint_update_limits_directory/endpoint-update-apply-limits.v1.json"
+test -f "$endpoint_update_apply_limits"
 case "$BREWMDM_BUILD_VARIANT" in
     test|production) ;;
     *) exit 64 ;;
@@ -61,6 +66,7 @@ BREWMDM_RELEASE_ARTIFACTS="$BREWMDM_RELEASE_ARTIFACTS" \
 BREWMDM_PACKAGE_ROOT="$BREWMDM_PACKAGE_ROOT" \
 BREWMDM_VERSION="$BREWMDM_VERSION" \
 BREWMDM_BUILD_VARIANT="$BREWMDM_BUILD_VARIANT" \
+BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$endpoint_update_apply_limits" \
 BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNTIME_LIMITS" \
     "$repo_root/Packaging/stage-package-root.sh"
 /usr/bin/sed \
@@ -108,6 +114,7 @@ BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
 sign_app_bundle "$BREWMDM_PACKAGE_ROOT/Applications/BrewMDM.app"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-user-agent" uk.brewmdm.user-agent
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" uk.brewmdm.install-lifecycle
+sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-endpoint-apply" uk.brewmdm.endpoint-apply
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/uk.brewmdm.root-helper" uk.brewmdm.root-helper
 sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" uk.brewmdm.cli
 

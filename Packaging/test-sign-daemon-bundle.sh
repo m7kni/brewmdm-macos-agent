@@ -21,6 +21,7 @@ BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
 BREWMDM_VERSION=0.0.0 \
 BREWMDM_BUILD_VARIANT=production \
+BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$repo_root/.build/checkouts/protocol/schema/endpoint-update-apply-limits.v1.json" \
 BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
 BREWMDM_APPLICATION_SIGNING_IDENTITY=9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B \

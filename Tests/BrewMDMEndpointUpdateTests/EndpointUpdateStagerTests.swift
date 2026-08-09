@@ -303,6 +303,117 @@ struct EndpointUpdateStagerTests {
         }
     }
 
+    @Test("terminal staged read re-verifies an incompatible post-upgrade manifest without target matching")
+    func terminalStagedReadSkipsTargetMatching() throws {
+        let fixture = try stagingFixture()
+        let store = InMemoryEndpointUpdateStore()
+        try store.replace(EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: fixture.packageData
+        ))
+        let stager = EndpointUpdateStager(
+            store: store,
+            verifier: FixtureSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: fixture.manifest.packageIdentifier,
+                developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                agentVersion: "999.0.0",
+                macOSVersion: fixture.target.macOSVersion
+            ),
+            now: { fixture.manifest.issuedAt }
+        )
+
+        #expect(try stager.stagedForTerminalOutcome() == EndpointUpdateTerminalStagedManifest(
+            manifestID: fixture.manifest.manifestId,
+            releaseVersion: fixture.manifest.releaseVersion
+        ))
+    }
+
+    @Test("terminal staged read rejects a manifest that fails independent signature verification")
+    func terminalStagedReadRejectsSignatureTampering() throws {
+        let fixture = try stagingFixture()
+        var tampered = fixture.manifest
+        tampered.signature = String(repeating: "A", count: tampered.signature.count)
+        let store = InMemoryEndpointUpdateStore()
+        try store.replace(EndpointUpdateStagedPackage(
+            manifest: tampered,
+            packageData: fixture.packageData
+        ))
+        let stager = EndpointUpdateStager(
+            store: store,
+            verifier: ExactManifestSignatureVerifier(manifest: fixture.manifest),
+            target: fixture.target,
+            now: { fixture.manifest.issuedAt }
+        )
+
+        #expect(throws: EndpointUpdateStagingError.rejected) {
+            try stager.stagedForTerminalOutcome()
+        }
+    }
+
+    @Test("terminal staged read retains an expired manifest for post-execution reconciliation")
+    func terminalStagedReadRetainsExpiredManifest() throws {
+        let fixture = try stagingFixture()
+        let store = InMemoryEndpointUpdateStore()
+        try store.replace(EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: fixture.packageData
+        ))
+        let stager = EndpointUpdateStager(
+            store: store,
+            verifier: ExactManifestSignatureVerifier(manifest: fixture.manifest),
+            target: fixture.target,
+            now: { fixture.manifest.expiresAt }
+        )
+
+        #expect(try stager.stagedForTerminalOutcome() == EndpointUpdateTerminalStagedManifest(
+            manifestID: fixture.manifest.manifestId,
+            releaseVersion: fixture.manifest.releaseVersion
+        ))
+    }
+
+    @Test("terminal staged read rejects a package whose size differs from the manifest")
+    func terminalStagedReadRejectsSizeMismatch() throws {
+        let fixture = try stagingFixture()
+        let store = InMemoryEndpointUpdateStore()
+        try store.replace(EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: Data(fixture.packageData.dropLast())
+        ))
+        let stager = EndpointUpdateStager(
+            store: store,
+            verifier: ExactManifestSignatureVerifier(manifest: fixture.manifest),
+            target: fixture.target,
+            now: { fixture.manifest.issuedAt }
+        )
+
+        #expect(throws: EndpointUpdateStagingError.rejected) {
+            try stager.stagedForTerminalOutcome()
+        }
+    }
+
+    @Test("terminal staged read rejects a package whose SHA-256 differs from the manifest")
+    func terminalStagedReadRejectsDigestMismatch() throws {
+        let fixture = try stagingFixture()
+        var packageData = fixture.packageData
+        packageData[packageData.startIndex] ^= 0xFF
+        let store = InMemoryEndpointUpdateStore()
+        try store.replace(EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: packageData
+        ))
+        let stager = EndpointUpdateStager(
+            store: store,
+            verifier: ExactManifestSignatureVerifier(manifest: fixture.manifest),
+            target: fixture.target,
+            now: { fixture.manifest.issuedAt }
+        )
+
+        #expect(throws: EndpointUpdateStagingError.rejected) {
+            try stager.stagedForTerminalOutcome()
+        }
+    }
+
     @Test("binds a separately signed rollback directive to the exact staged manifest and authorizes only its target")
     func verifiesRollbackDirectiveSeparately() throws {
         let fixture = try stagingFixture()
@@ -408,6 +519,23 @@ private struct FixtureSignatureVerifier: EndpointUpdateSignatureVerifier {
 
     func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
         try? EndpointUpdateProtocolV1.decodeRollbackDirective(data)
+    }
+}
+
+private struct ExactManifestSignatureVerifier: EndpointUpdateSignatureVerifier {
+    let manifest: EndpointUpdateManifestV1
+
+    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        guard let decoded = try? EndpointUpdateProtocolV1.decodeManifest(data),
+              decoded == manifest
+        else {
+            return nil
+        }
+        return decoded
+    }
+
+    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
+        nil
     }
 }
 

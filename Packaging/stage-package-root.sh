@@ -6,6 +6,7 @@ set -eu
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
 : "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"
 : "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
+: "${BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS:?set BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS}"
 
 case "$BREWMDM_BUILD_VARIANT" in
     test|production) ;;
@@ -16,6 +17,7 @@ repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 test -d "$BREWMDM_RELEASE_ARTIFACTS"
 test -f "$BREWMDM_CONTAINMENT_RUNTIME_LIMITS"
+test -f "$BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS"
 if [ -e "$BREWMDM_PACKAGE_ROOT" ]; then
     test -d "$BREWMDM_PACKAGE_ROOT"
     test -z "$(/usr/bin/find "$BREWMDM_PACKAGE_ROOT" -mindepth 1 -maxdepth 1 -print -quit)"
@@ -54,6 +56,19 @@ stage_bundle_plist() {
         "$BREWMDM_BUILD_VARIANT"
 }
 
+stage_daemon_bundle_plist() {
+    source=$1
+    destination=$2
+    test "$(/usr/bin/plutil -extract BrewMDMEndpointUpdateReleaseVersion raw -o - "$source")" = \
+        __BREWMDM_ENDPOINT_UPDATE_RELEASE_VERSION__
+    stage_bundle_plist "$source" "$destination"
+    endpoint_update_release_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"
+    /usr/bin/plutil -replace BrewMDMEndpointUpdateReleaseVersion \
+        -string "$endpoint_update_release_version" "$destination"
+    test "$(/usr/bin/plutil -extract BrewMDMEndpointUpdateReleaseVersion raw -o - "$destination")" = \
+        "$endpoint_update_release_version"
+}
+
 application_support="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM"
 daemon_bundle="$application_support/BrewMDMDaemon.app"
 containment_bundle="$application_support/BrewMDMContainment.app"
@@ -86,18 +101,32 @@ cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
     "$cli_directory"
 
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdmd" "$daemon_bundle/Contents/MacOS/brewmdmd"
-stage_bundle_plist "$repo_root/Packaging/BrewMDMDaemon-Info.plist" "$daemon_bundle/Contents/Info.plist"
+stage_daemon_bundle_plist "$repo_root/Packaging/BrewMDMDaemon-Info.plist" "$daemon_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-containment" "$containment_bundle/Contents/MacOS/brewmdm-containment"
 stage_bundle_plist "$repo_root/Packaging/BrewMDMContainment-Info.plist" "$containment_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/BrewMDM" "$app_bundle/Contents/MacOS/BrewMDM"
 stage_bundle_plist "$repo_root/Packaging/BrewMDMApp-Info.plist" "$app_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-endpoint-apply" "$application_support/brewmdm-endpoint-apply"
 stage_executable "$repo_root/Installer/brewmdm-uninstall" "$application_support/brewmdm-uninstall"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/uk.brewmdm.root-helper" "$privileged_helpers/uk.brewmdm.root-helper"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-cli" "$cli_directory/brewmdm"
 
 stage_plist "$repo_root/Launchd/uk.brewmdm.daemon.plist" "$launch_daemons/uk.brewmdm.daemon.plist"
+apply_plist="$launch_daemons/uk.brewmdm.apply.plist"
+stage_plist "$repo_root/Launchd/uk.brewmdm.apply.plist" "$apply_plist"
+apply_cadence=$(
+    /usr/bin/plutil -extract applyIntervalSeconds raw -o - \
+        "$BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS"
+)
+case "$apply_cadence" in
+    ''|*[!0-9]*) exit 1 ;;
+esac
+test "$apply_cadence" -gt 0
+/usr/bin/plutil -replace StartInterval -integer "$apply_cadence" "$apply_plist"
+test "$(/usr/bin/plutil -extract StartInterval raw -o - "$apply_plist")" = \
+    "$apply_cadence"
 containment_plist="$launch_daemons/uk.brewmdm.containment.plist"
 stage_plist "$repo_root/Launchd/uk.brewmdm.containment.plist" "$containment_plist"
 containment_cadence=$(

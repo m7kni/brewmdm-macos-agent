@@ -15,16 +15,18 @@ if [ ! -x "$lifecycle" ]; then
     exit 69
 fi
 
-# The lifecycle executable exposes no command, path, owner, group, or argv
-# input. It owns creation/read-back of the fixed service account and the
-# transactional fixed-prefix ownership migration.
-"$lifecycle" install
-
 bootstrap_system_service() {
     label=$1
     plist="/Library/LaunchDaemons/$label.plist"
     /bin/launchctl bootstrap system "$plist"
     /bin/launchctl print "system/$label" >/dev/null
+}
+
+ensure_system_service() {
+    label=$1
+    if ! /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+        bootstrap_system_service "$label"
+    fi
 }
 
 console_uid=$(/usr/bin/stat -f '%u' /dev/console)
@@ -34,11 +36,9 @@ esac
 
 recover_fixed_services() {
     recovery_failed=0
-    for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment
+    for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment uk.brewmdm.apply
     do
-        if ! /bin/launchctl print "system/$label" >/dev/null 2>&1; then
-            /bin/launchctl bootstrap system "/Library/LaunchDaemons/$label.plist" >/dev/null 2>&1 || recovery_failed=1
-        fi
+        ensure_system_service "$label" >/dev/null 2>&1 || recovery_failed=1
     done
     if [ "$console_uid" -ne 0 ] && ! /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
         /bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist >/dev/null 2>&1 || recovery_failed=1
@@ -57,6 +57,15 @@ restart_system_service() {
 # If any restart or later user-agent step fails, make one compensating attempt
 # to leave every fixed system job loaded before PackageKit receives failure.
 trap 'recover_fixed_services || true' EXIT HUP INT TERM
+
+# The lifecycle executable exposes no command, path, owner, group, or argv
+# input. It owns creation/read-back of the fixed service account and the
+# transactional fixed-prefix ownership migration. Compensation must be armed
+# before this first payload lifecycle call because PackageKit has already
+# replaced the on-disk payload.
+"$lifecycle" install
+
+ensure_system_service uk.brewmdm.apply
 restart_system_service uk.brewmdm.root-helper
 restart_system_service uk.brewmdm.daemon
 restart_system_service uk.brewmdm.containment
