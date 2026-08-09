@@ -610,7 +610,7 @@ struct HomebrewRemoteOperationCompositionTests {
 
         await publisher.publish(signature: first)
         #expect(await eventually { await probe.reportCount == 1 })
-        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await eventually { await probe.completedReportCount == 1 })
         await publisher.publish(signature: second)
         await publisher.publish(signature: first)
 
@@ -1088,6 +1088,7 @@ private actor PublicationProbe {
     private var failures: [Bool]
     private let delay: Duration
     private(set) var reportCount = 0
+    private(set) var completedReportCount = 0
     private var activeReports = 0
     private(set) var maximumConcurrentReports = 0
 
@@ -1105,6 +1106,7 @@ private actor PublicationProbe {
             try await Task.sleep(for: delay)
         }
         activeReports -= 1
+        completedReportCount += 1
         if shouldFail { throw PublicationProbeError.unavailable }
     }
 }
