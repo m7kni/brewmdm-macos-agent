@@ -104,6 +104,33 @@ struct EndpointUpdateReceiptJournalTests {
     #expect(try await journal.current() == nil)
   }
 
+  @Test("terminal cleanup succeeds before the journal becomes empty")
+  func terminalCleanupPrecedesClear() async throws {
+    let manifestID = "00000000-0000-4000-8000-000000000001"
+    let store = InMemoryEndpointUpdateReceiptStore()
+    let cleanup = ReceiptCleanup()
+    let journal = EndpointUpdateReceiptJournal(
+      store: store,
+      client: EndpointUpdateDeliveryClient(transport: ReceiptTransport()),
+      terminalCleanup: { try cleanup.run() }
+    )
+    try await journal.enqueueStage(manifestID: manifestID)
+    try await journal.drain()
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+
+    cleanup.fail = true
+    await #expect(throws: ReceiptCleanup.Error.refused) { try await journal.drain() }
+    #expect(try await journal.current() == .terminalPending(
+      manifestID: manifestID,
+      outcome: .applied
+    ))
+
+    cleanup.fail = false
+    try await journal.drain()
+    #expect(cleanup.calls == 2)
+    #expect(try await journal.current() == nil)
+  }
+
   @Test("unsafe, corrupt, and oversized Darwin records fail closed")
   func DarwinStoreRejectsUnsafeAndCorruptRecords() throws {
     let fixture = try ReceiptFixture()
@@ -288,6 +315,27 @@ struct EndpointUpdateReceiptJournalTests {
     let current = try fixture.store().read()
     #expect(current == .stagePending(manifestID: firstID)
       || current == .stagePending(manifestID: secondID))
+  }
+}
+
+private final class ReceiptCleanup: @unchecked Sendable {
+  enum Error: Swift.Error { case refused }
+  private let lock = NSLock()
+  private var shouldFail = false
+  private var count = 0
+
+  var fail: Bool {
+    get { lock.withLock { shouldFail } }
+    set { lock.withLock { shouldFail = newValue } }
+  }
+
+  var calls: Int { lock.withLock { count } }
+
+  func run() throws {
+    try lock.withLock {
+      count += 1
+      if shouldFail { throw Error.refused }
+    }
   }
 }
 

@@ -64,7 +64,6 @@ struct EndpointUpdateTestRootVerifierTests {
         let packageData = try #require(Data(base64Encoded: fixture.packageBase64))
         let stager = EndpointUpdateStager(
             store: InMemoryEndpointUpdateStore(),
-            rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
             verifier: EndpointUpdateTestRootSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: fixture.manifest.packageIdentifier,
@@ -107,10 +106,8 @@ struct EndpointUpdateTestRootVerifierTests {
         )
 
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
         let stager = EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: floors,
             verifier: EndpointUpdateTestRootSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: fixture.manifest.packageIdentifier,
@@ -126,7 +123,6 @@ struct EndpointUpdateTestRootVerifierTests {
             packageData: packageData
         )
         #expect(current.manifest == fixture.manifest)
-        #expect(try floors.current() == fixture.manifest.rollbackFloor)
 
         let rollbackAuthorization = try stager.verifyRollbackDirective(
             directiveTransport,
@@ -142,16 +138,12 @@ struct EndpointUpdateTestRootVerifierTests {
             rollbackAuthorization: rollbackAuthorization
         )
         #expect(rolledBack.manifest == fixture.rollbackManifest)
-        #expect(try floors.current() == fixture.manifest.rollbackFloor)
 
         #expect(
-            throws: EndpointUpdateStagingError.rollbackFloor,
-            performing: {
-                try stager.stage(
-                    manifestTransport: rollbackManifestTransport,
-                    packageData: rollbackPackageData
-                )
-            }
+            try stager.stage(
+                manifestTransport: rollbackManifestTransport,
+                packageData: rollbackPackageData
+            ).manifest == fixture.rollbackManifest
         )
     }
 }

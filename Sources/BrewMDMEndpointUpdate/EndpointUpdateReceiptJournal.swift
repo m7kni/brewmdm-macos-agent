@@ -64,10 +64,16 @@ package final class InMemoryEndpointUpdateReceiptStore: EndpointUpdateReceiptSto
 package actor EndpointUpdateReceiptJournal<Store: EndpointUpdateReceiptStoring> {
     private let store: Store
     private let client: EndpointUpdateDeliveryClient
+    private let terminalCleanup: @Sendable () throws -> Void
 
-    package init(store: Store, client: EndpointUpdateDeliveryClient) {
+    package init(
+        store: Store,
+        client: EndpointUpdateDeliveryClient,
+        terminalCleanup: @escaping @Sendable () throws -> Void = {}
+    ) {
         self.store = store
         self.client = client
+        self.terminalCleanup = terminalCleanup
     }
 
     package func current() throws -> EndpointUpdateReceiptState? {
@@ -120,6 +126,7 @@ package actor EndpointUpdateReceiptJournal<Store: EndpointUpdateReceiptStoring> 
             }
         case .terminalPending(let manifestID, let outcome):
             try await client.reportTerminalOutcome(manifestID: manifestID, outcome: outcome)
+            try terminalCleanup()
             guard try store.compareAndSet(expected: pending, successor: nil) else {
                 throw EndpointUpdateReceiptJournalError.conflict
             }

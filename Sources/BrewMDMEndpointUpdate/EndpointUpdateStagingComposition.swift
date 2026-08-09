@@ -14,21 +14,20 @@ package struct EndpointUpdateStagingComposition<
     HTTPTransport: EndpointUpdateHTTPTransport,
     PackageTransport: EndpointUpdatePackageTransport,
     Store: EndpointUpdateStagingStore,
-    Floor: EndpointUpdateRollbackFloorStore,
     Verifier: EndpointUpdateSignatureVerifier,
     Assessor: EndpointUpdatePackageAssessing,
     ReceiptStore: EndpointUpdateReceiptStoring
 >: Sendable {
     private let client: EndpointUpdateDeliveryClient
     private let downloader: EndpointUpdatePackageDownloader<PackageTransport>
-    private let stager: EndpointUpdateStager<Store, Floor, Verifier>
+    private let stager: EndpointUpdateStager<Store, Verifier>
     private let assessor: Assessor
     private let receiptStore: ReceiptStore
 
     package init(
         httpTransport: HTTPTransport,
         packageTransport: PackageTransport,
-        stager: EndpointUpdateStager<Store, Floor, Verifier>,
+        stager: EndpointUpdateStager<Store, Verifier>,
         assessor: Assessor,
         receiptStore: ReceiptStore
     ) {
@@ -41,7 +40,11 @@ package struct EndpointUpdateStagingComposition<
 
     @discardableResult
     package func runOnce() async throws -> UInt64 {
-        let journal = EndpointUpdateReceiptJournal(store: receiptStore, client: client)
+        let journal = EndpointUpdateReceiptJournal(
+            store: receiptStore,
+            client: client,
+            terminalCleanup: { try stager.clear() }
+        )
         try await journal.drain()
         let resolution = try await client.resolve()
         if let assignment = resolution.assignment {

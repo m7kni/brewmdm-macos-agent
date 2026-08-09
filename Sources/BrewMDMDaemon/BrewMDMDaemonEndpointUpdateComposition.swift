@@ -17,7 +17,6 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
     private let custodian: BrewMDMEnrollmentCustodian
     private let target: EndpointUpdateTarget
     private let stagingStore: DarwinEndpointUpdateStore
-    private let rollbackFloorStore: DarwinEndpointUpdateRollbackFloorStore
     private let receiptStore: DarwinEndpointUpdateReceiptStore
     private let assessor: EndpointUpdatePackageAssessor<
         DarwinEndpointUpdateGatekeeperAssessor,
@@ -40,7 +39,6 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
         )
         self.custodian = custodian
         stagingStore = DarwinEndpointUpdateStore()
-        rollbackFloorStore = DarwinEndpointUpdateRollbackFloorStore()
         receiptStore = DarwinEndpointUpdateReceiptStore()
         assessor = EndpointUpdatePackageAssessor(
             gatekeeper: DarwinEndpointUpdateGatekeeperAssessor(),
@@ -85,7 +83,6 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
             let verifier = BrewMDMDaemonEndpointUpdateSignatureVerifier()
             let stager = EndpointUpdateStager(
                 store: stagingStore,
-                rollbackFloorStore: rollbackFloorStore,
                 verifier: verifier,
                 target: target,
                 now: now

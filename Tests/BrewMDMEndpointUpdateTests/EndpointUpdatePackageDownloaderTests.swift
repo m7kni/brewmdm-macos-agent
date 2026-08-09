@@ -25,15 +25,14 @@ struct EndpointUpdatePackageDownloaderTests {
         #expect(try fixture.store.read() == nil)
     }
 
-    @Test("rollback-floor rejection does not invoke the package transport")
-    func rollbackFloorFailureDoesNotFetch() async throws {
+    @Test("the service-side downloader cannot enforce or advance the root-owned rollback floor")
+    func downloaderHasNoRollbackFloorAuthority() async throws {
         let fixture = try packageFixture()
         let floorStore = InMemoryEndpointUpdateRollbackFloorStore()
         #expect(try floorStore.advance(to: fixture.manifest.rollbackFloor + 1) == .advanced)
         let store = InMemoryEndpointUpdateStore()
         let stager = EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: floorStore,
             verifier: PackageFixtureSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: fixture.manifest.packageIdentifier,
@@ -48,15 +47,16 @@ struct EndpointUpdatePackageDownloaderTests {
             body: await PackageBody(chunks: [fixture.packageData]).stream()
         ))
 
-        await #expect(throws: EndpointUpdateStagingError.rollbackFloor) {
-            try await EndpointUpdatePackageDownloader(transport: transport).downloadAndStage(
-                manifestTransport: fixture.manifestTransport,
-                stager: stager,
-                assessor: PackageFixtureAssessor()
-            )
-        }
-        #expect(await transport.paths().isEmpty)
-        #expect(try store.read() == nil)
+        _ = try await EndpointUpdatePackageDownloader(transport: transport).downloadAndStage(
+            manifestTransport: fixture.manifestTransport,
+            stager: stager,
+            assessor: PackageFixtureAssessor()
+        )
+        #expect(await transport.paths() == [
+            "/agent/v1/endpoint-update/packages/\(fixture.manifest.manifestId)"
+        ])
+        #expect(try store.read()?.manifest == fixture.manifest)
+        #expect(try floorStore.current() == fixture.manifest.rollbackFloor + 1)
     }
 
     @Test("rejects every invalid response head before consuming its body")
@@ -180,14 +180,12 @@ struct EndpointUpdatePackageDownloaderTests {
         #expect(try directory.contents().isEmpty)
     }
 
-    @Test("assessment rejection cannot advance the floor or durably stage the package")
+    @Test("assessment rejection cannot durably stage the package")
     func assessmentPrecedesDurableStaging() async throws {
         let fixture = try packageFixture()
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
         let stager = EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: floors,
             verifier: PackageFixtureSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: fixture.manifest.packageIdentifier,
@@ -210,7 +208,6 @@ struct EndpointUpdatePackageDownloaderTests {
             )
         }
         #expect(try store.read() == nil)
-        #expect(try floors.current() == nil)
     }
 
     @Test("expiry reached during transfer is rejected before assessment or durable staging")
@@ -218,10 +215,8 @@ struct EndpointUpdatePackageDownloaderTests {
         let fixture = try packageFixture()
         let clock = PackageClock(now: fixture.manifest.issuedAt)
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
         let stager = EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: floors,
             verifier: PackageFixtureSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: fixture.manifest.packageIdentifier,
@@ -250,7 +245,6 @@ struct EndpointUpdatePackageDownloaderTests {
         }
         #expect(assessor.callCount() == 0)
         #expect(try store.read() == nil)
-        #expect(try floors.current() == nil)
     }
 
     @Test("overflow, short, hash, and body transport failures do not stage")
@@ -408,12 +402,10 @@ private func makePackageStager(
     store: InMemoryEndpointUpdateStore
 ) -> EndpointUpdateStager<
     InMemoryEndpointUpdateStore,
-    InMemoryEndpointUpdateRollbackFloorStore,
     PackageFixtureSignatureVerifier
 > {
     EndpointUpdateStager(
         store: store,
-        rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
         verifier: PackageFixtureSignatureVerifier(),
         target: EndpointUpdateTarget(
             packageIdentifier: manifest.packageIdentifier,
@@ -432,7 +424,6 @@ private struct PackageFixture {
     let store: InMemoryEndpointUpdateStore
     let stager: EndpointUpdateStager<
         InMemoryEndpointUpdateStore,
-        InMemoryEndpointUpdateRollbackFloorStore,
         PackageFixtureSignatureVerifier
     >
 }

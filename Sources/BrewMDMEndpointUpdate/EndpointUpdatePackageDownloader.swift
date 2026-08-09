@@ -68,12 +68,11 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
 
     package func downloadAndStage<
         Store: EndpointUpdateStagingStore,
-        Floor: EndpointUpdateRollbackFloorStore,
         Verifier: EndpointUpdateSignatureVerifier,
         Assessor: EndpointUpdatePackageAssessing
     >(
         manifestTransport: Data,
-        stager: EndpointUpdateStager<Store, Floor, Verifier>,
+        stager: EndpointUpdateStager<Store, Verifier>,
         assessor: Assessor,
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) async throws -> EndpointUpdateStagedPackage {

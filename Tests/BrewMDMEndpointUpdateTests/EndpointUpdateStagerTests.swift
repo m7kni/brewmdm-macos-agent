@@ -11,8 +11,7 @@ struct EndpointUpdateStagerTests {
     func stagesVerifiedArtifact() throws {
         let fixture = try stagingFixture()
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
-        let stager = makeStager(store: store, floors: floors, manifest: fixture.manifest)
+        let stager = makeStager(store: store, manifest: fixture.manifest)
 
         let admission = try stager.admit(manifestTransport: fixture.manifestTransport)
         #expect(admission.manifest == fixture.manifest)
@@ -21,17 +20,14 @@ struct EndpointUpdateStagerTests {
         #expect(staged.manifest == fixture.manifest)
         #expect(staged.packageData == fixture.packageData)
         #expect(try store.read() == staged)
-        #expect(try floors.current() == fixture.manifest.rollbackFloor)
     }
 
     @Test("rejects expired, wrong-sized, and wrong-digest artifacts")
     func rejectsExpiredAndTamperedArtifacts() throws {
         let fixture = try stagingFixture()
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
         let expired = EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: floors,
             verifier: FixtureSignatureVerifier(),
             target: fixture.target,
             now: { fixture.manifest.expiresAt }
@@ -42,7 +38,7 @@ struct EndpointUpdateStagerTests {
             performing: { try expired.stage(manifestTransport: fixture.manifestTransport, packageData: fixture.packageData) }
         )
 
-        let stager = makeStager(store: store, floors: floors, manifest: fixture.manifest)
+        let stager = makeStager(store: store, manifest: fixture.manifest)
         #expect(
             throws: EndpointUpdateStagingError.rejected,
             performing: { try stager.stage(manifestTransport: fixture.manifestTransport, packageData: Data()) }
@@ -88,7 +84,6 @@ struct EndpointUpdateStagerTests {
         for target in substitutions {
             let stager = EndpointUpdateStager(
                 store: InMemoryEndpointUpdateStore(),
-                rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
                 verifier: FixtureSignatureVerifier(),
                 target: target,
                 now: { fixture.manifest.issuedAt }
@@ -109,7 +104,6 @@ struct EndpointUpdateStagerTests {
         let issuedAt = fixture.manifest.issuedAt
         let stager = EndpointUpdateStager(
             store: InMemoryEndpointUpdateStore(),
-            rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
             verifier: FixtureSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: fixture.manifest.packageIdentifier,
@@ -130,8 +124,7 @@ struct EndpointUpdateStagerTests {
     func rejectsMalformedTransports() throws {
         let fixture = try stagingFixture()
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
-        let stager = makeStager(store: store, floors: floors, manifest: fixture.manifest)
+        let stager = makeStager(store: store, manifest: fixture.manifest)
         let validText = String(decoding: fixture.manifestTransport, as: UTF8.self)
         let duplicate = Data(validText.replacingOccurrences(of: "\"schemaId\":", with: "\"schemaId\":\"urn:brewmdm:protocol:endpoint-update-manifest:v1\",\"schemaId\":", options: [], range: validText.startIndex..<validText.endIndex).utf8)
         let unknown = Data((String(validText.dropLast()) + ",\"unknown\":true}").utf8)
@@ -164,7 +157,6 @@ struct EndpointUpdateStagerTests {
         )
         let stager = EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
             verifier: FixtureSignatureVerifier(),
             target: fixture.target,
             now: { fixture.manifest.issuedAt }
@@ -181,7 +173,6 @@ struct EndpointUpdateStagerTests {
         )
         let restarted = EndpointUpdateStager(
             store: restartedStore,
-            rollbackFloorStore: InMemoryEndpointUpdateRollbackFloorStore(),
             verifier: FixtureSignatureVerifier(),
             target: fixture.target,
             now: { fixture.manifest.issuedAt }
@@ -207,6 +198,15 @@ struct EndpointUpdateStagerTests {
         )
         #expect(try restarted.current() == 200)
 
+        let wrongOwner = DarwinEndpointUpdateRollbackFloorStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid() &+ 1,
+            expectedGroupID: getegid()
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try wrongOwner.current()
+        }
+
         await withTaskGroup(of: EndpointUpdateRollbackFloorAcceptance.self) { group in
             for candidate in 201...220 {
                 group.addTask { (try? restarted.advance(to: UInt64(candidate))) ?? .rejected }
@@ -216,12 +216,98 @@ struct EndpointUpdateStagerTests {
         #expect(try restarted.current() == 220)
     }
 
+    @Test("root-side forward gate refuses downgrade, equality, and a lower rollback floor")
+    func rootSideForwardGateIsMonotonic() throws {
+        var fixture = try stagingFixture()
+        let floors = InMemoryEndpointUpdateRollbackFloorStore()
+        let gate = EndpointUpdateForwardApplyGate(floorStore: floors)
+
+        fixture.manifest.releaseVersion = "0.3.14-wave7.1"
+        fixture.manifest.rollbackFloor = 7
+        #expect(try gate.decide(
+            manifest: fixture.manifest,
+            installedReleaseVersion: "0.3.13"
+        ) == .apply)
+        #expect(try floors.current() == 7)
+
+        #expect(try gate.decide(
+            manifest: fixture.manifest,
+            installedReleaseVersion: "0.3.14-wave7.1"
+        ) == .alreadyInstalled)
+
+        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
+            try gate.decide(
+                manifest: fixture.manifest,
+                installedReleaseVersion: "0.3.15"
+            )
+        }
+
+        fixture.manifest.releaseVersion = "0.3.16"
+        fixture.manifest.rollbackFloor = 6
+        #expect(throws: EndpointUpdateForwardApplyGateError.rollbackFloor) {
+            try gate.decide(
+                manifest: fixture.manifest,
+                installedReleaseVersion: "0.3.15"
+            )
+        }
+    }
+
+    @Test("staged slot clearing is idempotent across restart")
+    func clearsStagedSlotIdempotently() throws {
+        let fixture = try stagingFixture()
+        let directory = try TestDirectory()
+        let store = DarwinEndpointUpdateStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        try store.replace(EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: fixture.packageData
+        ))
+        #expect(try store.read() != nil)
+        try store.clear()
+        try store.clear()
+        #expect(try store.read() == nil)
+    }
+
+    @Test("root reader accepts the service writer identity and refuses every other owner")
+    func rootReaderBindsServiceOwner() throws {
+        let fixture = try stagingFixture()
+        let directory = try TestDirectory()
+        let writer = DarwinEndpointUpdateStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let expected = EndpointUpdateStagedPackage(
+            manifest: fixture.manifest,
+            packageData: fixture.packageData
+        )
+        try writer.replace(expected)
+
+        let reader = DarwinEndpointUpdateRootStagedPackageReader(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        #expect(try reader.read() == expected)
+
+        let wrongOwner = DarwinEndpointUpdateRootStagedPackageReader(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid() &+ 1,
+            expectedGroupID: getegid()
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try wrongOwner.read()
+        }
+    }
+
     @Test("binds a separately signed rollback directive to the exact staged manifest and authorizes only its target")
     func verifiesRollbackDirectiveSeparately() throws {
         let fixture = try stagingFixture()
         let store = InMemoryEndpointUpdateStore()
-        let floors = InMemoryEndpointUpdateRollbackFloorStore()
-        let stager = makeStager(store: store, floors: floors, manifest: fixture.manifest)
+        let stager = makeStager(store: store, manifest: fixture.manifest)
         let staged = try stager.stage(
             manifestTransport: fixture.manifestTransport,
             packageData: fixture.packageData
@@ -255,16 +341,13 @@ struct EndpointUpdateStagerTests {
 
 private func makeStager(
     store: InMemoryEndpointUpdateStore,
-    floors: InMemoryEndpointUpdateRollbackFloorStore,
     manifest: EndpointUpdateManifestV1
 ) -> EndpointUpdateStager<
     InMemoryEndpointUpdateStore,
-    InMemoryEndpointUpdateRollbackFloorStore,
     FixtureSignatureVerifier
 > {
     EndpointUpdateStager(
         store: store,
-        rollbackFloorStore: floors,
         verifier: FixtureSignatureVerifier(),
         target: EndpointUpdateTarget(
             packageIdentifier: manifest.packageIdentifier,
@@ -334,7 +417,8 @@ private final class TestDirectory {
     init() throws {
         let url = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        guard chown(url.path, geteuid(), getegid()) == 0 else {
+        guard chown(url.path, geteuid(), getegid()) == 0,
+              chmod(url.path, S_IRWXU) == 0 else {
             throw EndpointUpdateStoreError.persistence
         }
         path = url.path

@@ -7,6 +7,10 @@ package enum EndpointUpdateStoreError: Error, Equatable, Sendable {
     case persistence
 }
 
+package protocol EndpointUpdateStagedPackageReading: Sendable {
+    func read() throws -> EndpointUpdateStagedPackage?
+}
+
 package final class InMemoryEndpointUpdateStore: EndpointUpdateStagingStore, @unchecked Sendable {
     private var staged: EndpointUpdateStagedPackage?
     private let lock = NSLock()
@@ -23,6 +27,12 @@ package final class InMemoryEndpointUpdateStore: EndpointUpdateStagingStore, @un
         lock.lock()
         defer { lock.unlock() }
         return staged
+    }
+
+    package func clear() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        staged = nil
     }
 }
 
@@ -132,6 +142,19 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
         }
     }
 
+    package func clear() throws {
+        try withExclusiveDirectoryLock { directoryDescriptor in
+            for name in [Self.recordName, Self.packageName] {
+                guard unlinkat(directoryDescriptor, name, 0) == 0 || errno == ENOENT else {
+                    throw EndpointUpdateStoreError.persistence
+                }
+            }
+            guard fsync(directoryDescriptor) == 0 else {
+                throw EndpointUpdateStoreError.persistence
+            }
+        }
+    }
+
     private func withExclusiveDirectoryLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
         Self.processLock.lock()
         defer { Self.processLock.unlock() }
@@ -142,7 +165,8 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
         guard fstat(directoryDescriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFDIR,
               status.st_uid == expectedOwnerID,
-              status.st_gid == expectedGroupID
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
         else {
             throw EndpointUpdateStoreError.persistence
         }
@@ -174,6 +198,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
         var status = stat()
         guard fstat(descriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_nlink == 1,
               status.st_uid == expectedOwnerID,
               status.st_gid == expectedGroupID,
               (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
@@ -252,6 +277,46 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
     }
 }
 
+/// A root-only, read-only capability over the service-owned staging slot. It
+/// resolves the service identity instead of binding ownership to geteuid().
+package final class DarwinEndpointUpdateRootStagedPackageReader:
+    EndpointUpdateStagedPackageReading,
+    @unchecked Sendable
+{
+    private let store: DarwinEndpointUpdateStore
+
+    package init() throws {
+        guard geteuid() == 0, let user = getpwnam("brewmdm")
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        let userID = user.pointee.pw_uid
+        let primaryGroupID = user.pointee.pw_gid
+        guard let group = getgrnam("brewmdm"),
+              group.pointee.gr_gid == primaryGroupID
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        store = DarwinEndpointUpdateStore(
+            testDirectory: "/private/var/db/brewmdm",
+            expectedOwnerID: userID,
+            expectedGroupID: primaryGroupID
+        )
+    }
+
+    package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
+        store = DarwinEndpointUpdateStore(
+            testDirectory: testDirectory,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID
+        )
+    }
+
+    package func read() throws -> EndpointUpdateStagedPackage? {
+        try store.read()
+    }
+}
+
 package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, @unchecked Sendable {
     private static let recordName = "endpoint-update-rollback-floor-v1"
     private static let temporaryName = ".endpoint-update-rollback-floor-v1.tmp"
@@ -263,9 +328,9 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
     private let expectedGroupID: gid_t
 
     package init() {
-        directory = "/private/var/db/brewmdm"
-        expectedOwnerID = geteuid()
-        expectedGroupID = getegid()
+        directory = "/private/var/db/brewmdm-installer"
+        expectedOwnerID = 0
+        expectedGroupID = 0
     }
 
     package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
@@ -301,7 +366,8 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
         guard fstat(directoryDescriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFDIR,
               status.st_uid == expectedOwnerID,
-              status.st_gid == expectedGroupID
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
         else {
             throw EndpointUpdateStoreError.persistence
         }
@@ -332,6 +398,7 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
         var status = stat()
         guard fstat(descriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_nlink == 1,
               status.st_uid == expectedOwnerID,
               status.st_gid == expectedGroupID,
               (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
@@ -341,8 +408,25 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
             throw EndpointUpdateStoreError.persistence
         }
         var bytes = Data(count: Int(status.st_size))
-        let count = bytes.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
-        guard count == bytes.count,
+        var offset = 0
+        while offset < bytes.count {
+            let count = bytes.withUnsafeMutableBytes { buffer in
+                Darwin.read(
+                    descriptor,
+                    buffer.baseAddress?.advanced(by: offset),
+                    buffer.count - offset
+                )
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw EndpointUpdateStoreError.persistence }
+            offset += count
+        }
+        var trailing: UInt8 = 0
+        var trailingCount: Int
+        repeat {
+            trailingCount = Darwin.read(descriptor, &trailing, 1)
+        } while trailingCount < 0 && errno == EINTR
+        guard trailingCount == 0,
               let text = String(data: bytes, encoding: .utf8),
               let floor = UInt64(text),
               String(floor) == text
@@ -371,13 +455,33 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
             throw EndpointUpdateStoreError.persistence
         }
         let data = Data(String(floor).utf8)
-        let count = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
-        guard count == data.count,
-              fsync(descriptor) == 0,
-              renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
+        try writeAll(data, to: descriptor)
+        guard fsync(descriptor) == 0,
+              renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0,
+              fsync(directoryDescriptor) == 0,
+              try currentUnlocked(directoryDescriptor: directoryDescriptor) == floor
         else {
             throw EndpointUpdateStoreError.persistence
         }
         published = true
+    }
+
+    private func writeAll(_ data: Data, to descriptor: Int32) throws {
+        try data.withUnsafeBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else {
+                throw EndpointUpdateStoreError.persistence
+            }
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(
+                    descriptor,
+                    baseAddress.advanced(by: offset),
+                    bytes.count - offset
+                )
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw EndpointUpdateStoreError.persistence }
+                offset += count
+            }
+        }
     }
 }

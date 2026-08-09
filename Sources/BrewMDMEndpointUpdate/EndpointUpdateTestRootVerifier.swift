@@ -60,6 +60,7 @@ package struct EndpointUpdateRollbackAuthorization: Equatable, Sendable {
 package protocol EndpointUpdateStagingStore: Sendable {
     func replace(_ staged: EndpointUpdateStagedPackage) throws
     func read() throws -> EndpointUpdateStagedPackage?
+    func clear() throws
 }
 
 package protocol EndpointUpdateRollbackFloorStore: Sendable {
@@ -152,24 +153,20 @@ package struct EndpointUpdateTestRootSignatureVerifier: EndpointUpdateSignatureV
 
 package struct EndpointUpdateStager<
     Store: EndpointUpdateStagingStore,
-    Floor: EndpointUpdateRollbackFloorStore,
     Verifier: EndpointUpdateSignatureVerifier
 >: Sendable {
     private let store: Store
-    private let rollbackFloorStore: Floor
     private let verifier: Verifier
     private let target: EndpointUpdateTarget
     private let now: @Sendable () -> UInt64
 
     package init(
         store: Store,
-        rollbackFloorStore: Floor,
         verifier: Verifier,
         target: EndpointUpdateTarget,
         now: @escaping @Sendable () -> UInt64
     ) {
         self.store = store
-        self.rollbackFloorStore = rollbackFloorStore
         self.verifier = verifier
         self.target = target
         self.now = now
@@ -194,16 +191,6 @@ package struct EndpointUpdateStager<
             else {
                 throw EndpointUpdateStagingError.rejected
             }
-        } else {
-            let currentFloor: UInt64?
-            do {
-                currentFloor = try rollbackFloorStore.current()
-            } catch {
-                throw EndpointUpdateStagingError.persistence
-            }
-            guard currentFloor.map({ manifest.rollbackFloor >= $0 }) ?? true else {
-                throw EndpointUpdateStagingError.rollbackFloor
-            }
         }
         return EndpointUpdateAdmission(manifest: manifest)
     }
@@ -226,13 +213,6 @@ package struct EndpointUpdateStager<
         if let rollbackAuthorization {
             guard rollbackAuthorization.directive.toManifestDigest == (try? EndpointUpdateProtocolV1.manifestDigest(manifest)) else {
                 throw EndpointUpdateStagingError.rejected
-            }
-        } else {
-            switch try rollbackFloorStore.advance(to: manifest.rollbackFloor) {
-            case .advanced, .unchanged:
-                break
-            case .rejected:
-                throw EndpointUpdateStagingError.rollbackFloor
             }
         }
 
@@ -290,12 +270,7 @@ package struct EndpointUpdateStager<
             throw EndpointUpdateStagingError.rejected
         }
 
-        switch try rollbackFloorStore.advance(to: directive.rollbackFloor) {
-        case .advanced, .unchanged:
-            return EndpointUpdateRollbackAuthorization(directive: directive)
-        case .rejected:
-            throw EndpointUpdateStagingError.rollbackFloor
-        }
+        return EndpointUpdateRollbackAuthorization(directive: directive)
     }
 
     package func staged() throws -> EndpointUpdateStagedPackage? {
@@ -318,6 +293,14 @@ package struct EndpointUpdateStager<
             throw EndpointUpdateStagingError.rejected
         }
         return staged
+    }
+
+    package func clear() throws {
+        do {
+            try store.clear()
+        } catch {
+            throw EndpointUpdateStagingError.persistence
+        }
     }
 
     private func verifies(_ manifest: EndpointUpdateManifestV1) -> Bool {
@@ -467,13 +450,11 @@ package struct EndpointUpdateStager<
 package extension EndpointUpdateStager where Verifier == EndpointUpdateTestRootSignatureVerifier {
     init(
         store: Store,
-        rollbackFloorStore: Floor,
         target: EndpointUpdateTarget,
         now: @escaping @Sendable () -> UInt64
     ) {
         self.init(
             store: store,
-            rollbackFloorStore: rollbackFloorStore,
             verifier: EndpointUpdateTestRootSignatureVerifier(),
             target: target,
             now: now

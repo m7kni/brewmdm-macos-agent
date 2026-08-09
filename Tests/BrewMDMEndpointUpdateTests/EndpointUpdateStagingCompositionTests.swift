@@ -25,7 +25,6 @@ struct EndpointUpdateStagingCompositionTests {
 
         #expect(try await composition.runOnce() == EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds)
         #expect(try fixture.store.read()?.manifest == fixture.manifest)
-        #expect(try fixture.floorStore.current() == fixture.manifest.rollbackFloor)
         #expect(try receiptStore.read() == .staged(manifestID: fixture.manifest.manifestId))
         #expect(await package.paths() == [
             "/agent/v1/endpoint-update/packages/\(fixture.manifest.manifestId)"
@@ -123,17 +122,14 @@ private func compositionFixture() throws -> CompositionFixture {
         Data(SHA256.hash(data: packageData))
     )
     let store = InMemoryEndpointUpdateStore()
-    let floorStore = InMemoryEndpointUpdateRollbackFloorStore()
     let issuedAt = manifest.issuedAt
     return CompositionFixture(
         manifest: manifest,
         manifestTransport: try JSONEncoder().encode(manifest),
         packageData: packageData,
         store: store,
-        floorStore: floorStore,
         stager: EndpointUpdateStager(
             store: store,
-            rollbackFloorStore: floorStore,
             verifier: CompositionSignatureVerifier(),
             target: EndpointUpdateTarget(
                 packageIdentifier: manifest.packageIdentifier,
@@ -151,10 +147,8 @@ private struct CompositionFixture {
     let manifestTransport: Data
     let packageData: Data
     let store: InMemoryEndpointUpdateStore
-    let floorStore: InMemoryEndpointUpdateRollbackFloorStore
     let stager: EndpointUpdateStager<
         InMemoryEndpointUpdateStore,
-        InMemoryEndpointUpdateRollbackFloorStore,
         CompositionSignatureVerifier
     >
 }
