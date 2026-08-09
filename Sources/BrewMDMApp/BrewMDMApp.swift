@@ -25,7 +25,7 @@ struct BrewMDMApp: App {
       BrewMDMMainView(viewModel: status)
     }
     .defaultLaunchBehavior(.suppressed)
-    .defaultSize(width: 760, height: 720)
+    .defaultSize(width: 940, height: 640)
   }
 
   private static func defaultStatusClient() -> any BrewMDMDaemonStatusRequesting {

@@ -105,6 +105,7 @@ struct BrewMDMCatalogueActionPresentation: Equatable, Sendable {
 final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var status: BrewMDMAppStatus = .unavailable
   @Published private(set) var snapshot: BrewMDMDaemonStatusSnapshot?
+  @Published private(set) var isSnapshotStale = false
   @Published private(set) var isRefreshing = false
   @Published private(set) var cataloguePresentation: BrewMDMCataloguePresentation =
     .unavailable(reason: "The daemon did not provide a policy-derived catalogue.")
@@ -144,10 +145,10 @@ final class BrewMDMStatusViewModel: ObservableObject {
     self.sleep = sleep
   }
 
-  var isDaemonReachable: Bool { snapshot != nil }
+  var isDaemonReachable: Bool { daemonConnection == .connected }
 
   var daemonConnection: BrewMDMDaemonConnectionPresentation {
-    snapshot == nil ? .disconnected : .connected
+    snapshot == nil || isSnapshotStale ? .disconnected : .connected
   }
 
   var activeOperation: BrewMDMDaemonOperationSummary? { snapshot?.activeOperation }
@@ -231,6 +232,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       let previousSnapshot = lastObservedSnapshot
       lastObservedSnapshot = refreshedSnapshot
       snapshot = refreshedSnapshot
+      isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
       for notification in BrewMDMNotificationTransition.notifications(
         previous: previousSnapshot,
@@ -247,7 +249,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       }
     } catch {
       guard generation == refreshGeneration else { return }
-      snapshot = nil
+      isSnapshotStale = snapshot != nil
       status = .unavailable
       cataloguePresentation = .unavailable(
         reason: "The local daemon is unavailable."

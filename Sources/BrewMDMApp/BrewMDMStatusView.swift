@@ -31,6 +31,7 @@ struct BrewMDMMainView: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("brewmdm-main-window")
+    .frame(minWidth: 860, minHeight: 560)
     .confirmationDialog(
       "Request this install?",
       isPresented: Binding(

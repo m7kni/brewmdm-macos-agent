@@ -8,7 +8,7 @@ The Owner web UI remains the tenant-scoped authority for passkey-backed administ
 
 The app validates its own `uk.brewmdm.app` code identity, then connects only to the daemon's status Mach service while pinning `uk.brewmdm.daemon`. Same-Team code-signing admission grants local readership only. Invalid or unavailable status information is presented as unavailable.
 
-The app has no mutation path. It does not invoke Homebrew, a shell, launchd, the daemon executable, or the containment executable; read or write policy, journal, enrolment, report-latch, root-key, or session state; or refresh policy, approve enrolment, retry reporting, repair installation, or create a session. A new user action requires its own reviewed authority contract.
+The app has no mutation path. It does not invoke Homebrew, a shell, launchd, the daemon executable, or the containment executable; read or write policy, journal, enrolment, report-latch, root-key, or session state; or refresh policy, approve enrolment, retry reporting, repair installation, or create a session. A new user action that mutates state, contacts a new peer, acquires or handles credentials, or sends anything off this Mac requires its own reviewed authority contract. Actions confined to what the app already holds and already shows — copying displayed status to the clipboard, opening a local view, filtering a list — do not.
 
 It does not connect to either root-helper service. The root helper remains restricted to its closed status and device-identity signing surfaces; the GUI is not a device-identity signing peer.
 

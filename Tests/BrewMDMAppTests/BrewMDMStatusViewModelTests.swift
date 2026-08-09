@@ -139,10 +139,65 @@ struct BrewMDMStatusViewModelTests {
         await model.refresh()
 
         #expect(model.status == .unavailable)
+        #expect(!model.isSnapshotStale)
         #expect(!model.isDaemonReachable)
         #expect(model.daemonConnection == .disconnected)
         #expect(model.compliancePresentation == .unavailable)
         #expect(model.completedOperations.isEmpty)
+    }
+
+    @Test("retains the last good snapshot as stale when the daemon becomes unavailable")
+    @MainActor
+    func retainsStaleSnapshotAfterFailedRefresh() async throws {
+        let lastGood = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_800,
+            compliance: .nonCompliant,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let client = SequencedStatusClient(responses: [
+            .snapshot(lastGood),
+            .unavailable,
+        ])
+        let model = BrewMDMStatusViewModel(client: client)
+
+        await model.refresh()
+        await model.refresh()
+
+        #expect(model.status == .unavailable)
+        #expect(model.snapshot == lastGood)
+        #expect(model.isSnapshotStale)
+        #expect(!model.isDaemonReachable)
+        #expect(model.daemonConnection == .disconnected)
+        #expect(model.compliancePresentation == .needsAttention(reason: nil))
+    }
+
+    @Test("replaces a stale snapshot when the daemon becomes available again")
+    @MainActor
+    func replacesStaleSnapshotAfterRecovery() async throws {
+        let lastGood = BrewMDMDaemonStatusSnapshot(state: .starting)
+        let recovered = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_900,
+            compliance: .compliant,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let client = SequencedStatusClient(responses: [
+            .snapshot(lastGood),
+            .unavailable,
+            .snapshot(recovered),
+        ])
+        let model = BrewMDMStatusViewModel(client: client)
+
+        await model.refresh()
+        await model.refresh()
+        await model.refresh()
+
+        #expect(model.status == .enrolled)
+        #expect(model.snapshot == recovered)
+        #expect(!model.isSnapshotStale)
+        #expect(model.isDaemonReachable)
+        #expect(model.daemonConnection == .connected)
     }
 
     @Test("notifies only on observed enrollment approval and compliance transitions")
@@ -586,6 +641,31 @@ private struct StatusClientFixture: BrewMDMDaemonStatusRequesting {
             throw BrewMDMDaemonStatusClientError.connectionUnavailable
         }
         return snapshot
+    }
+}
+
+private actor SequencedStatusClient: BrewMDMDaemonStatusRequesting {
+    enum Response: Sendable {
+        case snapshot(BrewMDMDaemonStatusSnapshot)
+        case unavailable
+    }
+
+    private var responses: [Response]
+
+    init(responses: [Response]) {
+        self.responses = responses
+    }
+
+    func status() async throws -> BrewMDMDaemonStatusSnapshot {
+        guard !responses.isEmpty else {
+            throw BrewMDMDaemonStatusClientError.connectionUnavailable
+        }
+        switch responses.removeFirst() {
+        case .snapshot(let snapshot):
+            return snapshot
+        case .unavailable:
+            throw BrewMDMDaemonStatusClientError.connectionUnavailable
+        }
     }
 }
 
