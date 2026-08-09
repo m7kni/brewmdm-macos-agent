@@ -153,16 +153,27 @@ package final class DarwinEndpointUpdateApplyFailureStore:
             else {
                 throw EndpointUpdateStoreError.persistence
             }
-            let lockDescriptor = openat(
+            var createdLock = false
+            var lockDescriptor = openat(
                 directoryDescriptor,
                 Self.lockName,
-                O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
                 S_IRUSR | S_IWUSR
             )
+            if lockDescriptor >= 0 {
+                createdLock = true
+            } else if errno == EEXIST {
+                lockDescriptor = openat(
+                    directoryDescriptor,
+                    Self.lockName,
+                    O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                )
+            }
             guard lockDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
             defer { _ = close(lockDescriptor) }
-            guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
-                  fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
+            guard (!createdLock
+                    || (fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0
+                        && fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0)),
                   try isSafeFile(lockDescriptor, allowsEmpty: true),
                   flock(lockDescriptor, LOCK_EX) == 0
             else {

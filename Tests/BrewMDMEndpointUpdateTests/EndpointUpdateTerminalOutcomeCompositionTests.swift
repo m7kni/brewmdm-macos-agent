@@ -90,6 +90,129 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         #expect(try restarted.read() == drop)
     }
 
+    @Test("group/world-writable directories and unsafe locks fail closed")
+    func applyFailureStoreRejectsUnsafeDirectoryAndLock() throws {
+        let groupWritableDirectory = try ApplyFailureFixture()
+        try groupWritableDirectory.setDirectoryMode(S_IRWXU | S_IWGRP | S_IXGRP)
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try groupWritableDirectory.store().read()
+        }
+
+        let worldWritableDirectory = try ApplyFailureFixture()
+        try worldWritableDirectory.setDirectoryMode(S_IRWXU | S_IWOTH | S_IXOTH)
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try worldWritableDirectory.store().read()
+        }
+
+        let permissiveLock = try ApplyFailureFixture()
+        try permissiveLock.writeLock(mode: S_IRUSR | S_IWUSR | S_IWGRP)
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try permissiveLock.store().read()
+        }
+
+        let linkedLock = try ApplyFailureFixture()
+        try linkedLock.writeLock(mode: S_IRUSR | S_IWUSR)
+        try linkedLock.hardLinkLock()
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try linkedLock.store().read()
+        }
+    }
+
+    @Test("symlinked, hard-linked, and permissive failure drops fail closed")
+    func applyFailureStoreRejectsUnsafeRecords() throws {
+        let symlinked = try ApplyFailureFixture()
+        let replacement = symlinked.directory.appending(path: "replacement")
+        try Data("replacement".utf8).write(to: replacement)
+        try FileManager.default.createSymbolicLink(
+            at: symlinked.recordURL,
+            withDestinationURL: replacement
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try symlinked.store().read()
+        }
+
+        let hardLinked = try ApplyFailureFixture()
+        try hardLinked.writeRecord(hardLinked.canonicalDropData)
+        try hardLinked.hardLinkRecord()
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try hardLinked.store().read()
+        }
+
+        let permissive = try ApplyFailureFixture()
+        try permissive.writeRecord(permissive.canonicalDropData)
+        guard chmod(permissive.recordURL.path, S_IRUSR | S_IWUSR | S_IRGRP) == 0 else {
+            throw POSIXError(.EPERM)
+        }
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try permissive.store().read()
+        }
+    }
+
+    @Test("substituted temporary records preserve their target and safe crash remnants recover")
+    func applyFailureStoreHandlesTemporaryRecordsSafely() throws {
+        let substituted = try ApplyFailureFixture()
+        let replacement = substituted.directory.appending(path: "replacement")
+        try Data("replacement".utf8).write(to: replacement)
+        try FileManager.default.createSymbolicLink(
+            at: substituted.temporaryURL,
+            withDestinationURL: replacement
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try substituted.store().write(substituted.drop)
+        }
+        #expect(try Data(contentsOf: replacement) == Data("replacement".utf8))
+
+        let crashLeft = try ApplyFailureFixture()
+        try crashLeft.writeTemporaryRecord(Data("crash-left".utf8))
+        try crashLeft.store().write(crashLeft.drop)
+        #expect(try crashLeft.store().read() == crashLeft.drop)
+        #expect(!FileManager.default.fileExists(atPath: crashLeft.temporaryURL.path))
+    }
+
+    @Test("empty, malformed, noncanonical, extra-field, and invalid manifest records fail closed")
+    func applyFailureStoreRejectsInvalidRecords() throws {
+        let records = [
+            Data(),
+            Data("not-json".utf8),
+            Data("{\"manifestId\": \"00000000-0000-4000-8000-000000000001\"}".utf8),
+            Data("{\"manifestId\":\"00000000-0000-4000-8000-000000000001\",\"extra\":true}".utf8),
+            Data("{\"manifestId\":\"not-a-manifest-id\"}".utf8),
+        ]
+        for record in records {
+            let fixture = try ApplyFailureFixture()
+            try fixture.writeRecord(record)
+            #expect(throws: EndpointUpdateStoreError.persistence) {
+                try fixture.store().read()
+            }
+        }
+    }
+
+    @Test("concurrent separate Darwin stores leave one complete valid submitted drop")
+    func concurrentApplyFailureStoresPublishOneCompleteDrop() async throws {
+        let fixture = try ApplyFailureFixture()
+        let first = fixture.store()
+        let second = fixture.store()
+        let firstDrop = EndpointUpdateApplyFailureDrop(
+            manifestID: "00000000-0000-4000-8000-000000000001"
+        )
+        let secondDrop = EndpointUpdateApplyFailureDrop(
+            manifestID: "00000000-0000-4000-8000-000000000002"
+        )
+
+        let outcomes = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
+            group.addTask { (try? first.write(firstDrop)) != nil }
+            group.addTask { (try? second.write(secondDrop)) != nil }
+            var results = [Bool]()
+            for await result in group { results.append(result) }
+            return results
+        }
+
+        #expect(outcomes.filter { $0 }.count == 2)
+        let submitted = try fixture.store().read()
+        #expect(submitted == firstDrop || submitted == secondDrop)
+        #expect(try Data(contentsOf: fixture.recordURL) == fixture.canonicalData(for: submitted!))
+    }
+
     @Test("terminal reconciliation restores a missing staged receipt before delivering the outcome")
     func terminalReconciliationRestoresMissingStageReceipt() async throws {
         let fixture = try terminalFixture()
@@ -206,5 +329,112 @@ private final class TerminalTestDirectory {
 
     deinit {
         try? FileManager.default.removeItem(atPath: path)
+    }
+}
+
+private final class ApplyFailureFixture: @unchecked Sendable {
+    let directory: URL
+    let drop = EndpointUpdateApplyFailureDrop(
+        manifestID: "00000000-0000-4000-8000-000000000001"
+    )
+
+    var recordURL: URL {
+        directory.appending(path: "endpoint-update-apply-failure-v1.json")
+    }
+
+    var temporaryURL: URL {
+        directory.appending(path: ".endpoint-update-apply-failure-v1.json.tmp")
+    }
+
+    var lockURL: URL {
+        directory.appending(path: ".endpoint-update-apply-failure-v1.lock")
+    }
+
+    var lockAliasURL: URL {
+        directory.appending(path: ".endpoint-update-apply-failure-v1.lock.alias")
+    }
+
+    var recordAliasURL: URL {
+        directory.appending(path: "endpoint-update-apply-failure-v1.json.alias")
+    }
+
+    var canonicalDropData: Data { canonicalData(for: drop) }
+
+    init() throws {
+        directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(
+                path: "brewmdm-apply-failure-\(UUID().uuidString)",
+                directoryHint: .isDirectory
+            )
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: false
+        )
+        guard chown(directory.path, geteuid(), getegid()) == 0,
+              chmod(directory.path, S_IRWXU) == 0
+        else {
+            throw POSIXError(.EPERM)
+        }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func store() -> DarwinEndpointUpdateApplyFailureStore {
+        DarwinEndpointUpdateApplyFailureStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+    }
+
+    func canonicalData(for drop: EndpointUpdateApplyFailureDrop) -> Data {
+        Data("{\"manifestId\":\"\(drop.manifestID)\"}".utf8)
+    }
+
+    func writeRecord(_ data: Data) throws {
+        try write(data, to: recordURL)
+    }
+
+    func writeTemporaryRecord(_ data: Data) throws {
+        try write(data, to: temporaryURL)
+    }
+
+    func writeLock(mode: mode_t) throws {
+        try write(Data(), to: lockURL)
+        guard chmod(lockURL.path, mode) == 0 else {
+            throw POSIXError(.EPERM)
+        }
+    }
+
+    func hardLinkLock() throws {
+        try hardLink(lockURL, lockAliasURL)
+    }
+
+    func hardLinkRecord() throws {
+        try hardLink(recordURL, recordAliasURL)
+    }
+
+    func setDirectoryMode(_ mode: mode_t) throws {
+        guard chmod(directory.path, mode) == 0 else {
+            throw POSIXError(.EPERM)
+        }
+    }
+
+    private func write(_ data: Data, to url: URL) throws {
+        try? FileManager.default.removeItem(at: url)
+        try data.write(to: url)
+        guard chown(url.path, geteuid(), getegid()) == 0,
+              chmod(url.path, S_IRUSR | S_IWUSR) == 0
+        else {
+            throw POSIXError(.EPERM)
+        }
+    }
+
+    private func hardLink(_ source: URL, _ destination: URL) throws {
+        guard link(source.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }
