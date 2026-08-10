@@ -108,9 +108,7 @@ package struct EndpointUpdateApplyComposition<
         let lock = try system.acquireExclusiveLock()
         return try withExtendedLifetime(lock) {
             guard let staged = try reader.read() else { return .noStagedPackage }
-            guard let manifestTransport = try? JSONEncoder().encode(staged.manifest),
-                  verifier.verifyManifestTransport(manifestTransport) == staged.manifest
-            else {
+            guard verifier.verifyManifest(staged.manifest) else {
                 throw EndpointUpdateApplyError.rejected
             }
             guard staged.manifest.expiresAt > now() else {

@@ -36,15 +36,22 @@ package struct EndpointUpdateStagingStepFailure: Error {
     /// Set only for an admission refusal, where one `rejected` covers several
     /// distinct guards.
     package let refusal: EndpointUpdateAdmissionRefusal?
+    /// The digest this endpoint computed over the manifest's canonical signed
+    /// bytes, carried only on a signature refusal. Not secret: the identical
+    /// value is published in the rollout document, so comparing the two settles
+    /// in one log line whether the endpoint framed the bytes that were signed.
+    package let manifestDigest: String?
 
     package init(
         step: EndpointUpdateStagingStep,
         underlying: any Error,
-        refusal: EndpointUpdateAdmissionRefusal? = nil
+        refusal: EndpointUpdateAdmissionRefusal? = nil,
+        manifestDigest: String? = nil
     ) {
         self.step = step
         self.underlying = underlying
         self.refusal = refusal
+        self.manifestDigest = manifestDigest
     }
 }
 
@@ -143,8 +150,7 @@ package struct EndpointUpdateStagingComposition<
         guard try await attributing(.receiptRead, { try await journal.current() }) == nil else {
             throw EndpointUpdateStagingCompositionError.receiptConflict
         }
-        let transport = try JSONEncoder().encode(manifest)
-        let admission = try admit(transport)
+        let admission = try admit(manifest)
         _ = try await downloader.downloadAndStage(
             admission,
             stager: stager,
@@ -164,13 +170,12 @@ package struct EndpointUpdateStagingComposition<
             throw EndpointUpdateStagingCompositionError.receiptConflict
         }
         let authorization = try await attributing(.rollbackAuthorization) {
-            try stager.verifyRollbackDirective(
-                try JSONEncoder().encode(rollback.directive),
-                from: current.manifest
-            )
+            try stager.verifyRollbackDirective(rollback.directive, from: current.manifest)
         }
-        let transport = try JSONEncoder().encode(rollback.destinationManifest)
-        let admission = try admit(transport, rollbackAuthorization: authorization)
+        let admission = try admit(
+            rollback.destinationManifest,
+            rollbackAuthorization: authorization
+        )
         _ = try await downloader.downloadAndStage(
             admission,
             stager: stager,
@@ -187,22 +192,23 @@ package struct EndpointUpdateStagingComposition<
     /// which is a pure read that throws nothing, so the thrown error is
     /// unchanged and only the diagnostic is richer.
     private func admit(
-        _ transport: Data,
+        _ manifest: EndpointUpdateManifestV1,
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) throws -> EndpointUpdateAdmission {
         do {
-            return try stager.admit(
-                manifestTransport: transport,
+            return try stager.admit(manifest, rollbackAuthorization: rollbackAuthorization)
+        } catch {
+            let refusal = stager.admissionRefusal(
+                manifest,
                 rollbackAuthorization: rollbackAuthorization
             )
-        } catch {
             throw EndpointUpdateStagingStepFailure(
                 step: .admission,
                 underlying: error,
-                refusal: stager.admissionRefusal(
-                    manifestTransport: transport,
-                    rollbackAuthorization: rollbackAuthorization
-                )
+                refusal: refusal,
+                manifestDigest: refusal == .signatureMismatch
+                    ? try? EndpointUpdateProtocolV1.manifestDigest(manifest)
+                    : nil
             )
         }
     }

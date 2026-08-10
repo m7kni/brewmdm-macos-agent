@@ -98,8 +98,51 @@ package protocol EndpointUpdateRollbackFloorStore: Sendable {
 }
 
 package protocol EndpointUpdateSignatureVerifier: Sendable {
+    /// Verifies a manifest that has already been decoded.
+    ///
+    /// The decoded value is the unit of verification because the signature
+    /// covers length-framed field values, not the JSON that carried them.
+    /// Taking bytes here forced every caller already holding a manifest to
+    /// re-encode it first, which made verification depend on this process's
+    /// encoder reproducing the signer's byte for byte -- a property nothing
+    /// guarantees, no test observed, and no log could distinguish from a
+    /// genuinely bad signature. See macos-agent#47.
+    func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool
+    func verifyRollbackDirective(_ directive: RollbackDirectiveV1) -> Bool
+    /// Whether this build carries a usable project-release root under `id`.
+    ///
+    /// Separate from verification because the shared trust-root table lists
+    /// roots of every eligibility while a verifier accepts exactly one. Without
+    /// this, a manifest signed by a lineage the build cannot verify is
+    /// indistinguishable in a log from a tampered signature.
+    func carriesProjectReleaseRoot(_ id: String) -> Bool
+    /// Requirements, not just extension members, so that a conformer can
+    /// substitute them and a test can observe whether a caller reached for
+    /// bytes when it already held a decoded manifest.
     func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1?
     func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1?
+}
+
+package extension EndpointUpdateSignatureVerifier {
+    /// Decodes, then verifies. The single place transport bytes become a
+    /// manifest; nothing downstream re-encodes to verify again.
+    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
+              verifyManifest(manifest)
+        else {
+            return nil
+        }
+        return manifest
+    }
+
+    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
+        guard let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
+              verifyRollbackDirective(directive)
+        else {
+            return nil
+        }
+        return directive
+    }
 }
 
 package enum EndpointUpdateRollbackFloorAcceptance: Equatable, Sendable {
@@ -109,36 +152,42 @@ package enum EndpointUpdateRollbackFloorAcceptance: Equatable, Sendable {
 }
 
 package enum EndpointUpdateProductionRootVerifier {
-    package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
-              (try? EndpointUpdateProtocolV1.verifyManifest(manifest)) == true
-        else {
-            return nil
-        }
+    package static func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
+        (try? EndpointUpdateProtocolV1.verifyManifest(manifest)) == true
+    }
 
-        return manifest
+    package static func verifyRollbackDirective(_ directive: RollbackDirectiveV1) -> Bool {
+        (try? EndpointUpdateProtocolV1.verifyRollbackDirective(directive)) == true
+    }
+
+    package static func carriesProjectReleaseRoot(_ id: String) -> Bool {
+        EndpointUpdateTrustRootsV1.projectReleaseRoots.contains {
+            $0.id == id && $0.eligibility == "production"
+        }
+    }
+
+    package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        EndpointUpdateProductionRootSignatureVerifier().verifyManifestTransport(data)
     }
 
     package static func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        guard let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
-              (try? EndpointUpdateProtocolV1.verifyRollbackDirective(directive)) == true
-        else {
-            return nil
-        }
-
-        return directive
+        EndpointUpdateProductionRootSignatureVerifier().verifyRollbackDirectiveTransport(data)
     }
 }
 
 package struct EndpointUpdateProductionRootSignatureVerifier: EndpointUpdateSignatureVerifier {
     package init() {}
 
-    package func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        EndpointUpdateProductionRootVerifier.verifyManifestTransport(data)
+    package func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
+        EndpointUpdateProductionRootVerifier.verifyManifest(manifest)
     }
 
-    package func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        EndpointUpdateProductionRootVerifier.verifyRollbackDirectiveTransport(data)
+    package func verifyRollbackDirective(_ directive: RollbackDirectiveV1) -> Bool {
+        EndpointUpdateProductionRootVerifier.verifyRollbackDirective(directive)
+    }
+
+    package func carriesProjectReleaseRoot(_ id: String) -> Bool {
+        EndpointUpdateProductionRootVerifier.carriesProjectReleaseRoot(id)
     }
 }
 
@@ -146,36 +195,42 @@ package struct EndpointUpdateProductionRootSignatureVerifier: EndpointUpdateSign
 // This boundary is compiled only into the test build. Production builds do not
 // link BrewMDMProtocolTestTrust and physically lack these verifier entry points.
 package enum EndpointUpdateTestRootVerifier {
-    package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(data),
-              (try? EndpointUpdateTestTrustV1.verifyManifestTestVector(manifest)) == true
-        else {
-            return nil
-        }
+    package static func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
+        (try? EndpointUpdateTestTrustV1.verifyManifestTestVector(manifest)) == true
+    }
 
-        return manifest
+    package static func verifyRollbackDirective(_ directive: RollbackDirectiveV1) -> Bool {
+        (try? EndpointUpdateTestTrustV1.verifyRollbackDirectiveTestVector(directive)) == true
+    }
+
+    package static func carriesProjectReleaseRoot(_ id: String) -> Bool {
+        EndpointUpdateTrustRootsV1.projectReleaseRoots.contains {
+            $0.id == id && $0.eligibility == "test-only"
+        }
+    }
+
+    package static func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+        EndpointUpdateTestRootSignatureVerifier().verifyManifestTransport(data)
     }
 
     package static func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        guard let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(data),
-              (try? EndpointUpdateTestTrustV1.verifyRollbackDirectiveTestVector(directive)) == true
-        else {
-            return nil
-        }
-
-        return directive
+        EndpointUpdateTestRootSignatureVerifier().verifyRollbackDirectiveTransport(data)
     }
 }
 
 package struct EndpointUpdateTestRootSignatureVerifier: EndpointUpdateSignatureVerifier {
     package init() {}
 
-    package func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        EndpointUpdateTestRootVerifier.verifyManifestTransport(data)
+    package func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
+        EndpointUpdateTestRootVerifier.verifyManifest(manifest)
     }
 
-    package func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        EndpointUpdateTestRootVerifier.verifyRollbackDirectiveTransport(data)
+    package func verifyRollbackDirective(_ directive: RollbackDirectiveV1) -> Bool {
+        EndpointUpdateTestRootVerifier.verifyRollbackDirective(directive)
+    }
+
+    package func carriesProjectReleaseRoot(_ id: String) -> Bool {
+        EndpointUpdateTestRootVerifier.carriesProjectReleaseRoot(id)
     }
 }
 #endif
@@ -205,7 +260,21 @@ package struct EndpointUpdateStager<
         manifestTransport: Data,
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) throws -> EndpointUpdateAdmission {
-        guard let manifest = verifier.verifyManifestTransport(manifestTransport) else {
+        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(manifestTransport) else {
+            throw EndpointUpdateStagingError.rejected
+        }
+        return try admit(manifest, rollbackAuthorization: rollbackAuthorization)
+    }
+
+    /// Admits a manifest that has already been decoded. This is the form the
+    /// resolve path uses: the response is decoded once by the protocol and the
+    /// decoded value is admitted directly, so nothing re-encodes a signed
+    /// document in order to check its signature.
+    package func admit(
+        _ manifest: EndpointUpdateManifestV1,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) throws -> EndpointUpdateAdmission {
+        guard verifier.verifyManifest(manifest) else {
             throw EndpointUpdateStagingError.rejected
         }
         guard manifest.expiresAt > now() else {
@@ -286,10 +355,20 @@ package struct EndpointUpdateStager<
         _ transport: Data,
         from manifest: EndpointUpdateManifestV1
     ) throws -> EndpointUpdateRollbackAuthorization {
+        guard let directive = try? EndpointUpdateProtocolV1.decodeRollbackDirective(transport) else {
+            throw EndpointUpdateStagingError.rejected
+        }
+        return try verifyRollbackDirective(directive, from: manifest)
+    }
+
+    package func verifyRollbackDirective(
+        _ directive: RollbackDirectiveV1,
+        from manifest: EndpointUpdateManifestV1
+    ) throws -> EndpointUpdateRollbackAuthorization {
         guard verifies(manifest) else {
             throw EndpointUpdateStagingError.rejected
         }
-        guard let directive = verifier.verifyRollbackDirectiveTransport(transport) else {
+        guard verifier.verifyRollbackDirective(directive) else {
             throw EndpointUpdateStagingError.rejected
         }
         guard directive.expiresAt > now() else {
@@ -358,8 +437,7 @@ package struct EndpointUpdateStager<
     }
 
     private func verifies(_ manifest: EndpointUpdateManifestV1) -> Bool {
-        guard let transport = try? JSONEncoder().encode(manifest) else { return false }
-        return verifier.verifyManifestTransport(transport) == manifest
+        verifier.verifyManifest(manifest)
     }
 
     private func matchesTarget(_ manifest: EndpointUpdateManifestV1) -> Bool {
@@ -402,17 +480,26 @@ package struct EndpointUpdateStager<
         manifestTransport: Data,
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) -> EndpointUpdateAdmissionRefusal? {
-        guard let manifest = verifier.verifyManifestTransport(manifestTransport) else {
-            // Verification failed. Split the three reasons it can fail: one
-            // `signature` covering all of them is indistinguishable from the
-            // manifest simply not parsing, which is what left macos-agent#47
-            // unresolved through three notarised diagnostic builds.
-            guard let decoded = try? EndpointUpdateProtocolV1.decodeManifest(manifestTransport) else {
-                return .undecodable
-            }
-            guard EndpointUpdateTrustRootsV1.projectReleaseRoots.contains(where: {
-                $0.id == decoded.projectTrustRootId
-            }) else {
+        // Verification failed. Split the reasons it can fail: one `signature`
+        // covering all of them is indistinguishable from the manifest simply
+        // not parsing, which is what left macos-agent#47 unresolved through
+        // three notarised diagnostic builds.
+        guard let manifest = try? EndpointUpdateProtocolV1.decodeManifest(manifestTransport) else {
+            return .undecodable
+        }
+        return admissionRefusal(manifest, rollbackAuthorization: rollbackAuthorization)
+    }
+
+    package func admissionRefusal(
+        _ manifest: EndpointUpdateManifestV1,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) -> EndpointUpdateAdmissionRefusal? {
+        guard verifier.verifyManifest(manifest) else {
+            // Asked of the verifier, not of the shared trust-root table: the
+            // table lists roots of every eligibility, so consulting it directly
+            // reported `signature-mismatch` for a manifest whose lineage this
+            // build cannot verify at all.
+            guard verifier.carriesProjectReleaseRoot(manifest.projectTrustRootId) else {
                 return .trustRootUnknown
             }
             return .signatureMismatch

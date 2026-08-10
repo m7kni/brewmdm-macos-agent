@@ -280,18 +280,12 @@ private struct TerminalFixture {
 private struct TerminalSignatureVerifier: EndpointUpdateSignatureVerifier {
     let manifest: EndpointUpdateManifestV1
 
-    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        guard let decoded = try? EndpointUpdateProtocolV1.decodeManifest(data),
-              decoded == manifest
-        else {
-            return nil
-        }
-        return decoded
+    func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
+        manifest == self.manifest
     }
 
-    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        nil
-    }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { false }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
 }
 
 private actor TerminalReceiptTransport: EndpointUpdateHTTPTransport {

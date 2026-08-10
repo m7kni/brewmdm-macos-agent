@@ -566,30 +566,20 @@ private struct StagingFixture {
 }
 
 private struct FixtureSignatureVerifier: EndpointUpdateSignatureVerifier {
-    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        try? EndpointUpdateProtocolV1.decodeManifest(data)
-    }
-
-    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        try? EndpointUpdateProtocolV1.decodeRollbackDirective(data)
-    }
+    func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
 }
 
 private struct ExactManifestSignatureVerifier: EndpointUpdateSignatureVerifier {
     let manifest: EndpointUpdateManifestV1
 
-    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        guard let decoded = try? EndpointUpdateProtocolV1.decodeManifest(data),
-              decoded == manifest
-        else {
-            return nil
-        }
-        return decoded
+    func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
+        manifest == self.manifest
     }
 
-    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        nil
-    }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { false }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
 }
 
 private final class TestDirectory {

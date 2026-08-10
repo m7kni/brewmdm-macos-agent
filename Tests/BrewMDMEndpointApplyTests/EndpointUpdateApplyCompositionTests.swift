@@ -1033,12 +1033,13 @@ private struct RecordingApplyVerifier: EndpointUpdateSignatureVerifier {
     let boundaries: ApplyBoundaryRecorder
     let accepted: EndpointUpdateManifestV1?
 
-    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
+    func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
         boundaries.record("verify")
-        return accepted
+        return accepted == manifest
     }
 
-    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? { nil }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { false }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
 }
 
 private struct RecordingApplyAssessor: EndpointUpdatePackageAssessing {

@@ -35,6 +35,36 @@ struct EndpointUpdateStagingCompositionTests {
         ])
     }
 
+    @Test("verifies the manifest it was served, never a re-encoding of it")
+    func admitsWithoutReencodingTheManifest() async throws {
+        // The verifier here accepts the decoded manifest and refuses every
+        // byte-level entry point. A composition that re-encodes a signed
+        // document in order to check its signature cannot get past it.
+        //
+        // Re-encoding was not wrong for any input a test can construct, which
+        // is exactly why nothing caught it: it made signature validity depend
+        // on this process's encoder reproducing the signer's, and that
+        // dependency is invisible until the two disagree. macos-agent#47.
+        let fixture = try compositionFixture(verifier: TransportRefusingVerifier())
+        let http = CompositionHTTPTransport(resolveBody: try resolveBody(fixture.manifest))
+        let package = CompositionPackageTransport(
+            response: packageResponse(fixture: fixture)
+        )
+        let composition = EndpointUpdateStagingComposition(
+            httpTransport: http,
+            packageTransport: package,
+            stager: fixture.stager,
+            assessor: CompositionAssessor(expectedData: fixture.packageData),
+            receiptStore: InMemoryEndpointUpdateReceiptStore()
+        )
+
+        #expect(
+            try await composition.runOnce()
+                == EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds
+        )
+        #expect(try fixture.store.read()?.manifest == fixture.manifest)
+    }
+
     @Test("will not replace a different unapplied staged package")
     func refusesConflictingStageBeforeDownload() async throws {
         let fixture = try compositionFixture()
@@ -114,7 +144,9 @@ enum CompositionAuthenticationFailure: Sendable {
     }
 }
 
-private func compositionFixture() throws -> CompositionFixture {
+private func compositionFixture<Verifier: EndpointUpdateSignatureVerifier>(
+    verifier: Verifier
+) throws -> CompositionFixture<Verifier> {
     let packageData = Data("assessed endpoint update package".utf8)
     var manifest = try endpointUpdateTestVector().manifest
     manifest.packageSizeBytes = UInt64(packageData.count)
@@ -130,7 +162,7 @@ private func compositionFixture() throws -> CompositionFixture {
         store: store,
         stager: EndpointUpdateStager(
             store: store,
-            verifier: CompositionSignatureVerifier(),
+            verifier: verifier,
             target: EndpointUpdateTarget(
                 packageIdentifier: manifest.packageIdentifier,
                 developerTeamIdentifier: manifest.developerTeamIdentifier,
@@ -142,25 +174,32 @@ private func compositionFixture() throws -> CompositionFixture {
     )
 }
 
-private struct CompositionFixture {
+private func compositionFixture() throws -> CompositionFixture<CompositionSignatureVerifier> {
+    try compositionFixture(verifier: CompositionSignatureVerifier())
+}
+
+private struct CompositionFixture<Verifier: EndpointUpdateSignatureVerifier> {
     let manifest: EndpointUpdateManifestV1
     let manifestTransport: Data
     let packageData: Data
     let store: InMemoryEndpointUpdateStore
-    let stager: EndpointUpdateStager<
-        InMemoryEndpointUpdateStore,
-        CompositionSignatureVerifier
-    >
+    let stager: EndpointUpdateStager<InMemoryEndpointUpdateStore, Verifier>
 }
 
 private struct CompositionSignatureVerifier: EndpointUpdateSignatureVerifier {
-    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        try? EndpointUpdateProtocolV1.decodeManifest(data)
-    }
+    func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
+}
 
-    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        try? EndpointUpdateProtocolV1.decodeRollbackDirective(data)
-    }
+/// Accepts a decoded manifest and refuses every byte-level entry point, so any
+/// caller that re-encodes in order to verify fails outright.
+private struct TransportRefusingVerifier: EndpointUpdateSignatureVerifier {
+    func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    func verifyManifestTransport(_: Data) -> EndpointUpdateManifestV1? { nil }
+    func verifyRollbackDirectiveTransport(_: Data) -> RollbackDirectiveV1? { nil }
 }
 
 private struct CompositionAssessor: EndpointUpdatePackageAssessing {
@@ -243,7 +282,9 @@ private actor CompositionPackageTransport: EndpointUpdatePackageTransport {
     func paths() -> [String] { requestedPaths }
 }
 
-private func packageResponse(fixture: CompositionFixture) -> EndpointUpdatePackageResponse {
+private func packageResponse<Verifier: EndpointUpdateSignatureVerifier>(
+    fixture: CompositionFixture<Verifier>
+) -> EndpointUpdatePackageResponse {
     EndpointUpdatePackageResponse(
         head: EndpointUpdatePackageResponseHead(
             status: 200,

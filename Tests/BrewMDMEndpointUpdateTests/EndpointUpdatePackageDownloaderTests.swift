@@ -429,13 +429,9 @@ private struct PackageFixture {
 }
 
 private struct PackageFixtureSignatureVerifier: EndpointUpdateSignatureVerifier {
-    func verifyManifestTransport(_ data: Data) -> EndpointUpdateManifestV1? {
-        try? EndpointUpdateProtocolV1.decodeManifest(data)
-    }
-
-    func verifyRollbackDirectiveTransport(_ data: Data) -> RollbackDirectiveV1? {
-        try? EndpointUpdateProtocolV1.decodeRollbackDirective(data)
-    }
+    func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
+    func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
+    func carriesProjectReleaseRoot(_: String) -> Bool { true }
 }
 
 private struct PackageFixtureAssessor: EndpointUpdatePackageAssessing {

@@ -28,6 +28,9 @@ struct BrewMDMEndpointUpdatePollStagedError: Error {
 struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
     let stage: BrewMDMEndpointLogStage
     let cause: BrewMDMEndpointLogCause
+    /// Present only where the refusal supplied one -- a digest of a document
+    /// the server has already published under the same value.
+    let digest: String?
 
     /// - Parameter stage: fallback for an error that reaches the poll loop
     ///   unattributed. Precision increases inwards: the daemon phase wrapper
@@ -46,6 +49,7 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
         // same error type: `rejected` comes from the staged read, from admission
         // and from revalidation, and only the step tells them apart.
         var refusal: EndpointUpdateAdmissionRefusal?
+        digest = (error as? EndpointUpdateStagingStepFailure)?.manifestDigest
         if let step = error as? EndpointUpdateStagingStepFailure {
             refusal = step.refusal
             stage = switch step.step {
@@ -152,7 +156,8 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
             component: .daemon,
             event: .endpointUpdatePollFailed,
             stage: stage,
-            cause: cause
+            cause: cause,
+            digest: digest
         )
     }
 }

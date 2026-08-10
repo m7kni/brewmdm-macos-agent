@@ -275,19 +275,29 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     package let stage: BrewMDMEndpointLogStage?
     package let cause: BrewMDMEndpointLogCause?
     package let disposition: BrewMDMEndpointLogDisposition?
+    /// A base64url SHA-256 digest identifying a document this record is about.
+    ///
+    /// The one field here that is not drawn from a closed vocabulary, and
+    /// deliberately narrow: a digest of already-published material, never the
+    /// material itself. It exists because a refusal that names only its guard
+    /// cannot say whether the endpoint and the signer framed the same bytes,
+    /// and that question cost three notarised builds to leave open.
+    package let digest: String?
 
     package init(
         component: BrewMDMEndpointLogComponent,
         event: BrewMDMEndpointLogEvent,
         stage: BrewMDMEndpointLogStage? = nil,
         cause: BrewMDMEndpointLogCause? = nil,
-        disposition: BrewMDMEndpointLogDisposition? = nil
+        disposition: BrewMDMEndpointLogDisposition? = nil,
+        digest: String? = nil
     ) {
         self.component = component
         self.event = event
         self.stage = stage
         self.cause = cause
         self.disposition = disposition
+        self.digest = digest
     }
 
     package var level: BrewMDMEndpointLogLevel { event.level }
@@ -297,6 +307,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         if let stage { fields.append("stage=\(stage.rawValue)") }
         if let cause { fields.append("cause=\(cause.value)") }
         if let disposition { fields.append("disposition=\(disposition.rawValue)") }
+        if let digest { fields.append("digest=\(digest)") }
         return fields.joined(separator: " ")
     }
 }
