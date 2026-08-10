@@ -104,6 +104,35 @@ package struct EndpointUpdateDeliveryClient: Sendable {
     try validateReceipt(response)
   }
 
+  package func reportRefusal(
+    manifestID: String,
+    stage: EndpointUpdateFailureStageV1,
+    cause: EndpointUpdateFailureCauseV1
+  ) async throws {
+    let body: Data
+    do {
+      body = try JSONSerialization.data(
+        withJSONObject: [
+          "manifestId": manifestID,
+          "stage": stage.rawValue,
+          "cause": cause.rawValue,
+        ],
+        options: [.sortedKeys]
+      )
+      _ = try EndpointUpdateProtocolV1.decodeRefusalRequest(body)
+    } catch {
+      throw EndpointUpdateDeliveryError.invalidRequest
+    }
+    let response = try await send(
+      EndpointUpdateHTTPRequest(
+        method: .post,
+        path: "/agent/v1/endpoint-update/refusals",
+        contentType: "application/json",
+        body: body
+      ))
+    try validateReceipt(response)
+  }
+
   package func reportTerminalOutcome(
     manifestID: String,
     outcome: EndpointUpdateTerminalOutcomeV1,

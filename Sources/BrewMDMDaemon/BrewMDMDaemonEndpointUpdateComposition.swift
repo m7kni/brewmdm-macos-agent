@@ -85,7 +85,22 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                 // silence is. Fail-closed is correct, silent fail-closed is
                 // not -- every rejection used to look exactly like a healthy
                 // endpoint with nothing to do (macos-agent#39).
-                logger.record(BrewMDMEndpointUpdatePollDiagnostic(error: error).record)
+                await logAndReportSwallowedEndpointUpdateFailure(error, logger: logger) {
+                    manifestID, stage, cause in
+                    let origin = try await custodian.reportingOrigin()
+                    try await BrewMDMAuthenticatedDeviceRequest(sessionAcquirer: custodian).perform {
+                        credential in
+                        let transport = try BrewMDMDaemonEndpointUpdateTransport(
+                            baseOrigin: origin,
+                            credential: credential
+                        )
+                        try await EndpointUpdateDeliveryClient(transport: transport).reportRefusal(
+                            manifestID: manifestID,
+                            stage: stage,
+                            cause: cause
+                        )
+                    }
+                }
             }
             do {
                 try await Task.sleep(for: .seconds(Int64(pollAfterSeconds)))
@@ -157,6 +172,24 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                 ).runOnce()
             }
         }
+    }
+}
+
+/// Logs the original decision before attempting its best-effort report. The
+/// report is intentionally isolated: a transport failure must not become a
+/// second diagnostic that replaces the refusal it was trying to describe.
+package func logAndReportSwallowedEndpointUpdateFailure(
+    _ error: Error,
+    logger: any BrewMDMEndpointLogging,
+    report: @Sendable (String, EndpointUpdateFailureStageV1, EndpointUpdateFailureCauseV1) async throws -> Void
+) async {
+    let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: error)
+    logger.record(diagnostic.record)
+    guard let manifestID = diagnostic.manifestID, let failure = diagnostic.wireFailure else { return }
+    do {
+        try await report(manifestID, failure.stage, failure.cause)
+    } catch {
+        // Reporting is best effort and must never re-enter the diagnostic.
     }
 }
 

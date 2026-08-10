@@ -98,6 +98,37 @@ struct EndpointUpdateDeliveryClientTests {
       ])
   }
 
+  @Test("refusal sends the exact closed request")
+  func reportsRefusal() async throws {
+    let transport = EndpointUpdateTestTransport(
+      response: EndpointUpdateHTTPResponse(
+        statusCode: 204,
+        contentType: nil,
+        contentEncoding: nil,
+        cacheControl: "no-store",
+        body: Data()
+      ))
+    let client = EndpointUpdateDeliveryClient(transport: transport)
+
+    try await client.reportRefusal(
+      manifestID: "00000000-0000-4000-8000-000000000001",
+      stage: .admission,
+      cause: .signatureMismatch
+    )
+
+    #expect(
+      await transport.requests() == [
+        EndpointUpdateHTTPRequest(
+          method: .post,
+          path: "/agent/v1/endpoint-update/refusals",
+          contentType: "application/json",
+          body: Data(
+            #"{"cause":"signature-mismatch","manifestId":"00000000-0000-4000-8000-000000000001","stage":"admission"}"#
+              .utf8)
+        )
+      ])
+  }
+
   @Test("an applied outcome sends failure as an explicit null, never omitted")
   func appliedOutcomeSendsExplicitNullFailure() async throws {
     let transport = EndpointUpdateTestTransport(

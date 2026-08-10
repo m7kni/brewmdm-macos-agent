@@ -1,5 +1,6 @@
 import BrewMDMEndpointUpdate
 import BrewMDMLogging
+import BrewMDMProtocol
 import Foundation
 import Testing
 @testable import BrewMDMDaemon
@@ -171,4 +172,204 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
                 == .error
         )
     }
+
+    @Test("attributable refusal classes project their exact wire failure")
+    func projectsExactWireFailures() async {
+        let manifestID = "00000000-0000-4000-8000-000000000001"
+        let recorder = RefusalRecorder()
+        let logger = EndpointLogRecorder()
+        let cases: [(Error, EndpointUpdateFailureStageV1, EndpointUpdateFailureCauseV1)] = [
+            (EndpointUpdateStagingError.rejected, .staging, .manifestRejected),
+            (EndpointUpdateStagingError.expired, .staging, .manifestExpired),
+            (EndpointUpdateStagingError.rollbackFloor, .staging, .rollbackFloor),
+            (EndpointUpdateStagingError.persistence, .staging, .persistence),
+            (EndpointUpdateStagingCompositionError.stagedPackageConflict, .staging, .stagedPackageConflict),
+            (EndpointUpdateStagingCompositionError.receiptConflict, .staging, .receiptConflict),
+            (EndpointUpdateStagingCompositionError.rollbackSourceAbsent, .staging, .rollbackSourceAbsent),
+            (EndpointUpdatePackageDownloadError.transportFailed, .download, .transportFailure),
+            (EndpointUpdatePackageDownloadError.unexpectedStatus(503), .download, .invalidResponse),
+            (EndpointUpdatePackageDownloadError.rejected, .download, .packageRejected),
+            (EndpointUpdatePackageAssessmentError.rejected, .assessment, .assessmentRejected),
+            (EndpointUpdatePackageAssessmentError.persistence, .assessment, .persistence),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .undecodable
+                ), .admission, .manifestUndecodable
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .trustRootUnknown
+                ), .admission, .trustRootUnknown
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .signatureMismatch
+                ), .admission, .signatureMismatch
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .expired
+                ), .admission, .manifestExpired
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .packageIdentifier
+                ), .admission, .packageIdentifierMismatch
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .developerTeam
+                ), .admission, .developerTeamMismatch
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .agentVersion
+                ), .admission, .agentVersionOutOfRange
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .macOSVersion
+                ), .admission, .macOSVersionOutOfRange
+            ),
+            (
+                EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: .rollbackDirective
+                ), .admission, .rollbackDirectiveMismatch
+            ),
+            (UnknownFailure(), .staging, .unclassified),
+        ]
+
+        for (error, stage, cause) in cases {
+            let attributed = EndpointUpdateManifestAttributionError(manifestID: manifestID, underlying: error)
+            let caught = BrewMDMEndpointUpdatePollStagedError(stage: .staging, underlying: attributed)
+            let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: caught)
+            #expect(diagnostic.wireFailure == EndpointUpdateFailureV1(stage: stage, cause: cause))
+            await logAndReportSwallowedEndpointUpdateFailure(caught, logger: logger) {
+                manifestID, stage, cause in
+                await recorder.record(manifestID: manifestID, stage: stage, cause: cause)
+            }
+        }
+        #expect(await recorder.reports() == cases.map {
+            EndpointUpdateRefusalRequestV1(manifestId: manifestID, stage: $0.1, cause: $0.2)
+        })
+    }
+
+    @Test("session resolve and cancelled failures have no attributable wire failure")
+    func excludesUnreportableFailures() async {
+        let recorder = RefusalRecorder()
+        let logger = EndpointLogRecorder()
+        let cases: [Error] = [
+            BrewMDMEndpointUpdatePollStagedError(
+                stage: .session,
+                underlying: EndpointUpdateAuthenticationError.unauthorized
+            ),
+            BrewMDMEndpointUpdatePollStagedError(
+                stage: .staging,
+                underlying: EndpointUpdateStagingStepFailure(
+                    step: .resolve,
+                    underlying: EndpointUpdateDeliveryError.transportFailed
+                )
+            ),
+            CancellationError(),
+        ]
+
+        for error in cases {
+            let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: error)
+            #expect(diagnostic.wireFailure == nil)
+            await logAndReportSwallowedEndpointUpdateFailure(error, logger: logger) {
+                manifestID, stage, cause in
+                await recorder.record(manifestID: manifestID, stage: stage, cause: cause)
+            }
+        }
+        #expect(await recorder.reports().isEmpty)
+    }
+
+    @Test("a failed report cannot mask the logged refusal cause")
+    func failedReportCannotMaskLoggedCause() async {
+        let logger = EndpointLogRecorder()
+        let error = EndpointUpdateManifestAttributionError(
+            manifestID: "00000000-0000-4000-8000-000000000001",
+            underlying: EndpointUpdateStagingStepFailure(
+                step: .admission,
+                underlying: EndpointUpdateStagingError.rejected,
+                refusal: .signatureMismatch
+            )
+        )
+
+        await logAndReportSwallowedEndpointUpdateFailure(error, logger: logger) { _, _, _ in
+            throw EndpointUpdateDeliveryError.transportFailed
+        }
+
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .endpointUpdatePollFailed,
+                stage: .admission,
+                cause: .signatureMismatch
+            )
+        ])
+    }
+
+    @Test("an attributable refusal posts its exact mapped stage and cause")
+    func postsExactMappedRefusal() async {
+        let recorder = RefusalRecorder()
+        let logger = EndpointLogRecorder()
+        let error = EndpointUpdateManifestAttributionError(
+            manifestID: "00000000-0000-4000-8000-000000000001",
+            underlying: EndpointUpdateStagingStepFailure(
+                step: .admission,
+                underlying: EndpointUpdateStagingError.rejected,
+                refusal: .signatureMismatch
+            )
+        )
+
+        await logAndReportSwallowedEndpointUpdateFailure(error, logger: logger) {
+            manifestID, stage, cause in
+            await recorder.record(manifestID: manifestID, stage: stage, cause: cause)
+        }
+
+        #expect(await recorder.reports() == [
+            EndpointUpdateRefusalRequestV1(
+                manifestId: "00000000-0000-4000-8000-000000000001",
+                stage: .admission,
+                cause: .signatureMismatch
+            )
+        ])
+    }
+}
+
+private actor RefusalRecorder {
+    private var stored: [EndpointUpdateRefusalRequestV1] = []
+
+    func record(
+        manifestID: String,
+        stage: EndpointUpdateFailureStageV1,
+        cause: EndpointUpdateFailureCauseV1
+    ) {
+        stored.append(EndpointUpdateRefusalRequestV1(
+            manifestId: manifestID,
+            stage: stage,
+            cause: cause
+        ))
+    }
+
+    func reports() -> [EndpointUpdateRefusalRequestV1] { stored }
 }

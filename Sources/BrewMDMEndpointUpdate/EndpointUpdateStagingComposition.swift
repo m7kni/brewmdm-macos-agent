@@ -55,6 +55,19 @@ package struct EndpointUpdateStagingStepFailure: Error {
     }
 }
 
+/// Carries the assigned manifest identity across a refusal without changing the
+/// failure's exact staging step or underlying error. The poll catch needs this
+/// UUID for the overwritable refusal report; the log still uses only `digest`.
+package struct EndpointUpdateManifestAttributionError: Error {
+    package let manifestID: String
+    package let underlying: any Error
+
+    package init(manifestID: String, underlying: any Error) {
+        self.manifestID = manifestID
+        self.underlying = underlying
+    }
+}
+
 /// Runs `body`, tagging anything it throws with `step`. Cancellation passes
 /// through untagged: shutdown is not a failure and must stay distinguishable.
 /// An already-tagged failure keeps its original, innermost step.
@@ -129,11 +142,30 @@ package struct EndpointUpdateStagingComposition<
         try await attributing(.receiptDrain) { try await journal.drain() }
         let resolution = try await attributing(.resolve) { try await client.resolve() }
         if let assignment = resolution.assignment {
-            try await stageForward(assignment.manifest, journal: journal)
+            try await attributingManifest(assignment.manifest.manifestId) {
+                try await stageForward(assignment.manifest, journal: journal)
+            }
         } else if let rollback = resolution.rollbackAssignment {
-            try await stageRollback(rollback, journal: journal)
+            try await attributingManifest(rollback.destinationManifest.manifestId) {
+                try await stageRollback(rollback, journal: journal)
+            }
         }
         return resolution.pollAfterSeconds
+    }
+
+    private func attributingManifest<Result>(
+        _ manifestID: String,
+        _ body: () async throws -> Result
+    ) async throws -> Result {
+        do {
+            return try await body()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as EndpointUpdateAuthenticationError {
+            throw error
+        } catch {
+            throw EndpointUpdateManifestAttributionError(manifestID: manifestID, underlying: error)
+        }
     }
 
     private func stageForward(

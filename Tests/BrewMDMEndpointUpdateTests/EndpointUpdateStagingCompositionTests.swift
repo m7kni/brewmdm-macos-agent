@@ -86,8 +86,14 @@ struct EndpointUpdateStagingCompositionTests {
             receiptStore: InMemoryEndpointUpdateReceiptStore()
         )
 
-        await #expect(throws: EndpointUpdateStagingCompositionError.stagedPackageConflict) {
-            try await composition.runOnce()
+        do {
+            _ = try await composition.runOnce()
+            Issue.record("expected an attributable staged-package conflict")
+        } catch let error as EndpointUpdateManifestAttributionError {
+            #expect(error.manifestID == replacement.manifestId)
+            #expect(error.underlying as? EndpointUpdateStagingCompositionError == .stagedPackageConflict)
+        } catch {
+            Issue.record("expected manifest attribution, got \(error)")
         }
         #expect(await package.paths().isEmpty)
         #expect(try fixture.store.read()?.manifest == fixture.manifest)

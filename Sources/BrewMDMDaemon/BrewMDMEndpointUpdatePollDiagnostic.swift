@@ -1,5 +1,6 @@
 import BrewMDMEndpointUpdate
 import BrewMDMLogging
+import BrewMDMProtocol
 import Foundation
 
 /// Carries the phase a failure was thrown from up to the single catch that
@@ -28,6 +29,9 @@ struct BrewMDMEndpointUpdatePollStagedError: Error {
 struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
     let stage: BrewMDMEndpointLogStage
     let cause: BrewMDMEndpointLogCause
+    /// Present when the resolved assignment named a manifest. Unlike `digest`,
+    /// this is the UUID required by the refusal-report request.
+    let manifestID: String?
     /// Present only where the refusal supplied one -- a digest of a document
     /// the server has already published under the same value.
     let digest: String?
@@ -43,6 +47,10 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
         if let staged = error as? BrewMDMEndpointUpdatePollStagedError {
             stage = staged.stage
             error = staged.underlying
+        }
+        manifestID = (error as? EndpointUpdateManifestAttributionError)?.manifestID
+        if let attributed = error as? EndpointUpdateManifestAttributionError {
+            error = attributed.underlying
         }
         // The staging composition attributes its own steps. They are strictly
         // more precise than the phase wrapper, because several of them throw the
@@ -159,5 +167,42 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
             cause: cause,
             digest: digest
         )
+    }
+
+    var wireFailure: EndpointUpdateFailureV1? {
+        guard manifestID != nil,
+              stage != .session,
+              stage != .resolve,
+              cause != .cancelled,
+              let stage = EndpointUpdateFailureStageV1(rawValue: stage.rawValue)
+        else {
+            return nil
+        }
+        let cause: EndpointUpdateFailureCauseV1 = switch cause {
+        case .manifestUndecodable: .manifestUndecodable
+        case .trustRootUnknown: .trustRootUnknown
+        case .signatureMismatch: .signatureMismatch
+        case .packageIdentifierMismatch: .packageIdentifierMismatch
+        case .developerTeamMismatch: .developerTeamMismatch
+        case .agentVersionOutOfRange: .agentVersionOutOfRange
+        case .macOSVersionOutOfRange: .macOSVersionOutOfRange
+        case .manifestExpired: .manifestExpired
+        case .rollbackDirectiveMismatch: .rollbackDirectiveMismatch
+        case .manifestRejected: .manifestRejected
+        case .rollbackFloor: .rollbackFloor
+        case .rollbackSourceAbsent: .rollbackSourceAbsent
+        case .packageRejected: .packageRejected
+        case .assessmentRejected: .assessmentRejected
+        case .stagedPackageConflict: .stagedPackageConflict
+        case .receiptConflict: .receiptConflict
+        case .invalidManifestIdentifier: .invalidManifestIdentifier
+        case .persistence: .persistence
+        case .transportFailure: .transportFailure
+        case .invalidResponse, .httpStatus: .invalidResponse
+        case .invalidRequest: .invalidRequest
+        case .unclassified: .unclassified
+        default: .unclassified
+        }
+        return EndpointUpdateFailureV1(stage: stage, cause: cause)
     }
 }
