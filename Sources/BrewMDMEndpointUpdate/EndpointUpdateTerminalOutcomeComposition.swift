@@ -4,15 +4,19 @@ import Foundation
 
 package struct EndpointUpdateApplyFailureDrop: Equatable, Sendable {
     package let manifestID: String
-    /// Which of the two apply-side terminal failures this was. The apply job is
-    /// the only writer and has exactly two sites -- attempts exhausted before
-    /// the installer ran, and the installer exiting non-zero on the last
-    /// permitted attempt -- so this is never a guess. Until control-plane#57
-    /// there was no reason code at all and an admin saw only a count.
+    package let stage: EndpointUpdateFailureStageV1
+    /// The closed-vocabulary reason for this terminal refusal. The root job is
+    /// the only writer and records it at the throwing site rather than
+    /// inferring it during daemon reconciliation.
     package let cause: EndpointUpdateFailureCauseV1
 
-    package init(manifestID: String, cause: EndpointUpdateFailureCauseV1) {
+    package init(
+        manifestID: String,
+        stage: EndpointUpdateFailureStageV1,
+        cause: EndpointUpdateFailureCauseV1
+    ) {
         self.manifestID = manifestID
+        self.stage = stage
         self.cause = cause
     }
 }
@@ -285,7 +289,7 @@ package final class DarwinEndpointUpdateApplyFailureStore:
         let data = try JSONSerialization.data(
             withJSONObject: [
                 "manifestId": drop.manifestID,
-                "stage": EndpointUpdateFailureStageV1.apply.rawValue,
+                "stage": drop.stage.rawValue,
                 "cause": drop.cause.rawValue,
             ],
             options: [.sortedKeys]
@@ -302,13 +306,18 @@ package final class DarwinEndpointUpdateApplyFailureStore:
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == ["manifestId", "stage", "cause"],
               let manifestID = object["manifestId"] as? String,
-              object["stage"] as? String == EndpointUpdateFailureStageV1.apply.rawValue,
+              let rawStage = object["stage"] as? String,
+              let stage = EndpointUpdateFailureStageV1(rawValue: rawStage),
               let rawCause = object["cause"] as? String,
               let cause = EndpointUpdateFailureCauseV1(rawValue: rawCause)
         else {
             throw EndpointUpdateStoreError.persistence
         }
-        let drop = EndpointUpdateApplyFailureDrop(manifestID: manifestID, cause: cause)
+        let drop = EndpointUpdateApplyFailureDrop(
+            manifestID: manifestID,
+            stage: stage,
+            cause: cause
+        )
         guard try encode(drop) == data else { throw EndpointUpdateStoreError.persistence }
         return drop
     }
@@ -353,7 +362,19 @@ package struct EndpointUpdateTerminalOutcomeComposition<
     }
 
     package func compose() throws -> EndpointUpdateTerminalOutcomeCandidate? {
-        guard let staged = try stager.stagedForTerminalOutcome() else { return nil }
+        let drop = try failureStore.read()
+        let staged: EndpointUpdateTerminalStagedManifest?
+        do {
+            staged = try stager.stagedForTerminalOutcome()
+        } catch {
+            // The root job has already read this staged record and durably
+            // attributed its refusal. A second daemon-side validation must not
+            // erase that terminal answer merely because the same bytes now fail
+            // validation here.
+            guard let drop else { throw error }
+            return failedCandidate(for: drop)
+        }
+        guard let staged else { return nil }
         if try installedReleaseVersion() == staged.releaseVersion {
             return EndpointUpdateTerminalOutcomeCandidate(
                 manifestID: staged.manifestID,
@@ -361,13 +382,19 @@ package struct EndpointUpdateTerminalOutcomeComposition<
                 failure: nil
             )
         }
-        guard let drop = try failureStore.read(), drop.manifestID == staged.manifestID else {
+        guard let drop, drop.manifestID == staged.manifestID else {
             return nil
         }
+        return failedCandidate(for: drop)
+    }
+
+    private func failedCandidate(
+        for drop: EndpointUpdateApplyFailureDrop
+    ) -> EndpointUpdateTerminalOutcomeCandidate {
         return EndpointUpdateTerminalOutcomeCandidate(
-            manifestID: staged.manifestID,
+            manifestID: drop.manifestID,
             outcome: .failed,
-            failure: EndpointUpdateFailureV1(stage: .apply, cause: drop.cause)
+            failure: EndpointUpdateFailureV1(stage: drop.stage, cause: drop.cause)
         )
     }
 

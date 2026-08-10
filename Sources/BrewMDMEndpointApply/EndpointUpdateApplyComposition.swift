@@ -109,10 +109,14 @@ package struct EndpointUpdateApplyComposition<
         return try withExtendedLifetime(lock) {
             guard let staged = try reader.read() else { return .noStagedPackage }
             guard verifier.verifyManifest(staged.manifest) else {
-                throw EndpointUpdateApplyError.rejected
+                return try recordFailure(
+                    for: staged,
+                    stage: .apply,
+                    cause: .signatureMismatch
+                )
             }
             guard staged.manifest.expiresAt > now() else {
-                throw EndpointUpdateApplyError.expired
+                return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
             }
             guard staged.packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
                   UInt64(staged.packageData.count) == staged.manifest.packageSizeBytes,
@@ -120,71 +124,98 @@ package struct EndpointUpdateApplyComposition<
                     Data(SHA256.hash(data: staged.packageData))
                   ) == staged.manifest.packageSha256
             else {
-                throw EndpointUpdateApplyError.rejected
+                return try recordFailure(for: staged, stage: .apply, cause: .packageRejected)
             }
-            let packageFile = try system.copyVerifiedPackage(
-                staged.packageData,
-                to: Self.fixedPackagePath
-            )
+            let packageFile: EndpointUpdatePackageFile
+            do {
+                packageFile = try system.copyVerifiedPackage(staged.packageData, to: Self.fixedPackagePath)
+            } catch {
+                return try recordFailure(for: staged, stage: .apply, cause: .persistence)
+            }
             do {
                 _ = try assessor.assess(
                     packageFile: packageFile,
                     manifest: staged.manifest
                 )
             } catch {
-                throw EndpointUpdateApplyError.rejected
+                return try recordFailure(for: staged, stage: .assessment, cause: .assessmentRejected)
             }
-            let installedReleaseVersion = try system.installedReleaseVersion()
+            let installedReleaseVersion: String
+            do {
+                installedReleaseVersion = try system.installedReleaseVersion()
+            } catch {
+                return try recordFailure(for: staged, stage: .apply, cause: .persistence)
+            }
             if installedReleaseVersion == staged.manifest.releaseVersion {
                 return .alreadyInstalled
             }
             guard staged.manifest.expiresAt > now() else {
-                throw EndpointUpdateApplyError.expired
+                return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
             }
-            let forwardDecision = try EndpointUpdateForwardApplyGate(
-                floorStore: floorStore
-            ).decide(
-                manifest: staged.manifest,
-                installedReleaseVersion: installedReleaseVersion
-            )
+            let forwardDecision: EndpointUpdateForwardApplyDecision
+            do {
+                forwardDecision = try EndpointUpdateForwardApplyGate(floorStore: floorStore).decide(
+                    manifest: staged.manifest,
+                    installedReleaseVersion: installedReleaseVersion
+                )
+            } catch let error as EndpointUpdateForwardApplyGateError {
+                let cause: EndpointUpdateFailureCauseV1 = switch error {
+                case .notForward, .rollbackFloor: .rollbackFloor
+                case .persistence: .persistence
+                case .invalidVersion: .unclassified
+                }
+                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: cause)
+            } catch {
+                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .persistence)
+            }
             guard forwardDecision == .apply else {
-                throw EndpointUpdateForwardApplyGateError.notForward
+                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .rollbackFloor)
             }
-            let attempt = try attempts.consumeAttempt(
-                manifestID: staged.manifest.manifestId,
-                maximumAttempts: EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
-            )
-            if attempt == .exhausted {
-                try failureStore.write(EndpointUpdateApplyFailureDrop(
+            let attempt: EndpointUpdateApplyAttemptAcceptance
+            do {
+                attempt = try attempts.consumeAttempt(
                     manifestID: staged.manifest.manifestId,
-                    cause: .applyAttemptsExhausted
-                ))
-                return .failed
+                    maximumAttempts: EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
+                )
+            } catch {
+                return try recordFailure(for: staged, stage: .apply, cause: .persistence)
+            }
+            if attempt == .exhausted {
+                return try recordFailure(for: staged, stage: .apply, cause: .applyAttemptsExhausted)
             }
             guard case .allowed(let attemptNumber) = attempt else {
-                throw EndpointUpdateApplyError.persistence
+                return try recordFailure(for: staged, stage: .apply, cause: .persistence)
             }
-            let status = try system.spawn(EndpointUpdateInstallerInvocation(
-                executablePath: "/usr/sbin/installer",
-                arguments: [
-                    "-pkg",
-                    Self.fixedPackagePath,
-                    "-target",
-                    "/",
-                ],
-                environment: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
-            ))
+            let status: Int32
+            do {
+                status = try system.spawn(EndpointUpdateInstallerInvocation(
+                    executablePath: "/usr/sbin/installer",
+                    arguments: ["-pkg", Self.fixedPackagePath, "-target", "/"],
+                    environment: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
+                ))
+            } catch {
+                return try recordFailure(for: staged, stage: .apply, cause: .persistence)
+            }
             guard status == 0 else {
                 guard attemptNumber < EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest else {
-                    try failureStore.write(EndpointUpdateApplyFailureDrop(
-                        manifestID: staged.manifest.manifestId,
-                        cause: .installerFailed
-                    ))
-                    return .failed
+                    return try recordFailure(for: staged, stage: .apply, cause: .installerFailed)
                 }
                 return .retryableFailure
             }
             return .installed
         }
+    }
+
+    private func recordFailure(
+        for staged: EndpointUpdateStagedPackage,
+        stage: EndpointUpdateFailureStageV1,
+        cause: EndpointUpdateFailureCauseV1
+    ) throws -> EndpointUpdateApplyRunOutcome {
+        try failureStore.write(EndpointUpdateApplyFailureDrop(
+            manifestID: staged.manifest.manifestId,
+            stage: stage,
+            cause: cause
+        ))
+        return .failed
     }
 }

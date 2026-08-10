@@ -278,18 +278,23 @@ struct EndpointUpdateApplyCompositionTests {
     func rejectsUnverifiableManifestBeforeMutation() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         let composition = applyComposition(
             system: RecordingApplySystem(userID: 0, boundaries: boundaries),
             reader: RecordingApplyReader(
                 boundaries: boundaries,
                 staged: fixture.staged
             ),
-            verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: nil)
+            verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: nil),
+            failureStore: failureStore
         )
 
-        #expect(throws: EndpointUpdateApplyError.rejected) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .signatureMismatch
+        ))
         #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
     }
 
@@ -297,6 +302,7 @@ struct EndpointUpdateApplyCompositionTests {
     func rejectsExpiredManifestBeforeMutation() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         let composition = applyComposition(
             system: RecordingApplySystem(userID: 0, boundaries: boundaries),
             reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
@@ -304,12 +310,16 @@ struct EndpointUpdateApplyCompositionTests {
                 boundaries: boundaries,
                 accepted: fixture.manifest
             ),
+            failureStore: failureStore,
             now: fixture.manifest.expiresAt
         )
 
-        #expect(throws: EndpointUpdateApplyError.expired) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .manifestExpired
+        ))
         #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
     }
 
@@ -317,6 +327,7 @@ struct EndpointUpdateApplyCompositionTests {
     func rechecksExpiryImmediatelyBeforeSpawn() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         let clock = ApplySequenceClock([
             fixture.manifest.issuedAt,
             fixture.manifest.expiresAt,
@@ -336,12 +347,16 @@ struct EndpointUpdateApplyCompositionTests {
                     releaseVersion: fixture.manifest.releaseVersion
                 )
             ),
+            failureStore: failureStore,
             clock: { clock.read() }
         )
 
-        #expect(throws: EndpointUpdateApplyError.expired) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .manifestExpired
+        ))
         #expect(boundaries.events == [
             "lock", "read", "verify", "copy", "assess", "version", "unlock",
         ])
@@ -351,6 +366,7 @@ struct EndpointUpdateApplyCompositionTests {
     func rejectsPackageSizeMismatchBeforeMutation() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         let staged = EndpointUpdateStagedPackage(
             manifest: fixture.manifest,
             packageData: Data(fixture.staged.packageData.dropLast())
@@ -362,12 +378,16 @@ struct EndpointUpdateApplyCompositionTests {
                 boundaries: boundaries,
                 accepted: fixture.manifest
             ),
+            failureStore: failureStore,
             now: fixture.manifest.issuedAt
         )
 
-        #expect(throws: EndpointUpdateApplyError.rejected) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .packageRejected
+        ))
         #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
     }
 
@@ -375,6 +395,7 @@ struct EndpointUpdateApplyCompositionTests {
     func rejectsPackageDigestMismatchBeforeMutation() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         var packageData = fixture.staged.packageData
         packageData[packageData.startIndex] ^= 0xFF
         let staged = EndpointUpdateStagedPackage(
@@ -388,12 +409,16 @@ struct EndpointUpdateApplyCompositionTests {
                 boundaries: boundaries,
                 accepted: fixture.manifest
             ),
+            failureStore: failureStore,
             now: fixture.manifest.issuedAt
         )
 
-        #expect(throws: EndpointUpdateApplyError.rejected) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .packageRejected
+        ))
         #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
     }
 
@@ -437,6 +462,28 @@ struct EndpointUpdateApplyCompositionTests {
         ])
     }
 
+    @Test("an assessor refusal records its assessment-stage terminal failure")
+    func assessorRefusalRecordsAssessmentFailure() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: fixture.manifest),
+            assessor: RecordingApplyAssessor(boundaries: boundaries, assessment: nil),
+            failureStore: failureStore,
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .assessment,
+            cause: .assessmentRejected
+        ))
+    }
+
     @Test("an already installed release is a no-op recovery without consuming an attempt")
     func equalInstalledReleaseIsNoOpRecovery() throws {
         let boundaries = ApplyBoundaryRecorder()
@@ -473,6 +520,7 @@ struct EndpointUpdateApplyCompositionTests {
     func rejectsOrderingEquivalentDifferentReleaseIdentity() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         var manifest = fixture.manifest
         manifest.releaseVersion = "2.0.0.0"
         let staged = EndpointUpdateStagedPackage(
@@ -498,12 +546,16 @@ struct EndpointUpdateApplyCompositionTests {
                     releaseVersion: manifest.releaseVersion
                 )
             ),
+            failureStore: failureStore,
             now: manifest.issuedAt
         )
 
-        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: manifest.manifestId,
+            stage: .rollbackAuthorization,
+            cause: .rollbackFloor
+        ))
         #expect(boundaries.events == [
             "lock", "read", "verify", "copy", "assess", "version", "unlock",
         ])
@@ -515,6 +567,7 @@ struct EndpointUpdateApplyCompositionTests {
     func rejectsNonForwardRelease() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
         let composition = applyComposition(
             system: RecordingApplySystem(
                 userID: 0,
@@ -534,12 +587,16 @@ struct EndpointUpdateApplyCompositionTests {
                     releaseVersion: fixture.manifest.releaseVersion
                 )
             ),
+            failureStore: failureStore,
             now: fixture.manifest.issuedAt
         )
 
-        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
-            try composition.runOnce()
-        }
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .rollbackAuthorization,
+            cause: .rollbackFloor
+        ))
         #expect(boundaries.events == [
             "lock", "read", "verify", "copy", "assess", "version", "unlock",
         ])
@@ -582,6 +639,41 @@ struct EndpointUpdateApplyCompositionTests {
         ])
     }
 
+    @Test("attempt-store persistence failure records an apply-stage terminal failure")
+    func attemptStorePersistenceFailureRecordsTerminalFailure() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
+        let composition = applyComposition(
+            system: RecordingApplySystem(userID: 0, boundaries: boundaries),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: fixture.manifest),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            attempts: RecordingAttemptStore(
+                boundaries: boundaries,
+                acceptance: .allowed(attempt: 1),
+                error: EndpointUpdateApplyError.persistence
+            ),
+            failureStore: failureStore,
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .failed)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .persistence
+        ))
+        #expect(!boundaries.events.contains("spawn"))
+    }
+
     @Test("an exhausted manifest records a durable failed result without spawning installer")
     func exhaustedManifestRecordsFailure() throws {
         let boundaries = ApplyBoundaryRecorder()
@@ -616,6 +708,7 @@ struct EndpointUpdateApplyCompositionTests {
         // point of control-plane#57's reason code.
         #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
             manifestID: fixture.manifest.manifestId,
+            stage: .apply,
             cause: .applyAttemptsExhausted
         ))
         #expect(!boundaries.events.contains("spawn"))
@@ -832,6 +925,7 @@ struct EndpointUpdateApplyCompositionTests {
         #expect(try composition.runOnce() == .failed)
         #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
             manifestID: fixture.manifest.manifestId,
+            stage: .apply,
             cause: .installerFailed
         ))
     }
@@ -1065,6 +1159,7 @@ private struct RecordingApplyAssessor: EndpointUpdatePackageAssessing {
 private struct RecordingAttemptStore: EndpointUpdateApplyAttemptStoring {
     let boundaries: ApplyBoundaryRecorder
     let acceptance: EndpointUpdateApplyAttemptAcceptance
+    var error: (any Error)? = nil
 
     func consumeAttempt(
         manifestID: String,
@@ -1074,6 +1169,7 @@ private struct RecordingAttemptStore: EndpointUpdateApplyAttemptStoring {
             manifestID: manifestID,
             maximumAttempts: maximumAttempts
         )
+        if let error { throw error }
         return acceptance
     }
 }

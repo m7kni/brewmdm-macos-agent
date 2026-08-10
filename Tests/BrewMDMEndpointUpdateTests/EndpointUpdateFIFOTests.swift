@@ -196,6 +196,7 @@ private final class FIFOFixture: @unchecked Sendable {
     )
     let failureDrop = EndpointUpdateApplyFailureDrop(
         manifestID: "00000000-0000-4000-8000-000000000001",
+        stage: .apply,
         cause: .installerFailed
     )
     private var originalFIFOStatuses = [String: FIFOStatus]()

@@ -45,7 +45,11 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         let composition = EndpointUpdateTerminalOutcomeComposition(
             stager: fixture.stager,
             failureStore: InMemoryEndpointUpdateApplyFailureStore(
-                EndpointUpdateApplyFailureDrop(manifestID: fixture.manifest.manifestId, cause: .installerFailed)
+                EndpointUpdateApplyFailureDrop(
+                    manifestID: fixture.manifest.manifestId,
+                    stage: .apply,
+                    cause: .installerFailed
+                )
             ),
             installedReleaseVersion: { "0.0.1" }
         )
@@ -57,6 +61,50 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         ))
     }
 
+    @Test("a non-apply failure drop preserves its attributed terminal stage")
+    func matchingAssessmentFailureDropPreservesStage() throws {
+        let fixture = try terminalFixture()
+        let composition = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore(
+                EndpointUpdateApplyFailureDrop(
+                    manifestID: fixture.manifest.manifestId,
+                    stage: .assessment,
+                    cause: .assessmentRejected
+                )
+            ),
+            installedReleaseVersion: { "0.0.1" }
+        )
+
+        #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: fixture.manifest.manifestId,
+            outcome: .failed,
+            failure: EndpointUpdateFailureV1(stage: .assessment, cause: .assessmentRejected)
+        ))
+    }
+
+    @Test("a root refusal still composes when terminal staged revalidation rejects the bytes")
+    func invalidStagedBytesWithFailureDropComposeTerminalFailure() throws {
+        let fixture = try terminalFixture(corruptPackage: true)
+        let composition = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore(
+                EndpointUpdateApplyFailureDrop(
+                    manifestID: fixture.manifest.manifestId,
+                    stage: .apply,
+                    cause: .packageRejected
+                )
+            ),
+            installedReleaseVersion: { "0.0.1" }
+        )
+
+        #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: fixture.manifest.manifestId,
+            outcome: .failed,
+            failure: EndpointUpdateFailureV1(stage: .apply, cause: .packageRejected)
+        ))
+    }
+
     @Test("a failure drop for another manifest cannot terminate the staged update")
     func unrelatedFailureDropDoesNotTerminate() throws {
         let fixture = try terminalFixture()
@@ -65,6 +113,7 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
             failureStore: InMemoryEndpointUpdateApplyFailureStore(
                 EndpointUpdateApplyFailureDrop(
                     manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+                    stage: .apply,
                     cause: .installerFailed
                 )
             ),
@@ -79,7 +128,8 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         let directory = try TerminalTestDirectory()
         let drop = EndpointUpdateApplyFailureDrop(
             manifestID: "00000000-0000-4000-8000-000000000001",
-            cause: .installerFailed
+            stage: .assessment,
+            cause: .assessmentRejected
         )
         try DarwinEndpointUpdateApplyFailureStore(
             testDirectory: directory.path,
@@ -199,10 +249,12 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         let second = fixture.store()
         let firstDrop = EndpointUpdateApplyFailureDrop(
             manifestID: "00000000-0000-4000-8000-000000000001",
+            stage: .apply,
             cause: .installerFailed
         )
         let secondDrop = EndpointUpdateApplyFailureDrop(
             manifestID: "00000000-0000-4000-8000-000000000002",
+            stage: .apply,
             cause: .installerFailed
         )
 
@@ -250,13 +302,16 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
 }
 
 private func terminalFixture(
-    now: (EndpointUpdateManifestV1) -> UInt64 = { $0.issuedAt }
+    now: (EndpointUpdateManifestV1) -> UInt64 = { $0.issuedAt },
+    corruptPackage: Bool = false
 ) throws -> TerminalFixture {
     var manifest = try endpointUpdateTestVector().manifest
-    let packageData = Data(repeating: 0x71, count: Int(manifest.packageSizeBytes))
+    let expectedPackageData = Data(repeating: 0x71, count: Int(manifest.packageSizeBytes))
     manifest.packageSha256 = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
-        Data(SHA256.hash(data: packageData))
+        Data(SHA256.hash(data: expectedPackageData))
     )
+    var packageData = expectedPackageData
+    if corruptPackage { packageData[packageData.startIndex] ^= 0xFF }
     let store = InMemoryEndpointUpdateStore()
     try store.replace(EndpointUpdateStagedPackage(
         manifest: manifest,
@@ -338,6 +393,7 @@ private final class ApplyFailureFixture: @unchecked Sendable {
     let directory: URL
     let drop = EndpointUpdateApplyFailureDrop(
         manifestID: "00000000-0000-4000-8000-000000000001",
+        stage: .apply,
         cause: .installerFailed
     )
 
@@ -392,13 +448,12 @@ private final class ApplyFailureFixture: @unchecked Sendable {
         )
     }
 
-    /// Sorted keys, and a `stage` of `apply` because the drop is only ever
-    /// written by the apply job. The store validates the encoded bytes as a
-    /// refusal request, so a root-written file cannot hold a cause the wire
-    /// would refuse.
+    /// Sorted keys. The store validates the encoded bytes as a refusal request,
+    /// so a root-written file cannot hold a stage/cause pair the wire would
+    /// refuse.
     func canonicalData(for drop: EndpointUpdateApplyFailureDrop) -> Data {
         Data(
-            "{\"cause\":\"\(drop.cause.rawValue)\",\"manifestId\":\"\(drop.manifestID)\",\"stage\":\"apply\"}"
+            "{\"cause\":\"\(drop.cause.rawValue)\",\"manifestId\":\"\(drop.manifestID)\",\"stage\":\"\(drop.stage.rawValue)\"}"
                 .utf8
         )
     }
