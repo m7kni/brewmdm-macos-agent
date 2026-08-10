@@ -154,6 +154,56 @@ struct EndpointUpdateReceiptJournalTests {
     #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try fixture.store().read() }
   }
 
+  @Test("a hard-linked durable record fails closed without mutation")
+  func DarwinStoreRejectsHardLinkedDurableRecordWithoutMutation() throws {
+    let fixture = try ReceiptFixture()
+    let store = fixture.store()
+    let staged = EndpointUpdateReceiptState.staged(
+      manifestID: "00000000-0000-4000-8000-000000000001"
+    )
+    try store.write(staged)
+    guard link(fixture.recordURL.path, fixture.recordAliasURL.path) == 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    let original = try Data(contentsOf: fixture.recordURL)
+    var originalStatus = stat()
+    #expect(lstat(fixture.recordURL.path, &originalStatus) == 0)
+    #expect(originalStatus.st_nlink == 2)
+
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try store.read()
+    }
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try store.compareAndSet(
+        expected: staged,
+        successor: .terminalPending(
+          manifestID: "00000000-0000-4000-8000-000000000001",
+          outcome: .applied
+        )
+      )
+    }
+
+    var recordStatus = stat()
+    var aliasStatus = stat()
+    #expect(lstat(fixture.recordURL.path, &recordStatus) == 0)
+    #expect(lstat(fixture.recordAliasURL.path, &aliasStatus) == 0)
+    #expect(recordStatus.st_ino == originalStatus.st_ino)
+    #expect(aliasStatus.st_ino == originalStatus.st_ino)
+    #expect(recordStatus.st_nlink == 2)
+    #expect(aliasStatus.st_nlink == 2)
+    let modeMask = mode_t(S_IFMT | S_IRWXU | S_IRWXG | S_IRWXO)
+    #expect((recordStatus.st_mode & modeMask) == (originalStatus.st_mode & modeMask))
+    #expect((aliasStatus.st_mode & modeMask) == (originalStatus.st_mode & modeMask))
+    #expect(recordStatus.st_uid == originalStatus.st_uid)
+    #expect(aliasStatus.st_uid == originalStatus.st_uid)
+    #expect(recordStatus.st_gid == originalStatus.st_gid)
+    #expect(aliasStatus.st_gid == originalStatus.st_gid)
+    #expect(recordStatus.st_size == originalStatus.st_size)
+    #expect(aliasStatus.st_size == originalStatus.st_size)
+    #expect(try Data(contentsOf: fixture.recordURL) == original)
+    #expect(try Data(contentsOf: fixture.recordAliasURL) == original)
+  }
+
   @Test("a safe crash-left temporary record is recovered before publication")
   func DarwinStoreRecoversSafeTemporaryRecord() throws {
     let fixture = try ReceiptFixture()
@@ -375,6 +425,7 @@ private actor ReceiptTransport: EndpointUpdateHTTPTransport {
 private final class ReceiptFixture: @unchecked Sendable {
   let directory: URL
   var recordURL: URL { directory.appending(path: "endpoint-update-receipt-v1.json") }
+  var recordAliasURL: URL { directory.appending(path: "endpoint-update-receipt-v1.json.alias") }
   var temporaryURL: URL { directory.appending(path: ".endpoint-update-receipt-v1.json.tmp") }
   var lockURL: URL { directory.appending(path: ".endpoint-update-receipt-v1.lock") }
   var lockAliasURL: URL { directory.appending(path: ".endpoint-update-receipt-v1.lock.alias") }

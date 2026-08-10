@@ -212,6 +212,7 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
                   status.st_uid == expectedOwnerID,
                   status.st_gid == expectedGroupID,
                   (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+                  status.st_nlink == 1,
                   status.st_size > 0,
                   status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
             else {
@@ -395,6 +396,7 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
               status.st_uid == expectedOwnerID,
               status.st_gid == expectedGroupID,
               (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              status.st_nlink == 1,
               status.st_size > 0,
               status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
         else {
