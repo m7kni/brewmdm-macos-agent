@@ -7,8 +7,16 @@ already believed. Both of those cost most of a day on macos-agent#47.
 ## Query the log store; do not stream it
 
 ```sh
-ssh macos26 "/usr/bin/log show --predicate 'subsystem == \"uk.brewmdm\"' --last 24h --style compact"
+ssh macos26 "/usr/bin/log show --predicate 'subsystem == \"uk.brewmdm\"' --last 24h --style compact --info"
 ```
+
+**Pass `--info`, or you will not see half of what is there.** `log show` displays
+only default, error and fault by default. Measured on `macos26` over the same 24
+hours: 81 records without the flag, 148 with it. Every `info`-level event the
+agent emits — `daemon-started`, `session-established`, `policy-converged`, and
+`endpoint-update-trust-lineage`, which is the first thing worth reading — is in
+the store and hidden without it. Add `--debug` as well for debug records, which
+additionally need the mode change below.
 
 **`/usr/bin/log`, never bare `log`.** zsh has a builtin of that name, and
 `ssh host '…'` runs the login shell, which is zsh on current macOS. A bare
@@ -22,16 +30,25 @@ That error was read as "the endpoint persists nothing", and it produced a
 standing belief that only `log stream` could see BrewMDM records — which added a
 340-second live capture, timed to straddle a 300-second poll, to every round of
 a diagnosis. The records were there the whole time. Verified 2026-08-10 on
-`macos26`: 80 records over 24 hours, and
+`macos26`, over the same 24 hours:
 
 ```
 $ log config --status --subsystem uk.brewmdm
 Mode for 'uk.brewmdm'  INFO PERSIST_DEFAULT …
+
+$ /usr/bin/log show … | awk '{print $3}' | sort | uniq -c     #  81 E
+$ /usr/bin/log show … --info | awk '{print $3}' | sort | uniq -c     #  81 E   67 I
 ```
 
-`info` and above persist with no configuration. `debug` does not, and needs
-`sudo log config --mode "level:debug" --subsystem uk.brewmdm` — that part of the
-original belief was correct.
+`error` and `info` are both retained with no configuration; `--info` only
+controls whether `log show` prints the second group. `debug` is different: it is
+not captured at all until
+
+```sh
+sudo log config --mode "level:debug" --subsystem uk.brewmdm
+```
+
+so that part of the original belief was correct.
 
 `log stream` is still the right tool for watching something happen live. It is
 the wrong tool for finding out what already happened.
