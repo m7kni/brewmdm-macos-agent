@@ -63,7 +63,7 @@ expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/75e76774b5365f6644ca9edf600330b8a4b94735/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+    's/517521da057d1b08f7021aad057b236171adfc83/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
@@ -289,5 +289,18 @@ expect_failure disabled-cross-variant-receipt-guard "$workflow" "$packager" "$te
 cp "$packager" "$temporary_root/build-package.sh"
 printf '\nxcrun notarytool store-credentials legacy\n' >> "$temporary_root/build-package.sh"
 expect_failure stored-notary-credentials "$workflow" "$temporary_root/build-package.sh"
+
+# Selecting the active root positionally would sign under whichever lineage came
+# first in the list, which is precisely what the per-eligibility active list
+# exists to prevent.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/sum\(1 for root in roots if root\["eligibility"\] == sys\.argv\[2\]\)/1/' \
+    "$temporary_root/workflow.yml"
+expect_failure positional-active-root "$temporary_root/workflow.yml" "$packager"
+
+# A count of zero or many must stop the build, not be tolerated.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +test "\$active_root_count" -eq 1\n//m' "$temporary_root/workflow.yml"
+expect_failure unchecked-active-root-count "$temporary_root/workflow.yml" "$packager"
 
 echo 'restricted release workflow policy tests passed'

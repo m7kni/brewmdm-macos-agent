@@ -14,7 +14,7 @@ test -f "$workflow" || fail
 test -f "$packager" || fail
 test -f "$preinstall" || fail
 
-protocol_revision='75e76774b5365f6644ca9edf600330b8a4b94735'
+protocol_revision='517521da057d1b08f7021aad057b236171adfc83'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 bao_action='rknightion/.github/.github/actions/bao-secret@0104f5892b5ad5414c98bfdc213430dce083ad80'
@@ -207,7 +207,12 @@ test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoin
 test "$(grep -Fxc '            test) expected_root_eligibility=test-only; endpoint_update_allow_test_only=1 ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            production) expected_root_eligibility=production; endpoint_update_allow_test_only= ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT for release key selection"; exit 1 ;;' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test "$active_root_eligibility" = "$expected_root_eligibility"' "$workflow")" -eq 1 || fail
+# The active root is selected by variant and exactly one must match. A count of
+# zero or many must stop the build; reading the list positionally would sign
+# under whichever root happened to be first.
+test "$(grep -Fc 'sum(1 for root in roots if root["eligibility"] == sys.argv[2])' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test "$active_root_count" -eq 1' "$workflow")" -eq 1 || fail
+grep -Fq '["active"]["eligibility"]' "$workflow" && fail
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}' "$workflow")" -eq 1 || fail
 if grep -Eq 'trust_mode|BREWMDM_TRUST_MODE|roots_mode|\["mode"\]' "$workflow"; then
     fail

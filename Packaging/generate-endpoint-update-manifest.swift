@@ -32,8 +32,24 @@ private struct TrustRoot: Decodable {
 }
 
 private struct TrustRootRole: Decodable {
-    let active: TrustRoot
+    // A list carrying at most one root per eligibility, so a test build and a
+    // production build each resolve exactly one active root and neither can
+    // pick up the other's. Selection is by `activeRoot(_:eligibility:)`; there
+    // is deliberately no "the active root" accessor.
+    let active: [TrustRoot]
     let overlap: [TrustRoot]
+}
+
+/// The one active root for a build variant's eligibility. Exactly one, or the
+/// build stops: zero means the lineage does not exist yet, and more than one
+/// means the file broke its own invariant and "the active root" is ambiguous.
+/// Signing under an ambiguous root is the failure this exists to prevent.
+private func activeRoot(_ role: TrustRootRole, eligibility: String) throws -> TrustRoot {
+    let matches = role.active.filter { $0.eligibility == eligibility }
+    guard matches.count == 1, let root = matches.first else {
+        throw ManifestGenerationError.failed
+    }
+    return root
 }
 
 private struct TrustRoots: Decodable {
@@ -283,18 +299,17 @@ private func generate() throws {
     default:
         throw ManifestGenerationError.failed
     }
-    guard roots.official.projectRelease.active.eligibility == requiredEligibility,
-          roots.official.rollback.active.eligibility == requiredEligibility
+    let projectReleaseActive = try activeRoot(
+        roots.official.projectRelease,
+        eligibility: requiredEligibility
+    )
+    let rollbackActive = try activeRoot(roots.official.rollback, eligibility: requiredEligibility)
+    guard requiredEligibility == "production" || projectReleaseActive.id.contains("staging")
     else {
         throw ManifestGenerationError.failed
     }
-    guard requiredEligibility == "production"
-        || roots.official.projectRelease.active.id.contains("staging")
-    else {
-        throw ManifestGenerationError.failed
-    }
-    guard roots.official.projectRelease.active.id != roots.official.rollback.active.id,
-          roots.official.projectRelease.active.publicKey != roots.official.rollback.active.publicKey
+    guard projectReleaseActive.id != rollbackActive.id,
+          projectReleaseActive.publicKey != rollbackActive.publicKey
     else {
         throw ManifestGenerationError.failed
     }
@@ -309,7 +324,7 @@ private func generate() throws {
     let privateKeyPEM = try String(contentsOfFile: privateKeyPath, encoding: .utf8)
     let privateKey = try P256.Signing.PrivateKey(pemRepresentation: privateKeyPEM)
     let configuredPublicKey = try decodeCanonicalBase64URL(
-        roots.official.projectRelease.active.publicKey,
+        projectReleaseActive.publicKey,
         bytes: limits.publicKeyBytes
     )
     guard Data(privateKey.publicKey.x963Representation) == configuredPublicKey else {
@@ -353,7 +368,7 @@ private func generate() throws {
           channel == "stable" || channel == "beta",
           rolloutRing == "canary" || rolloutRing == "early" || rolloutRing == "broad",
           rollbackFloor <= limits.maximumSafeInteger,
-          roots.official.projectRelease.active.id.lengthOfBytes(using: .ascii)
+          projectReleaseActive.id.lengthOfBytes(using: .ascii)
               <= limits.trustRootIdAsciiBytes,
           limits.signatureBytes.isMultiple(of: 2)
     else {
@@ -369,7 +384,7 @@ private func generate() throws {
         schemaId: "urn:brewmdm:protocol:endpoint-update-manifest:v1",
         protocolVersion: limits.protocolVersion,
         manifestId: UUID().uuidString.lowercased(),
-        projectTrustRootId: roots.official.projectRelease.active.id,
+        projectTrustRootId: projectReleaseActive.id,
         packageIdentifier: provenance.package.identifier,
         developerTeamIdentifier: developerTeamIdentifier,
         releaseVersion: provenance.package.version,

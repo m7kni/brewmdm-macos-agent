@@ -37,7 +37,11 @@ public_key=$(
 roots="$temporary_directory/roots.json"
 /bin/cp "$roots_source" "$roots"
 /bin/chmod 0600 "$roots"
-/usr/bin/plutil -replace official.projectRelease.active.publicKey -string "$public_key" "$roots"
+# `active` is a list carrying one root per eligibility. Assert which slot the
+# test-only lineage occupies rather than assuming, so a reordered file fails
+# loudly here instead of quietly signing under the production root.
+test "$(/usr/bin/plutil -extract official.projectRelease.active.0.eligibility raw -o - "$roots")" = test-only
+/usr/bin/plutil -replace official.projectRelease.active.0.publicKey -string "$public_key" "$roots"
 
 run_signer() {
     BREWMDM_RELEASE_PACKAGE="$package" \
@@ -78,7 +82,7 @@ done
 unset test_rollout_ring
 BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
 test "$(/usr/bin/plutil -extract projectTrustRootId raw -o - "$temporary_directory/manifest.json")" = \
-    "$(/usr/bin/plutil -extract official.projectRelease.active.id raw -o - "$roots")"
+    "$(/usr/bin/plutil -extract official.projectRelease.active.0.id raw -o - "$roots")"
 test "$(/usr/bin/plutil -extract packageIdentifier raw -o - "$temporary_directory/manifest.json")" = \
     uk.brewmdm.agent.test
 test "$(/usr/bin/plutil -extract releaseVersion raw -o - "$temporary_directory/manifest.json")" = \
