@@ -111,4 +111,8 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^          Scripts\/check-package-policy\.test\.sh\n//m' "$temporary_root/ci.yml"
 expect_failure missing-package-policy-check "$temporary_root/ci.yml"
 
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 10/$1 5/' "$temporary_root/ci.yml"
+expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
+
 echo 'private dependency CI policy tests passed'
