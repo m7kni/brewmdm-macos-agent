@@ -23,25 +23,44 @@ package enum HomebrewOwnershipDirectoryEntryReader {
 /// operation uses an already-validated directory descriptor and a single
 /// directory-entry name with no-follow semantics.
 package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
-    private static let prefixPath = "/opt/homebrew"
+    private static let fixedPrefixPath = "/opt/homebrew"
     private static let serviceAccount = "brewmdm"
     private static let maximumTraversalDepth = 128
     private static let maximumTraversalEntries = 1_000_000
 
-    package init() {}
+    private let prefixPath: String
+    private let fixedAccountIDs: (userID: uid_t, groupID: gid_t)?
+    private let afterRegularFileValidation: (@Sendable (String) throws -> Void)?
+
+    package init() {
+        prefixPath = Self.fixedPrefixPath
+        fixedAccountIDs = nil
+        afterRegularFileValidation = nil
+    }
+
+    init(
+        testPrefixPath: String,
+        testUserID: uid_t,
+        testGroupID: gid_t,
+        afterRegularFileValidation: @escaping @Sendable (String) throws -> Void
+    ) {
+        prefixPath = testPrefixPath
+        fixedAccountIDs = (testUserID, testGroupID)
+        self.afterRegularFileValidation = afterRegularFileValidation
+    }
 
     package func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
         try withOpenPrefix { rootDescriptor, rootStatus in
             var entries: [HomebrewOwnershipEntry] = []
             try appendEntry(
-                path: Self.prefixPath,
+                path: prefixPath,
                 status: rootStatus,
                 expectedDevice: rootStatus.st_dev,
                 into: &entries
             )
             try enumerate(
                 directoryDescriptor: rootDescriptor,
-                displayPath: Self.prefixPath,
+                displayPath: prefixPath,
                 expectedDevice: rootStatus.st_dev,
                 depth: 0,
                 into: &entries
@@ -87,7 +106,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     private func withOpenPrefix<Result>(
         _ body: (Int32, stat) throws -> Result
     ) throws -> Result {
-        let descriptor = open(Self.prefixPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = open(prefixPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw HomebrewOwnershipMigrationError.preflightFailed }
         defer { _ = close(descriptor) }
 
@@ -206,14 +225,14 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         guard !snapshot.entries.isEmpty else { throw HomebrewOwnershipMigrationError.preflightFailed }
         var journal: [String: HomebrewOwnershipEntry] = [:]
         for entry in snapshot.entries {
-            guard entry.path == Self.prefixPath || entry.path.hasPrefix(Self.prefixPath + "/"),
+            guard entry.path == prefixPath || entry.path.hasPrefix(prefixPath + "/"),
                   entry.stableIdentity != nil,
                   journal.updateValue(entry, forKey: entry.path) == nil
             else {
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }
         }
-        guard let root = journal[Self.prefixPath], root.stableIdentity == stableIdentity(rootStatus) else {
+        guard let root = journal[prefixPath], root.stableIdentity == stableIdentity(rootStatus) else {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
         return journal
@@ -247,6 +266,13 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                   fileKind(before) == entry.kind
             else {
                 throw HomebrewOwnershipMigrationError.applyFailed
+            }
+            if entry.kind == .regularFile {
+                do {
+                    try afterRegularFileValidation?(entry.path)
+                } catch {
+                    throw HomebrewOwnershipMigrationError.applyFailed
+                }
             }
             let leafDescriptor = leaf.withCString {
                 openat(parentDescriptor, $0, leafOpenFlags(for: entry.kind))
@@ -286,7 +312,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         var currentDescriptor = rootDescriptor
         var descriptorsToClose: [Int32] = []
         defer { descriptorsToClose.reversed().forEach { _ = close($0) } }
-        var displayPath = Self.prefixPath
+        var displayPath = prefixPath
 
         for component in components.dropLast() {
             displayPath += "/" + component
@@ -340,10 +366,10 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     }
 
     private func relativeComponents(for path: String) throws -> [String] {
-        guard path == Self.prefixPath || path.hasPrefix(Self.prefixPath + "/") else {
+        guard path == prefixPath || path.hasPrefix(prefixPath + "/") else {
             throw HomebrewOwnershipMigrationError.applyFailed
         }
-        let suffix = String(path.dropFirst(Self.prefixPath.count))
+        let suffix = String(path.dropFirst(prefixPath.count))
         guard suffix.isEmpty || suffix.first == "/" else {
             throw HomebrewOwnershipMigrationError.applyFailed
         }
@@ -355,6 +381,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     }
 
     private func serviceAccountIDs() throws -> (userID: uid_t, groupID: gid_t) {
+        if let fixedAccountIDs { return fixedAccountIDs }
         guard let user = getpwnam(Self.serviceAccount), let group = getgrnam(Self.serviceAccount) else {
             throw HomebrewOwnershipMigrationError.applyFailed
         }
@@ -369,7 +396,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         case .directory:
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH
         case .regularFile:
-            O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH
+            O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH
         case .symbolicLink:
             O_RDONLY | O_SYMLINK | O_CLOEXEC | O_RESOLVE_BENEATH
         case .other:
