@@ -81,7 +81,8 @@ struct EndpointUpdateDeliveryClientTests {
 
     try await client.reportTerminalOutcome(
       manifestID: "00000000-0000-4000-8000-000000000001",
-      outcome: .failed
+      outcome: .failed,
+      failure: EndpointUpdateFailureV1(stage: .apply, cause: .installerFailed)
     )
 
     #expect(
@@ -91,9 +92,72 @@ struct EndpointUpdateDeliveryClientTests {
           path: "/agent/v1/endpoint-update/outcomes",
           contentType: "application/json",
           body: Data(
-            #"{"manifestId":"00000000-0000-4000-8000-000000000001","outcome":"failed"}"#.utf8)
+            #"{"failure":{"cause":"installer-failed","stage":"apply"},"manifestId":"00000000-0000-4000-8000-000000000001","outcome":"failed"}"#
+              .utf8)
         )
       ])
+  }
+
+  @Test("an applied outcome sends failure as an explicit null, never omitted")
+  func appliedOutcomeSendsExplicitNullFailure() async throws {
+    let transport = EndpointUpdateTestTransport(
+      response: EndpointUpdateHTTPResponse(
+        statusCode: 204,
+        contentType: nil,
+        contentEncoding: nil,
+        cacheControl: "no-store",
+        body: Data()
+      ))
+    let client = EndpointUpdateDeliveryClient(transport: transport)
+
+    try await client.reportTerminalOutcome(
+      manifestID: "00000000-0000-4000-8000-000000000001",
+      outcome: .applied,
+      failure: nil
+    )
+
+    // The schema requires the key, so `encodeIfPresent`-style omission would be
+    // a 400. See brewmdm/protocol docs/protocol-batch-2026-08-10.md section 2.3.
+    #expect(
+      await transport.requests() == [
+        EndpointUpdateHTTPRequest(
+          method: .post,
+          path: "/agent/v1/endpoint-update/outcomes",
+          contentType: "application/json",
+          body: Data(
+            #"{"failure":null,"manifestId":"00000000-0000-4000-8000-000000000001","outcome":"applied"}"#
+              .utf8)
+        )
+      ])
+  }
+
+  @Test("a mis-paired outcome is refused locally, not as a 400")
+  func misPairedOutcomeIsRefusedLocally() async throws {
+    let transport = EndpointUpdateTestTransport(
+      response: EndpointUpdateHTTPResponse(
+        statusCode: 204,
+        contentType: nil,
+        contentEncoding: nil,
+        cacheControl: "no-store",
+        body: Data()
+      ))
+    let client = EndpointUpdateDeliveryClient(transport: transport)
+
+    await #expect(throws: EndpointUpdateDeliveryError.invalidRequest) {
+      try await client.reportTerminalOutcome(
+        manifestID: "00000000-0000-4000-8000-000000000001",
+        outcome: .applied,
+        failure: EndpointUpdateFailureV1(stage: .apply, cause: .installerFailed)
+      )
+    }
+    await #expect(throws: EndpointUpdateDeliveryError.invalidRequest) {
+      try await client.reportTerminalOutcome(
+        manifestID: "00000000-0000-4000-8000-000000000001",
+        outcome: .failed,
+        failure: nil
+      )
+    }
+    #expect(await transport.requests().isEmpty)
   }
 
   #if BREWMDM_BUILD_VARIANT_TEST

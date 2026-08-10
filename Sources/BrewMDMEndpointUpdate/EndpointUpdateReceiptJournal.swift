@@ -7,7 +7,16 @@ import Foundation
 package enum EndpointUpdateReceiptState: Equatable, Sendable {
     case stagePending(manifestID: String)
     case staged(manifestID: String)
-    case terminalPending(manifestID: String, outcome: EndpointUpdateTerminalOutcomeV1)
+    /// `failure` is nil exactly when the outcome is `applied`. It is optional on
+    /// the persisted record rather than required, so a `terminalPending` written
+    /// by a build from before the failure vocabulary existed still decodes and
+    /// still drains -- the alternative is a wedged receipt slot on any endpoint
+    /// that upgrades mid-delivery.
+    case terminalPending(
+        manifestID: String,
+        outcome: EndpointUpdateTerminalOutcomeV1,
+        failure: EndpointUpdateFailureV1?
+    )
 }
 
 package enum EndpointUpdateReceiptJournalError: Error, Equatable, Sendable {
@@ -95,12 +104,14 @@ package actor EndpointUpdateReceiptJournal<Store: EndpointUpdateReceiptStoring> 
 
     package func enqueueTerminal(
         manifestID: String,
-        outcome: EndpointUpdateTerminalOutcomeV1
+        outcome: EndpointUpdateTerminalOutcomeV1,
+        failure: EndpointUpdateFailureV1?
     ) throws {
         try Self.validate(manifestID: manifestID)
         let requested = EndpointUpdateReceiptState.terminalPending(
             manifestID: manifestID,
-            outcome: outcome
+            outcome: outcome,
+            failure: failure
         )
         if try store.compareAndSet(
             expected: .staged(manifestID: manifestID),
@@ -124,8 +135,12 @@ package actor EndpointUpdateReceiptJournal<Store: EndpointUpdateReceiptStoring> 
             ) else {
                 throw EndpointUpdateReceiptJournalError.conflict
             }
-        case .terminalPending(let manifestID, let outcome):
-            try await client.reportTerminalOutcome(manifestID: manifestID, outcome: outcome)
+        case .terminalPending(let manifestID, let outcome, let failure):
+            try await client.reportTerminalOutcome(
+                manifestID: manifestID,
+                outcome: outcome,
+                failure: failure
+            )
             try terminalCleanup()
             guard try store.compareAndSet(expected: pending, successor: nil) else {
                 throw EndpointUpdateReceiptJournalError.conflict
@@ -150,10 +165,16 @@ private func validateStoredState(_ state: EndpointUpdateReceiptState?) throws {
         try EndpointUpdateReceiptJournal<InMemoryEndpointUpdateReceiptStore>.validate(
             manifestID: state.manifestID
         )
-        if case .terminalPending(_, let outcome) = state,
-           EndpointUpdateTerminalOutcomeV1(rawValue: outcome.rawValue) == nil
-        {
-            throw EndpointUpdateReceiptJournalError.persistence
+        if case .terminalPending(_, let outcome, let failure) = state {
+            guard EndpointUpdateTerminalOutcomeV1(rawValue: outcome.rawValue) != nil else {
+                throw EndpointUpdateReceiptJournalError.persistence
+            }
+            // An `applied` carrying a failure reads as attributed when it is
+            // not, and the server refuses it, so a record that would only fail
+            // on the wire is caught here instead of wedging the slot.
+            if outcome == .applied, failure != nil {
+                throw EndpointUpdateReceiptJournalError.persistence
+            }
         }
     } catch {
         throw EndpointUpdateReceiptJournalError.persistence
@@ -163,7 +184,7 @@ private func validateStoredState(_ state: EndpointUpdateReceiptState?) throws {
 private extension EndpointUpdateReceiptState {
     var manifestID: String {
         switch self {
-        case .stagePending(let manifestID), .staged(let manifestID), .terminalPending(let manifestID, _):
+        case .stagePending(let manifestID), .staged(let manifestID), .terminalPending(let manifestID, _, _):
             manifestID
         }
     }
@@ -437,8 +458,16 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
             object = ["phase": "stage-pending", "manifestId": manifestID]
         case .staged(let manifestID):
             object = ["phase": "staged", "manifestId": manifestID]
-        case .terminalPending(let manifestID, let outcome):
-            object = ["phase": "terminal-pending", "manifestId": manifestID, "outcome": outcome.rawValue]
+        case .terminalPending(let manifestID, let outcome, let failure):
+            var record: [String: Any] = [
+                "phase": "terminal-pending",
+                "manifestId": manifestID,
+                "outcome": outcome.rawValue,
+            ]
+            if let failure {
+                record["failure"] = ["stage": failure.stage.rawValue, "cause": failure.cause.rawValue]
+            }
+            object = record
         }
         guard JSONSerialization.isValidJSONObject(object) else {
             throw EndpointUpdateReceiptJournalError.persistence
@@ -467,13 +496,31 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
             }
             state = .staged(manifestID: manifestID)
         case "terminal-pending":
-            guard Set(object.keys) == ["phase", "manifestId", "outcome"],
+            // `failure` is accepted as absent so a record written before the
+            // failure vocabulary existed still drains rather than wedging the
+            // slot on an endpoint that upgraded mid-delivery.
+            guard ["phase", "manifestId", "outcome"].allSatisfy(object.keys.contains),
+                  Set(object.keys).subtracting(["phase", "manifestId", "outcome"])
+                    .isSubset(of: ["failure"]),
                   let rawOutcome = object["outcome"] as? String,
                   let outcome = EndpointUpdateTerminalOutcomeV1(rawValue: rawOutcome)
             else {
                 throw EndpointUpdateReceiptJournalError.persistence
             }
-            state = .terminalPending(manifestID: manifestID, outcome: outcome)
+            var failure: EndpointUpdateFailureV1?
+            if let rawFailure = object["failure"] {
+                guard let rawFailure = rawFailure as? [String: Any],
+                      Set(rawFailure.keys) == ["stage", "cause"],
+                      let rawStage = rawFailure["stage"] as? String,
+                      let stage = EndpointUpdateFailureStageV1(rawValue: rawStage),
+                      let rawCause = rawFailure["cause"] as? String,
+                      let cause = EndpointUpdateFailureCauseV1(rawValue: rawCause)
+                else {
+                    throw EndpointUpdateReceiptJournalError.persistence
+                }
+                failure = EndpointUpdateFailureV1(stage: stage, cause: cause)
+            }
+            state = .terminalPending(manifestID: manifestID, outcome: outcome, failure: failure)
         default:
             throw EndpointUpdateReceiptJournalError.persistence
         }

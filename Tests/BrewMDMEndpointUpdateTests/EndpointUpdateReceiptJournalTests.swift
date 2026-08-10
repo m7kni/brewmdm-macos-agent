@@ -5,6 +5,11 @@ import Testing
 
 @testable import BrewMDMEndpointUpdate
 
+/// The apply-side failure every `failed` terminal outcome now carries. A
+/// `failed` with no failure, or an `applied` with one, is refused by the
+/// journal and by the server -- it would read as attributed when it is not.
+private let applyFailureV1 = EndpointUpdateFailureV1(stage: .apply, cause: .installerFailed)
+
 @Suite("endpoint update receipt journal")
 struct EndpointUpdateReceiptJournalTests {
   @Test("stage receipt is durable before delivery and survives restart")
@@ -41,10 +46,11 @@ struct EndpointUpdateReceiptJournalTests {
     try await first.drain()
     #expect(try await fixture.journal(transport: transport).current() == .staged(manifestID: manifestID))
 
-    try await fixture.journal(transport: transport).enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    try await fixture.journal(transport: transport).enqueueTerminal(manifestID: manifestID, outcome: .applied, failure: nil)
     #expect(try await fixture.journal(transport: transport).current() == .terminalPending(
       manifestID: manifestID,
-      outcome: .applied
+      outcome: .applied,
+      failure: nil
     ))
 
     try await fixture.journal(transport: transport).drain()
@@ -66,18 +72,18 @@ struct EndpointUpdateReceiptJournalTests {
       try await journal.enqueueStage(manifestID: otherManifestID)
     }
     await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
-      try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+      try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied, failure: nil)
     }
 
     try await journal.drain()
     try await journal.enqueueStage(manifestID: manifestID)
-    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
-    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied, failure: nil)
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied, failure: nil)
     await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
-      try await journal.enqueueTerminal(manifestID: manifestID, outcome: .failed)
+      try await journal.enqueueTerminal(manifestID: manifestID, outcome: .failed, failure: applyFailureV1)
     }
     await #expect(throws: EndpointUpdateReceiptJournalError.conflict) {
-      try await journal.enqueueTerminal(manifestID: otherManifestID, outcome: .applied)
+      try await journal.enqueueTerminal(manifestID: otherManifestID, outcome: .applied, failure: nil)
     }
   }
 
@@ -97,9 +103,9 @@ struct EndpointUpdateReceiptJournalTests {
     try await journal.drain()
     #expect(try await journal.current() == .staged(manifestID: manifestID))
 
-    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .failed)
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .failed, failure: applyFailureV1)
     await #expect(throws: EndpointUpdateDeliveryError.transportFailed) { try await journal.drain() }
-    #expect(try await journal.current() == .terminalPending(manifestID: manifestID, outcome: .failed))
+    #expect(try await journal.current() == .terminalPending(manifestID: manifestID, outcome: .failed, failure: applyFailureV1))
     try await journal.drain()
     #expect(try await journal.current() == nil)
   }
@@ -116,13 +122,14 @@ struct EndpointUpdateReceiptJournalTests {
     )
     try await journal.enqueueStage(manifestID: manifestID)
     try await journal.drain()
-    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied)
+    try await journal.enqueueTerminal(manifestID: manifestID, outcome: .applied, failure: nil)
 
     cleanup.fail = true
     await #expect(throws: ReceiptCleanup.Error.refused) { try await journal.drain() }
     #expect(try await journal.current() == .terminalPending(
       manifestID: manifestID,
-      outcome: .applied
+      outcome: .applied,
+      failure: nil
     ))
 
     cleanup.fail = false
@@ -178,7 +185,8 @@ struct EndpointUpdateReceiptJournalTests {
         expected: staged,
         successor: .terminalPending(
           manifestID: "00000000-0000-4000-8000-000000000001",
-          outcome: .applied
+          outcome: .applied,
+          failure: nil
         )
       )
     }

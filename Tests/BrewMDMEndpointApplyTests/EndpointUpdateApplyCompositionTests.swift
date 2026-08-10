@@ -611,8 +611,12 @@ struct EndpointUpdateApplyCompositionTests {
         )
 
         #expect(try composition.runOnce() == .failed)
+        // Exhausted before the installer ever ran, which is a different fleet
+        // answer from an installer that ran and exited non-zero -- the whole
+        // point of control-plane#57's reason code.
         #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
-            manifestID: fixture.manifest.manifestId
+            manifestID: fixture.manifest.manifestId,
+            cause: .applyAttemptsExhausted
         ))
         #expect(!boundaries.events.contains("spawn"))
     }
@@ -827,7 +831,8 @@ struct EndpointUpdateApplyCompositionTests {
 
         #expect(try composition.runOnce() == .failed)
         #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
-            manifestID: fixture.manifest.manifestId
+            manifestID: fixture.manifest.manifestId,
+            cause: .installerFailed
         ))
     }
 

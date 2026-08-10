@@ -156,7 +156,8 @@ package struct EndpointUpdateApplyComposition<
             )
             if attempt == .exhausted {
                 try failureStore.write(EndpointUpdateApplyFailureDrop(
-                    manifestID: staged.manifest.manifestId
+                    manifestID: staged.manifest.manifestId,
+                    cause: .applyAttemptsExhausted
                 ))
                 return .failed
             }
@@ -176,7 +177,8 @@ package struct EndpointUpdateApplyComposition<
             guard status == 0 else {
                 guard attemptNumber < EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest else {
                     try failureStore.write(EndpointUpdateApplyFailureDrop(
-                        manifestID: staged.manifest.manifestId
+                        manifestID: staged.manifest.manifestId,
+                        cause: .installerFailed
                     ))
                     return .failed
                 }

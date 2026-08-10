@@ -4,9 +4,16 @@ import Foundation
 
 package struct EndpointUpdateApplyFailureDrop: Equatable, Sendable {
     package let manifestID: String
+    /// Which of the two apply-side terminal failures this was. The apply job is
+    /// the only writer and has exactly two sites -- attempts exhausted before
+    /// the installer ran, and the installer exiting non-zero on the last
+    /// permitted attempt -- so this is never a guess. Until control-plane#57
+    /// there was no reason code at all and an admin saw only a count.
+    package let cause: EndpointUpdateFailureCauseV1
 
-    package init(manifestID: String) {
+    package init(manifestID: String, cause: EndpointUpdateFailureCauseV1) {
         self.manifestID = manifestID
+        self.cause = cause
     }
 }
 
@@ -272,12 +279,19 @@ package final class DarwinEndpointUpdateApplyFailureStore:
     }
 
     private func encode(_ drop: EndpointUpdateApplyFailureDrop) throws -> Data {
+        // The drop is validated as a refusal request rather than a stage
+        // request now that it carries a cause: same closed vocabulary, and the
+        // root-written file cannot hold a value the wire would refuse.
         let data = try JSONSerialization.data(
-            withJSONObject: ["manifestId": drop.manifestID],
+            withJSONObject: [
+                "manifestId": drop.manifestID,
+                "stage": EndpointUpdateFailureStageV1.apply.rawValue,
+                "cause": drop.cause.rawValue,
+            ],
             options: [.sortedKeys]
         )
         guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes,
-              (try? EndpointUpdateProtocolV1.decodeStageRequest(data)) != nil
+              (try? EndpointUpdateProtocolV1.decodeRefusalRequest(data)) != nil
         else {
             throw EndpointUpdateStoreError.persistence
         }
@@ -286,12 +300,15 @@ package final class DarwinEndpointUpdateApplyFailureStore:
 
     private func decode(_ data: Data) throws -> EndpointUpdateApplyFailureDrop {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys) == ["manifestId"],
-              let manifestID = object["manifestId"] as? String
+              Set(object.keys) == ["manifestId", "stage", "cause"],
+              let manifestID = object["manifestId"] as? String,
+              object["stage"] as? String == EndpointUpdateFailureStageV1.apply.rawValue,
+              let rawCause = object["cause"] as? String,
+              let cause = EndpointUpdateFailureCauseV1(rawValue: rawCause)
         else {
             throw EndpointUpdateStoreError.persistence
         }
-        let drop = EndpointUpdateApplyFailureDrop(manifestID: manifestID)
+        let drop = EndpointUpdateApplyFailureDrop(manifestID: manifestID, cause: cause)
         guard try encode(drop) == data else { throw EndpointUpdateStoreError.persistence }
         return drop
     }
@@ -300,10 +317,19 @@ package final class DarwinEndpointUpdateApplyFailureStore:
 package struct EndpointUpdateTerminalOutcomeCandidate: Equatable, Sendable {
     package let manifestID: String
     package let outcome: EndpointUpdateTerminalOutcomeV1
+    /// Nil exactly when the outcome is `applied`. An `applied` carrying a
+    /// failure, or a `failed` carrying none, reads as attributed when it is not
+    /// -- worse than the boolean this replaces -- and the server refuses both.
+    package let failure: EndpointUpdateFailureV1?
 
-    package init(manifestID: String, outcome: EndpointUpdateTerminalOutcomeV1) {
+    package init(
+        manifestID: String,
+        outcome: EndpointUpdateTerminalOutcomeV1,
+        failure: EndpointUpdateFailureV1?
+    ) {
         self.manifestID = manifestID
         self.outcome = outcome
+        self.failure = failure
     }
 }
 
@@ -331,13 +357,17 @@ package struct EndpointUpdateTerminalOutcomeComposition<
         if try installedReleaseVersion() == staged.releaseVersion {
             return EndpointUpdateTerminalOutcomeCandidate(
                 manifestID: staged.manifestID,
-                outcome: .applied
+                outcome: .applied,
+                failure: nil
             )
         }
-        guard try failureStore.read()?.manifestID == staged.manifestID else { return nil }
+        guard let drop = try failureStore.read(), drop.manifestID == staged.manifestID else {
+            return nil
+        }
         return EndpointUpdateTerminalOutcomeCandidate(
             manifestID: staged.manifestID,
-            outcome: .failed
+            outcome: .failed,
+            failure: EndpointUpdateFailureV1(stage: .apply, cause: drop.cause)
         )
     }
 
@@ -350,7 +380,8 @@ package struct EndpointUpdateTerminalOutcomeComposition<
         try await journal.drain()
         try await journal.enqueueTerminal(
             manifestID: candidate.manifestID,
-            outcome: candidate.outcome
+            outcome: candidate.outcome,
+            failure: candidate.failure
         )
         try await journal.drain()
         return true

@@ -106,14 +106,23 @@ package struct EndpointUpdateDeliveryClient: Sendable {
 
   package func reportTerminalOutcome(
     manifestID: String,
-    outcome: EndpointUpdateTerminalOutcomeV1
+    outcome: EndpointUpdateTerminalOutcomeV1,
+    failure: EndpointUpdateFailureV1?
   ) async throws {
     let body: Data
     do {
-      body = try JSONSerialization.data(
-        withJSONObject: ["manifestId": manifestID, "outcome": outcome.rawValue],
-        options: [.sortedKeys]
-      )
+      // `failure` is required and explicitly null on `applied`, never omitted:
+      // the schema requires the key. Round-tripping through the decoder before
+      // sending catches a mis-paired outcome here rather than as a 400.
+      var object: [String: Any] = [
+        "manifestId": manifestID,
+        "outcome": outcome.rawValue,
+        "failure": NSNull(),
+      ]
+      if let failure {
+        object["failure"] = ["stage": failure.stage.rawValue, "cause": failure.cause.rawValue]
+      }
+      body = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
       _ = try EndpointUpdateProtocolV1.decodeTerminalOutcomeRequest(body)
     } catch {
       throw EndpointUpdateDeliveryError.invalidRequest

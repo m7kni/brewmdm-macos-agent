@@ -18,7 +18,8 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
 
         #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
             manifestID: fixture.manifest.manifestId,
-            outcome: .applied
+            outcome: .applied,
+            failure: nil
         ))
     }
 
@@ -33,7 +34,8 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
 
         #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
             manifestID: fixture.manifest.manifestId,
-            outcome: .applied
+            outcome: .applied,
+            failure: nil
         ))
     }
 
@@ -43,14 +45,15 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         let composition = EndpointUpdateTerminalOutcomeComposition(
             stager: fixture.stager,
             failureStore: InMemoryEndpointUpdateApplyFailureStore(
-                EndpointUpdateApplyFailureDrop(manifestID: fixture.manifest.manifestId)
+                EndpointUpdateApplyFailureDrop(manifestID: fixture.manifest.manifestId, cause: .installerFailed)
             ),
             installedReleaseVersion: { "0.0.1" }
         )
 
         #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
             manifestID: fixture.manifest.manifestId,
-            outcome: .failed
+            outcome: .failed,
+            failure: EndpointUpdateFailureV1(stage: .apply, cause: .installerFailed)
         ))
     }
 
@@ -61,7 +64,8 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
             stager: fixture.stager,
             failureStore: InMemoryEndpointUpdateApplyFailureStore(
                 EndpointUpdateApplyFailureDrop(
-                    manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff"
+                    manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+                    cause: .installerFailed
                 )
             ),
             installedReleaseVersion: { "0.0.1" }
@@ -74,7 +78,8 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
     func failureDropPersistsAcrossRestart() throws {
         let directory = try TerminalTestDirectory()
         let drop = EndpointUpdateApplyFailureDrop(
-            manifestID: "00000000-0000-4000-8000-000000000001"
+            manifestID: "00000000-0000-4000-8000-000000000001",
+            cause: .installerFailed
         )
         try DarwinEndpointUpdateApplyFailureStore(
             testDirectory: directory.path,
@@ -193,10 +198,12 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         let first = fixture.store()
         let second = fixture.store()
         let firstDrop = EndpointUpdateApplyFailureDrop(
-            manifestID: "00000000-0000-4000-8000-000000000001"
+            manifestID: "00000000-0000-4000-8000-000000000001",
+            cause: .installerFailed
         )
         let secondDrop = EndpointUpdateApplyFailureDrop(
-            manifestID: "00000000-0000-4000-8000-000000000002"
+            manifestID: "00000000-0000-4000-8000-000000000002",
+            cause: .installerFailed
         )
 
         let outcomes = await withTaskGroup(of: Bool.self, returning: [Bool].self) { group in
@@ -330,7 +337,8 @@ private final class TerminalTestDirectory {
 private final class ApplyFailureFixture: @unchecked Sendable {
     let directory: URL
     let drop = EndpointUpdateApplyFailureDrop(
-        manifestID: "00000000-0000-4000-8000-000000000001"
+        manifestID: "00000000-0000-4000-8000-000000000001",
+        cause: .installerFailed
     )
 
     var recordURL: URL {
@@ -384,8 +392,15 @@ private final class ApplyFailureFixture: @unchecked Sendable {
         )
     }
 
+    /// Sorted keys, and a `stage` of `apply` because the drop is only ever
+    /// written by the apply job. The store validates the encoded bytes as a
+    /// refusal request, so a root-written file cannot hold a cause the wire
+    /// would refuse.
     func canonicalData(for drop: EndpointUpdateApplyFailureDrop) -> Data {
-        Data("{\"manifestId\":\"\(drop.manifestID)\"}".utf8)
+        Data(
+            "{\"cause\":\"\(drop.cause.rawValue)\",\"manifestId\":\"\(drop.manifestID)\",\"stage\":\"apply\"}"
+                .utf8
+        )
     }
 
     func writeRecord(_ data: Data) throws {
