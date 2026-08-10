@@ -85,8 +85,12 @@ time, while the daemon was compiled for the production lineage inside a package
 labelled `test`.
 
 `Scripts/check-build-variant-consistency.sh` now runs this assertion in the gate,
-so a mismatched build cannot reach a notarisation. Run it by hand against any
-binary you are unsure of:
+so a daemon compiled for the wrong verifier cannot reach a notarisation. The
+release packager separately links a tiny query to the compiled `BrewMDMBuild.o`
+and asks `BrewMDMAgentBuild.variant.installerPackageIdentifier` for the installer
+identifier. It refuses if that compiled answer disagrees with the requested
+shell label, before it signs any payload or submits anything to notarisation.
+Run the daemon check by hand against any binary you are unsure of:
 
 ```sh
 Scripts/check-build-variant-consistency.sh Package.swift .build/release/brewmdmd test

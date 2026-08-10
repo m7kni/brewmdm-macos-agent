@@ -46,15 +46,56 @@ package_identifier="uk.brewmdm.agent.$BREWMDM_BUILD_VARIANT"
 package_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"
 component_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDMAgent.pkg"
 distribution="$BREWMDM_PACKAGE_OUTPUT/Distribution.xml"
-product_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-$package_version.pkg"
 
 /bin/mkdir -p "$BREWMDM_PACKAGE_OUTPUT"
+compiled_variant_directory=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/brewmdm-compiled-variant.XXXXXX")
+case "$compiled_variant_directory" in
+    "${TMPDIR:-/tmp}"/brewmdm-compiled-variant.*) ;;
+    *) exit 64 ;;
+esac
+trap '/bin/rm -rf -- "$compiled_variant_directory"' EXIT HUP INT TERM
+
+# The requested identifier is a shell label, not evidence of which compile-time
+# branch the release artifacts took. Link a tiny query to BrewMDMBuild.o and
+# ask that compiled article for its own identifier before anything is signed.
+compiled_variant_query="$compiled_variant_directory/compiled-installer-package-identifier.swift"
+compiled_variant_executable="$compiled_variant_directory/compiled-installer-package-identifier"
+/usr/bin/printf '%s\n' \
+    'import BrewMDMBuild' \
+    'print(BrewMDMAgentBuild.variant.installerPackageIdentifier)' > "$compiled_variant_query"
+/usr/bin/swiftc \
+    -I "$BREWMDM_RELEASE_ARTIFACTS" \
+    "$compiled_variant_query" \
+    "$BREWMDM_RELEASE_ARTIFACTS/BrewMDMBuild.o" \
+    "$BREWMDM_RELEASE_ARTIFACTS/BrewMDMProtocol.o" \
+    -o "$compiled_variant_executable"
+compiled_package_identifier=$("$compiled_variant_executable")
+case "$compiled_package_identifier" in
+    uk.brewmdm.agent.test|uk.brewmdm.agent.production) ;;
+    *)
+        echo "build-package: compiled installer package identifier is invalid: $compiled_package_identifier" >&2
+        exit 65
+        ;;
+esac
+if [ "$compiled_package_identifier" != "$package_identifier" ]; then
+    echo "build-package: compiled installer package identifier $compiled_package_identifier does not match requested $package_identifier" >&2
+    exit 65
+fi
+package_identifier=$compiled_package_identifier
+compiled_package_version="$BREWMDM_VERSION-${compiled_package_identifier##*.}"
+if [ "$package_version" != "$compiled_package_version" ]; then
+    echo "build-package: compiled package version $compiled_package_version does not match requested $package_version" >&2
+    exit 65
+fi
+package_version=$compiled_package_version
+product_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-$package_version.pkg"
+
 package_scripts=$(/usr/bin/mktemp -d "$BREWMDM_PACKAGE_OUTPUT/package-scripts.XXXXXX")
 case "$package_scripts" in
     "$BREWMDM_PACKAGE_OUTPUT"/package-scripts.*) ;;
     *) exit 64 ;;
 esac
-trap '/bin/rm -rf -- "$package_scripts"' EXIT HUP INT TERM
+trap '/bin/rm -rf -- "$compiled_variant_directory" "$package_scripts"' EXIT HUP INT TERM
 /usr/bin/sed "s/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g" \
     "$repo_root/Installer/preinstall" > "$package_scripts/preinstall"
 /bin/cp "$repo_root/Installer/postinstall" "$package_scripts/postinstall"

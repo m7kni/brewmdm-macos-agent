@@ -120,6 +120,19 @@ do
     fi
 done
 
+# Build the opposite variant under a separate scratch path. This is a real
+# compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
+# object to differ byte-for-byte before asking the packager to reject it.
+test_build_root="$temporary_root/test-variant-build"
+BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
+    --scratch-path "$test_build_root" -c release
+test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
+    --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
+if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
+    echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2
+    exit 1
+fi
+
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
 BREWMDM_BUILD_VARIANT=production /usr/bin/swift package show-dependencies --format json > "$protocol_dependency_graph"
 test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
@@ -144,6 +157,48 @@ if [ ! -f "$endpoint_update_apply_limits" ]; then
     echo "protocol endpoint-update apply limits missing: $endpoint_update_apply_limits" >&2
     exit 1
 fi
+
+# The opposite-variant release artifacts above were compiled as test. Deliberately asking
+# the real packager for a production package constructs the shell/compiled mismatch
+# from macos-agent#48 after proving the variant mutation changed bytes. The packager must refuse before its first codesign call;
+# an ad-hoc identity makes reaching that call an immediate, distinguishable
+# failure rather than a signing side effect.
+expect_compiled_variant_mismatch_to_fail_before_signing() {
+    mismatch_output="$temporary_root/variant-mismatch-output"
+    mismatch_root="$temporary_root/variant-mismatch-root"
+    mismatch_stderr="$temporary_root/variant-mismatch.stderr"
+    mkdir -p "$mismatch_output" "$mismatch_root"
+
+    set +e
+    BREWMDM_VERSION=0.0.0 \
+    BREWMDM_BUILD_VARIANT=production \
+    BREWMDM_SIGNING_IDENTITY=- \
+    BREWMDM_APPLICATION_SIGNING_IDENTITY=- \
+    BREWMDM_DAEMON_PROVISIONING_PROFILE="$temporary_root/unused.provisionprofile" \
+    BREWMDM_NOTARY_KEY="$temporary_root/unused-notary-key" \
+    BREWMDM_NOTARY_KEY_ID=unused \
+    BREWMDM_NOTARY_ISSUER=unused \
+    BREWMDM_RELEASE_ARTIFACTS="$test_release_artifacts" \
+    BREWMDM_PACKAGE_ROOT="$mismatch_root" \
+    BREWMDM_PACKAGE_OUTPUT="$mismatch_output" \
+    BREWMDM_SOURCE_REVISION=0000000 \
+    BREWMDM_BUILD_TIMESTAMP=1970-01-01T00:00:00Z \
+    BREWMDM_ENDPOINT_UPDATE_LIMITS="$protocol_checkout/schema/endpoint-update-limits.v1.json" \
+    BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$containment_runtime_limits" \
+        "$repo_root/Packaging/build-package.sh" > /dev/null 2> "$mismatch_stderr"
+    status=$?
+    set -e
+
+    if [ "$status" -ne 65 ]; then
+        echo "compiled variant mismatch did not fail closed before signing (exit $status)" >&2
+        exit 1
+    fi
+    /usr/bin/grep -Fx \
+        'build-package: compiled installer package identifier uk.brewmdm.agent.test does not match requested uk.brewmdm.agent.production' \
+        "$mismatch_stderr" >/dev/null
+}
+
+expect_compiled_variant_mismatch_to_fail_before_signing
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \
