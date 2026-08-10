@@ -785,7 +785,7 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
     }
 
     private func readFileIfPresent() throws -> Data? {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
         if descriptor < 0 {
             guard errno == ENOENT else {
                 throw HomebrewRemoteOperationJournalError.unavailable

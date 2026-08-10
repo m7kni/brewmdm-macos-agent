@@ -111,7 +111,7 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
 
     package func read() throws -> BrewMDMInstallState {
         try withDirectory { descriptor in
-            let file = openat(descriptor, Self.stateName, O_RDONLY | O_CLOEXEC | O_RESOLVE_BENEATH | O_NOFOLLOW_ANY)
+            let file = openat(descriptor, Self.stateName, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_RESOLVE_BENEATH | O_NOFOLLOW_ANY)
             guard file >= 0 else {
                 if errno == ENOENT { throw BrewMDMInstallStateError.absent }
                 throw BrewMDMInstallStateError.unsafePath

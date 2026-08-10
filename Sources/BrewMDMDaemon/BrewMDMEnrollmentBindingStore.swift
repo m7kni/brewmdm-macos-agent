@@ -123,7 +123,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             let descriptor = openat(
                 directory,
                 Self.bindingName,
-                O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
             )
             guard descriptor >= 0 else {
                 if errno == ENOENT {

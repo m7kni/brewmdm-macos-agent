@@ -88,7 +88,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
             let descriptor = openat(
                 directoryDescriptor,
                 Self.recordName,
-                O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
             )
             guard descriptor >= 0 else {
                 if errno == ENOENT { return .absent }

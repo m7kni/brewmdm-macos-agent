@@ -46,7 +46,7 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
     }
 
     package func read() throws -> BrewMDMEnrollmentConfiguration {
-        let descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard descriptor >= 0 else {
             throw BrewMDMEnrollmentConfigurationError.unsafeRecord
         }
