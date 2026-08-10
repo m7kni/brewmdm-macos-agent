@@ -379,7 +379,7 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
     XCTAssertNoThrow(try HomebrewInventoryConformance.validate(content))
     XCTAssertEqual(
       try HomebrewInventoryConformance.contentHash(for: content),
-      "T7GXRl-kEUrxZxyPTFrYnbHe2T4MOKhPkpVbD77go5M"
+      "gee0qfdM1-32HLMlUma_DSreVHqxlP05qFQC84sguik"
     )
   }
 
