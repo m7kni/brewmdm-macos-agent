@@ -128,6 +128,14 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case receiptConflict
     case rollbackSourceAbsent
     case invalidManifestIdentifier
+    // Which admission guard refused. One `manifest-rejected` covering all of
+    // these is what made macos-agent#47 undiagnosable from a log line.
+    case signatureRejected
+    case packageIdentifierMismatch
+    case developerTeamMismatch
+    case agentVersionOutOfRange
+    case macOSVersionOutOfRange
+    case rollbackDirectiveMismatch
     // Deliberate catch-all so the mapping is total. An `unclassified` line in
     // the log is itself a finding: some error escaped the closed vocabulary.
     case unclassified
@@ -198,6 +206,12 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .receiptConflict: "receipt-conflict"
         case .rollbackSourceAbsent: "rollback-source-absent"
         case .invalidManifestIdentifier: "invalid-manifest-identifier"
+        case .signatureRejected: "signature-rejected"
+        case .packageIdentifierMismatch: "package-identifier-mismatch"
+        case .developerTeamMismatch: "developer-team-mismatch"
+        case .agentVersionOutOfRange: "agent-version-out-of-range"
+        case .macOSVersionOutOfRange: "macos-version-out-of-range"
+        case .rollbackDirectiveMismatch: "rollback-directive-mismatch"
         case .unclassified: "unclassified"
         case .httpStatus(let status): "http-\(status)"
         }

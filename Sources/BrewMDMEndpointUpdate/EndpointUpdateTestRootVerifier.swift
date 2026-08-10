@@ -12,6 +12,19 @@ package enum EndpointUpdateStagingError: Error, Equatable, Sendable {
     case persistence
 }
 
+/// Which admission guard refused, for diagnostics only. Never widens what is
+/// thrown, never carries manifest, credential or version material -- only the
+/// name of the guard.
+package enum EndpointUpdateAdmissionRefusal: String, Equatable, Sendable {
+    case signature
+    case expired
+    case packageIdentifier = "package-identifier"
+    case developerTeam = "developer-team"
+    case agentVersion = "agent-version"
+    case macOSVersion = "macos-version"
+    case rollbackDirective = "rollback-directive"
+}
+
 package struct EndpointUpdateTarget: Equatable, Sendable {
     package let packageIdentifier: String
     package let developerTeamIdentifier: String
@@ -344,10 +357,57 @@ package struct EndpointUpdateStager<
     }
 
     private func matchesTarget(_ manifest: EndpointUpdateManifestV1) -> Bool {
-        manifest.packageIdentifier == target.packageIdentifier
-            && manifest.developerTeamIdentifier == target.developerTeamIdentifier
-            && Self.version(target.agentVersion, isWithin: manifest.compatibility.minimumAgentVersion...manifest.compatibility.maximumAgentVersion)
-            && Self.version(target.macOSVersion, isWithin: manifest.compatibility.minimumMacOSVersion...manifest.compatibility.maximumMacOSVersion)
+        targetRefusal(manifest) == nil
+    }
+
+    /// The first target guard this manifest fails, or nil if it matches. Split
+    /// out of `matchesTarget` so a refusal can name itself: one `rejected` error
+    /// covering four distinct mismatches is what made macos-agent#47 impossible
+    /// to diagnose from a log line.
+    private func targetRefusal(
+        _ manifest: EndpointUpdateManifestV1
+    ) -> EndpointUpdateAdmissionRefusal? {
+        guard manifest.packageIdentifier == target.packageIdentifier else {
+            return .packageIdentifier
+        }
+        guard manifest.developerTeamIdentifier == target.developerTeamIdentifier else {
+            return .developerTeam
+        }
+        guard Self.version(
+            target.agentVersion,
+            isWithin: manifest.compatibility.minimumAgentVersion...manifest.compatibility.maximumAgentVersion
+        ) else {
+            return .agentVersion
+        }
+        guard Self.version(
+            target.macOSVersion,
+            isWithin: manifest.compatibility.minimumMacOSVersion...manifest.compatibility.maximumMacOSVersion
+        ) else {
+            return .macOSVersion
+        }
+        return nil
+    }
+
+    /// Classifies why `admit` would refuse, without throwing and without side
+    /// effects. Called only on the failure path, purely to turn one opaque
+    /// `rejected` into a closed, non-secret reason. Deliberately additive: it
+    /// changes no error type, so nothing that matches on `admit`'s errors moves.
+    package func admissionRefusal(
+        manifestTransport: Data,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) -> EndpointUpdateAdmissionRefusal? {
+        guard let manifest = verifier.verifyManifestTransport(manifestTransport) else {
+            return .signature
+        }
+        guard manifest.expiresAt > now() else { return .expired }
+        if let refusal = targetRefusal(manifest) { return refusal }
+        if let rollbackAuthorization,
+           rollbackAuthorization.directive.toManifestDigest
+               != (try? EndpointUpdateProtocolV1.manifestDigest(manifest))
+        {
+            return .rollbackDirective
+        }
+        return nil
     }
 
     private static func version(_ candidate: String, isWithin range: ClosedRange<String>) -> Bool {

@@ -45,7 +45,9 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
         // more precise than the phase wrapper, because several of them throw the
         // same error type: `rejected` comes from the staged read, from admission
         // and from revalidation, and only the step tells them apart.
+        var refusal: EndpointUpdateAdmissionRefusal?
         if let step = error as? EndpointUpdateStagingStepFailure {
+            refusal = step.refusal
             stage = switch step.step {
             case .receiptDrain: .receiptDrain
             case .resolve: .resolve
@@ -59,6 +61,21 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
             case .rollbackAuthorization: .rollbackAuthorization
             }
             error = step.underlying
+        }
+        // An admission refusal names its guard; that is strictly better than
+        // `manifest-rejected`, which covers four of them.
+        if let refusal {
+            self.stage = stage
+            cause = switch refusal {
+            case .signature: .signatureRejected
+            case .expired: .manifestExpired
+            case .packageIdentifier: .packageIdentifierMismatch
+            case .developerTeam: .developerTeamMismatch
+            case .agentVersion: .agentVersionOutOfRange
+            case .macOSVersion: .macOSVersionOutOfRange
+            case .rollbackDirective: .rollbackDirectiveMismatch
+            }
+            return
         }
         switch error {
         case let error as EndpointUpdateStagingError:

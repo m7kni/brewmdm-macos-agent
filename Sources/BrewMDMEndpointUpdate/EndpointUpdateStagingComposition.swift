@@ -33,10 +33,18 @@ package enum EndpointUpdateStagingStep: String, Equatable, Sendable {
 package struct EndpointUpdateStagingStepFailure: Error {
     package let step: EndpointUpdateStagingStep
     package let underlying: any Error
+    /// Set only for an admission refusal, where one `rejected` covers several
+    /// distinct guards.
+    package let refusal: EndpointUpdateAdmissionRefusal?
 
-    package init(step: EndpointUpdateStagingStep, underlying: any Error) {
+    package init(
+        step: EndpointUpdateStagingStep,
+        underlying: any Error,
+        refusal: EndpointUpdateAdmissionRefusal? = nil
+    ) {
         self.step = step
         self.underlying = underlying
+        self.refusal = refusal
     }
 }
 
@@ -135,8 +143,10 @@ package struct EndpointUpdateStagingComposition<
         guard try await attributing(.receiptRead, { try await journal.current() }) == nil else {
             throw EndpointUpdateStagingCompositionError.receiptConflict
         }
+        let transport = try JSONEncoder().encode(manifest)
+        let admission = try admit(transport)
         _ = try await downloader.downloadAndStage(
-            manifestTransport: try JSONEncoder().encode(manifest),
+            admission,
             stager: stager,
             assessor: assessor
         )
@@ -159,8 +169,10 @@ package struct EndpointUpdateStagingComposition<
                 from: current.manifest
             )
         }
+        let transport = try JSONEncoder().encode(rollback.destinationManifest)
+        let admission = try admit(transport, rollbackAuthorization: authorization)
         _ = try await downloader.downloadAndStage(
-            manifestTransport: try JSONEncoder().encode(rollback.destinationManifest),
+            admission,
             stager: stager,
             assessor: assessor,
             rollbackAuthorization: authorization
@@ -169,6 +181,30 @@ package struct EndpointUpdateStagingComposition<
             rollback.destinationManifest.manifestId,
             journal: journal
         )
+    }
+
+    /// Admission, attributed. On refusal it asks the stager to classify why,
+    /// which is a pure read that throws nothing, so the thrown error is
+    /// unchanged and only the diagnostic is richer.
+    private func admit(
+        _ transport: Data,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) throws -> EndpointUpdateAdmission {
+        do {
+            return try stager.admit(
+                manifestTransport: transport,
+                rollbackAuthorization: rollbackAuthorization
+            )
+        } catch {
+            throw EndpointUpdateStagingStepFailure(
+                step: .admission,
+                underlying: error,
+                refusal: stager.admissionRefusal(
+                    manifestTransport: transport,
+                    rollbackAuthorization: rollbackAuthorization
+                )
+            )
+        }
     }
 
     private func acknowledgeStage(

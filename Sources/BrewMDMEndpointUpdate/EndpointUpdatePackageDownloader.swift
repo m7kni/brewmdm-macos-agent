@@ -66,6 +66,10 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
         self.temporaryDirectory = temporaryDirectory
     }
 
+    /// Admits, then downloads and stages. Retained so the downloader's own
+    /// contract is unchanged; the staging composition uses the admission-taking
+    /// form instead, so that admission and revalidation -- which throw the same
+    /// error -- can be told apart in a diagnostic.
     package func downloadAndStage<
         Store: EndpointUpdateStagingStore,
         Verifier: EndpointUpdateSignatureVerifier,
@@ -80,6 +84,26 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
             manifestTransport: manifestTransport,
             rollbackAuthorization: rollbackAuthorization
         )
+        return try await downloadAndStage(
+            admission,
+            stager: stager,
+            assessor: assessor,
+            rollbackAuthorization: rollbackAuthorization
+        )
+    }
+
+    package func downloadAndStage<
+        Store: EndpointUpdateStagingStore,
+        Verifier: EndpointUpdateSignatureVerifier,
+        Assessor: EndpointUpdatePackageAssessing
+    >(
+        _ admission: EndpointUpdateAdmission,
+        stager: EndpointUpdateStager<Store, Verifier>,
+        assessor: Assessor,
+        rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
+    ) async throws -> EndpointUpdateStagedPackage {
+        // Admission is performed by the caller so it can be attributed
+        // separately from revalidation; both throw the same error.
         let response = try await response(for: admission.manifest.manifestId)
         try validate(response.head, admission: admission)
         let packageFile = try await collect(

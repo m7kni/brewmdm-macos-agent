@@ -95,6 +95,50 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
         }
     }
 
+    @Test("each admission guard reports its own cause, not one shared rejection")
+    func admissionGuardsReportDistinctCauses() {
+        // macos-agent#47: `manifest-rejected` covered the signature check, four
+        // separate target guards and the rollback digest. A log line naming one
+        // of six refusals is what the investigation actually needed.
+        let expected: [(EndpointUpdateAdmissionRefusal, BrewMDMEndpointLogCause)] = [
+            (.signature, .signatureRejected),
+            (.expired, .manifestExpired),
+            (.packageIdentifier, .packageIdentifierMismatch),
+            (.developerTeam, .developerTeamMismatch),
+            (.agentVersion, .agentVersionOutOfRange),
+            (.macOSVersion, .macOSVersionOutOfRange),
+            (.rollbackDirective, .rollbackDirectiveMismatch),
+        ]
+        var seen = Set<String>()
+        for (refusal, cause) in expected {
+            let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(
+                error: EndpointUpdateStagingStepFailure(
+                    step: .admission,
+                    underlying: EndpointUpdateStagingError.rejected,
+                    refusal: refusal
+                )
+            )
+            #expect(diagnostic.stage == .admission)
+            #expect(diagnostic.cause == cause)
+            seen.insert(diagnostic.record.message)
+        }
+        #expect(seen.count == expected.count)
+    }
+
+    @Test("an admission failure with no classified refusal still reports the coarse rejection")
+    func unclassifiedAdmissionFailureFallsBack() {
+        // The classifier is a second, independent read. If it disagrees and finds
+        // nothing wrong, say `manifest-rejected` rather than inventing a guard.
+        let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(
+            error: EndpointUpdateStagingStepFailure(
+                step: .admission,
+                underlying: EndpointUpdateStagingError.rejected
+            )
+        )
+        #expect(diagnostic.stage == .admission)
+        #expect(diagnostic.cause == .manifestRejected)
+    }
+
     @Test("the record carries no secret, path, origin or manifest material")
     func recordIsClosedVocabularyOnly() {
         // Every reachable message must be built from the closed vocabulary. A
