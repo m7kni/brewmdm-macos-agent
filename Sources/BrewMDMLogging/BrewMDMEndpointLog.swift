@@ -44,6 +44,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case rootHelperStarted = "root-helper-started"
     case rootHelperRequestCompleted = "root-helper-request-completed"
     case rootHelperRequestRefused = "root-helper-request-refused"
+    case endpointUpdatePollFailed = "endpoint-update-poll-failed"
 
     fileprivate var level: BrewMDMEndpointLogLevel {
         switch self {
@@ -55,7 +56,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
              .inventoryCollectionFailed, .inventoryPublicationFailed,
              .catalogueQueryFailed, .catalogueRequestFailed,
              .selfInstallRequestFailed,
-             .rootHelperRequestRefused:
+             .rootHelperRequestRefused,
+             .endpointUpdatePollFailed:
             .error
         case .daemonStarted, .enrollmentChallengePresented, .sessionEstablished,
              .policyConverged, .inventoryCollectionTriggered, .inventoryPublished,
@@ -113,6 +115,22 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case responseTooLarge
     case custodyUnavailable
     case signingFailed
+    // Endpoint-update delivery. Every one of these previously produced exactly
+    // the same observable behaviour as a healthy endpoint with no update
+    // available: a 200 and silence. See macos-agent#39.
+    case persistence
+    case manifestRejected
+    case manifestExpired
+    case rollbackFloor
+    case packageRejected
+    case assessmentRejected
+    case stagedPackageConflict
+    case receiptConflict
+    case rollbackSourceAbsent
+    case invalidManifestIdentifier
+    // Deliberate catch-all so the mapping is total. An `unclassified` line in
+    // the log is itself a finding: some error escaped the closed vocabulary.
+    case unclassified
     case httpStatus(UInt16)
 
     package init?(httpStatusCode: Int) {
@@ -170,6 +188,17 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .responseTooLarge: "response-too-large"
         case .custodyUnavailable: "custody-unavailable"
         case .signingFailed: "signing-failed"
+        case .persistence: "persistence"
+        case .manifestRejected: "manifest-rejected"
+        case .manifestExpired: "manifest-expired"
+        case .rollbackFloor: "rollback-floor"
+        case .packageRejected: "package-rejected"
+        case .assessmentRejected: "assessment-rejected"
+        case .stagedPackageConflict: "staged-package-conflict"
+        case .receiptConflict: "receipt-conflict"
+        case .rollbackSourceAbsent: "rollback-source-absent"
+        case .invalidManifestIdentifier: "invalid-manifest-identifier"
+        case .unclassified: "unclassified"
         case .httpStatus(let status): "http-\(status)"
         }
     }
@@ -202,20 +231,38 @@ package enum BrewMDMEndpointLogDisposition: String, Equatable, Sendable {
     case operationFailedClosed = "operation-failed-closed"
 }
 
+/// Which step of a multi-step run produced the record. A cause alone says why
+/// something was refused but not where, and for endpoint-update delivery the
+/// same cause arises at several steps -- `persistence` from the staged read and
+/// from the staged write, `rejected` from admission and from revalidation.
+package enum BrewMDMEndpointLogStage: String, Equatable, Sendable {
+    case receiptDrain = "receipt-drain"
+    case terminalReconcile = "terminal-reconcile"
+    case session
+    case resolve
+    case staging
+    case download
+    case assessment
+    case acknowledgement
+}
+
 package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     package let component: BrewMDMEndpointLogComponent
     package let event: BrewMDMEndpointLogEvent
+    package let stage: BrewMDMEndpointLogStage?
     package let cause: BrewMDMEndpointLogCause?
     package let disposition: BrewMDMEndpointLogDisposition?
 
     package init(
         component: BrewMDMEndpointLogComponent,
         event: BrewMDMEndpointLogEvent,
+        stage: BrewMDMEndpointLogStage? = nil,
         cause: BrewMDMEndpointLogCause? = nil,
         disposition: BrewMDMEndpointLogDisposition? = nil
     ) {
         self.component = component
         self.event = event
+        self.stage = stage
         self.cause = cause
         self.disposition = disposition
     }
@@ -224,6 +271,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
 
     package var message: String {
         var fields = ["event=\(event.rawValue)"]
+        if let stage { fields.append("stage=\(stage.rawValue)") }
         if let cause { fields.append("cause=\(cause.value)") }
         if let disposition { fields.append("disposition=\(disposition.rawValue)") }
         return fields.joined(separator: " ")

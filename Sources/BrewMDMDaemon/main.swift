@@ -179,6 +179,7 @@ Task {
       installedReleaseVersion: endpointUpdateReleaseVersion,
       developerTeamIdentifier: statusConfiguration.mutationClientIdentity.teamIdentifier,
       custodian: custodian,
+      logger: endpointLogger,
       now: currentUnixSeconds
     ).run()
   }

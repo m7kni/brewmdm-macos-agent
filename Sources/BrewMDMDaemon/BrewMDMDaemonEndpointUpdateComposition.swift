@@ -1,6 +1,7 @@
 import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMEndpointUpdate
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import Foundation
@@ -24,6 +25,7 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
         DarwinEndpointUpdateGatekeeperAssessor,
         EndpointUpdateXARMetadataReader
     >
+    private let logger: any BrewMDMEndpointLogging
     private let now: @Sendable () -> UInt64
 
     package init(
@@ -31,8 +33,10 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
         installedReleaseVersion: String,
         developerTeamIdentifier: String,
         custodian: BrewMDMEnrollmentCustodian,
+        logger: any BrewMDMEndpointLogging,
         now: @escaping @Sendable () -> UInt64
     ) {
+        self.logger = logger
         let operatingSystem = ProcessInfo.processInfo.operatingSystemVersion
         target = EndpointUpdateTarget(
             packageIdentifier: BrewMDMAgentBuild.variant.installerPackageIdentifier,
@@ -64,7 +68,11 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
             } catch {
                 // Delivery and assessment are fail-closed. The generated poll
                 // floor prevents a bad assignment or transient failure from
-                // becoming a hot loop.
+                // becoming a hot loop. The decision is unchanged; only the
+                // silence is. Fail-closed is correct, silent fail-closed is
+                // not -- every rejection used to look exactly like a healthy
+                // endpoint with nothing to do (macos-agent#39).
+                logger.record(BrewMDMEndpointUpdatePollDiagnostic(error: error).record)
             }
             do {
                 try await Task.sleep(for: .seconds(Int64(pollAfterSeconds)))
@@ -74,10 +82,28 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
         }
     }
 
+    /// Tags whatever `body` throws with the phase it was thrown from, so the one
+    /// catch in `run()` can name it. `CancellationError` passes through
+    /// untagged: shutdown is not a failure and must stay distinguishable.
+    private func attributing<Result>(
+        _ stage: BrewMDMEndpointLogStage,
+        _ body: () async throws -> Result
+    ) async throws -> Result {
+        do {
+            return try await body()
+        } catch let error as BrewMDMEndpointUpdatePollStagedError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw BrewMDMEndpointUpdatePollStagedError(stage: stage, underlying: error)
+        }
+    }
+
     @discardableResult
     package func runOnce() async throws -> UInt64 {
         try Task.checkCancellation()
-        let origin = try await custodian.reportingOrigin()
+        let origin = try await attributing(.session) { try await custodian.reportingOrigin() }
         return try await BrewMDMAuthenticatedDeviceRequest(
             sessionAcquirer: custodian
         ).perform { credential in
@@ -100,19 +126,23 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                     try failureStore.clear()
                 }
             )
-            try await journal.drain()
-            _ = try await EndpointUpdateTerminalOutcomeComposition(
-                stager: stager,
-                failureStore: failureStore,
-                installedReleaseVersion: { installedReleaseVersion }
-            ).reconcile(with: journal)
-            return try await EndpointUpdateStagingComposition(
-                httpTransport: transport,
-                packageTransport: transport,
-                stager: stager,
-                assessor: assessor,
-                receiptStore: receiptStore
-            ).runOnce()
+            try await attributing(.receiptDrain) { try await journal.drain() }
+            _ = try await attributing(.terminalReconcile) {
+                try await EndpointUpdateTerminalOutcomeComposition(
+                    stager: stager,
+                    failureStore: failureStore,
+                    installedReleaseVersion: { installedReleaseVersion }
+                ).reconcile(with: journal)
+            }
+            return try await attributing(.staging) {
+                try await EndpointUpdateStagingComposition(
+                    httpTransport: transport,
+                    packageTransport: transport,
+                    stager: stager,
+                    assessor: assessor,
+                    receiptStore: receiptStore
+                ).runOnce()
+            }
         }
     }
 }
