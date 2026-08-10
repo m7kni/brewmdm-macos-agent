@@ -88,7 +88,7 @@ package struct DarwinEndpointUpdateApplySystem: EndpointUpdateApplySystem, Senda
     }
 
     package func installedReleaseVersion() throws -> String {
-        let descriptor = open(daemonInfoPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        let descriptor = open(daemonInfoPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard descriptor >= 0 else { throw EndpointUpdateApplyError.persistence }
         defer { _ = close(descriptor) }
         var status = stat()
@@ -235,7 +235,7 @@ package struct DarwinEndpointUpdateApplySystem: EndpointUpdateApplySystem, Senda
         let descriptor = openat(
             directoryDescriptor,
             name,
-            O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
         )
         guard descriptor >= 0 else {
             if errno == ENOENT { return }

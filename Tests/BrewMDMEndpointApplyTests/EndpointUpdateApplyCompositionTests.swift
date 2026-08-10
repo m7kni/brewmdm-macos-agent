@@ -49,6 +49,55 @@ struct EndpointUpdateApplyCompositionTests {
         }
     }
 
+    @Test("FIFO substitutions fail promptly at every root apply read boundary")
+    func fifoSubstitutionsFailPromptly() async throws {
+        for boundary in ApplyFIFOReadBoundary.allCases {
+            let directory = try ApplyTestDirectory()
+            let fifoPath = directory.path + "/" + boundary.fileName
+            #expect(mkfifo(fifoPath, S_IRUSR | S_IWUSR) == 0)
+            let operation: @Sendable () throws -> Void
+            switch boundary {
+            case .daemonInfo:
+                let system = DarwinEndpointUpdateApplySystem(
+                    testDirectory: directory.path,
+                    daemonInfoPath: fifoPath,
+                    expectedOwnerID: geteuid(),
+                    expectedGroupID: getegid()
+                )
+                operation = { _ = try system.installedReleaseVersion() }
+            case .fixedPackage:
+                let system = DarwinEndpointUpdateApplySystem(
+                    testDirectory: directory.path,
+                    daemonInfoPath: directory.path + "/Info.plist",
+                    expectedOwnerID: geteuid(),
+                    expectedGroupID: getegid()
+                )
+                operation = {
+                    _ = try system.copyVerifiedPackage(Data([0x01]), to: fifoPath)
+                }
+            case .attemptRecord, .attemptTemporary:
+                let store = DarwinEndpointUpdateApplyAttemptStore(
+                    testDirectory: directory.path,
+                    expectedOwnerID: geteuid(),
+                    expectedGroupID: getegid()
+                )
+                operation = {
+                    _ = try store.consumeAttempt(
+                        manifestID: "00000000-0000-4000-8000-000000000001",
+                        maximumAttempts: 2
+                    )
+                }
+            }
+
+            let rejection = await runFIFOOperation(path: fifoPath, operation: operation)
+            #expect(rejection.completedPromptly, "\(boundary) blocked before file validation")
+            #expect(rejection.result == .persistence)
+            var status = stat()
+            #expect(lstat(fifoPath, &status) == 0)
+            #expect((status.st_mode & S_IFMT) == S_IFIFO)
+        }
+    }
+
     @Test("a permissive pre-existing root apply lock fails closed without mutation")
     func permissiveRootApplyLockFailsClosedWithoutMutation() throws {
         let directory = try ApplyTestDirectory()
@@ -1064,6 +1113,75 @@ private func applyFixture() throws -> ApplyFixture {
 private struct ApplyFixture {
     let manifest: EndpointUpdateManifestV1
     let staged: EndpointUpdateStagedPackage
+}
+
+private enum ApplyFIFOReadBoundary: String, CaseIterable, Sendable {
+    case daemonInfo
+    case fixedPackage
+    case attemptRecord
+    case attemptTemporary
+
+    var fileName: String {
+        switch self {
+        case .daemonInfo:
+            "Info.plist"
+        case .fixedPackage:
+            "endpoint-update-apply-v1.pkg"
+        case .attemptRecord:
+            "endpoint-update-apply-attempts-v1.json"
+        case .attemptTemporary:
+            ".endpoint-update-apply-attempts-v1.json.tmp"
+        }
+    }
+}
+
+private enum ApplyFIFOOperationResult: Equatable, Sendable {
+    case persistence
+    case unexpectedFailure
+    case success
+    case timeout
+}
+
+private struct ApplyFIFORejection: Sendable {
+    let completedPromptly: Bool
+    let result: ApplyFIFOOperationResult
+}
+
+private func runFIFOOperation(
+    path: String,
+    operation: @escaping @Sendable () throws -> Void
+) async -> ApplyFIFORejection {
+    await withTaskGroup(of: ApplyFIFOOperationResult.self) { group in
+        group.addTask {
+            do {
+                try operation()
+                return .success
+            } catch EndpointUpdateApplyError.persistence {
+                return .persistence
+            } catch {
+                return .unexpectedFailure
+            }
+        }
+        group.addTask {
+            try? await Task.sleep(for: .milliseconds(100))
+            return .timeout
+        }
+        guard let first = await group.next() else {
+            return ApplyFIFORejection(completedPromptly: false, result: .unexpectedFailure)
+        }
+        guard first == .timeout else {
+            group.cancelAll()
+            return ApplyFIFORejection(completedPromptly: true, result: first)
+        }
+        let writer = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+        if writer >= 0 { _ = close(writer) }
+        while let result = await group.next() {
+            if result != .timeout {
+                return ApplyFIFORejection(completedPromptly: false, result: result)
+            }
+        }
+        return ApplyFIFORejection(completedPromptly: false, result: .unexpectedFailure)
+    }
 }
 
 private func writeDaemonInfo(to path: String, values: [String: String]) throws {
