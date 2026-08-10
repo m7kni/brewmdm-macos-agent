@@ -314,7 +314,10 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
             )
         )
 
-        await logAndReportSwallowedEndpointUpdateFailure(error, logger: logger) { _, _, _ in
+        let pollAfterSeconds = await logAndReportSwallowedEndpointUpdateFailure(
+            error,
+            logger: logger
+        ) { _, _, _ in
             throw EndpointUpdateDeliveryError.transportFailed
         }
 
@@ -326,6 +329,10 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
                 cause: .signatureMismatch
             )
         ])
+        #expect(
+            pollAfterSeconds
+                == UInt64(EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds)
+        )
     }
 
     @Test("an attributable refusal posts its exact mapped stage and cause")

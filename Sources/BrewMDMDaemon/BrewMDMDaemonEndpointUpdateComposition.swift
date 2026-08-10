@@ -85,7 +85,11 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                 // silence is. Fail-closed is correct, silent fail-closed is
                 // not -- every rejection used to look exactly like a healthy
                 // endpoint with nothing to do (macos-agent#39).
-                await logAndReportSwallowedEndpointUpdateFailure(error, logger: logger) {
+                pollAfterSeconds = await logAndReportSwallowedEndpointUpdateFailure(
+                    error,
+                    logger: logger,
+                    pollAfterSeconds: pollAfterSeconds
+                ) {
                     manifestID, stage, cause in
                     let origin = try await custodian.reportingOrigin()
                     try await BrewMDMAuthenticatedDeviceRequest(sessionAcquirer: custodian).perform {
@@ -178,19 +182,26 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
 /// Logs the original decision before attempting its best-effort report. The
 /// report is intentionally isolated: a transport failure must not become a
 /// second diagnostic that replaces the refusal it was trying to describe.
+@discardableResult
 package func logAndReportSwallowedEndpointUpdateFailure(
     _ error: Error,
     logger: any BrewMDMEndpointLogging,
+    pollAfterSeconds: UInt64 = UInt64(
+        EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds
+    ),
     report: @Sendable (String, EndpointUpdateFailureStageV1, EndpointUpdateFailureCauseV1) async throws -> Void
-) async {
+) async -> UInt64 {
     let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: error)
     logger.record(diagnostic.record)
-    guard let manifestID = diagnostic.manifestID, let failure = diagnostic.wireFailure else { return }
+    guard let manifestID = diagnostic.manifestID, let failure = diagnostic.wireFailure else {
+        return pollAfterSeconds
+    }
     do {
         try await report(manifestID, failure.stage, failure.cause)
     } catch {
         // Reporting is best effort and must never re-enter the diagnostic.
     }
+    return pollAfterSeconds
 }
 
 private struct BrewMDMDaemonEndpointUpdateTransport:
