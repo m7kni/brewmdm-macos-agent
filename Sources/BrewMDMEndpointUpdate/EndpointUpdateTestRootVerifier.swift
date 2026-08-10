@@ -16,7 +16,13 @@ package enum EndpointUpdateStagingError: Error, Equatable, Sendable {
 /// thrown, never carries manifest, credential or version material -- only the
 /// name of the guard.
 package enum EndpointUpdateAdmissionRefusal: String, Equatable, Sendable {
-    case signature
+    /// The bytes did not decode at all.
+    case undecodable
+    /// Decoded, but the manifest names a project trust root this build does not
+    /// carry -- a variant or lineage mismatch, not a bad signature.
+    case trustRootUnknown = "trust-root-unknown"
+    /// Decoded, the root is known, and the signature still did not verify.
+    case signatureMismatch = "signature-mismatch"
     case expired
     case packageIdentifier = "package-identifier"
     case developerTeam = "developer-team"
@@ -397,7 +403,19 @@ package struct EndpointUpdateStager<
         rollbackAuthorization: EndpointUpdateRollbackAuthorization? = nil
     ) -> EndpointUpdateAdmissionRefusal? {
         guard let manifest = verifier.verifyManifestTransport(manifestTransport) else {
-            return .signature
+            // Verification failed. Split the three reasons it can fail: one
+            // `signature` covering all of them is indistinguishable from the
+            // manifest simply not parsing, which is what left macos-agent#47
+            // unresolved through three notarised diagnostic builds.
+            guard let decoded = try? EndpointUpdateProtocolV1.decodeManifest(manifestTransport) else {
+                return .undecodable
+            }
+            guard EndpointUpdateTrustRootsV1.projectReleaseRoots.contains(where: {
+                $0.id == decoded.projectTrustRootId
+            }) else {
+                return .trustRootUnknown
+            }
+            return .signatureMismatch
         }
         guard manifest.expiresAt > now() else { return .expired }
         if let refusal = targetRefusal(manifest) { return refusal }

@@ -101,7 +101,9 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
         // separate target guards and the rollback digest. A log line naming one
         // of six refusals is what the investigation actually needed.
         let expected: [(EndpointUpdateAdmissionRefusal, BrewMDMEndpointLogCause)] = [
-            (.signature, .signatureRejected),
+            (.undecodable, .manifestUndecodable),
+            (.trustRootUnknown, .trustRootUnknown),
+            (.signatureMismatch, .signatureMismatch),
             (.expired, .manifestExpired),
             (.packageIdentifier, .packageIdentifierMismatch),
             (.developerTeam, .developerTeamMismatch),

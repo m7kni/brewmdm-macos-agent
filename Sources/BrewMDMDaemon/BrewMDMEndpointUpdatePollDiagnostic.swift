@@ -67,7 +67,9 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
         if let refusal {
             self.stage = stage
             cause = switch refusal {
-            case .signature: .signatureRejected
+            case .undecodable: .manifestUndecodable
+            case .trustRootUnknown: .trustRootUnknown
+            case .signatureMismatch: .signatureMismatch
             case .expired: .manifestExpired
             case .packageIdentifier: .packageIdentifierMismatch
             case .developerTeam: .developerTeamMismatch

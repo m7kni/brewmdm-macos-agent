@@ -130,7 +130,9 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case invalidManifestIdentifier
     // Which admission guard refused. One `manifest-rejected` covering all of
     // these is what made macos-agent#47 undiagnosable from a log line.
-    case signatureRejected
+    case manifestUndecodable
+    case trustRootUnknown
+    case signatureMismatch
     case packageIdentifierMismatch
     case developerTeamMismatch
     case agentVersionOutOfRange
@@ -206,7 +208,9 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .receiptConflict: "receipt-conflict"
         case .rollbackSourceAbsent: "rollback-source-absent"
         case .invalidManifestIdentifier: "invalid-manifest-identifier"
-        case .signatureRejected: "signature-rejected"
+        case .manifestUndecodable: "manifest-undecodable"
+        case .trustRootUnknown: "trust-root-unknown"
+        case .signatureMismatch: "signature-mismatch"
         case .packageIdentifierMismatch: "package-identifier-mismatch"
         case .developerTeamMismatch: "developer-team-mismatch"
         case .agentVersionOutOfRange: "agent-version-out-of-range"
