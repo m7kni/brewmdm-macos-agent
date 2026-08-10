@@ -52,7 +52,10 @@ mutation, retain its report, and exit nonzero until the next invocation obtains
 a strict committed/replayed receipt. No real-device containment checkpoint has
 been proven. See [reporting transport](docs/reporting-transport.md),
 [enrollment transport](docs/enrollment-transport.md), and
-[device identity custody](docs/device-identity.md).
+[device identity custody](docs/device-identity.md). When an endpoint misbehaves,
+read [reading an endpoint](docs/endpoint-diagnostics.md) before inspecting it:
+the two obvious checks — a package receipt for the build variant, and `log show`
+for what happened — both report something other than what they appear to.
 
 ## Supported development matrix
 
