@@ -27,6 +27,33 @@ cannot install anything; the job that installs has root and never touches the
 network. That separation is the point, and it is why an update can sit staged
 for up to 300 seconds before it is applied.
 
+## Where a release comes from — nothing polls GitHub
+
+The control plane makes **no outbound requests for updates at all**. It does not
+watch GitHub Releases, a feed, an appcast, or a bucket. Its only outbound HTTP
+is OIDC discovery and the Cloudflare email API; there is no GitHub coupling
+anywhere in it beyond Go module import paths.
+
+Releases are **pushed into it** by an authenticated Owner action. The full chain:
+
+1. `release-package.yml` is dispatched by hand with the version and the
+   compatibility window. It builds, signs, notarises and staples, and emits the
+   `.pkg` plus three signed manifests.
+2. Its only publishing step is `actions/upload-artifact`. **There is not even a
+   GitHub Release object** — the package sits as a workflow artifact.
+3. Someone downloads that artifact and calls the Owner API from a host that can
+   reach the control plane: `POST /api/v1/endpoint-update/releases` with the
+   three manifests, then `PUT …/packages/{manifestId}` once per ring.
+4. The server verifies each manifest signature at registration and stores the
+   signed bytes as `bytea`, to be served back byte-for-byte later.
+
+Step 3 is a **manual step, and the only unautomated link in the chain**. It is
+deliberate to the extent that publishing a fleet update should be an attributable
+Owner action rather than a side effect of a green build — but it is not a
+designed control, it is simply not built yet. Automating it needs a machine
+identity holding the release-management permission, which is a design question
+and not a wiring one.
+
 ## What the control plane decides
 
 Eligibility, never timing. An Owner does three things:
