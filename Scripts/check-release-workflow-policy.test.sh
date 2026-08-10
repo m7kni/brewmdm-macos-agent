@@ -214,9 +214,41 @@ expect_failure missing-build-variant-input "$temporary_root/workflow.yml" "$pack
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64/BREWMDM_ENDPOINT_UPDATE_ROLLBACK_PRIVATE_KEY_BASE64/g' \
+    's/BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_TEST_BASE64/BREWMDM_ENDPOINT_UPDATE_ROLLBACK_PRIVATE_KEY_BASE64/g' \
     "$temporary_root/workflow.yml"
 expect_failure automated-rollback-private-key "$temporary_root/workflow.yml" "$packager"
+
+# A production build must not be able to reach the test key. This is the whole
+# reason the two live in separate OpenBao paths.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/production\) endpoint_update_release_private_key_base64="\$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_PRODUCTION_BASE64"/production) endpoint_update_release_private_key_base64="\$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_TEST_BASE64"/' \
+    "$temporary_root/workflow.yml"
+expect_failure production-signs-with-test-key "$temporary_root/workflow.yml" "$packager"
+
+# An unknown variant must stop, not fall through to whichever key was last set.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/^ +\*\) echo "::error::unknown build_variant=\$BREWMDM_BUILD_VARIANT for release key selection"; exit 1 ;;\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure release-key-selection-without-default "$temporary_root/workflow.yml" "$packager"
+
+# The production key must keep its own role and its own path. Pointing either at
+# the shared consumer would hand every test build the production signing key.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +role: brewmdm-macos-agent-production\n/          role: brewmdm-macos-agent\n/m' \
+    "$temporary_root/workflow.yml"
+expect_failure production-key-reuses-shared-role "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +path: brewmdm\/macos-agent-production\n/          path: brewmdm\/macos-agent\n/m' \
+    "$temporary_root/workflow.yml"
+expect_failure production-key-reuses-shared-path "$temporary_root/workflow.yml" "$packager"
+
+# Dropping the variant guard would mint a production-path token on every build.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e "s/^ +if: inputs\\.build_variant == 'production'\n//m" "$temporary_root/workflow.yml"
+expect_failure production-key-read-unconditionally "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \

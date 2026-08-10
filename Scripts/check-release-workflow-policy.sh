@@ -52,14 +52,17 @@ test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
-test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 1 || fail
-# Exactly four pinned actions. This is the supply-chain bound on a job that
-# holds the Apple signing identity; raising it is a deliberate decision, not a
-# convenience.
-test "$(grep -Fc 'uses:' "$workflow")" -eq 4 || fail
+# Two uses: the shared Apple material, and the production-only release key from
+# its own path. Both pinned to the same reviewed action SHA.
+test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
+# Exactly five pinned actions: two checkout, one upload-artifact, two bao-secret.
+# This is the supply-chain bound on a job that holds the Apple signing identity;
+# raising it is a deliberate decision, not a convenience.
+test "$(grep -Fc 'uses:' "$workflow")" -eq 5 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 1 || fail
+# Both secret reads stay off the tailnet join path; this runner is already on it.
+test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
@@ -84,13 +87,26 @@ for secret in \
     BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64 \
     BREWMDM_NOTARY_KEY_BASE64 \
     BREWMDM_NOTARY_KEY_ID \
-    BREWMDM_NOTARY_ISSUER \
-    BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64
+    BREWMDM_NOTARY_ISSUER
 do
     grep -Fq "secrets.$secret" "$workflow" && fail
     # Still asserted non-empty at use, now sourced from OpenBao.
     test "$(grep -Fxc "          test -n \"\$$secret\"" "$workflow")" -eq 1 || fail
 done
+
+# The two release signing keys are variant-scoped and therefore asserted through
+# the case statement rather than a bare test -n, so they are checked separately:
+# never repository secrets, and never referenced outside their own branch.
+for secret in \
+    BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_TEST_BASE64 \
+    BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_PRODUCTION_BASE64
+do
+    grep -Fq "secrets.$secret" "$workflow" && fail
+    test "$(grep -Fc "\$$secret" "$workflow")" -eq 1 || fail
+done
+# The unscoped name must not come back - it is what made a production build
+# capable of signing with the test key.
+grep -Fq 'BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64' "$workflow" && fail
 if grep -Eq '^      [A-Z0-9_]+:.*\$\{\{ secrets\.' "$workflow"; then
     fail
 fi
@@ -153,8 +169,19 @@ done
 if grep -Fq 'rollout_ring:' "$workflow" || grep -Fq 'inputs.rollout_ring' "$workflow"; then
     fail
 fi
-test "$(grep -Fxc '          test -n "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          printf '\''%s'\'' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"' "$workflow")" -eq 1 || fail
+# The release key is selected by variant, from two separate OpenBao paths, and
+# the selection must stay exhaustive with a failing default. An unknown variant
+# reaching the signer is the case this pins shut.
+test "$(grep -Fxc '            test) endpoint_update_release_private_key_base64="$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_TEST_BASE64" ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            production) endpoint_update_release_private_key_base64="$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_PRODUCTION_BASE64" ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT for release key selection"; exit 1 ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test -n "$endpoint_update_release_private_key_base64"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          printf '\''%s'\'' "$endpoint_update_release_private_key_base64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"' "$workflow")" -eq 1 || fail
+# The production key must be read from its own path under its own role, and only
+# for a production build. A test build must never mint a token for that path.
+test "$(grep -Fxc "        if: inputs.build_variant == 'production'" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          role: brewmdm-macos-agent-production' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          path: brewmdm/macos-agent-production' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          for rollout_ring in canary early broad; do' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            endpoint_update_manifest="$product_package.$rollout_ring.endpoint-update-manifest.json"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \' "$workflow")" -eq 1 || fail
@@ -179,7 +206,7 @@ test "$(grep -Fxc 'BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$BREWMDM_CONTAINMENT_RUNT
 test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            test) expected_root_eligibility=test-only; endpoint_update_allow_test_only=1 ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            production) expected_root_eligibility=production; endpoint_update_allow_test_only= ;;' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT"; exit 1 ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT for release key selection"; exit 1 ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          test "$active_root_eligibility" = "$expected_root_eligibility"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}' "$workflow")" -eq 1 || fail
 if grep -Eq 'trust_mode|BREWMDM_TRUST_MODE|roots_mode|\["mode"\]' "$workflow"; then

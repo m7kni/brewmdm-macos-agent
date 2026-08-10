@@ -138,6 +138,23 @@ jobs:
           path: brewmdm/macos-agent
           join-tailnet: "false"
 
+      # The production endpoint-update release key lives in its own path, with
+      # its own policy and its own JWT role, so a test build never receives it
+      # at all - not in a file, not in the environment. That separation is the
+      # point; a single path with two keys would put the production signing key
+      # into every lab build and leave only a shell case statement between them.
+      #
+      # Conditional on the variant, so a test build does not even mint a token
+      # for it. A production build that somehow skips this step fails closed at
+      # the key selection below, because the variable is then unset under set -u.
+      - name: Read the production endpoint-update release key from OpenBao
+        if: inputs.build_variant == 'production'
+        uses: rknightion/.github/.github/actions/bao-secret@0104f5892b5ad5414c98bfdc213430dce083ad80
+        with:
+          role: brewmdm-macos-agent-production
+          path: brewmdm/macos-agent-production
+          join-tailnet: "false"
+
       - name: Install protected signing material
         shell: bash
         run: |
@@ -146,7 +163,16 @@ jobs:
           test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"
           test -n "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64"
           test -n "$BREWMDM_NOTARY_KEY_BASE64"
-          test -n "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64"
+          # The release signing key is chosen by variant and the two are held in
+          # separate OpenBao paths, so the name itself is the check: a build that
+          # somehow read the wrong path finds its variable unset and stops here
+          # rather than signing a production release with the test key.
+          case "$BREWMDM_BUILD_VARIANT" in
+            test) endpoint_update_release_private_key_base64="$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_TEST_BASE64" ;;
+            production) endpoint_update_release_private_key_base64="$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_PRODUCTION_BASE64" ;;
+            *) echo "::error::unknown build_variant=$BREWMDM_BUILD_VARIANT for release key selection"; exit 1 ;;
+          esac
+          test -n "$endpoint_update_release_private_key_base64"
           umask 077
           signing_directory="$RUNNER_TEMP/brewmdm-signing"
           signing_keychain="$signing_directory/release.keychain-db"
@@ -210,7 +236,7 @@ jobs:
             | grep -q "$BREWMDM_SIGNING_IDENTITY"
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
-          printf '%s' "$BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
+          printf '%s' "$endpoint_update_release_private_key_base64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
 
       - name: Build, sign, notarise and staple
         shell: bash
