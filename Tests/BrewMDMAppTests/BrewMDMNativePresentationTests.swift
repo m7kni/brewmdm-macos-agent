@@ -325,6 +325,35 @@ struct BrewMDMNativePresentationTests {
     )
   }
 
+  @Test("resolves unavailable main-window destinations to Overview")
+  func resolvesUnavailableDestinations() {
+    let cases:
+      [(
+        destination: BrewMDMMainDestination,
+        status: BrewMDMAppStatus,
+        connection: BrewMDMDaemonConnectionPresentation,
+        expected: BrewMDMMainDestination
+      )] = [
+        (.software, .unavailable, .disconnected, .overview),
+        (.activity, .unavailable, .disconnected, .overview),
+        (.enrollment, .unavailable, .disconnected, .overview),
+        (.software, .starting, .connected, .overview),
+        (.software, .failedClosed, .connected, .overview),
+        (.diagnostics, .unavailable, .disconnected, .diagnostics),
+        (.settings, .unavailable, .disconnected, .settings),
+        (.activity, .notConverging(.policyTrustUnavailable), .connected, .activity),
+      ]
+
+    for testCase in cases {
+      #expect(
+        testCase.destination.resolvedForAvailability(
+          status: testCase.status,
+          connection: testCase.connection
+        ) == testCase.expected
+      )
+    }
+  }
+
   @Test("copies only bounded status fields and labels a retained snapshot stale")
   func buildsBoundedDiagnostics() throws {
     let snapshot = try BrewMDMDaemonStatusSnapshot.notConverging(

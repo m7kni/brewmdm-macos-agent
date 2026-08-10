@@ -545,6 +545,46 @@ struct EndpointUpdateApplyCompositionTests {
             manifestID: fixture.manifest.manifestId
         ))
     }
+
+    @Test("a nonfinal failed installer attempt remains retryable without a failure drop")
+    func nonfinalInstallerFailureRemainsRetryable() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
+        let maximumAttempts = EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
+        let nonfinalAttempt = maximumAttempts - 1
+        #expect(nonfinalAttempt > 0)
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 0,
+                boundaries: boundaries,
+                spawnStatus: 1
+            ),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: fixture.manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    releaseVersion: fixture.manifest.releaseVersion
+                )
+            ),
+            attempts: RecordingAttemptStore(
+                boundaries: boundaries,
+                acceptance: .allowed(attempt: nonfinalAttempt)
+            ),
+            failureStore: failureStore,
+            now: fixture.manifest.issuedAt
+        )
+
+        #expect(try composition.runOnce() == .retryableFailure)
+        #expect(boundaries.invocations.count == 1)
+        #expect(try failureStore.read() == nil)
+    }
 }
 
 private func applyComposition(

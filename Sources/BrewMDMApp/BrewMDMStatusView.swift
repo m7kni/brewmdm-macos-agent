@@ -613,10 +613,14 @@ struct BrewMDMMainView: View {
   }
 
   private func keepSelectionAvailable() {
-    guard isEnabled(currentDestination) else {
-      selection = .overview
+    let resolved = currentDestination.resolvedForAvailability(
+      status: viewModel.status,
+      connection: viewModel.daemonConnection
+    )
+    guard resolved != currentDestination else {
       return
     }
+    selection = resolved
   }
 
   private func unavailableLine(_ text: String, symbol: String) -> some View {
@@ -948,5 +952,14 @@ struct BrewMDMMainView: View {
   private func copy(_ value: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(value, forType: .string)
+  }
+}
+
+extension BrewMDMMainDestination {
+  func resolvedForAvailability(
+    status: BrewMDMAppStatus,
+    connection: BrewMDMDaemonConnectionPresentation
+  ) -> Self {
+    isEnabled(status: status, connection: connection) ? self : .overview
   }
 }
