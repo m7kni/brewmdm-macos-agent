@@ -452,6 +452,62 @@ struct BrewMDMNativePresentationTests {
     )
   }
 
+  @Test("excludes enrollment and remote operation identifiers from copied diagnostics")
+  func diagnosticsExcludeEnrollmentAndOperationIdentifiers() throws {
+    let locatorCodeSentinel = "Z9Y8X7W6"
+    let verificationURISentinel =
+      "https://enrollment-sentinel.invalid/verify?code=Z9Y8X7W6"
+    let locatorExpirySentinel: UInt64 = 1_732_456_789
+    let operationIDSentinel = UUID(uuidString: "00000000-0000-4000-8000-000000000027")!
+    let awaitingApproval = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+      verificationURI: verificationURISentinel,
+      locatorCode: locatorCodeSentinel,
+      expiresAt: locatorExpirySentinel,
+      locatorRotated: false
+    )
+    let enrolled = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: 1_785_751_800,
+      compliance: .compliant,
+      activeOperation: try BrewMDMDaemonOperationSummary(
+        operationID: operationIDSentinel,
+        operation: .install,
+        targetKind: .formula,
+        targetIdentity: "homebrew/core/diagnostic-target",
+        state: .running,
+        finishedAt: nil
+      ),
+      recentOperation: nil
+    )
+    let awaitingApprovalDiagnostics = BrewMDMNativePresentation.diagnosticsText(
+      status: BrewMDMAppStatus(snapshot: awaitingApproval),
+      snapshot: awaitingApproval,
+      connection: .connected,
+      isSnapshotStale: false
+    )
+    let enrolledDiagnostics = BrewMDMNativePresentation.diagnosticsText(
+      status: .enrolled,
+      snapshot: enrolled,
+      connection: .connected,
+      isSnapshotStale: false
+    )
+
+    for diagnostics in [awaitingApprovalDiagnostics, enrolledDiagnostics] {
+      #expect(!diagnostics.contains(locatorCodeSentinel))
+      #expect(!diagnostics.contains(verificationURISentinel))
+      #expect(!diagnostics.contains(String(locatorExpirySentinel)))
+      #expect(!diagnostics.contains(operationIDSentinel.uuidString))
+    }
+    #expect(awaitingApprovalDiagnostics.contains("connection: connected"))
+    #expect(awaitingApprovalDiagnostics.contains("state: awaiting-approval"))
+    #expect(awaitingApprovalDiagnostics.contains("snapshotState: awaiting-approval"))
+    #expect(enrolledDiagnostics.contains("state: enrolled"))
+    #expect(
+      enrolledDiagnostics.contains(
+        "activeOperation: install formula homebrew/core/diagnostic-target running"
+      )
+    )
+  }
+
   @Test("includes terminal completion timestamps in diagnostics")
   func diagnosticsIncludeTerminalFinishedAt() throws {
     let finishedAt: UInt64 = 1_785_751_800
