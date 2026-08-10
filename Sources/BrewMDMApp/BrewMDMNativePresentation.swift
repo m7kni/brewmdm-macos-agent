@@ -88,6 +88,15 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum BrewMDMNativePresentation {
+  static let enrollmentApprovalSteps = [
+    "Send the code to whoever administers your Macs.",
+    "They approve this Mac in the BrewMDM console. It cannot be approved here.",
+    "You get a notification, and the menu-bar icon stops asking for approval.",
+  ]
+
+  static let enrollmentCloseableGuidance =
+    "You can close this window. BrewMDM keeps waiting in the menu bar."
+
   static func menuBar(
     status: BrewMDMAppStatus,
     snapshot: BrewMDMDaemonStatusSnapshot?,

@@ -89,6 +89,35 @@ enum BrewMDMEnrollmentAccessibility {
   }
 }
 
+enum BrewMDMOperationAccessibility {
+  static func announcements(
+    previous: BrewMDMDaemonStatusSnapshot?,
+    current: BrewMDMDaemonStatusSnapshot
+  ) -> [String] {
+    guard let previous else { return [] }
+    var values: [String] = []
+
+    if let recent = current.recentOperation,
+      previous.recentOperation?.operationID != recent.operationID
+        || previous.recentOperation?.state != recent.state
+    {
+      values.append(
+        "\(recent.targetIdentity), \(BrewMDMNativePresentation.operationState(recent.state).title)"
+      )
+    }
+
+    if let active = current.activeOperation,
+      active.state == .running,
+      previous.activeOperation?.operationID != active.operationID
+        || previous.activeOperation?.state != active.state
+    {
+      values.append(BrewMDMNativePresentation.operationTitle(active))
+    }
+
+    return values
+  }
+}
+
 enum BrewMDMDaemonConnectionPresentation: Equatable, Sendable {
   case connected
   case disconnected
@@ -298,6 +327,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
       snapshot = refreshedSnapshot
       isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
+      for announcement in BrewMDMOperationAccessibility.announcements(
+        previous: previousSnapshot,
+        current: refreshedSnapshot
+      ) {
+        AccessibilityNotification.Announcement(announcement).post()
+      }
       for notification in BrewMDMNotificationTransition.notifications(
         previous: previousSnapshot,
         current: refreshedSnapshot

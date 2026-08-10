@@ -148,6 +148,57 @@ struct BrewMDMNativePresentationTests {
     #expect(BrewMDMNativePresentation.operationTitle(terminal) == "Uninstall")
   }
 
+  @Test("announces only observed operation start and finish transitions")
+  func operationAccessibilityAnnouncements() throws {
+    let operationID = UUID(uuidString: "10000000-0000-4000-8000-000000000011")!
+    let nextOperationID = UUID(uuidString: "10000000-0000-4000-8000-000000000012")!
+    let idle = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: nil,
+      recentOperation: nil
+    )
+    let running = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: try operationSummary(id: operationID, operation: .install, state: .running),
+      recentOperation: nil
+    )
+    let finished = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: nil,
+      recentOperation: try operationSummary(id: operationID, operation: .install, state: .succeeded)
+    )
+    let nextRunning = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: try operationSummary(
+        id: nextOperationID, operation: .uninstall, state: .running),
+      recentOperation: finished.recentOperation
+    )
+
+    #expect(BrewMDMOperationAccessibility.announcements(previous: nil, current: running).isEmpty)
+    #expect(
+      BrewMDMOperationAccessibility.announcements(previous: idle, current: running)
+        == ["Installing homebrew/core/example"]
+    )
+    #expect(
+      BrewMDMOperationAccessibility.announcements(previous: running, current: running).isEmpty
+    )
+    #expect(
+      BrewMDMOperationAccessibility.announcements(previous: running, current: finished)
+        == ["homebrew/core/example, Succeeded"]
+    )
+    #expect(
+      BrewMDMOperationAccessibility.announcements(previous: finished, current: finished).isEmpty
+    )
+    #expect(
+      BrewMDMOperationAccessibility.announcements(previous: finished, current: nextRunning)
+        == ["Removing homebrew/core/example"]
+    )
+  }
+
   @Test("never presents an operation retained in a stale snapshot as live")
   func staleOperationDoesNotOverrideDisconnectedState() throws {
     let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
@@ -300,6 +351,21 @@ struct BrewMDMNativePresentationTests {
           detail: "It is enrolled, but it is not in line with policy.",
           tone: .warning
         )
+    )
+  }
+
+  @Test("keeps the exact enrollment approval sequence and closeable-window guidance")
+  func enrollmentGuidance() {
+    #expect(
+      BrewMDMNativePresentation.enrollmentApprovalSteps == [
+        "Send the code to whoever administers your Macs.",
+        "They approve this Mac in the BrewMDM console. It cannot be approved here.",
+        "You get a notification, and the menu-bar icon stops asking for approval.",
+      ]
+    )
+    #expect(
+      BrewMDMNativePresentation.enrollmentCloseableGuidance
+        == "You can close this window. BrewMDM keeps waiting in the menu bar."
     )
   }
 
@@ -503,6 +569,21 @@ struct BrewMDMNativePresentationTests {
       targetIdentity: target,
       state: .running,
       finishedAt: nil
+    )
+  }
+
+  private func operationSummary(
+    id: UUID,
+    operation: HomebrewPolicyOperationV1,
+    state: BrewMDMDaemonOperationState
+  ) throws -> BrewMDMDaemonOperationSummary {
+    try BrewMDMDaemonOperationSummary(
+      operationID: id,
+      operation: operation,
+      targetKind: .formula,
+      targetIdentity: "homebrew/core/example",
+      state: state,
+      finishedAt: state == .running ? nil : 1_785_751_800
     )
   }
 

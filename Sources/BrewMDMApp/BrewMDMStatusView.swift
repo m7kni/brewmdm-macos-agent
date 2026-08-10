@@ -487,6 +487,25 @@ struct BrewMDMMainView: View {
             }
             Button("Copy code") { copy(presentation.locatorCode) }
               .buttonStyle(.borderedProminent)
+            Divider()
+            Text("What happens next")
+              .font(.headline)
+            ForEach(
+              Array(BrewMDMNativePresentation.enrollmentApprovalSteps.enumerated()),
+              id: \.offset
+            ) { index, step in
+              HStack(alignment: .firstTextBaseline) {
+                Text("\(index + 1).")
+                  .monospacedDigit()
+                  .foregroundStyle(.secondary)
+                  .accessibilityHidden(true)
+                Text(step)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            Text(BrewMDMNativePresentation.enrollmentCloseableGuidance)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
             Text(
               "A new code is issued when this one expires. Nothing is installed or changed until this Mac is approved."
             )
