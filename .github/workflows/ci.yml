@@ -61,7 +61,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Scripts/check-package-policy.test.sh
           Scripts/check-ci-policy.test.sh
           Scripts/check-release-workflow-policy.test.sh
           Scripts/check-containment-composition.test.sh
@@ -82,6 +81,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          Scripts/check-package-policy.test.sh
           Installer/test-service-bootstrap.sh
 
   installer-uninstall:

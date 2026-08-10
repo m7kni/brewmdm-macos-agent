@@ -58,6 +58,8 @@ test "$(grep -Fxc '          test -x /bin/chmod' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          test -x /bin/sh' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          Installer/test-brewmdm-uninstall.sh' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          Installer/test-service-bootstrap.sh' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          Scripts/check-package-policy.test.sh' "$workflow")" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '          Scripts/check-package-policy.test.sh')" -eq 1 || fail
 
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail

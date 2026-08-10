@@ -107,4 +107,8 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
 expect_failure unpinned-extra-action "$temporary_root/ci.yml"
 
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^          Scripts\/check-package-policy\.test\.sh\n//m' "$temporary_root/ci.yml"
+expect_failure missing-package-policy-check "$temporary_root/ci.yml"
+
 echo 'private dependency CI policy tests passed'
