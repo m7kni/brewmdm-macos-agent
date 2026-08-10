@@ -57,6 +57,19 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
     }
 
     package func run() async {
+        // Said once, before any poll: which trust lineage this build actually
+        // verifies against, asked of the verifier itself rather than of any
+        // proxy for it. macos-agent#47 was a daemon compiled for the production
+        // lineage inside a package labelled `test`, and every signal the system
+        // emitted agreed with the label.
+        logger.record(
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .endpointUpdateTrustLineage,
+                lineage: BrewMDMDaemonEndpointUpdateSignatureVerifier().trustLineage
+                    == .testOnly ? .testOnly : .production
+            )
+        )
         while !Task.isCancelled {
             var pollAfterSeconds = UInt64(
                 EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds

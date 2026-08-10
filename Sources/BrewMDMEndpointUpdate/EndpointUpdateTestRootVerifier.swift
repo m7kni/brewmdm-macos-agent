@@ -97,7 +97,19 @@ package protocol EndpointUpdateRollbackFloorStore: Sendable {
     func current() throws -> UInt64?
 }
 
+/// Which project-release trust lineage a build verifies against.
+package enum EndpointUpdateTrustLineage: String, Equatable, Sendable {
+    case testOnly = "test-only"
+    case production
+}
+
 package protocol EndpointUpdateSignatureVerifier: Sendable {
+    /// The lineage this verifier accepts, so the running process can state it
+    /// rather than leave it to be inferred. Every proxy for this value -- the
+    /// package receipt, the linked modules, `BrewMDMAgentBuild.variant` -- said
+    /// `test` while the daemon's verifier was compiled for `production`, and
+    /// nothing the agent emitted could report the difference (macos-agent#47).
+    var trustLineage: EndpointUpdateTrustLineage { get }
     /// Verifies a manifest that has already been decoded.
     ///
     /// The decoded value is the unit of verification because the signature
@@ -160,9 +172,11 @@ package enum EndpointUpdateProductionRootVerifier {
         (try? EndpointUpdateProtocolV1.verifyRollbackDirective(directive)) == true
     }
 
+    package static let trustLineage = EndpointUpdateTrustLineage.production
+
     package static func carriesProjectReleaseRoot(_ id: String) -> Bool {
         EndpointUpdateTrustRootsV1.projectReleaseRoots.contains {
-            $0.id == id && $0.eligibility == "production"
+            $0.id == id && $0.eligibility == trustLineage.rawValue
         }
     }
 
@@ -177,6 +191,10 @@ package enum EndpointUpdateProductionRootVerifier {
 
 package struct EndpointUpdateProductionRootSignatureVerifier: EndpointUpdateSignatureVerifier {
     package init() {}
+
+    package var trustLineage: EndpointUpdateTrustLineage {
+        EndpointUpdateProductionRootVerifier.trustLineage
+    }
 
     package func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
         EndpointUpdateProductionRootVerifier.verifyManifest(manifest)
@@ -203,9 +221,11 @@ package enum EndpointUpdateTestRootVerifier {
         (try? EndpointUpdateTestTrustV1.verifyRollbackDirectiveTestVector(directive)) == true
     }
 
+    package static let trustLineage = EndpointUpdateTrustLineage.testOnly
+
     package static func carriesProjectReleaseRoot(_ id: String) -> Bool {
         EndpointUpdateTrustRootsV1.projectReleaseRoots.contains {
-            $0.id == id && $0.eligibility == "test-only"
+            $0.id == id && $0.eligibility == trustLineage.rawValue
         }
     }
 
@@ -220,6 +240,10 @@ package enum EndpointUpdateTestRootVerifier {
 
 package struct EndpointUpdateTestRootSignatureVerifier: EndpointUpdateSignatureVerifier {
     package init() {}
+
+    package var trustLineage: EndpointUpdateTrustLineage {
+        EndpointUpdateTestRootVerifier.trustLineage
+    }
 
     package func verifyManifest(_ manifest: EndpointUpdateManifestV1) -> Bool {
         EndpointUpdateTestRootVerifier.verifyManifest(manifest)

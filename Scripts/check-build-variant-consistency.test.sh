@@ -51,26 +51,35 @@ expect_failure build-target-renamed "$temporary_root/Package.swift"
 
 expect_failure missing-manifest "$temporary_root/absent-manifest.swift"
 
-# The artifact half needs a built daemon. It is the load-bearing assertion, so
-# it is exercised whenever one is present rather than skipped for convenience.
+# The artifact half, against whatever daemon is already built. Its variant is
+# deliberately NOT assumed: Packaging/test-package-skeleton.sh rebuilds
+# .build/release as `production` on its way past, so after any full gate run the
+# binary on disk disagrees with BREWMDM_BUILD_VARIANT. Assuming otherwise made
+# this test fail against a correct checker, which is its own small lesson about
+# inferring a build's variant from anything but the build.
+#
+# Exactly one of the two variants must be accepted. That proves the checker
+# reads the artifact rather than echoing the request, without a rebuild and
+# without caring which variant happens to be sitting there.
 for configuration in release debug; do
   binary="$repo_root/.build/$configuration/brewmdmd"
   test -x "$binary" || continue
 
-  variant=${BREWMDM_BUILD_VARIANT:-production}
-  "$checker" "$repo_root/Package.swift" "$binary" "$variant" >/dev/null
-
-  # Asking for the other variant must be refused by the same binary, which is
-  # what proves the check reads the artifact rather than the request.
-  case "$variant" in
-    test) opposite=production ;;
-    *) opposite=test ;;
-  esac
-  expect_failure "artifact-$configuration-$opposite" \
-    "$repo_root/Package.swift" "$binary" "$opposite"
+  accepted=0
+  for variant in test production; do
+    if "$checker" "$repo_root/Package.swift" "$binary" "$variant" >/dev/null 2>&1; then
+      accepted=$((accepted + 1))
+    fi
+  done
+  test "$accepted" -eq 1 || {
+    echo "artifact check accepted $accepted of 2 variants for $configuration" >&2
+    exit 1
+  }
 
   expect_failure "artifact-$configuration-unknown-variant" \
     "$repo_root/Package.swift" "$binary" staging
+  expect_failure "artifact-$configuration-absent-binary" \
+    "$repo_root/Package.swift" "$repo_root/.build/$configuration/absent" test
   break
 done
 

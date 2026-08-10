@@ -432,6 +432,7 @@ private struct PackageFixtureSignatureVerifier: EndpointUpdateSignatureVerifier 
     func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
     func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
     func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    var trustLineage: EndpointUpdateTrustLineage { .testOnly }
 }
 
 private struct PackageFixtureAssessor: EndpointUpdatePackageAssessing {

@@ -19,6 +19,28 @@ struct EndpointUpdateTestRootVerifierTests {
         #expect(EndpointUpdateProductionRootVerifier.verifyManifestTransport(transport) == nil)
     }
 
+    @Test("each verifier reports the lineage it actually accepts")
+    func reportsItsOwnTrustLineage() throws {
+        // The daemon logs this at startup, and it is the only signal that would
+        // have named macos-agent#47 outright: everything else in the system --
+        // the receipt, the linked modules, the agent build record -- reports the
+        // requested variant rather than the compiled one.
+        #expect(EndpointUpdateTestRootSignatureVerifier().trustLineage == .testOnly)
+        #expect(EndpointUpdateProductionRootSignatureVerifier().trustLineage == .production)
+
+        // The lineage and the roots a verifier will consult must be the same
+        // fact, not two facts that happen to agree.
+        let manifest = try endpointUpdateTestVector().manifest
+        #expect(
+            EndpointUpdateTestRootSignatureVerifier()
+                .carriesProjectReleaseRoot(manifest.projectTrustRootId)
+        )
+        #expect(
+            !EndpointUpdateProductionRootSignatureVerifier()
+                .carriesProjectReleaseRoot(manifest.projectTrustRootId)
+        )
+    }
+
     @Test("rejects malformed and tampered manifest transports")
     func rejectsMalformedAndTamperedManifests() throws {
         var tampered = try endpointUpdateTestVector().manifest

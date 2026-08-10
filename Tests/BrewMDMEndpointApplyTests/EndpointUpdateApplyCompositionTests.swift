@@ -1040,6 +1040,7 @@ private struct RecordingApplyVerifier: EndpointUpdateSignatureVerifier {
 
     func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { false }
     func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    var trustLineage: EndpointUpdateTrustLineage { .testOnly }
 }
 
 private struct RecordingApplyAssessor: EndpointUpdatePackageAssessing {

@@ -45,6 +45,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case rootHelperRequestCompleted = "root-helper-request-completed"
     case rootHelperRequestRefused = "root-helper-request-refused"
     case endpointUpdatePollFailed = "endpoint-update-poll-failed"
+    case endpointUpdateTrustLineage = "endpoint-update-trust-lineage"
 
     fileprivate var level: BrewMDMEndpointLogLevel {
         switch self {
@@ -64,7 +65,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
              .operationOfferWebSocketReceived, .operationOfferLongPollReceived,
              .operationOfferLongPollFallback, .operationStarted, .operationTerminal,
              .catalogueRequestSucceeded, .selfInstallRequestSucceeded,
-             .containmentStarted, .containmentTerminal, .rootHelperStarted:
+             .containmentStarted, .containmentTerminal, .rootHelperStarted,
+             .endpointUpdateTrustLineage:
             .info
         }
     }
@@ -222,6 +224,18 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     }
 }
 
+/// Which trust lineage a build actually verifies against.
+///
+/// Recorded at startup so the running process states the value its decisions
+/// are made from, rather than a nearby proxy for it. On macos-agent#47 the
+/// package receipt, the linked modules and `BrewMDMAgentBuild.variant` all said
+/// `test` while the daemon's verifier was compiled for `production`, and every
+/// signal that existed agreed with the proxy.
+package enum BrewMDMEndpointLogTrustLineage: String, Equatable, Sendable {
+    case testOnly = "test-only"
+    case production
+}
+
 package enum BrewMDMEndpointLogDisposition: String, Equatable, Sendable {
     case succeeded
     case failed
@@ -283,6 +297,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     /// cannot say whether the endpoint and the signer framed the same bytes,
     /// and that question cost three notarised builds to leave open.
     package let digest: String?
+    package let lineage: BrewMDMEndpointLogTrustLineage?
 
     package init(
         component: BrewMDMEndpointLogComponent,
@@ -290,7 +305,8 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         stage: BrewMDMEndpointLogStage? = nil,
         cause: BrewMDMEndpointLogCause? = nil,
         disposition: BrewMDMEndpointLogDisposition? = nil,
-        digest: String? = nil
+        digest: String? = nil,
+        lineage: BrewMDMEndpointLogTrustLineage? = nil
     ) {
         self.component = component
         self.event = event
@@ -298,6 +314,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         self.cause = cause
         self.disposition = disposition
         self.digest = digest
+        self.lineage = lineage
     }
 
     package var level: BrewMDMEndpointLogLevel { event.level }
@@ -308,6 +325,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         if let cause { fields.append("cause=\(cause.value)") }
         if let disposition { fields.append("disposition=\(disposition.rawValue)") }
         if let digest { fields.append("digest=\(digest)") }
+        if let lineage { fields.append("lineage=\(lineage.rawValue)") }
         return fields.joined(separator: " ")
     }
 }

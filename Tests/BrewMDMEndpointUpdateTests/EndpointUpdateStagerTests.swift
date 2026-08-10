@@ -569,6 +569,7 @@ private struct FixtureSignatureVerifier: EndpointUpdateSignatureVerifier {
     func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
     func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
     func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    var trustLineage: EndpointUpdateTrustLineage { .testOnly }
 }
 
 private struct ExactManifestSignatureVerifier: EndpointUpdateSignatureVerifier {
@@ -580,6 +581,7 @@ private struct ExactManifestSignatureVerifier: EndpointUpdateSignatureVerifier {
 
     func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { false }
     func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    var trustLineage: EndpointUpdateTrustLineage { .testOnly }
 }
 
 private final class TestDirectory {

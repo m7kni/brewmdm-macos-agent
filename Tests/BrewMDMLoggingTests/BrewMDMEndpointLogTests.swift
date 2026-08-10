@@ -15,6 +15,18 @@ struct BrewMDMEndpointLogTests {
         #expect(record.message == "event=policy-reconciliation-refused cause=policy-authority-changed")
     }
 
+    @Test("the trust lineage a build verifies against is stated, not inferred")
+    func trustLineageRendering() throws {
+        let record = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .endpointUpdateTrustLineage,
+            lineage: .production
+        )
+
+        #expect(record.level == .info)
+        #expect(record.message == "event=endpoint-update-trust-lineage lineage=production")
+    }
+
     @Test("bounded HTTP causes reject values outside the protocol status range")
     func boundedHTTPStatus() throws {
         #expect(BrewMDMEndpointLogCause(httpStatusCode: 99) == nil)

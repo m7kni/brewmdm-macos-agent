@@ -190,6 +190,7 @@ private struct CompositionSignatureVerifier: EndpointUpdateSignatureVerifier {
     func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
     func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
     func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    var trustLineage: EndpointUpdateTrustLineage { .testOnly }
 }
 
 /// Accepts a decoded manifest and refuses every byte-level entry point, so any
@@ -198,6 +199,7 @@ private struct TransportRefusingVerifier: EndpointUpdateSignatureVerifier {
     func verifyManifest(_: EndpointUpdateManifestV1) -> Bool { true }
     func verifyRollbackDirective(_: RollbackDirectiveV1) -> Bool { true }
     func carriesProjectReleaseRoot(_: String) -> Bool { true }
+    var trustLineage: EndpointUpdateTrustLineage { .testOnly }
     func verifyManifestTransport(_: Data) -> EndpointUpdateManifestV1? { nil }
     func verifyRollbackDirectiveTransport(_: Data) -> RollbackDirectiveV1? { nil }
 }
