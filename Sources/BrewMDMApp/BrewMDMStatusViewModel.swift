@@ -339,6 +339,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ) {
         await notifications.deliver(notification)
       }
+      guard generation == refreshGeneration else { return }
       if refreshedSnapshot.state == .enrolled {
         await refreshCatalogue(generation: generation)
       } else {
@@ -482,6 +483,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       let catalogue = try await catalogueClient.catalogue()
       guard generation == refreshGeneration else { return }
       await deliverRequestNotifications(catalogue.requests)
+      guard generation == refreshGeneration else { return }
       lastObservedRequests = Dictionary(
         uniqueKeysWithValues: catalogue.requests.map { ($0.requestId, $0) }
       )

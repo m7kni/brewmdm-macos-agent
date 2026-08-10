@@ -440,6 +440,137 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.status == .enrolled)
     }
 
+    @Test("a stale request notification cannot republish an older catalogue")
+    @MainActor
+    func fencesCatalogueAfterAwaitedRequestNotification() async throws {
+        let pending = Self.catalogueRequest(
+            requestID: "20000000-0000-4000-8000-000000000002",
+            state: .pending
+        )
+        let approved = Self.catalogueRequest(
+            requestID: pending.requestId,
+            state: .approved
+        )
+        let entry = Self.catalogueEntry()
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [entry],
+                requests: [pending],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: pending
+        )
+        let statusGate = RefreshGate()
+        let notificationGate = GatedNotificationDelivery()
+        let model = BrewMDMStatusViewModel(
+            client: GatedStatusClient(gate: statusGate),
+            catalogueClient: catalogue,
+            notifications: notificationGate
+        )
+
+        let seed = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(1)
+        await statusGate.resume(
+            request: 0,
+            with: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        )
+        await seed.value
+        await catalogue.setSnapshot(try BrewMDMDaemonCatalogueSnapshot(
+            entries: [entry],
+            requests: [approved],
+            justificationUTF8BytesMaximum:
+                UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+        ))
+
+        let stale = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(2)
+        await statusGate.resume(
+            request: 1,
+            with: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        )
+        await notificationGate.waitForDeliveryCount(1)
+
+        let current = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(3)
+        await statusGate.resume(
+            request: 2,
+            with: BrewMDMDaemonStatusSnapshot(state: .starting)
+        )
+        await current.value
+        let unavailable = BrewMDMCataloguePresentation.unavailable(
+            reason: "The catalogue becomes available after enrollment."
+        )
+        #expect(model.cataloguePresentation == unavailable)
+
+        await notificationGate.resumeDelivery()
+        await stale.value
+
+        #expect(model.cataloguePresentation == unavailable)
+    }
+
+    @Test("a stale status notification cannot re-enter catalogue loading")
+    @MainActor
+    func fencesCatalogueAfterAwaitedStatusNotification() async throws {
+        let statusGate = RefreshGate()
+        let notificationGate = GatedNotificationDelivery()
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [],
+                requests: [],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(
+                requestID: "20000000-0000-4000-8000-000000000002",
+                state: .pending
+            )
+        )
+        let model = BrewMDMStatusViewModel(
+            client: GatedStatusClient(gate: statusGate),
+            catalogueClient: catalogue,
+            notifications: notificationGate
+        )
+
+        let seed = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(1)
+        await statusGate.resume(
+            request: 0,
+            with: try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+                verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+                locatorCode: "01HJKMNP",
+                expiresAt: 1_785_751_800,
+                locatorRotated: false
+            )
+        )
+        await seed.value
+
+        let stale = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(2)
+        await statusGate.resume(
+            request: 1,
+            with: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        )
+        await notificationGate.waitForDeliveryCount(1)
+
+        let current = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(3)
+        await statusGate.resume(
+            request: 2,
+            with: BrewMDMDaemonStatusSnapshot(state: .starting)
+        )
+        await current.value
+        let unavailable = BrewMDMCataloguePresentation.unavailable(
+            reason: "The catalogue becomes available after enrollment."
+        )
+        #expect(model.cataloguePresentation == unavailable)
+
+        await notificationGate.resumeDelivery()
+        await stale.value
+
+        #expect(model.cataloguePresentation == unavailable)
+    }
+
     @Test("browses the daemon catalogue and asks the server to install a formula")
     @MainActor
     func browsesAndSelfInstallsThroughDaemonClients() async throws {
@@ -959,6 +1090,34 @@ private actor NotificationRecorder: BrewMDMNotificationDelivering {
 
     func deliver(_ notification: BrewMDMCompanionNotification) async {
         values.append(notification)
+    }
+}
+
+private actor GatedNotificationDelivery: BrewMDMNotificationDelivering {
+    private var deliveryCount = 0
+    private var deliveryContinuation: CheckedContinuation<Void, Never>?
+    private var deliveryWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func prepare() async {}
+
+    func deliver(_: BrewMDMCompanionNotification) async {
+        deliveryCount += 1
+        let waiters = deliveryWaiters
+        deliveryWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+        await withCheckedContinuation { deliveryContinuation = $0 }
+    }
+
+    func waitForDeliveryCount(_ count: Int) async {
+        guard deliveryCount < count else { return }
+        await withCheckedContinuation { deliveryWaiters.append($0) }
+    }
+
+    func resumeDelivery() {
+        deliveryContinuation?.resume()
+        deliveryContinuation = nil
     }
 }
 
