@@ -64,17 +64,28 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
             else {
                 throw EndpointUpdateApplyError.persistence
             }
-            let lockDescriptor = openat(
+            var createdLock = false
+            var lockDescriptor = openat(
                 directoryDescriptor,
                 Self.lockName,
-                O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
                 S_IRUSR | S_IWUSR
             )
+            if lockDescriptor >= 0 {
+                createdLock = true
+            } else if errno == EEXIST {
+                lockDescriptor = openat(
+                    directoryDescriptor,
+                    Self.lockName,
+                    O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                )
+            }
             guard lockDescriptor >= 0 else { throw EndpointUpdateApplyError.persistence }
             defer { _ = close(lockDescriptor) }
-            guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
-                  fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
-                  try isSafeFile(lockDescriptor, allowsEmpty: true),
+            guard (!createdLock
+                    || (fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0
+                        && fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0)),
+                  try isSafeFile(lockDescriptor, allowsEmpty: true, requiresEmpty: true),
                   flock(lockDescriptor, LOCK_EX) == 0
             else {
                 throw EndpointUpdateApplyError.persistence
@@ -200,7 +211,11 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         }
     }
 
-    private func isSafeFile(_ descriptor: Int32, allowsEmpty: Bool) throws -> Bool {
+    private func isSafeFile(
+        _ descriptor: Int32,
+        allowsEmpty: Bool,
+        requiresEmpty: Bool = false
+    ) throws -> Bool {
         var status = stat()
         guard fstat(descriptor, &status) == 0 else {
             throw EndpointUpdateApplyError.persistence
@@ -212,6 +227,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
             && status.st_nlink == 1
             && status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
             && (allowsEmpty || status.st_size > 0)
+            && (!requiresEmpty || status.st_size == 0)
     }
 
     private func encode(_ record: Record) throws -> Data {

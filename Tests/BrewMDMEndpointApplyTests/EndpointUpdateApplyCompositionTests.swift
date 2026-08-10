@@ -471,6 +471,122 @@ struct EndpointUpdateApplyCompositionTests {
         #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .exhausted)
     }
 
+    @Test("a permissive pre-existing attempt lock fails closed without mutation")
+    func permissiveAttemptLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-attempts-v1.lock"
+        let recordPath = directory.path + "/endpoint-update-apply-attempts-v1.json"
+        let unsafeMode = mode_t(S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP)
+        #expect(FileManager.default.createFile(atPath: lockPath, contents: Data()))
+        #expect(chown(lockPath, geteuid(), getegid()) == 0)
+        #expect(chmod(lockPath, unsafeMode) == 0)
+        let store = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try store.consumeAttempt(
+                manifestID: "00000000-0000-4000-8000-000000000001",
+                maximumAttempts: 2
+            )
+        }
+
+        var status = stat()
+        #expect(lstat(lockPath, &status) == 0)
+        #expect((status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == unsafeMode)
+        #expect(!FileManager.default.fileExists(atPath: recordPath))
+    }
+
+    @Test("a hard-linked attempt lock fails closed without mutating either link")
+    func hardLinkedAttemptLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-attempts-v1.lock"
+        let linkedPath = directory.path + "/linked-attempt-lock"
+        let recordPath = directory.path + "/endpoint-update-apply-attempts-v1.json"
+        let original = Data("do-not-change".utf8)
+        let originalMode = mode_t(S_IRUSR | S_IWUSR | S_IRGRP)
+        #expect(FileManager.default.createFile(atPath: linkedPath, contents: original))
+        #expect(chown(linkedPath, geteuid(), getegid()) == 0)
+        #expect(chmod(linkedPath, originalMode) == 0)
+        #expect(link(linkedPath, lockPath) == 0)
+        let store = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try store.consumeAttempt(
+                manifestID: "00000000-0000-4000-8000-000000000001",
+                maximumAttempts: 2
+            )
+        }
+
+        var lockStatus = stat()
+        var linkedStatus = stat()
+        #expect(lstat(lockPath, &lockStatus) == 0)
+        #expect(lstat(linkedPath, &linkedStatus) == 0)
+        #expect(lockStatus.st_ino == linkedStatus.st_ino)
+        #expect(lockStatus.st_nlink == 2)
+        #expect((lockStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == originalMode)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: linkedPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: recordPath))
+    }
+
+    @Test("a symlinked attempt lock fails closed without mutating its target")
+    func symlinkedAttemptLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-attempts-v1.lock"
+        let targetPath = directory.path + "/attempt-lock-target"
+        let recordPath = directory.path + "/endpoint-update-apply-attempts-v1.json"
+        let original = Data("do-not-change".utf8)
+        #expect(FileManager.default.createFile(atPath: targetPath, contents: original))
+        #expect(symlink(targetPath, lockPath) == 0)
+        let store = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try store.consumeAttempt(
+                manifestID: "00000000-0000-4000-8000-000000000001",
+                maximumAttempts: 2
+            )
+        }
+
+        #expect(try Data(contentsOf: URL(fileURLWithPath: targetPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: recordPath))
+    }
+
+    @Test("a nonempty pre-existing attempt lock fails closed without mutation")
+    func nonemptyAttemptLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-attempts-v1.lock"
+        let recordPath = directory.path + "/endpoint-update-apply-attempts-v1.json"
+        let original = Data("unexpected-lock-content".utf8)
+        #expect(FileManager.default.createFile(atPath: lockPath, contents: original))
+        #expect(chown(lockPath, geteuid(), getegid()) == 0)
+        #expect(chmod(lockPath, S_IRUSR | S_IWUSR) == 0)
+        let store = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try store.consumeAttempt(
+                manifestID: "00000000-0000-4000-8000-000000000001",
+                maximumAttempts: 2
+            )
+        }
+
+        #expect(try Data(contentsOf: URL(fileURLWithPath: lockPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: recordPath))
+    }
+
     @Test("installer receives only the fixed root package path and closed arguments")
     func spawnsInstallerWithFixedInvocation() throws {
         let boundaries = ApplyBoundaryRecorder()
