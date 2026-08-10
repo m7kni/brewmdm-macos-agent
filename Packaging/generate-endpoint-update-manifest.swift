@@ -3,6 +3,11 @@ import Foundation
 
 private enum ManifestGenerationError: Error {
     case failed
+    /// Carries a reason for the one rejection an operator can act on: a
+    /// compatibility window that would be signed into bytes it can never match.
+    /// Everything else stays deliberately silent -- the other failures involve
+    /// key material, and their inputs are not safe to echo.
+    case rejected(String)
 }
 
 private struct Limits: Decodable {
@@ -357,11 +362,14 @@ private func generate() throws {
               pattern: "^[A-Z0-9]{10}$",
               maximumBytes: limits.developerTeamIdentifierAsciiBytes
           ),
+          // The exact grammar the agent's comparator parses. The previous
+          // pattern admitted `+build` and `_`, which it either ignores or
+          // refuses -- either way the window silently matches nothing.
           [minimumAgentVersion, maximumAgentVersion, minimumMacOSVersion, maximumMacOSVersion]
               .allSatisfy({
                   valid(
                       $0,
-                      pattern: "^[0-9A-Za-z][0-9A-Za-z.+_-]*$",
+                      pattern: "^[0-9]+(\\.[0-9]+)*(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
                       maximumBytes: limits.compatibilityVersionUtf8Bytes
                   )
               }),
@@ -373,6 +381,23 @@ private func generate() throws {
           limits.signatureBytes.isMultiple(of: 2)
     else {
         throw ManifestGenerationError.failed
+    }
+
+    // Every BrewMDM agent version is a semver prerelease (`X.Y.Z-waveN.<sha>`)
+    // and a prerelease sorts BELOW the same release, so a plain `X.Y.Z` floor
+    // excludes the whole fleet and the agent rejects the manifest silently on
+    // every poll. `Scripts/normalize-endpoint-update-window.sh` rewrites the
+    // floor before the build; this is the last gate before the window enters
+    // the signed bytes, after which it cannot be corrected without notarising
+    // another package. The macOS floor is deliberately exempt: macOS versions
+    // are never prereleases, so a plain `26.0` there means what it says.
+    guard minimumAgentVersion.contains("-") else {
+        throw ManifestGenerationError.rejected(
+            """
+            minimumAgentVersion \(minimumAgentVersion) has no prerelease component, \
+            so it excludes every X.Y.Z-waveN.<sha> agent. Use \(minimumAgentVersion)-0.
+            """
+        )
     }
 
     let issuedAt = UInt64(Date().timeIntervalSince1970.rounded(.down))
@@ -433,6 +458,10 @@ private func generate() throws {
 do {
     try generate()
 } catch {
-    FileHandle.standardError.write(Data("endpoint update manifest generation failed\n".utf8))
+    var message = "endpoint update manifest generation failed"
+    if case let ManifestGenerationError.rejected(reason) = error {
+        message += ": \(reason)"
+    }
+    FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(EXIT_FAILURE)
 }

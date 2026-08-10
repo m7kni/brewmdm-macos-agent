@@ -18,6 +18,7 @@ Scripts/check-endpoint-update-authority-policy.test.sh
 Scripts/check-ci-policy.test.sh
 Scripts/check-release-workflow-policy.test.sh
 Scripts/resolve-protocol-root.test.sh
+Scripts/normalize-endpoint-update-window.test.sh
 Scripts/check-containment-composition.test.sh
 Scripts/check-license.sh
 Installer/test-brewmdm-uninstall.sh

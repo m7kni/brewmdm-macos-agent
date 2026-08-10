@@ -156,8 +156,6 @@ test "$(grep -Fxc '            /Library/Keychains/System.keychain \' "$workflow"
 test "$(grep -Fxc '            security list-keychains -d user -s $(cat "$previous_list") || true' "$workflow")" -eq 1 || fail
 
 for input in \
-    minimum_agent_version \
-    maximum_agent_version \
     minimum_macos_version \
     maximum_macos_version \
     channel \
@@ -166,6 +164,35 @@ do
     variable=$(printf '%s' "$input" | tr '[:lower:]' '[:upper:]')
     test "$(grep -Fxc "      BREWMDM_ENDPOINT_UPDATE_$variable: \${{ inputs.$input }}" "$workflow")" -eq 1 || fail
 done
+
+# The two agent-version bounds are the ONLY inputs that reach the signer
+# rewritten. Every BrewMDM version is a semver prerelease, so a plain X.Y.Z
+# floor excludes the entire fleet and the endpoint rejects the manifest in
+# silence -- the defect behind release b79f3e8a.
+#
+# The raw inputs are bound under _INPUT names and the signer consumes the
+# unsuffixed ones, which exist nowhere in the workflow except the file the
+# normalisation step writes. That asymmetry is the whole guarantee: a signer
+# that never read the file finds them unset and stops. Binding the raw input
+# straight to the name the signer reads restores the original defect, so it
+# must fail here.
+for input in minimum_agent_version maximum_agent_version
+do
+    variable=$(printf '%s' "$input" | tr '[:lower:]' '[:upper:]')
+    test "$(grep -Fxc "      BREWMDM_ENDPOINT_UPDATE_${variable}_INPUT: \${{ inputs.$input }}" "$workflow")" -eq 1 || fail
+    test "$(grep -Fc "BREWMDM_ENDPOINT_UPDATE_$variable:" "$workflow")" -eq 0 || fail
+    test "$(grep -Fc "export BREWMDM_ENDPOINT_UPDATE_$variable" "$workflow")" -eq 1 || fail
+done
+test "$(grep -Fxc '      - name: Validate release input and normalise the compatibility window' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          Scripts/normalize-endpoint-update-window.sh > "$RUNNER_TEMP/endpoint-update-window.env"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          . "$RUNNER_TEMP/endpoint-update-window.env"' "$workflow")" -eq 1 || fail
+# It must run BEFORE the repository gate, and therefore before the build and the
+# Apple notarisation. Discovering an unmatchable window afterwards costs a real
+# notarisation and leaves a release that can never be applied.
+test "$(grep -n 'Scripts/normalize-endpoint-update-window.sh' "$workflow" | head -1 | cut -d: -f1)" \
+    -lt "$(grep -n 'run: Scripts/check.sh' "$workflow" | head -1 | cut -d: -f1)" || fail
+normalizer=$(dirname -- "$0")/normalize-endpoint-update-window.sh
+test -x "$normalizer" || fail
 if grep -Fq 'rollout_ring:' "$workflow" || grep -Fq 'inputs.rollout_ring' "$workflow"; then
     fail
 fi

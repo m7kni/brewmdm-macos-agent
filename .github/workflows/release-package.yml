@@ -8,11 +8,17 @@ on:
         required: true
         type: string
       minimum_agent_version:
-        description: Oldest agent version eligible for this update
+        description: >-
+          Oldest agent version eligible. A plain X.Y.Z is normalised to X.Y.Z-0
+          so it admits every X.Y.Z-waveN.<sha> build; written literally it would
+          exclude all of them. See docs/endpoint-update-release.md.
         required: true
         type: string
       maximum_agent_version:
-        description: Newest agent version eligible for this update
+        description: >-
+          Newest agent version eligible. A plain X.Y.Z already admits every
+          X.Y.Z-waveN.<sha> build and is NOT normalised. It must not be below
+          the version being shipped.
         required: true
         type: string
       minimum_macos_version:
@@ -70,8 +76,12 @@ jobs:
       BREWMDM_SIGNING_IDENTITY: 89EEA41CC1E1DF7576830AD80CC3A2A93EDAB864
       BREWMDM_VERSION_INPUT: ${{ inputs.version }}
       BREWMDM_SOURCE_REVISION: ${{ github.sha }}
-      BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION: ${{ inputs.minimum_agent_version }}
-      BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION: ${{ inputs.maximum_agent_version }}
+      # Raw, under _INPUT names. The signer consumes the unsuffixed names, which
+      # exist only in the file the normalisation step writes -- so a signer that
+      # never read that file finds them unset and stops, rather than signing the
+      # un-normalised window that made release b79f3e8a unmatchable.
+      BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION_INPUT: ${{ inputs.minimum_agent_version }}
+      BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION_INPUT: ${{ inputs.maximum_agent_version }}
       BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION: ${{ inputs.minimum_macos_version }}
       BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION: ${{ inputs.maximum_macos_version }}
       BREWMDM_ENDPOINT_UPDATE_CHANNEL: ${{ inputs.channel }}
@@ -102,11 +112,15 @@ jobs:
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-517521da057d1b08f7021aad057b236171adfc83"
 
-      - name: Validate release input
+      # Before the gate, the build and the notarisation, because a window that
+      # cannot match the fleet is only discoverable once a real endpoint has
+      # ignored it for hours -- and by then a real Apple notarisation is spent.
+      - name: Validate release input and normalise the compatibility window
         shell: bash
         run: |
           set -euo pipefail
           [[ "$BREWMDM_VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]
+          Scripts/normalize-endpoint-update-window.sh > "$RUNNER_TEMP/endpoint-update-window.env"
 
       - name: Run complete repository gate
         run: Scripts/check.sh
@@ -291,6 +305,13 @@ jobs:
           # outcome this refuses.
           active_root_count=$(python3 -c 'import json,sys; roots=json.load(open(sys.argv[1]))["official"]["projectRelease"]["active"]; print(sum(1 for root in roots if root["eligibility"] == sys.argv[2]))' "$roots_artifact" "$expected_root_eligibility")
           test "$active_root_count" -eq 1
+          # The effective agent-version window, validated and normalised before
+          # the build. These two names exist nowhere else in the job, so the
+          # signer either reads the checked window or fails on an unset variable.
+          # shellcheck disable=SC1091
+          . "$RUNNER_TEMP/endpoint-update-window.env"
+          export BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION
+          export BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION
           # A ring is rollout metadata, not package input. Generate all three
           # signed manifests only after the one package has been notarised, so
           # canary, early and broad always identify the same release bytes.

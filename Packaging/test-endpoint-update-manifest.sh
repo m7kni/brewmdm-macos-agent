@@ -50,7 +50,7 @@ run_signer() {
     BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$roots" \
     BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$private_key" \
     BREWMDM_ENDPOINT_UPDATE_MANIFEST_OUTPUT="$temporary_directory/manifest.json" \
-    BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION=0.2.0 \
+    BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION="${test_minimum_agent_version:-0.2.0-0}" \
     BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION=0.3.0 \
     BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION=26.0 \
     BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION=27.99 \
@@ -110,6 +110,40 @@ test "$(cat "$temporary_directory/permissions.stderr")" = \
 test ! -e "$temporary_directory/manifest.json"
 
 /bin/chmod 0600 "$private_key"
+# A plain X.Y.Z floor excludes every X.Y.Z-waveN.<sha> agent, which is every
+# agent there is, and the endpoint rejects it silently on each poll. The window
+# is inside the signed bytes, so this must fail here rather than after a
+# notarisation. Unlike every other rejection, it names the correct form: the
+# operator can act on it and no key material is involved.
+/bin/rm -f "$temporary_directory/manifest.json"
+test_minimum_agent_version=0.2.0
+export test_minimum_agent_version
+if BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer \
+    >"$temporary_directory/bare-floor.stdout" 2>"$temporary_directory/bare-floor.stderr"; then
+    echo 'endpoint update signer accepted a floor that excludes every agent' >&2
+    exit 1
+fi
+unset test_minimum_agent_version
+test ! -s "$temporary_directory/bare-floor.stdout"
+grep -Fq 'Use 0.2.0-0.' "$temporary_directory/bare-floor.stderr"
+test ! -e "$temporary_directory/manifest.json"
+
+# A bound the comparator cannot parse makes the window match nothing, with no
+# signal anywhere. Build metadata is excluded from semver precedence, so it
+# looks meaningful and changes nothing.
+test_minimum_agent_version=0.2.0+build
+export test_minimum_agent_version
+if BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer \
+    >"$temporary_directory/metadata-floor.stdout" 2>"$temporary_directory/metadata-floor.stderr"; then
+    echo 'endpoint update signer accepted a floor carrying build metadata' >&2
+    exit 1
+fi
+unset test_minimum_agent_version
+test ! -s "$temporary_directory/metadata-floor.stdout"
+test "$(cat "$temporary_directory/metadata-floor.stderr")" = \
+    'endpoint update manifest generation failed'
+test ! -e "$temporary_directory/manifest.json"
+
 test_build_variant=production
 export test_build_variant
 if BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer \

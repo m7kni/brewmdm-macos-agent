@@ -120,6 +120,59 @@ struct EndpointUpdateStagerTests {
         )
     }
 
+    @Test("a plain floor excludes the prereleases of its own version; the -0 floor admits them")
+    func compatibilityFloorAdmitsPrereleaseAgents() throws {
+        // Every BrewMDM agent version is a semver prerelease, and a prerelease
+        // sorts below the same release, so a plain X.Y.Z floor sorts above the
+        // entire fleet. Release b79f3e8a shipped that way: the endpoint resolved
+        // the manifest on every poll and never once requested the package.
+        // macos-agent#40.
+        func admits(minimum: String, maximum: String, agentVersion: String) throws -> Bool {
+            var fixture = try stagingFixture()
+            fixture.manifest.compatibility.minimumAgentVersion = minimum
+            fixture.manifest.compatibility.maximumAgentVersion = maximum
+            let transport = try JSONEncoder().encode(fixture.manifest)
+            let issuedAt = fixture.manifest.issuedAt
+            let stager = EndpointUpdateStager(
+                store: InMemoryEndpointUpdateStore(),
+                verifier: FixtureSignatureVerifier(),
+                target: EndpointUpdateTarget(
+                    packageIdentifier: fixture.manifest.packageIdentifier,
+                    developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                    agentVersion: agentVersion,
+                    macOSVersion: fixture.target.macOSVersion
+                ),
+                now: { issuedAt }
+            )
+            do {
+                _ = try stager.admit(manifestTransport: transport)
+                return true
+            } catch EndpointUpdateStagingError.rejected {
+                return false
+            }
+        }
+
+        let installed = "0.3.15-wave7.83b8174"
+        #expect(try admits(minimum: "0.3.15", maximum: "0.3.17", agentVersion: installed) == false)
+        #expect(try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: installed))
+
+        // The normalised floor must still exclude what a floor is for.
+        #expect(
+            try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: "0.3.14-wave6.83b8174")
+                == false
+        )
+
+        // The ceiling direction, which fails the same way and is just as silent.
+        // `staged()` re-checks this window against the running agent on every
+        // poll, so once the package is applied the check runs again with the new
+        // version: a bare ceiling at the shipped version admits its prereleases,
+        // one version below rejects them. (The terminal-outcome read is exempt --
+        // `stagedForTerminalOutcome()` skips target matching by design.)
+        let shipped = "0.3.17-wave8.e764f85"
+        #expect(try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: shipped))
+        #expect(try admits(minimum: "0.3.15-0", maximum: "0.3.16", agentVersion: shipped) == false)
+    }
+
     @Test("rejects malformed, duplicate-key, unknown-field, oversized, and signature-tampered transports")
     func rejectsMalformedTransports() throws {
         let fixture = try stagingFixture()

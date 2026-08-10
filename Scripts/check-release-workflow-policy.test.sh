@@ -303,4 +303,46 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^ +test "\$active_root_count" -eq 1\n//m' "$temporary_root/workflow.yml"
 expect_failure unchecked-active-root-count "$temporary_root/workflow.yml" "$packager"
 
+# Binding a raw agent-version input straight to the name the signer reads is the
+# defect that shipped release b79f3e8a: a plain X.Y.Z floor excludes every
+# X.Y.Z-waveN.<sha> agent, and the endpoint rejects it without a word.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION_INPUT:/BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION:/' \
+    "$temporary_root/workflow.yml"
+expect_failure unnormalised-agent-floor "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION_INPUT:/BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION:/' \
+    "$temporary_root/workflow.yml"
+expect_failure unnormalised-agent-ceiling "$temporary_root/workflow.yml" "$packager"
+
+# Dropping the check, or the read of its result, puts the un-normalised window
+# back into the signed bytes.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +Scripts\/normalize-endpoint-update-window\.sh > .*\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure dropped-window-normalisation "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +\. "\$RUNNER_TEMP\/endpoint-update-window\.env"\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure unsourced-window "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +export BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure unexported-window-floor "$temporary_root/workflow.yml" "$packager"
+
+# Moving the check after the gate means an unmatchable window is only found once
+# a real Apple notarisation has already been spent on it.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +Scripts\/normalize-endpoint-update-window\.sh > .*\n//m' \
+    "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/^( +)(\. "\$RUNNER_TEMP\/endpoint-update-window\.env"\n)/$1Scripts\/normalize-endpoint-update-window.sh > "\$RUNNER_TEMP\/endpoint-update-window.env"\n$1$2/m' \
+    "$temporary_root/workflow.yml"
+expect_failure late-window-normalisation "$temporary_root/workflow.yml" "$packager"
+
 echo 'restricted release workflow policy tests passed'
