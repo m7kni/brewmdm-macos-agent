@@ -70,6 +70,88 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.statusLabel == "Needs attention")
     }
 
+    @Test("uses the approved labels for approval and unavailable states")
+    @MainActor
+    func usesApprovedStatusLabels() async throws {
+        let awaiting = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=K7Q4M2XZ",
+            locatorCode: "K7Q4M2XZ",
+            expiresAt: 1_000,
+            locatorRotated: false
+        )
+        let awaitingModel = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: awaiting))
+        let unavailableModel = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: nil))
+
+        await awaitingModel.refresh()
+        await unavailableModel.refresh()
+
+        #expect(awaitingModel.statusLabel == "Waiting for approval")
+        #expect(unavailableModel.statusLabel == "Status is unavailable")
+    }
+
+    @Test("shares one enrollment-expiry announcement sequence across surfaces")
+    @MainActor
+    func announcesEnrollmentExpiryThresholdsOnce() {
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .starting))
+        )
+        let expiry: UInt64 = 1_000
+
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 699)
+        ) == nil)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 700)
+        ) == BrewMDMEnrollmentAccessibility.fiveMinutesAnnouncement)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 699)
+        ) == nil)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 700)
+        ) == nil)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 899)
+        ) == nil)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 941)
+        ) == BrewMDMEnrollmentAccessibility.oneMinuteAnnouncement)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: expiry,
+            now: Date(timeIntervalSince1970: 1_000)
+        ) == BrewMDMEnrollmentAccessibility.expiredAnnouncement)
+    }
+
+    @Test("uses the most urgent crossed enrollment threshold and resets for a new expiry")
+    @MainActor
+    func handlesSkippedAndReissuedEnrollmentExpiry() {
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .starting))
+        )
+
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: 1_000,
+            now: Date(timeIntervalSince1970: 699)
+        ) == nil)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: 1_000,
+            now: Date(timeIntervalSince1970: 1_000)
+        ) == BrewMDMEnrollmentAccessibility.expiredAnnouncement)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: 1_050,
+            now: Date(timeIntervalSince1970: 1_000)
+        ) == nil)
+        #expect(model.enrollmentExpiryAnnouncement(
+            expiresAt: 1_050,
+            now: Date(timeIntervalSince1970: 1_001)
+        ) == nil)
+    }
+
     @Test("the refresh loop consumes the generated companion runtime cadence")
     @MainActor
     func refreshLoopUsesGeneratedCadence() async {
@@ -538,8 +620,8 @@ struct BrewMDMStatusViewModelTests {
 
         #expect(await notifications.values == [
             BrewMDMCompanionNotification(
-                title: "Software request updated",
-                body: "Your request for homebrew/core/tree was approved for policy activation."
+                title: "Software request approved",
+                body: "homebrew/core/tree was approved. You can install it from Catalogue."
             ),
         ])
 
@@ -565,6 +647,50 @@ struct BrewMDMStatusViewModelTests {
             justificationUTF8BytesMaximum:
                 UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
         ))
+    }
+
+    @Test("uses the exact request outcome notification copy and keeps pending silent")
+    @MainActor
+    func mapsRequestOutcomeNotifications() {
+        let approved = Self.catalogueRequest(
+            requestID: "10000000-0000-4000-8000-000000000001",
+            state: .approved
+        )
+        let rejectedWithReason = Self.catalogueRequest(
+            requestID: "20000000-0000-4000-8000-000000000002",
+            state: .rejected,
+            rejectionReason: "Not approved for this team."
+        )
+        let rejectedWithoutReason = Self.catalogueRequest(
+            requestID: "30000000-0000-4000-8000-000000000003",
+            state: .rejected
+        )
+        let withdrawn = Self.catalogueRequest(
+            requestID: "40000000-0000-4000-8000-000000000004",
+            state: .withdrawn
+        )
+        let pending = Self.catalogueRequest(
+            requestID: "50000000-0000-4000-8000-000000000005",
+            state: .pending
+        )
+
+        #expect(BrewMDMStatusViewModel.requestNotification(for: approved) == .init(
+            title: "Software request approved",
+            body: "homebrew/core/tree was approved. You can install it from Catalogue."
+        ))
+        #expect(BrewMDMStatusViewModel.requestNotification(for: rejectedWithReason) == .init(
+            title: "Software request rejected",
+            body: "homebrew/core/tree was rejected: Not approved for this team."
+        ))
+        #expect(BrewMDMStatusViewModel.requestNotification(for: rejectedWithoutReason) == .init(
+            title: "Software request rejected",
+            body: "homebrew/core/tree was rejected."
+        ))
+        #expect(BrewMDMStatusViewModel.requestNotification(for: withdrawn) == .init(
+            title: "Software request withdrawn",
+            body: "homebrew/core/tree was withdrawn before it was decided."
+        ))
+        #expect(BrewMDMStatusViewModel.requestNotification(for: pending) == nil)
     }
 
     @Test("presents a catalogue request failure with its cause and a failure outcome")
@@ -649,7 +775,8 @@ struct BrewMDMStatusViewModelTests {
     private static func catalogueRequest(
         requestID: String,
         state: CatalogueRequestStateV1,
-        identity: String = "homebrew/core/tree"
+        identity: String = "homebrew/core/tree",
+        rejectionReason: String? = nil
     ) -> CatalogueRequestV1 {
         CatalogueRequestV1(
             requestId: requestID,
@@ -665,7 +792,7 @@ struct BrewMDMStatusViewModelTests {
             stateChangedAt: state == .pending ? 1_700_000_000 : 1_700_000_100,
             stateChangedByUserId:
                 state == .approved ? "60000000-0000-4000-8000-000000000006" : nil,
-            rejectionReason: nil,
+            rejectionReason: rejectionReason,
             proposedPolicyRevisionId:
                 state == .approved ? "70000000-0000-4000-8000-000000000007" : nil
         )

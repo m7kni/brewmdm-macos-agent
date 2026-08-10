@@ -105,8 +105,8 @@ struct BrewMDMFirstRunTests {
     #expect(flow.step == .live)
     #expect(BrewMDMFirstRunCopy.rotation ==
       "A new code is issued when this one expires. Anything you shared before then stops working.")
-    #expect(BrewMDMFirstRunPresentation.countdown(expiresAt: 100, now: Date(timeIntervalSince1970: 99)) == "0m 1s")
-    #expect(BrewMDMFirstRunPresentation.spelledOut("K7Q-4M2-XZ9") ==
+    #expect(BrewMDMEnrollmentAccessibility.countdown(expiresAt: 100, now: Date(timeIntervalSince1970: 99)) == "0m 1s")
+    #expect(BrewMDMEnrollmentAccessibility.spelledOut("K7Q-4M2-XZ9") ==
       "K, 7, Q, dash, 4, M, 2, dash, X, Z, 9")
   }
 
@@ -156,7 +156,7 @@ struct BrewMDMFirstRunTests {
 
   @Test("the countdown clamps at zero and does not imply progress")
   func clampsCountdown() {
-    #expect(BrewMDMFirstRunPresentation.countdown(expiresAt: 100, now: Date(timeIntervalSince1970: 101)) == "0m 0s")
+    #expect(BrewMDMEnrollmentAccessibility.countdown(expiresAt: 100, now: Date(timeIntervalSince1970: 101)) == "0m 0s")
   }
 
   @Test("the first-run symbols remain native SF Symbols")

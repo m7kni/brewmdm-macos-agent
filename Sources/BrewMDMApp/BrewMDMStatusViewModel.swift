@@ -1,3 +1,4 @@
+import Accessibility
 import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
@@ -50,6 +51,42 @@ struct BrewMDMEnrollmentPresentation: Equatable, Sendable {
   let locatorRotated: Bool
 
   var verificationURL: URL? { URL(string: verificationURI) }
+}
+
+enum BrewMDMEnrollmentAccessibility {
+  static let fiveMinutesAnnouncement = "Enrollment code expires in five minutes."
+  static let oneMinuteAnnouncement = "Enrollment code expires in one minute."
+  static let expiredAnnouncement = "Enrollment code expired."
+
+  static func spelledOut(_ value: String) -> String {
+    value.map { $0 == "-" ? "dash" : String($0) }.joined(separator: ", ")
+  }
+
+  static func remaining(expiresAt: UInt64, now: Date) -> UInt64 {
+    let nowSeconds = UInt64(max(0, now.timeIntervalSince1970.rounded(.down)))
+    return expiresAt > nowSeconds ? expiresAt - nowSeconds : 0
+  }
+
+  static func countdown(expiresAt: UInt64, now: Date) -> String {
+    let remaining = remaining(expiresAt: expiresAt, now: now)
+    return "\(remaining / 60)m \(remaining % 60)s"
+  }
+
+  static func label(code: String, expiresAt: UInt64, now: Date) -> String {
+    "Enrollment code, \(spelledOut(code)), expires in \(countdown(expiresAt: expiresAt, now: now))"
+  }
+
+  static func announcement(previousRemaining: UInt64?, remaining: UInt64) -> String? {
+    guard let previousRemaining else { return nil }
+    let thresholds: [(UInt64, String)] = [
+      (0, expiredAnnouncement),
+      (60, oneMinuteAnnouncement),
+      (300, fiveMinutesAnnouncement),
+    ]
+    return thresholds.first { threshold, _ in
+      previousRemaining > threshold && remaining <= threshold
+    }?.1
+  }
 }
 
 enum BrewMDMDaemonConnectionPresentation: Equatable, Sendable {
@@ -124,6 +161,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
   private var refreshGeneration = 0
   private var lastObservedSnapshot: BrewMDMDaemonStatusSnapshot?
   private var lastObservedRequests: [String: CatalogueRequestV1] = [:]
+  private var enrollmentExpiryObservation:
+    (
+      expiresAt: UInt64,
+      remaining: UInt64,
+      announced: Set<String>
+    )?
 
   static let statusRefreshIntervalSeconds = UInt64(
     CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds
@@ -189,7 +232,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
     case .starting:
       "Starting"
     case .awaitingApproval:
-      "Approval needed"
+      "Waiting for approval"
     case .enrolled:
       "Enrolled"
     case .notConverging:
@@ -197,12 +240,39 @@ final class BrewMDMStatusViewModel: ObservableObject {
     case .failedClosed:
       "Blocked"
     case .unavailable:
-      "Daemon unavailable"
+      "Status is unavailable"
     }
   }
 
   func prepareNotifications() async {
     await notifications.prepare()
+  }
+
+  func enrollmentExpiryAnnouncement(expiresAt: UInt64, now: Date) -> String? {
+    let remaining = BrewMDMEnrollmentAccessibility.remaining(expiresAt: expiresAt, now: now)
+    guard var previous = enrollmentExpiryObservation, previous.expiresAt == expiresAt else {
+      enrollmentExpiryObservation = (expiresAt, remaining, [])
+      return nil
+    }
+    let monotonicRemaining = min(previous.remaining, remaining)
+    let announcement = BrewMDMEnrollmentAccessibility.announcement(
+      previousRemaining: previous.remaining,
+      remaining: monotonicRemaining
+    )
+    previous.remaining = monotonicRemaining
+    guard let announcement, previous.announced.insert(announcement).inserted else {
+      enrollmentExpiryObservation = previous
+      return nil
+    }
+    enrollmentExpiryObservation = previous
+    return announcement
+  }
+
+  func postEnrollmentExpiryAnnouncement(expiresAt: UInt64, now: Date) {
+    guard let announcement = enrollmentExpiryAnnouncement(expiresAt: expiresAt, now: now) else {
+      return
+    }
+    AccessibilityNotification.Announcement(announcement).post()
   }
 
   func run() async {
@@ -449,6 +519,31 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
   }
 
+  static func requestNotification(
+    for request: CatalogueRequestV1
+  ) -> BrewMDMCompanionNotification? {
+    let title: String
+    let body: String
+    switch request.state {
+    case .approved:
+      title = "Software request approved"
+      body = "\(request.identity) was approved. You can install it from Catalogue."
+    case .rejected:
+      title = "Software request rejected"
+      if let rejectionReason = request.rejectionReason {
+        body = "\(request.identity) was rejected: \(rejectionReason)"
+      } else {
+        body = "\(request.identity) was rejected."
+      }
+    case .withdrawn:
+      title = "Software request withdrawn"
+      body = "\(request.identity) was withdrawn before it was decided."
+    case .pending:
+      return nil
+    }
+    return BrewMDMCompanionNotification(title: title, body: body)
+  }
+
   private func deliverRequestNotifications(_ current: [CatalogueRequestV1]) async {
     for request in current {
       guard let previous = lastObservedRequests[request.requestId],
@@ -456,25 +551,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
       else {
         continue
       }
-      let body: String
-      switch request.state {
-      case .approved:
-        body = "Your request for \(request.identity) was approved for policy activation."
-      case .rejected:
-        body =
-          request.rejectionReason.map {
-            "Your request for \(request.identity) was rejected: \($0)"
-          } ?? "Your request for \(request.identity) was rejected."
-      case .withdrawn:
-        body = "Your request for \(request.identity) was withdrawn."
-      case .pending:
-        continue
-      }
-      await notifications.deliver(
-        BrewMDMCompanionNotification(
-          title: "Software request updated",
-          body: body
-        ))
+      guard let notification = Self.requestNotification(for: request) else { continue }
+      await notifications.deliver(notification)
     }
   }
 }

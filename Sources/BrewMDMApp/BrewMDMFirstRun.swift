@@ -113,17 +113,6 @@ enum BrewMDMFirstRunCopy {
   static let alreadyEnrolledTitle = "This Mac is already enrolled"
 }
 
-enum BrewMDMFirstRunPresentation {
-  static func countdown(expiresAt: UInt64, now: Date) -> String {
-    let remaining = max(0, Int64(expiresAt) - Int64(now.timeIntervalSince1970))
-    return "\(remaining / 60)m \(remaining % 60)s"
-  }
-
-  static func spelledOut(_ value: String) -> String {
-    value.map { $0 == "-" ? "dash" : String($0) }.joined(separator: ", ")
-  }
-}
-
 struct BrewMDMFirstRunView: View {
   @ObservedObject var status: BrewMDMStatusViewModel
   let launchPolicy: BrewMDMFirstRunLaunchPolicy
@@ -200,9 +189,15 @@ struct BrewMDMFirstRunView: View {
         .foregroundStyle(.secondary)
       GroupBox {
         VStack(alignment: .leading, spacing: 10) {
-          reassurance("Nothing is installed or removed unless the server authorises that exact package first.")
-          reassurance("It reads your Homebrew inventory with fixed read-only commands. It does not read your files, your browsing or your keystrokes.")
-          reassurance("There is no remote shell. Your administrator cannot run arbitrary commands on this Mac through BrewMDM.")
+          reassurance(
+            "Nothing is installed or removed unless the server authorises that exact package first."
+          )
+          reassurance(
+            "It reads your Homebrew inventory with fixed read-only commands. It does not read your files, your browsing or your keystrokes."
+          )
+          reassurance(
+            "There is no remote shell. Your administrator cannot run arbitrary commands on this Mac through BrewMDM."
+          )
           reassurance("Software you installed yourself that policy permits is left alone.")
         }
       }
@@ -223,9 +218,11 @@ struct BrewMDMFirstRunView: View {
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       GroupBox {
-        Text("Without them, the menu-bar icon is the only signal. You can change this later in macOS Settings.")
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        Text(
+          "Without them, the menu-bar icon is the only signal. You can change this later in macOS Settings."
+        )
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
@@ -258,10 +255,10 @@ struct BrewMDMFirstRunView: View {
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       TimelineView(.periodic(from: .now, by: 1)) { context in
-        let countdown = BrewMDMFirstRunPresentation.countdown(
-          expiresAt: presentation.expiresAt,
-          now: context.date
-        )
+        let countdown = BrewMDMEnrollmentAccessibility.countdown(
+          expiresAt: presentation.expiresAt, now: context.date)
+        let _ = status.postEnrollmentExpiryAnnouncement(
+          expiresAt: presentation.expiresAt, now: context.date)
         GroupBox {
           VStack(spacing: 12) {
             VStack(spacing: 12) {
@@ -269,11 +266,16 @@ struct BrewMDMFirstRunView: View {
                 .font(.title.monospaced().weight(.semibold))
                 .textSelection(.enabled)
               LabeledContent("Expires in", value: countdown)
+                .accessibilityIdentifier("brewmdm-enrollment-expiry")
                 .accessibilityRespondsToUserInteraction(false)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
-              "Enrollment code, \(BrewMDMFirstRunPresentation.spelledOut(presentation.locatorCode)), expires in \(countdown)"
+              BrewMDMEnrollmentAccessibility.label(
+                code: presentation.locatorCode,
+                expiresAt: presentation.expiresAt,
+                now: context.date
+              )
             )
             .accessibilityIdentifier("brewmdm-enrollment-code")
             Button("Copy code") { copy(presentation.locatorCode) }
@@ -303,9 +305,11 @@ struct BrewMDMFirstRunView: View {
       Text(newlyApproved ? "This Mac is enrolled" : BrewMDMFirstRunCopy.alreadyEnrolledTitle)
         .font(.title2.weight(.semibold))
       if newlyApproved {
-        Text("Policy is being applied now. Required packages install in the background, and you will see them in Activity.")
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        Text(
+          "Policy is being applied now. Required packages install in the background, and you will see them in Activity."
+        )
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       }
       GroupBox {
         Text(BrewMDMFirstRunCopy.menuBarHandoff)

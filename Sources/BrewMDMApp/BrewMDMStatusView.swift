@@ -244,21 +244,33 @@ struct BrewMDMMainView: View {
 
   @ViewBuilder
   private var requestSummaryPanel: some View {
-    if case .available(_, let requests, _) = viewModel.cataloguePresentation,
-      !requests.isEmpty
-    {
-      GroupBox("Your requests") {
+    GroupBox("Your requests") {
+      switch viewModel.cataloguePresentation {
+      case .loading:
+        ProgressView("Loading authorised catalogue…")
+          .frame(maxWidth: .infinity, alignment: .leading)
+      case .available(_, let requests, _):
         VStack(alignment: .leading, spacing: 9) {
-          ForEach(requests, id: \.requestId) { request in
-            HStack {
-              Text(request.identity)
-                .font(.caption.monospaced())
-              Spacer()
-              requestPill(request.state)
+          if requests.isEmpty {
+            Text("You have not asked for anything yet.")
+              .foregroundStyle(.secondary)
+          } else {
+            ForEach(requests, id: \.requestId) { request in
+              HStack {
+                Text(request.identity)
+                  .font(.caption.monospaced())
+                Spacer()
+                requestPill(request.state)
+              }
             }
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+      case .unavailable(let reason):
+        Text(reason)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
   }
@@ -447,15 +459,32 @@ struct BrewMDMMainView: View {
               )
               .foregroundStyle(.secondary)
             }
-            LabeledContent("Enrollment code") {
-              Text(presentation.locatorCode)
-                .font(.title2.weight(.semibold).monospaced())
-                .textSelection(.enabled)
-                .accessibilityLabel(spelledOut(presentation.locatorCode))
-                .accessibilityIdentifier("brewmdm-enrollment-code")
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+              let countdown = BrewMDMEnrollmentAccessibility.countdown(
+                expiresAt: presentation.expiresAt, now: context.date)
+              let _ = viewModel.postEnrollmentExpiryAnnouncement(
+                expiresAt: presentation.expiresAt, now: context.date)
+              VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("Enrollment code") {
+                  Text(presentation.locatorCode)
+                    .font(.title2.weight(.semibold).monospaced())
+                    .textSelection(.enabled)
+                }
+                LabeledContent("Expires in", value: countdown)
+                  .monospacedDigit()
+                  .accessibilityIdentifier("brewmdm-enrollment-expiry")
+                  .accessibilityRespondsToUserInteraction(false)
+              }
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel(
+                BrewMDMEnrollmentAccessibility.label(
+                  code: presentation.locatorCode,
+                  expiresAt: presentation.expiresAt,
+                  now: context.date
+                )
+              )
+              .accessibilityIdentifier("brewmdm-enrollment-code")
             }
-            LabeledContent("Expires", value: formattedDate(presentation.expiresAt))
-              .accessibilityIdentifier("brewmdm-enrollment-expiry")
             Button("Copy code") { copy(presentation.locatorCode) }
               .buttonStyle(.borderedProminent)
             Text(
@@ -914,10 +943,6 @@ struct BrewMDMMainView: View {
       date: .omitted,
       time: .shortened
     )
-  }
-
-  private func spelledOut(_ value: String) -> String {
-    value.map { $0 == "-" ? "dash" : String($0) }.joined(separator: ", ")
   }
 
   private func copy(_ value: String) {

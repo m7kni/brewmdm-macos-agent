@@ -3,63 +3,83 @@ import BrewMDMProtocol
 import BrewMDMXPC
 import SwiftUI
 
+struct BrewMDMNativeRGB: Equatable, Sendable {
+  let red: Int
+  let green: Int
+  let blue: Int
+}
+
+struct BrewMDMNativeColorPair: Equatable, Sendable {
+  let lightForeground: BrewMDMNativeRGB
+  let lightTint: BrewMDMNativeRGB
+  let darkForeground: BrewMDMNativeRGB
+  let darkTint: BrewMDMNativeRGB
+}
+
 enum BrewMDMNativeColors {
+  static let accentPair = BrewMDMNativeColorPair(
+    lightForeground: .init(red: 0, green: 118, blue: 77),
+    lightTint: .init(red: 211, green: 240, blue: 226),
+    darkForeground: .init(red: 62, green: 175, blue: 134),
+    darkTint: .init(red: 10, green: 49, blue: 35)
+  )
+  static let successPair = BrewMDMNativeColorPair(
+    lightForeground: .init(red: 0, green: 119, blue: 55),
+    lightTint: .init(red: 209, green: 237, blue: 217),
+    darkForeground: .init(red: 63, green: 177, blue: 113),
+    darkTint: .init(red: 9, green: 41, blue: 23)
+  )
+  static let warningPair = BrewMDMNativeColorPair(
+    lightForeground: .init(red: 144, green: 94, blue: 0),
+    lightTint: .init(red: 248, green: 234, blue: 206),
+    darkForeground: .init(red: 224, green: 175, blue: 59),
+    darkTint: .init(red: 45, green: 31, blue: 1)
+  )
+  static let emberPair = BrewMDMNativeColorPair(
+    lightForeground: .init(red: 194, green: 23, blue: 37),
+    lightTint: .init(red: 255, green: 216, blue: 212),
+    darkForeground: .init(red: 243, green: 98, blue: 93),
+    darkTint: .init(red: 58, green: 20, blue: 18)
+  )
+
+  static let semanticPairs = [accentPair, successPair, warningPair, emberPair]
+
   static let accent = adaptive(
-    name: "BrewMDMAccent",
-    light: (0, 118, 77),
-    dark: (62, 175, 134)
-  )
+    name: "BrewMDMAccent", pair: accentPair, foreground: true)
   static let accentTint = adaptive(
-    name: "BrewMDMAccentTint",
-    light: (211, 240, 226),
-    dark: (10, 49, 35)
-  )
+    name: "BrewMDMAccentTint", pair: accentPair, foreground: false)
   static let success = adaptive(
-    name: "BrewMDMSuccess",
-    light: (0, 119, 55),
-    dark: (63, 177, 113)
-  )
+    name: "BrewMDMSuccess", pair: successPair, foreground: true)
   static let successTint = adaptive(
-    name: "BrewMDMSuccessTint",
-    light: (209, 237, 217),
-    dark: (9, 41, 23)
-  )
+    name: "BrewMDMSuccessTint", pair: successPair, foreground: false)
   static let warning = adaptive(
-    name: "BrewMDMWarning",
-    light: (144, 94, 0),
-    dark: (224, 175, 59)
-  )
+    name: "BrewMDMWarning", pair: warningPair, foreground: true)
   static let warningTint = adaptive(
-    name: "BrewMDMWarningTint",
-    light: (248, 234, 206),
-    dark: (45, 31, 1)
-  )
+    name: "BrewMDMWarningTint", pair: warningPair, foreground: false)
   static let ember = adaptive(
-    name: "BrewMDMEmber",
-    light: (194, 23, 37),
-    dark: (243, 98, 93)
-  )
+    name: "BrewMDMEmber", pair: emberPair, foreground: true)
   static let emberTint = adaptive(
-    name: "BrewMDMEmberTint",
-    light: (255, 216, 212),
-    dark: (58, 20, 18)
-  )
+    name: "BrewMDMEmberTint", pair: emberPair, foreground: false)
 
   private static func adaptive(
     name: String,
-    light: (Int, Int, Int),
-    dark: (Int, Int, Int)
+    pair: BrewMDMNativeColorPair,
+    foreground: Bool
   ) -> Color {
     Color(
       nsColor: NSColor(name: NSColor.Name(name)) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let components =
-          appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-          ? dark
-          : light
+          switch (isDark, foreground) {
+          case (false, true): pair.lightForeground
+          case (false, false): pair.lightTint
+          case (true, true): pair.darkForeground
+          case (true, false): pair.darkTint
+          }
         return NSColor(
-          srgbRed: CGFloat(components.0) / 255,
-          green: CGFloat(components.1) / 255,
-          blue: CGFloat(components.2) / 255,
+          srgbRed: CGFloat(components.red) / 255,
+          green: CGFloat(components.green) / 255,
+          blue: CGFloat(components.blue) / 255,
           alpha: 1
         )
       })

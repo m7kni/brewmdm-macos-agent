@@ -5,6 +5,7 @@ import SwiftUI
 struct BrewMDMStatusView: View {
   @ObservedObject var viewModel: BrewMDMStatusViewModel
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -151,14 +152,18 @@ struct BrewMDMStatusView: View {
         .fixedSize(horizontal: false, vertical: true)
       }
       TimelineView(.periodic(from: .now, by: 1)) { context in
-        let countdown = expiryCountdown(
-          expiresAt: presentation.expiresAt,
-          now: context.date
-        )
+        let countdown = BrewMDMEnrollmentAccessibility.countdown(
+          expiresAt: presentation.expiresAt, now: context.date)
+        let _ = viewModel.postEnrollmentExpiryAnnouncement(
+          expiresAt: presentation.expiresAt, now: context.date)
         VStack(spacing: 10) {
           BrewMDMInsetPanel {
             Text(presentation.locatorCode)
-              .font(.title2.weight(.semibold).monospaced())
+              .font(
+                dynamicTypeSize.isAccessibilitySize
+                  ? .title.weight(.semibold).monospaced()
+                  : .title2.weight(.semibold).monospaced()
+              )
               .tracking(1.2)
               .textSelection(.enabled)
               .frame(maxWidth: .infinity)
@@ -168,12 +173,13 @@ struct BrewMDMStatusView: View {
             .font(.caption)
             .monospacedDigit()
             .accessibilityIdentifier("brewmdm-enrollment-expiry")
+            .accessibilityRespondsToUserInteraction(false)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-          "Enrollment code, \(spelledOut(presentation.locatorCode)), expires in \(countdown)"
+          BrewMDMEnrollmentAccessibility.label(
+            code: presentation.locatorCode, expiresAt: presentation.expiresAt, now: context.date)
         )
-        .accessibilityRespondsToUserInteraction(false)
       }
       Button {
         copy(presentation.locatorCode)
@@ -209,14 +215,15 @@ struct BrewMDMStatusView: View {
   private var standardActions: some View {
     VStack(spacing: 7) {
       openMainWindowButton
-      HStack {
-        Button(viewModel.isRefreshing ? "Refreshing…" : "Refresh") {
-          Task { await viewModel.refresh() }
+      ViewThatFits(in: .horizontal) {
+        HStack {
+          refreshButton
+          quitButton
         }
-        .disabled(viewModel.isRefreshing)
-        .frame(maxWidth: .infinity)
-        Button("Quit") { NSApp.terminate(nil) }
-          .frame(maxWidth: .infinity)
+        VStack(spacing: 7) {
+          refreshButton
+          quitButton
+        }
       }
     }
   }
@@ -261,12 +268,16 @@ struct BrewMDMStatusView: View {
     )
   }
 
-  private func expiryCountdown(expiresAt: UInt64, now: Date) -> String {
-    let remaining = max(0, Int64(expiresAt) - Int64(now.timeIntervalSince1970))
-    return "\(remaining / 60)m \(remaining % 60)s"
+  private var refreshButton: some View {
+    Button(viewModel.isRefreshing ? "Refreshing…" : "Refresh") {
+      Task { await viewModel.refresh() }
+    }
+    .disabled(viewModel.isRefreshing)
+    .frame(maxWidth: .infinity)
   }
 
-  private func spelledOut(_ value: String) -> String {
-    value.map { $0 == "-" ? "dash" : String($0) }.joined(separator: ", ")
+  private var quitButton: some View {
+    Button("Quit") { NSApp.terminate(nil) }
+      .frame(maxWidth: .infinity)
   }
 }

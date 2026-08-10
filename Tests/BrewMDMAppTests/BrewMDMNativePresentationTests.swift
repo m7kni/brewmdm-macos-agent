@@ -1,12 +1,60 @@
+import AppKit
 import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BrewMDMApp
 
 @Suite("BrewMDM native presentation matrix")
 struct BrewMDMNativePresentationTests {
+  @Test("keeps every semantic foreground legible on its light and dark tint")
+  func semanticColorPairsMeetAA() {
+    for pair in BrewMDMNativeColors.semanticPairs {
+      #expect(contrast(pair.lightForeground, pair.lightTint) >= 4.5)
+      #expect(contrast(pair.darkForeground, pair.darkTint) >= 4.5)
+    }
+  }
+
+  @Test("keeps the fixed-width popover usable at the largest accessibility text")
+  @MainActor
+  func popoverAccommodatesAccessibilityText() async throws {
+    let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+      verificationURI: "https://brewmdm.uk/activate-device?code=K7Q4M2XZ",
+      locatorCode: "K7Q4M2XZ",
+      expiresAt: UInt64(Date().timeIntervalSince1970) + 600,
+      locatorRotated: false
+    )
+    let model = BrewMDMStatusViewModel(client: StatusFixture(snapshot: snapshot))
+    await model.refresh()
+
+    let normal = NSHostingView(rootView: BrewMDMStatusView(viewModel: model))
+    let accessibilityRoot = BrewMDMStatusView(viewModel: model)
+      .environment(\.dynamicTypeSize, .accessibility5)
+      .environment(\.sizeCategory, .accessibilityExtraExtraExtraLarge)
+    let accessibility = NSHostingView(rootView: accessibilityRoot)
+    normal.layoutSubtreeIfNeeded()
+    accessibility.layoutSubtreeIfNeeded()
+
+    #expect(normal.fittingSize.width == 340)
+    #expect(accessibility.fittingSize.width == 340)
+    #expect(accessibility.fittingSize.height > normal.fittingSize.height)
+  }
+
+  @Test("renders the disconnected popover in dark appearance without snapshot data")
+  @MainActor
+  func darkPopoverRenderIsFiniteAndNonempty() {
+    let model = BrewMDMStatusViewModel(client: StatusFixture(snapshot: nil))
+    let root = BrewMDMStatusView(viewModel: model).preferredColorScheme(.dark)
+    let view = NSHostingView(rootView: root)
+    view.layoutSubtreeIfNeeded()
+
+    #expect(view.fittingSize.width.isFinite)
+    #expect(view.fittingSize.height.isFinite)
+    #expect(view.fittingSize.width > 0)
+    #expect(view.fittingSize.height > 0)
+  }
   @Test("maps running operations to honest menu-bar words")
   func mapsRunningOperationMenuBarState() throws {
     for (operation, expectedWord) in [
@@ -400,6 +448,21 @@ struct BrewMDMNativePresentationTests {
       })
   }
 
+  private func contrast(_ foreground: BrewMDMNativeRGB, _ background: BrewMDMNativeRGB) -> Double {
+    let foregroundLuminance = luminance(foreground)
+    let backgroundLuminance = luminance(background)
+    return (max(foregroundLuminance, backgroundLuminance) + 0.05)
+      / (min(foregroundLuminance, backgroundLuminance) + 0.05)
+  }
+
+  private func luminance(_ color: BrewMDMNativeRGB) -> Double {
+    let components = [color.red, color.green, color.blue].map { component -> Double in
+      let value = Double(component) / 255
+      return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * components[0] + 0.7152 * components[1] + 0.0722 * components[2]
+  }
+
   private func runningOperation(
     _ operation: HomebrewPolicyOperationV1,
     target: String = "homebrew/core/example"
@@ -431,5 +494,14 @@ struct BrewMDMNativePresentationTests {
       selfInstallable: selfInstallable,
       selfInstallUnavailableReason: selfInstallUnavailableReason
     )
+  }
+}
+
+private struct StatusFixture: BrewMDMDaemonStatusRequesting {
+  let snapshot: BrewMDMDaemonStatusSnapshot?
+
+  func status() async throws -> BrewMDMDaemonStatusSnapshot {
+    guard let snapshot else { throw BrewMDMDaemonStatusClientError.connectionUnavailable }
+    return snapshot
   }
 }
