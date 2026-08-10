@@ -189,7 +189,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
     }
 
     private func readFile(directoryDescriptor: Int32, named name: String, maximumBytes: Int) throws -> Data? {
-        let descriptor = openat(directoryDescriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH)
+        let descriptor = openat(directoryDescriptor, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH)
         guard descriptor >= 0 else {
             if errno == ENOENT { return nil }
             throw EndpointUpdateStoreError.persistence
@@ -388,7 +388,7 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
         let descriptor = openat(
             directoryDescriptor,
             Self.recordName,
-            O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
         )
         guard descriptor >= 0 else {
             if errno == ENOENT { return nil }

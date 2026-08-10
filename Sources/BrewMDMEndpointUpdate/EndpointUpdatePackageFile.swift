@@ -32,7 +32,7 @@ package struct EndpointUpdatePackageFile: Sendable {
         }
         let descriptor = open(
             directory + "/" + component,
-            O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY
         )
         guard descriptor >= 0 else {
             throw EndpointUpdatePackageDownloadError.rejected
