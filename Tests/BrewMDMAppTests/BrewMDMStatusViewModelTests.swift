@@ -509,6 +509,76 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.cataloguePresentation == unavailable)
     }
 
+    @Test("overlapping enrolled refreshes do not duplicate a request outcome notification")
+    @MainActor
+    func deduplicatesRequestOutcomeAcrossOverlappingEnrolledRefreshes() async throws {
+        let pending = Self.catalogueRequest(
+            requestID: "20000000-0000-4000-8000-000000000002",
+            state: .pending
+        )
+        let approved = Self.catalogueRequest(
+            requestID: pending.requestId,
+            state: .approved
+        )
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [],
+                requests: [pending],
+                justificationUTF8BytesMaximum:
+                    UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: pending
+        )
+        let statusGate = RefreshGate()
+        let notificationGate = FirstNotificationDeliveryGate()
+        let model = BrewMDMStatusViewModel(
+            client: GatedStatusClient(gate: statusGate),
+            catalogueClient: catalogue,
+            notifications: notificationGate
+        )
+
+        let seed = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(1)
+        await statusGate.resume(
+            request: 0,
+            with: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        )
+        await seed.value
+        await catalogue.setSnapshot(try BrewMDMDaemonCatalogueSnapshot(
+            entries: [],
+            requests: [approved],
+            justificationUTF8BytesMaximum:
+                UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+        ))
+
+        let first = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(2)
+        await statusGate.resume(
+            request: 1,
+            with: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        )
+        await notificationGate.waitForDeliveryCount(1)
+
+        let second = Task { await model.refresh() }
+        await statusGate.waitForRequestCount(3)
+        await statusGate.resume(
+            request: 2,
+            with: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        )
+        await second.value
+
+        let delivered = await notificationGate.values
+        #expect(delivered == [
+            BrewMDMCompanionNotification(
+                title: "Software request approved",
+                body: "homebrew/core/tree was approved. You can install it from Catalogue."
+            ),
+        ])
+
+        await notificationGate.resumeFirstDelivery()
+        await first.value
+    }
+
     @Test("a stale status notification cannot re-enter catalogue loading")
     @MainActor
     func fencesCatalogueAfterAwaitedStatusNotification() async throws {
@@ -1118,6 +1188,35 @@ private actor GatedNotificationDelivery: BrewMDMNotificationDelivering {
     func resumeDelivery() {
         deliveryContinuation?.resume()
         deliveryContinuation = nil
+    }
+}
+
+private actor FirstNotificationDeliveryGate: BrewMDMNotificationDelivering {
+    private(set) var values: [BrewMDMCompanionNotification] = []
+    private var firstDeliveryContinuation: CheckedContinuation<Void, Never>?
+    private var deliveryWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func prepare() async {}
+
+    func deliver(_ notification: BrewMDMCompanionNotification) async {
+        values.append(notification)
+        let waiters = deliveryWaiters
+        deliveryWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+        guard values.count == 1 else { return }
+        await withCheckedContinuation { firstDeliveryContinuation = $0 }
+    }
+
+    func waitForDeliveryCount(_ count: Int) async {
+        guard values.count < count else { return }
+        await withCheckedContinuation { deliveryWaiters.append($0) }
+    }
+
+    func resumeFirstDelivery() {
+        firstDeliveryContinuation?.resume()
+        firstDeliveryContinuation = nil
     }
 }
 

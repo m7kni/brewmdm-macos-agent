@@ -484,9 +484,6 @@ final class BrewMDMStatusViewModel: ObservableObject {
       guard generation == refreshGeneration else { return }
       await deliverRequestNotifications(catalogue.requests)
       guard generation == refreshGeneration else { return }
-      lastObservedRequests = Dictionary(
-        uniqueKeysWithValues: catalogue.requests.map { ($0.requestId, $0) }
-      )
       cataloguePresentation = .available(
         entries: catalogue.entries,
         requests: catalogue.requests,
@@ -582,8 +579,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
   }
 
   private func deliverRequestNotifications(_ current: [CatalogueRequestV1]) async {
+    let previousRequests = lastObservedRequests
+    lastObservedRequests = Dictionary(
+      uniqueKeysWithValues: current.map { ($0.requestId, $0) }
+    )
     for request in current {
-      guard let previous = lastObservedRequests[request.requestId],
+      guard let previous = previousRequests[request.requestId],
         previous.state != request.state
       else {
         continue
