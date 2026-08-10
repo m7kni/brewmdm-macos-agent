@@ -15,6 +15,25 @@ if [ ! -x "$lifecycle" ]; then
     exit 69
 fi
 
+# `launchctl bootout` returns 0 immediately and tears the job down
+# asynchronously. Bootstrapping the same target before that finishes gets
+# `Bootstrap failed: 5: Input/output error`, which under `set -e` fails the whole
+# upgrade AFTER PackageKit has already shoved the payload -- leaving the receipt
+# and the binaries disagreeing. It is timing-dependent, so it appears as an
+# occasional unexplained upgrade failure rather than a reproducible one.
+wait_for_service_gone() {
+    target=$1
+    attempt=0
+    while /bin/launchctl print "$target" >/dev/null 2>&1; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -gt 100 ]; then
+            return 1
+        fi
+        /bin/sleep 0.1
+    done
+    return 0
+}
+
 bootstrap_system_service() {
     label=$1
     plist="/Library/LaunchDaemons/$label.plist"
@@ -50,6 +69,7 @@ restart_system_service() {
     label=$1
     if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
         /bin/launchctl bootout "system/$label"
+        wait_for_service_gone "system/$label" || exit 75
     fi
     bootstrap_system_service "$label"
 }
@@ -73,6 +93,10 @@ restart_system_service uk.brewmdm.containment
 if [ "$console_uid" -ne 0 ]; then
     if /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
         /bin/launchctl bootout "gui/$console_uid/uk.brewmdm.user-agent"
+        # Same race as the system services, and the one that actually fired on
+        # 2026-08-10: the GUI agent is the last restart, so its bootstrap lands
+        # while three other teardowns are still settling.
+        wait_for_service_gone "gui/$console_uid/uk.brewmdm.user-agent" || exit 75
     fi
     /bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist
     /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null

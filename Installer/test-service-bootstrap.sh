@@ -11,8 +11,15 @@ fail_once="$temporary_root/fail-once"
 printf '%s\n' uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.user-agent > "$state"
 printf '%s\n' uk.brewmdm.containment > "$fail_once"
 
+# The teardown wait sleeps between polls. Replace it so the timeout branch below
+# costs nothing; the branch under test is the bounded retry, not the delay.
+no_op_sleep="$temporary_root/sleep"
+printf '#!/bin/sh\nexit 0\n' > "$no_op_sleep"
+chmod 700 "$no_op_sleep"
+
 sed \
     -e "s|/bin/launchctl|$fake_launchctl|g" \
+    -e "s|/bin/sleep|$no_op_sleep|g" \
     -e "s|/usr/bin/id -u|printf 0|g" \
     -e "s|/usr/bin/stat -f '%u' /dev/console|printf 501|g" \
     -e "s|/Library/Application Support/BrewMDM/brewmdm-install-lifecycle|$temporary_root/lifecycle|g" \
@@ -35,6 +42,13 @@ case "$command" in
         ;;
     bootout)
         label=${1##*/}
+        # A sticky label models launchd's real behaviour when teardown does not
+        # complete: bootout still reports success while the job stays present.
+        if [ -n "${BREWMDM_TEST_LAUNCHD_STICKY:-}" ] \
+            && grep -Fx "$label" "$BREWMDM_TEST_LAUNCHD_STICKY" >/dev/null 2>&1
+        then
+            exit 0
+        fi
         grep -Fxv "$label" "$state" > "$state.next" || true
         mv "$state.next" "$state"
         ;;
@@ -71,5 +85,28 @@ done
 BREWMDM_TEST_LAUNCHD_STATE="$state" BREWMDM_TEST_LAUNCHD_FAIL_ONCE="$fail_once" \
     "$temporary_root/postinstall" ignored ignored /
 grep -Fx uk.brewmdm.user-agent "$state" >/dev/null
+
+# A job that never finishes tearing down must fail with the distinct code rather
+# than racing into a bootstrap and getting launchd's "Bootstrap failed: 5:
+# Input/output error" -- which is what failed a real upgrade on 2026-08-10 after
+# the payload had already been shoved (#45). Every fixed system job must still be
+# left loaded by the compensating trap.
+: > "$fail_once"
+sticky="$temporary_root/sticky"
+printf '%s\n' uk.brewmdm.daemon > "$sticky"
+set +e
+BREWMDM_TEST_LAUNCHD_STATE="$state" BREWMDM_TEST_LAUNCHD_FAIL_ONCE="$fail_once" \
+    BREWMDM_TEST_LAUNCHD_STICKY="$sticky" \
+    "$temporary_root/postinstall" ignored ignored /
+stuck_status=$?
+set -e
+if [ "$stuck_status" -ne 75 ]; then
+    echo "postinstall exited $stuck_status for a job that never tore down; expected 75" >&2
+    exit 1
+fi
+for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment uk.brewmdm.apply
+do
+    grep -Fx "$label" "$state" >/dev/null
+done
 
 echo 'service bootstrap compensation passed'
