@@ -166,13 +166,43 @@ struct BrewMDMFirstRunTests {
   /// policy lists catalogue formulae — so the bound is the case count of `HomebrewCommand`, not
   /// the number of commands any single collection issues.
   ///
-  /// The switch below is deliberately exhaustive with **no `default:` arm**. Adding a case to
-  /// `HomebrewCommand` breaks this test's compilation, which is the point: whoever adds a
-  /// command has to come here, and then update the first-run copy in the same commit.
+  /// `HomebrewCommand` cannot be `CaseIterable` — `.formulaMetadata` carries `[String]`, and
+  /// Swift will not enumerate an enum with associated values — so the count cannot be read off
+  /// the enum directly. `HomebrewCommandKind` is a payload-free mirror that can be, and the
+  /// three switches below (all exhaustive, **none with a `default:` arm**) tie it to the real
+  /// enum so a new command cannot reach users while the copy still says "four":
+  ///
+  /// 1. `kind(of:)` switches over `HomebrewCommand`, so a new command fails to compile here.
+  /// 2. Resolving that means naming a mirror kind. Adding one breaks `sample(for:)` and
+  ///    `phrase(for:)` too, so the new command has to be given a user-facing phrase.
+  /// 3. A new kind grows `allCases`, which fails the count assertion until
+  ///    `BrewMDMFirstRunCopy.readOnlyCommandCount` and the sentence are both updated.
+  ///
+  /// What this cannot catch: mapping a brand-new command onto an *existing* kind keeps the
+  /// count at four. The round-trip assertion puts that choice in the open, but it is a
+  /// deliberate mis-statement of what the app reads rather than an oversight.
   @Test("the first-run promise names every command the inventory collector may run")
   func namesEveryHomebrewCommand() {
-    func phrase(naming command: HomebrewCommand) -> String {
+    func kind(of command: HomebrewCommand) -> HomebrewCommandKind {
       switch command {
+      case .inventory: .inventory
+      case .formulaMetadata: .formulaMetadata
+      case .outdated: .outdated
+      case .version: .version
+      }
+    }
+
+    func sample(for kind: HomebrewCommandKind) -> HomebrewCommand {
+      switch kind {
+      case .inventory: .inventory
+      case .formulaMetadata: .formulaMetadata([])
+      case .outdated: .outdated
+      case .version: .version
+      }
+    }
+
+    func phrase(for kind: HomebrewCommandKind) -> String {
+      switch kind {
       case .inventory: "what is installed"
       case .formulaMetadata: "details of the formulae your policy lists"
       case .outdated: "what is outdated"
@@ -180,12 +210,15 @@ struct BrewMDMFirstRunTests {
       }
     }
 
-    let everyCommand: [HomebrewCommand] = [
-      .inventory, .formulaMetadata([]), .outdated, .version,
-    ]
-    let phrases = everyCommand.map(phrase(naming:))
-    #expect(Set(phrases).count == everyCommand.count)
-    #expect(everyCommand.count == BrewMDMFirstRunCopy.readOnlyCommandCount)
+    // Each mirror kind stands for exactly one real command, so the mirror cannot drift into
+    // counting a command twice or standing for one that does not exist.
+    for mirror in HomebrewCommandKind.allCases {
+      #expect(kind(of: sample(for: mirror)) == mirror)
+    }
+
+    let phrases = HomebrewCommandKind.allCases.map(phrase(for:))
+    #expect(Set(phrases).count == HomebrewCommandKind.allCases.count)
+    #expect(HomebrewCommandKind.allCases.count == BrewMDMFirstRunCopy.readOnlyCommandCount)
     for named in phrases {
       #expect(BrewMDMFirstRunCopy.readOnlyCommands.contains(named))
     }
@@ -222,6 +255,17 @@ struct BrewMDMFirstRunTests {
     }
     return presentation
   }
+}
+
+/// Payload-free mirror of `HomebrewCommand`, which cannot itself be `CaseIterable` because
+/// `.formulaMetadata` carries `[String]`. Exists so the number of commands the collector may run
+/// is a compile-checked quantity. Keep the cases one-to-one with `HomebrewCommand`; see
+/// `BrewMDMFirstRunTests.namesEveryHomebrewCommand`.
+private enum HomebrewCommandKind: CaseIterable {
+  case inventory
+  case formulaMetadata
+  case outdated
+  case version
 }
 
 private actor PreparationRecorder {

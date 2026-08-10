@@ -115,7 +115,8 @@ enum BrewMDMFirstRunCopy {
   /// This is an accuracy constraint, not a design one — it is a promise to users. If
   /// `HomebrewInventoryCollector.collect` gains or loses a command, this count and the copy
   /// below change in the **same commit**. `BrewMDMFirstRunTests.namesEveryHomebrewCommand`
-  /// switches exhaustively over `HomebrewCommand` so a new case fails to compile there first.
+  /// switches exhaustively over `HomebrewCommand` so a new case fails to compile there first,
+  /// and asserts this count against a `CaseIterable` mirror so it cannot be left stale.
   static let readOnlyCommandCount = 4
   static let readOnlyCommands =
     "It reads your Homebrew inventory with four fixed read-only commands: what is installed, details of the formulae your policy lists, what is outdated, and your Homebrew version. It does not read your files, your browsing or your keystrokes."
