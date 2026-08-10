@@ -420,6 +420,48 @@ struct EndpointUpdateApplyCompositionTests {
         ])
     }
 
+    @Test("an ordering-equivalent release with a different identity is not forward")
+    func rejectsOrderingEquivalentDifferentReleaseIdentity() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        var manifest = fixture.manifest
+        manifest.releaseVersion = "2.0.0.0"
+        let staged = EndpointUpdateStagedPackage(
+            manifest: manifest,
+            packageData: fixture.staged.packageData
+        )
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 0,
+                boundaries: boundaries,
+                installedVersion: "2.0.0"
+            ),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: staged),
+            verifier: RecordingApplyVerifier(
+                boundaries: boundaries,
+                accepted: manifest
+            ),
+            assessor: RecordingApplyAssessor(
+                boundaries: boundaries,
+                assessment: EndpointUpdatePackageAssessment(
+                    packageIdentifier: manifest.packageIdentifier,
+                    developerTeamIdentifier: manifest.developerTeamIdentifier,
+                    releaseVersion: manifest.releaseVersion
+                )
+            ),
+            now: manifest.issuedAt
+        )
+
+        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
+            try composition.runOnce()
+        }
+        #expect(boundaries.events == [
+            "lock", "read", "verify", "copy", "assess", "version", "unlock",
+        ])
+        #expect(boundaries.attempts.isEmpty)
+        #expect(boundaries.invocations.isEmpty)
+    }
+
     @Test("a non-forward release is rejected before consuming an attempt")
     func rejectsNonForwardRelease() throws {
         let boundaries = ApplyBoundaryRecorder()

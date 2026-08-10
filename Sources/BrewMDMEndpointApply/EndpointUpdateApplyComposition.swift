@@ -143,12 +143,15 @@ package struct EndpointUpdateApplyComposition<
             guard staged.manifest.expiresAt > now() else {
                 throw EndpointUpdateApplyError.expired
             }
-            _ = try EndpointUpdateForwardApplyGate(
+            let forwardDecision = try EndpointUpdateForwardApplyGate(
                 floorStore: floorStore
             ).decide(
                 manifest: staged.manifest,
                 installedReleaseVersion: installedReleaseVersion
             )
+            guard forwardDecision == .apply else {
+                throw EndpointUpdateForwardApplyGateError.notForward
+            }
             let attempt = try attempts.consumeAttempt(
                 manifestID: staged.manifest.manifestId,
                 maximumAttempts: EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
