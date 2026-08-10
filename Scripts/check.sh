@@ -14,6 +14,7 @@ if [ -z "${BREWMDM_PROTOCOL_ROOT:-}" ]; then
 fi
 
 Scripts/check-package-policy.test.sh
+Scripts/check-build-variant-consistency.test.sh
 Scripts/check-endpoint-update-authority-policy.test.sh
 Scripts/check-ci-policy.test.sh
 Scripts/check-release-workflow-policy.test.sh
@@ -25,6 +26,10 @@ Installer/test-brewmdm-uninstall.sh
 Installer/test-service-bootstrap.sh
 swift test --no-parallel
 swift build -c release
+# Against the built article, not the manifest: the compiled binary is the only
+# thing that knows which variant branch it actually took (macos-agent#47, #48).
+Scripts/check-build-variant-consistency.sh Package.swift \
+    .build/release/brewmdmd "${BREWMDM_BUILD_VARIANT:-production}"
 Packaging/test-package-skeleton.sh
 Packaging/test-release-metadata.sh
 Packaging/test-endpoint-update-manifest.sh

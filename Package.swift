@@ -159,7 +159,8 @@ let package = Package(
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
-            ]
+            ],
+            swiftSettings: variantSwiftSettings
         ),
         .executableTarget(
             name: "BrewMDMDaemonExecutable",
