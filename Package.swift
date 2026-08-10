@@ -373,6 +373,13 @@ let package = Package(
             name: "BrewMDMCLITests",
             dependencies: ["BrewMDMBuild", "BrewMDMCLI", "BrewMDMXPC"]
         ),
-        .testTarget(name: "BrewMDMAppTests", dependencies: ["BrewMDMApp", "BrewMDMXPC"]),
+        // BrewMDMInventoryCollector is a *test-only* dependency here: the app never links the
+        // collector. It is present so BrewMDMFirstRunTests can switch exhaustively over
+        // HomebrewCommand and fail to compile if the first-run "four fixed read-only commands"
+        // promise stops matching the commands the daemon actually runs.
+        .testTarget(
+            name: "BrewMDMAppTests",
+            dependencies: ["BrewMDMApp", "BrewMDMInventoryCollector", "BrewMDMXPC"]
+        ),
     ]
 )

@@ -1,3 +1,4 @@
+import BrewMDMInventoryCollector
 import BrewMDMXPC
 import Foundation
 import Testing
@@ -157,6 +158,40 @@ struct BrewMDMFirstRunTests {
   @Test("the countdown clamps at zero and does not imply progress")
   func clampsCountdown() {
     #expect(BrewMDMEnrollmentAccessibility.countdown(expiresAt: 100, now: Date(timeIntervalSince1970: 101)) == "0m 0s")
+  }
+
+  /// The "four fixed read-only commands" sentence in `Sources/BrewMDMApp/BrewMDMFirstRun.swift`
+  /// is a promise to users about what BrewMDM may read, so it is under an accuracy constraint
+  /// rather than a design one. It names the ceiling — `.formulaMetadata` runs only when the
+  /// policy lists catalogue formulae — so the bound is the case count of `HomebrewCommand`, not
+  /// the number of commands any single collection issues.
+  ///
+  /// The switch below is deliberately exhaustive with **no `default:` arm**. Adding a case to
+  /// `HomebrewCommand` breaks this test's compilation, which is the point: whoever adds a
+  /// command has to come here, and then update the first-run copy in the same commit.
+  @Test("the first-run promise names every command the inventory collector may run")
+  func namesEveryHomebrewCommand() {
+    func phrase(naming command: HomebrewCommand) -> String {
+      switch command {
+      case .inventory: "what is installed"
+      case .formulaMetadata: "details of the formulae your policy lists"
+      case .outdated: "what is outdated"
+      case .version: "your Homebrew version"
+      }
+    }
+
+    let everyCommand: [HomebrewCommand] = [
+      .inventory, .formulaMetadata([]), .outdated, .version,
+    ]
+    let phrases = everyCommand.map(phrase(naming:))
+    #expect(Set(phrases).count == everyCommand.count)
+    #expect(everyCommand.count == BrewMDMFirstRunCopy.readOnlyCommandCount)
+    for named in phrases {
+      #expect(BrewMDMFirstRunCopy.readOnlyCommands.contains(named))
+    }
+    #expect(BrewMDMFirstRunCopy.readOnlyCommands.contains("four fixed read-only commands"))
+    #expect(BrewMDMFirstRunCopy.readOnlyCommands ==
+      "It reads your Homebrew inventory with four fixed read-only commands: what is installed, details of the formulae your policy lists, what is outdated, and your Homebrew version. It does not read your files, your browsing or your keystrokes.")
   }
 
   @Test("the first-run symbols remain native SF Symbols")

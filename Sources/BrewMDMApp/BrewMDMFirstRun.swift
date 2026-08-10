@@ -106,6 +106,20 @@ enum BrewMDMFirstRunCopy {
   static let notificationsSymbol = "bell.badge"
   static let enrolledSymbol = "checkmark.circle.fill"
 
+  /// The number of read-only Homebrew commands named in ``readOnlyCommands``.
+  ///
+  /// This is the **ceiling**, not a per-pass count: the formula-metadata command runs only when
+  /// the policy lists catalogue formulae. The sentence is a bound on what the app may do, so do
+  /// not soften it to "up to four" or recount it against a single collection.
+  ///
+  /// This is an accuracy constraint, not a design one — it is a promise to users. If
+  /// `HomebrewInventoryCollector.collect` gains or loses a command, this count and the copy
+  /// below change in the **same commit**. `BrewMDMFirstRunTests.namesEveryHomebrewCommand`
+  /// switches exhaustively over `HomebrewCommand` so a new case fails to compile there first.
+  static let readOnlyCommandCount = 4
+  static let readOnlyCommands =
+    "It reads your Homebrew inventory with four fixed read-only commands: what is installed, details of the formulae your policy lists, what is outdated, and your Homebrew version. It does not read your files, your browsing or your keystrokes."
+
   static let rotation =
     "A new code is issued when this one expires. Anything you shared before then stops working."
   static let menuBarHandoff =
@@ -121,8 +135,16 @@ struct BrewMDMFirstRunView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
-      content
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      // The footer carries Back/Continue, so it stays outside the scroll view and is always
+      // reachable. `.basedOnSize` means this is inert at sizes where the step already fits —
+      // it only engages when the window is small or Dynamic Type is large, and then the step
+      // scrolls instead of clipping the footer off the bottom.
+      ScrollView {
+        content
+          .frame(maxWidth: .infinity, alignment: .topLeading)
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       footer
     }
     .padding(28)
@@ -181,20 +203,24 @@ struct BrewMDMFirstRunView: View {
     }
   }
 
+  // The read-only-commands reassurance names all four commands, so it wraps to an extra line and
+  // this is the tallest of the five steps. The copy is fixed (see `BrewMDMFirstRunCopy`), so the
+  // extra line is absorbed in this step's own spacing rather than by shortening the sentence:
+  // 12 instead of the 16 the other steps use, and 8 instead of 10 between the reassurances.
+  // The `content` ScrollView in `body` is the backstop for the sizes this cannot cover.
   private var whatItWillNotDo: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 12) {
       Text("What it will not do")
         .font(.title2.weight(.semibold))
       Text("Worth reading once, so you know what is running on your Mac.")
         .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       GroupBox {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
           reassurance(
             "Nothing is installed or removed unless the server authorises that exact package first."
           )
-          reassurance(
-            "It reads your Homebrew inventory with fixed read-only commands. It does not read your files, your browsing or your keystrokes."
-          )
+          reassurance(BrewMDMFirstRunCopy.readOnlyCommands)
           reassurance(
             "There is no remote shell. Your administrator cannot run arbitrary commands on this Mac through BrewMDM."
           )
