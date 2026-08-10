@@ -241,9 +241,14 @@ package enum BrewMDMEndpointLogStage: String, Equatable, Sendable {
     case session
     case resolve
     case staging
+    case stagedRead = "staged-read"
+    case receiptRead = "receipt-read"
+    case admission
     case download
     case assessment
+    case stageWrite = "stage-write"
     case acknowledgement
+    case rollbackAuthorization = "rollback-authorization"
 }
 
 package struct BrewMDMEndpointLogRecord: Equatable, Sendable {

@@ -19,6 +19,18 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
             (EndpointUpdateStagingError.persistence, .staging, .staging, .persistence),
             (EndpointUpdateStoreError.persistence, .receiptDrain, .receiptDrain, .persistence),
             (EndpointUpdateStagingCompositionError.stagedPackageConflict, .staging, .staging, .stagedPackageConflict),
+            (
+                EndpointUpdateStagingStepFailure(step: .stagedRead, underlying: EndpointUpdateStagingError.rejected),
+                .staging, .stagedRead, .manifestRejected
+            ),
+            (
+                EndpointUpdateStagingStepFailure(step: .admission, underlying: EndpointUpdateStagingError.rejected),
+                .staging, .admission, .manifestRejected
+            ),
+            (
+                EndpointUpdateStagingStepFailure(step: .stageWrite, underlying: EndpointUpdateStagingError.persistence),
+                .staging, .stageWrite, .persistence
+            ),
             (EndpointUpdateStagingCompositionError.receiptConflict, .staging, .staging, .receiptConflict),
             (EndpointUpdateStagingCompositionError.rollbackSourceAbsent, .staging, .staging, .rollbackSourceAbsent),
             (EndpointUpdateReceiptJournalError.invalidManifestID, .receiptDrain, .receiptDrain, .invalidManifestIdentifier),
@@ -64,15 +76,23 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
         )
     }
 
-    @Test("an error type that identifies its own stage overrides the staged attribution")
-    func stageSpecificErrorsOverrideAttribution() {
-        // The download runs inside the staging phase, so the phase wrapper says
-        // `staging`; reporting that would hide where it actually failed.
-        let staged = BrewMDMEndpointUpdatePollStagedError(
-            stage: .staging,
-            underlying: EndpointUpdatePackageDownloadError.rejected
-        )
-        #expect(BrewMDMEndpointUpdatePollDiagnostic(error: staged).stage == .download)
+    @Test("the staging step overrides the coarser phase, and separates the sites that share an error")
+    func stagingStepOverridesThePhase() {
+        // The whole point: `rejected` is thrown by the staged read, by admission
+        // and by revalidation. Reporting `staging` for all three is what made a
+        // real diagnosis impossible on 2026-08-10 even with reason codes in place.
+        for step in [EndpointUpdateStagingStep.stagedRead, .receiptRead] {
+            let wrapped = BrewMDMEndpointUpdatePollStagedError(
+                stage: .staging,
+                underlying: EndpointUpdateStagingStepFailure(
+                    step: step,
+                    underlying: EndpointUpdateStagingError.rejected
+                )
+            )
+            let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: wrapped)
+            #expect(diagnostic.cause == .manifestRejected)
+            #expect(diagnostic.stage.rawValue == step.rawValue)
+        }
     }
 
     @Test("the record carries no secret, path, origin or manifest material")

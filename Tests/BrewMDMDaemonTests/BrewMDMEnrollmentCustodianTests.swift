@@ -286,6 +286,56 @@ struct BrewMDMEnrollmentCustodianTests {
             == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
     }
 
+    @Test("a cached session is not handed out once its server-side idle timer could have run out")
+    func cachedSessionIsNotReusedPastTheIdleWindow() async throws {
+        // macos-agent#46: the endpoint-update poll interval and the device
+        // session idle lifetime are both 300 seconds, so a poller that slept one
+        // interval and then reused the cached credential raced that credential's
+        // expiry every time. Frequent consumers kept the cache warm and never
+        // noticed; the slowest one paid, and the 401-then-retry that usually
+        // rescued it read as routine token refresh.
+        let signingKey = SigningKeyFixture()
+        let minter = SessionMinterFixture(results: [
+            .success(try credential(0x55)),
+            .success(try credential(0x66)),
+        ])
+        let clock = Mutex<UInt64>(1_000_000)
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: EndpointLogRecorder(),
+            sleep: { _ in },
+            now: { clock.withLock { $0 } }
+        )
+        try await custodian.establishSession()
+
+        let first = try await custodian.acquireSession()
+        #expect(minter.callCount == 1)
+
+        // A consumer arriving inside the window reuses it, and doing so is what
+        // keeps the server's idle timer alive.
+        let touchInterval = UInt64(DeviceAuthenticationV2Limits.deviceSessionIdleTouchIntervalSeconds)
+        clock.withLock { $0 += touchInterval }
+        let warm = try await custodian.acquireSession()
+        #expect(minter.callCount == 1)
+        #expect(warm.withUnsafeBytes { Data($0) } == first.withUnsafeBytes { Data($0) })
+
+        // The endpoint-update poller's own cadence is the case that must never
+        // reuse. Asserting against the real poll floor pins the two constants
+        // against each other, so making them equal again fails here.
+        clock.withLock { $0 += UInt64(EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds) }
+        let afterPollInterval = try await custodian.acquireSession()
+        #expect(minter.callCount == 2)
+        #expect(
+            afterPollInterval.withUnsafeBytes { Data($0) }
+                == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes)
+        )
+    }
+
     @Test("concurrent reporting acquisitions share one remint after rejection")
     func concurrentReportingAcquisitionsShareOneRemintAfterRejection() async throws {
         let signingKey = SigningKeyFixture()

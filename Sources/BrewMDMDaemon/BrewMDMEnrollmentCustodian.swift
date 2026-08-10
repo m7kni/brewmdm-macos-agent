@@ -333,8 +333,22 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let statusUpdater: any BrewMDMDaemonStatusUpdating
     private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
+    private let now: @Sendable () -> UInt64
     private var runState = RunState.idle
-    private var activeSession: DeviceSessionCredential?
+    /// Cached across every consumer. `didSet` keeps the freshness stamp attached
+    /// to the credential rather than to the several places that assign it, so a
+    /// new assignment site cannot forget to stamp one and silently reintroduce
+    /// an ageless cache.
+    private var activeSession: DeviceSessionCredential? {
+        didSet {
+            activeSessionLastHandedOutAt = activeSession == nil ? nil : now()
+        }
+    }
+
+    /// When the cached session was last handed to a consumer, which is also the
+    /// last time the server's idle timer for it was touched -- a consumer that
+    /// takes the credential is about to make a request with it.
+    private var activeSessionLastHandedOutAt: UInt64?
     private var sessionMintLeader: UUID?
     private var sessionMintWaiters: [
         UUID: CheckedContinuation<DeviceSessionCredential, Error>
@@ -350,6 +364,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
+        },
+        now: @escaping @Sendable () -> UInt64 = {
+            UInt64(Date().timeIntervalSince1970.rounded(.down))
         }
     ) {
         self.configurationReader = configurationReader
@@ -360,6 +377,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.statusUpdater = statusUpdater
         self.logger = logger
         self.sleep = sleep
+        self.now = now
     }
 
     package func establishSession() async throws {
@@ -439,6 +457,43 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         activeSession = nil
     }
 
+    /// A cached session may be reused only while the server's idle timer for it
+    /// cannot have run out.
+    ///
+    /// The device session idle lifetime and the endpoint-update poll interval are
+    /// both 300 seconds, so a poller that sleeps one interval and then reuses a
+    /// cached credential is racing that credential's expiry every single time
+    /// (macos-agent#46). Frequent consumers -- policy convergence, the operations
+    /// stream -- kept the cache warm and never noticed; the slowest consumer paid
+    /// for it, and the 401-then-retry that usually rescued it read as routine
+    /// token refresh in the server log.
+    ///
+    /// The margin is the touch interval, not a number invented here: a consumer
+    /// that has not touched a session within that interval cannot assume it is
+    /// still alive.
+    private static let sessionReuseWindowSeconds: UInt64 = {
+        let lifetime = DeviceAuthenticationV2Limits.deviceSessionIdleLifetimeSeconds
+        let touch = DeviceAuthenticationV2Limits.deviceSessionIdleTouchIntervalSeconds
+        precondition(lifetime > touch, "idle lifetime must exceed the touch interval")
+        return UInt64(lifetime - touch)
+    }()
+
+    private func reusableSession() -> DeviceSessionCredential? {
+        guard let session = activeSession, let handedOut = activeSessionLastHandedOutAt else {
+            return nil
+        }
+        let elapsed = now().subtractingReportingOverflow(handedOut)
+        guard !elapsed.overflow, elapsed.partialValue < Self.sessionReuseWindowSeconds else {
+            // Treat an aged-out cache as absent rather than handing out a
+            // credential the server has probably already dropped.
+            activeSession = nil
+            activeSessionLastHandedOutAt = nil
+            return nil
+        }
+        activeSessionLastHandedOutAt = now()
+        return session
+    }
+
     package func reportingOrigin() async throws -> URL {
         guard runState == .established else {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
@@ -479,7 +534,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
-            if let session = activeSession {
+            if let session = reusableSession() {
                 return session
             }
             let session = try await sharedSessionMint(

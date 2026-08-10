@@ -7,6 +7,72 @@ package enum EndpointUpdateStagingCompositionError: Error, Equatable, Sendable {
     case rollbackSourceAbsent
 }
 
+/// Which call inside one resolve cycle produced a failure.
+///
+/// The error types alone cannot say. `EndpointUpdateStagingError.rejected` is
+/// thrown by the staged read, by admission, and by revalidation after download,
+/// and by the time it reaches the poll loop's single catch the three are
+/// indistinguishable. That ambiguity cost a full diagnostic build on 2026-08-10:
+/// the reason code correctly said `manifest-rejected` while admission provably
+/// accepted the same bytes, and nothing could say which other call it was.
+package enum EndpointUpdateStagingStep: String, Equatable, Sendable {
+    case receiptDrain = "receipt-drain"
+    case resolve
+    case stagedRead = "staged-read"
+    case receiptRead = "receipt-read"
+    case admission
+    case download
+    case assessment
+    case stageWrite = "stage-write"
+    case acknowledgement
+    case rollbackAuthorization = "rollback-authorization"
+}
+
+/// Tags a failure with the step it came from without changing what is thrown.
+/// Consumers that only care about the error unwrap `underlying`.
+package struct EndpointUpdateStagingStepFailure: Error {
+    package let step: EndpointUpdateStagingStep
+    package let underlying: any Error
+
+    package init(step: EndpointUpdateStagingStep, underlying: any Error) {
+        self.step = step
+        self.underlying = underlying
+    }
+}
+
+/// Runs `body`, tagging anything it throws with `step`. Cancellation passes
+/// through untagged: shutdown is not a failure and must stay distinguishable.
+/// An already-tagged failure keeps its original, innermost step.
+///
+/// Only applied where the thrown error flows straight out to the poll loop. It
+/// is deliberately NOT applied around `downloadAndStage`, whose error types are
+/// its published contract and are matched on by callers and tests, nor inside
+/// `acknowledgeStage`, which catches `EndpointUpdateReceiptJournalError` by type
+/// to convert `.conflict`. Wrapping either would change behaviour to improve a
+/// log line, which is the wrong trade.
+func attributing<Result>(
+    _ step: EndpointUpdateStagingStep,
+    _ body: () async throws -> Result
+) async throws -> Result {
+    do {
+        return try await body()
+    } catch let failure as EndpointUpdateStagingStepFailure {
+        throw failure
+    } catch is CancellationError {
+        throw CancellationError()
+    } catch let error as EndpointUpdateAuthenticationError {
+        // Must stay untagged. `BrewMDMAuthenticatedDeviceRequest.perform`
+        // matches this exact type to decide whether to reacquire a session and
+        // retry, and that retry is what carries the poll through an expired
+        // credential. Tagging it would silently disable the retry to improve a
+        // log line. Auth failures need no tag anyway: the type already places
+        // them at the session stage.
+        throw error
+    } catch {
+        throw EndpointUpdateStagingStepFailure(step: step, underlying: error)
+    }
+}
+
 /// One authenticated resolve cycle. It can download, independently assess,
 /// durably stage, and acknowledge a package. It intentionally has no package
 /// application or terminal-outcome authority.
@@ -45,8 +111,8 @@ package struct EndpointUpdateStagingComposition<
             client: client,
             terminalCleanup: { try stager.clear() }
         )
-        try await journal.drain()
-        let resolution = try await client.resolve()
+        try await attributing(.receiptDrain) { try await journal.drain() }
+        let resolution = try await attributing(.resolve) { try await client.resolve() }
         if let assignment = resolution.assignment {
             try await stageForward(assignment.manifest, journal: journal)
         } else if let rollback = resolution.rollbackAssignment {
@@ -59,14 +125,14 @@ package struct EndpointUpdateStagingComposition<
         _ manifest: EndpointUpdateManifestV1,
         journal: EndpointUpdateReceiptJournal<ReceiptStore>
     ) async throws {
-        if let current = try stager.staged() {
+        if let current = try await attributing(.stagedRead, { try stager.staged() }) {
             guard current.manifest == manifest else {
                 throw EndpointUpdateStagingCompositionError.stagedPackageConflict
             }
             try await acknowledgeStage(manifest.manifestId, journal: journal)
             return
         }
-        guard try await journal.current() == nil else {
+        guard try await attributing(.receiptRead, { try await journal.current() }) == nil else {
             throw EndpointUpdateStagingCompositionError.receiptConflict
         }
         _ = try await downloader.downloadAndStage(
@@ -81,16 +147,18 @@ package struct EndpointUpdateStagingComposition<
         _ rollback: EndpointUpdateRollbackAssignmentV1,
         journal: EndpointUpdateReceiptJournal<ReceiptStore>
     ) async throws {
-        guard let current = try stager.staged() else {
+        guard let current = try await attributing(.stagedRead, { try stager.staged() }) else {
             throw EndpointUpdateStagingCompositionError.rollbackSourceAbsent
         }
-        guard try await journal.current() == nil else {
+        guard try await attributing(.receiptRead, { try await journal.current() }) == nil else {
             throw EndpointUpdateStagingCompositionError.receiptConflict
         }
-        let authorization = try stager.verifyRollbackDirective(
-            try JSONEncoder().encode(rollback.directive),
-            from: current.manifest
-        )
+        let authorization = try await attributing(.rollbackAuthorization) {
+            try stager.verifyRollbackDirective(
+                try JSONEncoder().encode(rollback.directive),
+                from: current.manifest
+            )
+        }
         _ = try await downloader.downloadAndStage(
             manifestTransport: try JSONEncoder().encode(rollback.destinationManifest),
             stager: stager,
