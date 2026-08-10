@@ -49,6 +49,84 @@ struct EndpointUpdateApplyCompositionTests {
         }
     }
 
+    @Test("a permissive pre-existing root apply lock fails closed without mutation")
+    func permissiveRootApplyLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-v1.lock"
+        let unsafeMode = mode_t(S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP)
+        #expect(FileManager.default.createFile(atPath: lockPath, contents: Data()))
+        #expect(chown(lockPath, geteuid(), getegid()) == 0)
+        #expect(chmod(lockPath, unsafeMode) == 0)
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: directory.path + "/Info.plist",
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            _ = try system.acquireExclusiveLock()
+        }
+
+        var status = stat()
+        #expect(lstat(lockPath, &status) == 0)
+        #expect((status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == unsafeMode)
+    }
+
+    @Test("a hard-linked root apply lock fails closed without mutating either link")
+    func hardLinkedRootApplyLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-v1.lock"
+        let linkedPath = directory.path + "/linked-root-apply-lock"
+        let original = Data("do-not-change".utf8)
+        let originalMode = mode_t(S_IRUSR | S_IWUSR | S_IRGRP)
+        #expect(FileManager.default.createFile(atPath: linkedPath, contents: original))
+        #expect(chown(linkedPath, geteuid(), getegid()) == 0)
+        #expect(chmod(linkedPath, originalMode) == 0)
+        #expect(link(linkedPath, lockPath) == 0)
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: directory.path + "/Info.plist",
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            _ = try system.acquireExclusiveLock()
+        }
+
+        var lockStatus = stat()
+        var linkedStatus = stat()
+        #expect(lstat(lockPath, &lockStatus) == 0)
+        #expect(lstat(linkedPath, &linkedStatus) == 0)
+        #expect(lockStatus.st_ino == linkedStatus.st_ino)
+        #expect(lockStatus.st_nlink == 2)
+        #expect((lockStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == originalMode)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: linkedPath)) == original)
+    }
+
+    @Test("a symlinked root apply lock fails closed without mutating its target")
+    func symlinkedRootApplyLockFailsClosedWithoutMutation() throws {
+        let directory = try ApplyTestDirectory()
+        let lockPath = directory.path + "/.endpoint-update-apply-v1.lock"
+        let targetPath = directory.path + "/root-apply-lock-target"
+        let original = Data("do-not-change".utf8)
+        #expect(FileManager.default.createFile(atPath: targetPath, contents: original))
+        #expect(symlink(targetPath, lockPath) == 0)
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: directory.path + "/Info.plist",
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            _ = try system.acquireExclusiveLock()
+        }
+
+        #expect(try Data(contentsOf: URL(fileURLWithPath: targetPath)) == original)
+    }
+
     @Test("the concrete root copy creates only the fixed private package file")
     func concreteRootCopyCreatesFixedPrivateFile() throws {
         let directory = try ApplyTestDirectory()

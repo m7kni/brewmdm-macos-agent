@@ -58,15 +58,26 @@ package struct DarwinEndpointUpdateApplySystem: EndpointUpdateApplySystem, Senda
     package func acquireExclusiveLock() throws -> any EndpointUpdateApplyLockHandle {
         let directoryDescriptor = try openRootDirectory()
         defer { _ = close(directoryDescriptor) }
-        let descriptor = openat(
+        var createdLock = false
+        var descriptor = openat(
             directoryDescriptor,
             Self.lockName,
-            O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
             S_IRUSR | S_IWUSR
         )
+        if descriptor >= 0 {
+            createdLock = true
+        } else if errno == EEXIST {
+            descriptor = openat(
+                directoryDescriptor,
+                Self.lockName,
+                O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            )
+        }
         guard descriptor >= 0 else { throw EndpointUpdateApplyError.persistence }
-        guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
-              fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+        guard (!createdLock
+                || (fchown(descriptor, expectedOwnerID, expectedGroupID) == 0
+                    && fchmod(descriptor, S_IRUSR | S_IWUSR) == 0)),
               try isSafeFile(descriptor, expectedSize: 0),
               lockExclusively(descriptor)
         else {
