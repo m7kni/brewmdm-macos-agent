@@ -13,6 +13,10 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 expect_failure() {
   name=$1
   workflow=$2
+  if cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow"; then
+    echo "policy mutation made no change: $name" >&2
+    exit 1
+  fi
   if "$checker" "$workflow" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
     echo "policy unexpectedly accepted $name" >&2
     exit 1

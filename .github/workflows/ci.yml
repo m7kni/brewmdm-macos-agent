@@ -49,7 +49,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: macos-mbp14
+    runs-on: arc-arm64
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -69,7 +69,7 @@ jobs:
           git diff --check
 
   installer:
-    name: Installer checks
+    name: Installer service-bootstrap check
     runs-on: macos-mbp14
     timeout-minutes: 5
     steps:
@@ -82,8 +82,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Installer/test-brewmdm-uninstall.sh
           Installer/test-service-bootstrap.sh
+
+  installer-uninstall:
+    name: Installer uninstall check
+    runs-on: arc-arm64
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run portable installer check
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /bin/mkdir
+          test -x /usr/bin/touch
+          test -x /usr/bin/sed
+          test -x /bin/chmod
+          test -x /bin/sh
+          Installer/test-brewmdm-uninstall.sh
 
   packaging:
     name: Packaging checks

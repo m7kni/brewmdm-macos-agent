@@ -25,11 +25,14 @@ test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || f
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: swift test --disable-dependency-cache --no-parallel' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: swift build --disable-dependency-cache -c release' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 5 || fail
-test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 9 || fail
+test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 4 || fail
+test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 3 || fail
+test "$(sed -n '/^  policy:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-mbp14')" -eq 1 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 10 || fail
 test "$(grep -Fc "uses: $cache_action" "$workflow")" -eq 2 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 11 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 12 || fail
 test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 3 || fail
@@ -37,7 +40,7 @@ test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$w
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 3 || fail
 test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 3 || fail
-test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 9 || fail
+test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 10 || fail
 test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 3 || fail
@@ -48,6 +51,13 @@ test "$(grep -Fxc "$swiftpm_release_cache_key" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          printf '%s  %s\\n' '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6' \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/*.yml' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test -x /bin/mkdir' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test -x /usr/bin/touch' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test -x /usr/bin/sed' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test -x /bin/chmod' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          test -x /bin/sh' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          Installer/test-brewmdm-uninstall.sh' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          Installer/test-service-bootstrap.sh' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
