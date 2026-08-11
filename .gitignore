@@ -4,3 +4,6 @@
 Packages/
 .DS_Store
 docs/superpowers/
+
+# codex run artefacts: goals, launch prompts, wave reports
+codex/
