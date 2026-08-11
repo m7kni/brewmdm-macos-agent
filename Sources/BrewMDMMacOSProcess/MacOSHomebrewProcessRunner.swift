@@ -171,6 +171,24 @@ struct HomebrewProcessSpecification: Sendable {
         timeout = readBoundary.timeout
     }
 
+    init(dependencyObservationFor formula: String, installedOnly: Bool) throws {
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: formula)
+        try Self.validate(target)
+        arguments = ["deps", "--direct", "--full-name", "--formula"]
+            + (installedOnly ? ["--installed"] : []) + [formula]
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+    init(readOnlyCommand command: HomebrewReadOnlyCommand) {
+        arguments = command.arguments
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+
     private static func validate(_ target: HomebrewPackageReferenceV1) throws {
         do {
             guard try canonicalizeHomebrewPackageReferencesV1([target]) == [target] else {
@@ -178,6 +196,21 @@ struct HomebrewProcessSpecification: Sendable {
             }
         } catch {
             throw HomebrewMutationProcessError.invalidTarget
+        }
+    }
+}
+
+package enum HomebrewReadOnlyCommandError: Error, Equatable, Sendable { case mutatingCommand, invalidTarget }
+package struct HomebrewReadOnlyCommand: Equatable, Sendable {
+    package let arguments: [String]
+    package init(offer: CommandOfferV1) throws {
+        guard !offer.mutating else { throw HomebrewReadOnlyCommandError.mutatingCommand }
+        let target = offer.target?.identity
+        switch offer.subcommand {
+        case "config", "doctor", "leaves": guard target == nil else { throw HomebrewReadOnlyCommandError.invalidTarget }; arguments = [offer.subcommand]
+        case "info", "deps", "uses": guard let target else { throw HomebrewReadOnlyCommandError.invalidTarget }; arguments = [offer.subcommand, target]
+        case "list", "outdated", "search", "tap-info": arguments = target.map { [offer.subcommand, $0] } ?? [offer.subcommand]
+        default: throw HomebrewReadOnlyCommandError.mutatingCommand
         }
     }
 }
@@ -270,7 +303,7 @@ struct BoundedOutputCapture {
     }
 }
 
-private protocol HomebrewProcessOutputAccumulating {
+protocol HomebrewProcessOutputAccumulating {
   associatedtype Output
 
   mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) throws
@@ -466,6 +499,33 @@ private protocol HomebrewProcessOutputCapturing: HomebrewProcessExecuting {
   ) async -> HomebrewOperationOutputCapture
 }
 
+// Read-only command execution is deliberately a separate capability from the
+// containment executor.  The latter is the only mutation boundary; this seam
+// shares its process implementation and bounded output behaviour without
+// gaining its privilege or package-mutation authority.
+package protocol HomebrewReadOnlyCommandExecuting: Sendable {
+  func executeCapturing(
+    _ command: HomebrewReadOnlyCommand
+  ) async -> HomebrewReadOnlyCommandExecution
+}
+
+package struct HomebrewReadOnlyCommandExecution: Equatable, Sendable {
+  package let capture: HomebrewOperationOutputCapture
+  package let exitStatus: UInt64?
+
+  package init(capture: HomebrewOperationOutputCapture, exitStatus: UInt64?) {
+    self.capture = capture
+    self.exitStatus = exitStatus
+  }
+}
+
+private protocol HomebrewReadOnlyCommandOutputCapturing: HomebrewProcessExecuting {
+  func executeReadOnlyCommand(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String]
+  ) async -> HomebrewReadOnlyCommandExecution
+}
+
 struct HomebrewSpawnedProcess: Sendable {
     let processIdentifier: pid_t
     var stdoutRead: Int32
@@ -571,7 +631,7 @@ private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
     }
 }
 
-public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
+public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDependencyCommandRunning, Sendable {
     private let executor: any HomebrewProcessExecuting
 
     public init() {
@@ -596,6 +656,15 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
         let stdout = try await execute(
             specification: HomebrewProcessSpecification(command: command)
         )
+        return HomebrewCommandOutput(stdout: stdout)
+    }
+
+    public func dependencies(
+        for formula: String, observation: HomebrewDependencyObservation
+    ) async throws -> HomebrewCommandOutput {
+        let stdout = try await execute(specification: HomebrewProcessSpecification(
+            dependencyObservationFor: formula, installedOnly: observation == .installed
+        ))
         return HomebrewCommandOutput(stdout: stdout)
     }
 
@@ -676,9 +745,64 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
   }
 }
 
+package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExecuting,
+  Sendable
+{
+  private let runner: MacOSHomebrewProcessRunner
+
+  package init() {
+    runner = MacOSHomebrewProcessRunner()
+  }
+
+  init(processExecutor: any HomebrewProcessExecuting) {
+    runner = MacOSHomebrewProcessRunner(executor: processExecutor)
+  }
+
+  package func executeCapturing(
+    _ command: HomebrewReadOnlyCommand
+  ) async -> HomebrewReadOnlyCommandExecution {
+    do {
+      let specification = HomebrewProcessSpecification(readOnlyCommand: command)
+      let context = try CurrentMacOSHost.context()
+      try MacOSHostSupport.validate(
+        effectiveUserID: context.effectiveUserID,
+        architecture: context.architecture,
+        operatingSystemMajor: context.operatingSystemMajor
+      )
+      let baseline = HomebrewProcessEnvironment.make(
+        accountName: context.accountName,
+        homeDirectory: context.homeDirectory,
+        temporaryDirectory: context.temporaryDirectory
+      )
+      let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
+      guard let capturing = runner.readOnlyCommandCapturingExecutor else {
+        return HomebrewReadOnlyCommandExecution(
+          capture: HomebrewSafeOutputAccumulator().complete(error: .launchFailed),
+          exitStatus: nil
+        )
+      }
+      return await capturing.executeReadOnlyCommand(
+        specification: specification,
+        environment: environment
+      )
+    } catch {
+      return HomebrewReadOnlyCommandExecution(
+        capture: HomebrewSafeOutputAccumulator().complete(error: .launchFailed),
+        exitStatus: nil
+      )
+    }
+  }
+}
+
 extension MacOSHomebrewProcessRunner {
   fileprivate var outputCapturingExecutor: (any HomebrewProcessOutputCapturing)? {
     executor as? any HomebrewProcessOutputCapturing
+  }
+
+  fileprivate var readOnlyCommandCapturingExecutor:
+    (any HomebrewReadOnlyCommandOutputCapturing)?
+  {
+    executor as? any HomebrewReadOnlyCommandOutputCapturing
   }
 }
 
@@ -738,7 +862,9 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
     }
 }
 
-struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing {
+struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
+  HomebrewReadOnlyCommandOutputCapturing
+{
     private let spawner: any HomebrewProcessSpawning
 
     init() {
@@ -775,6 +901,29 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing {
   ) async -> HomebrewOperationOutputCapture {
     let worker = Task.detached { () -> HomebrewOperationOutputCapture in
       var output = HomebrewSafeOutputAccumulator()
+      do {
+        return try Self.executeSynchronously(
+          specification: specification, environment: environment, spawner: spawner, output: &output
+        )
+      } catch let error as MacOSHomebrewProcessError {
+        return output.complete(error: error)
+      } catch {
+        return output.complete(error: .launchFailed)
+      }
+    }
+    return await withTaskCancellationHandler {
+      await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
+  }
+
+  func executeReadOnlyCommand(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String]
+  ) async -> HomebrewReadOnlyCommandExecution {
+    let worker = Task.detached { () -> HomebrewReadOnlyCommandExecution in
+      var output = HomebrewReadOnlyCommandOutputAccumulator()
       do {
         return try Self.executeSynchronously(
           specification: specification, environment: environment, spawner: spawner, output: &output

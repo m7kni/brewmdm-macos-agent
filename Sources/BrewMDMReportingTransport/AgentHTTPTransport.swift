@@ -11,6 +11,13 @@ public protocol AgentHTTPTransport: Sendable {
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 
+  func dependencyEdges(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+  func customAttributeDefinitions(credential: DeviceSessionCredential) async throws -> AgentHTTPResponse
+  func customAttributeValues(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse
+
   func deviceFacts(
     body: Data,
     credential: DeviceSessionCredential
@@ -40,6 +47,15 @@ public protocol AgentHTTPTransport: Sendable {
 }
 
 extension AgentHTTPTransport {
+  public func customAttributeDefinitions(credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+  public func customAttributeValues(body: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse { guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }; throw AgentHTTPTransportError.invalidRequest }
+  public func dependencyEdges(
+    body: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
   public func deviceFacts(
     body: Data,
     credential _: DeviceSessionCredential

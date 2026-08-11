@@ -1,4 +1,5 @@
 import Darwin
+import BrewMDMProtocol
 import Foundation
 import Testing
 @testable import BrewMDMMacOSProcess
@@ -14,6 +15,44 @@ func executorDrainsSimultaneousPipesAndReaps() async throws {
     )
 
     #expect(stdout.count == 32 * 1024)
+    try expectDirectChildReaped(spawner.processIdentifier)
+}
+
+@Test("read-only execution preserves a real nonzero process exit status")
+func readOnlyExecutionCapturesNonzeroExitStatus() async throws {
+    let spawner = FixtureHomebrewSpawner(mode: .exitedNonZero)
+    let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
+    let offer = try commandOffer(subcommand: "doctor", mutating: false, target: nil)
+
+    let execution = await executor.executeReadOnlyCommand(
+        specification: HomebrewProcessSpecification(
+            readOnlyCommand: try HomebrewReadOnlyCommand(offer: offer)
+        ),
+        environment: [:]
+    )
+
+    #expect(execution.exitStatus == 2)
+    #expect(execution.capture.summary.termination == "exited-nonzero")
+    #expect(!execution.capture.truncated)
+    try expectDirectChildReaped(spawner.processIdentifier)
+}
+
+@Test("read-only execution drains and truncates capture without changing exit status")
+func readOnlyExecutionTruncatesBoundedCapture() async throws {
+    let spawner = FixtureHomebrewSpawner(mode: .operationOutputLimitPlusOne)
+    let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
+    let offer = try commandOffer(subcommand: "doctor", mutating: false, target: nil)
+
+    let execution = await executor.executeReadOnlyCommand(
+        specification: HomebrewProcessSpecification(
+            readOnlyCommand: try HomebrewReadOnlyCommand(offer: offer)
+        ),
+        environment: [:]
+    )
+
+    #expect(execution.exitStatus == 0)
+    #expect(execution.capture.summary.termination == "succeeded")
+    #expect(execution.capture.truncated)
     try expectDirectChildReaped(spawner.processIdentifier)
 }
 
@@ -126,6 +165,8 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
         case simultaneousPipes
         case stdoutLimitPlusOne
         case stderrLimitPlusOne
+        case operationOutputLimitPlusOne
+        case exitedNonZero
         case timeoutWithDescendant
         case cancellableWait
         case continuousOutputIgnoringTermination
@@ -249,6 +290,10 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
             return ("head -c 65537 /dev/zero", nil)
         case .stderrLimitPlusOne:
             return ("head -c 65537 /dev/zero >&2", nil)
+        case .operationOutputLimitPlusOne:
+            return ("head -c \(OperationOutputLimitsV1.totalBytes + 1) /dev/zero", nil)
+        case .exitedNonZero:
+            return ("printf 'warning\\n' >&2; exit 2", nil)
         case .timeoutWithDescendant:
             let file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("brewmdm-descendant-\(UUID().uuidString)")

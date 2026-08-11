@@ -202,6 +202,22 @@ struct URLSessionAgentHTTPTransportTests {
     }
   }
 
+  @Test("command offer transport accepts the frozen 204 empty response")
+  func commandOfferEmptyResponse() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 7, count: 32))
+
+    #expect(try await transport.commandOffer(credential: credential) == nil)
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.count == 1)
+    let request = try #require(requests.first)
+    #expect(request.method == "GET")
+    #expect(request.path == "/api/v1/agent/commands")
+    #expect(request.body.isEmpty)
+  }
+
   @Test("remote operation poll cancellation invalidates the URLSession with a fixed error")
   func remoteOperationPollCancellation() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)

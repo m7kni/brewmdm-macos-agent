@@ -1,0 +1,63 @@
+import BrewMDMProtocol
+import Foundation
+import Testing
+
+@testable import BrewMDMMacOSProcess
+
+@Suite("read-only command allowlist")
+struct HomebrewReadOnlyCommandTests {
+  @Test("a valid mutating command offer is refused before argv construction")
+  func mutatingOfferIsRefused() throws {
+    let offer = try commandOffer(subcommand: "update", mutating: true, target: nil)
+
+    #expect(throws: HomebrewReadOnlyCommandError.mutatingCommand) {
+      _ = try HomebrewReadOnlyCommand(offer: offer)
+    }
+  }
+
+  @Test("an unknown command subcommand fails protocol decoding")
+  func unknownSubcommandFailsDecode() throws {
+    let offer = try commandOffer(subcommand: "list", mutating: false, target: nil)
+    var object = try #require(JSONSerialization.jsonObject(
+      with: JSONEncoder().encode(offer)
+    ) as? [String: Any])
+    object["subcommand"] = "server-injected"
+    let bytes = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+
+    #expect(throws: Error.self) { _ = try decodeCommandOfferV1(bytes) }
+  }
+
+  @Test("only fixed allowlisted argv is constructed")
+  func readonlyOfferConstructsFixedArguments() throws {
+    let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/ripgrep")
+    let offer = try commandOffer(subcommand: "deps", mutating: false, target: target)
+
+    #expect(try HomebrewReadOnlyCommand(offer: offer).arguments
+      == ["deps", "homebrew/core/ripgrep"])
+  }
+}
+
+func commandOffer(
+  subcommand: String, mutating: Bool, target: HomebrewPackageReferenceV1?
+) throws -> CommandOfferV1 {
+  try buildCommandOfferV1(CommandOfferDraftV1(
+    operationId: "10000000-0000-4000-8000-000000000001",
+    deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+    requestDigest: commandDigest(0x10),
+    targetBinding: TargetBindingV1(
+      endpointId: "30000000-0000-4000-8000-000000000001",
+      deviceKeyId: "40000000-0000-4000-8000-000000000001",
+      deviceKeyFingerprint: commandDigest(0x20), authorityVersion: 1
+    ),
+    subcommand: subcommand, mutating: mutating, target: target, flags: [],
+    policyIdentity: PolicyIdentityV1(
+      effectiveRevision: 1, authenticatedEnvelopeDigest: commandDigest(0x30)
+    ), offeredAt: 1, leaseExpiresAt: 2
+  ))
+}
+
+func commandDigest(_ byte: UInt8) -> String {
+  DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+    Data(repeating: byte, count: Int(CommandLimitsV1.digestBytes))
+  )
+}

@@ -39,6 +39,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
+  private static let dependencyEdgesPath = "/api/v1/agent/dependency-edges"
+  private static let customAttributesPath = "/api/v1/agent/custom-attributes"
   private static let deviceFactsPath = "/agent/v1/device-facts"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
@@ -47,9 +49,12 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let operationPollPath = "/agent/v1/operations/poll"
+  private static let commandOfferPath = "/api/v1/agent/commands"
   private static let operationStreamPath = "/agent/v1/operations/stream"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
+  private static let dependencyEdgesBodyLimit = Int(HomebrewDependencyEdgesLimitsV1.outerIngressBytes)
+  private static let customAttributesBodyLimit = Int(CustomAttributesLimitsV1.outerIngressBytes)
   private static let deviceFactsBodyLimit = Int(DeviceFactsLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
@@ -144,6 +149,25 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       idempotencyKey: nil,
       credential: credential
     )
+  }
+
+  public func dependencyEdges(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.dependencyEdgesBodyLimit,
+      path: Self.dependencyEdgesPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+  public func customAttributeDefinitions(credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await send(method: "GET", body: Data(), bodyLimit: 0, responseBodyLimit: Self.customAttributesBodyLimit, path: Self.customAttributesPath, idempotencyKey: nil, credential: credential)
+  }
+  public func customAttributeValues(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await send(body: body, bodyLimit: Self.customAttributesBodyLimit, path: Self.customAttributesPath, idempotencyKey: nil, credential: credential)
   }
 
   public func deviceFacts(
@@ -266,6 +290,38 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       credential: credential,
       timeoutInterval: Self.operationPollTimeout,
       resourceTimeoutInterval: Self.operationPollTimeout
+    )
+    switch response.statusCode {
+    case 200:
+      return response.body
+    case 204 where response.body.isEmpty:
+      return nil
+    case 204 where response.body.isEmpty:
+      return nil
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  // The command route is intentionally an ordinary authenticated GET.  Its
+  // 200 response is always a strict command offer; 204 is the frozen empty
+  // response and is represented locally as no offer.
+  package func commandOffer(
+    credential: DeviceSessionCredential
+  ) async throws -> Data? {
+    let response = try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Self.operationOfferBodyLimit,
+      path: Self.commandOfferPath,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential,
+      timeoutInterval: Self.operationMessageTimeout,
+      resourceTimeoutInterval: Self.operationMessageTimeout
     )
     switch response.statusCode {
     case 200:
@@ -398,14 +454,65 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     body: Data,
     credential: DeviceSessionCredential
   ) async throws -> Data {
-    let result = try strictResult(body)
+    let operationID = try strictResult(body)
     return try await sendOperationReceipt(
       body: body,
-      operationID: result.operationId,
+      operationID: operationID,
       routeSuffix: "results",
       bodyLimit: Self.operationMessageBodyLimit,
       credential: credential
     )
+  }
+
+  package func sendCommandResult(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    _ = try strictCommandResult(body)
+    let response = try await send(
+      body: body,
+      bodyLimit: Self.operationMessageBodyLimit,
+      responseBodyLimit: Self.operationMessageBodyLimit,
+      path: Self.commandOfferPath,
+      idempotencyKey: nil,
+      credential: credential,
+      timeoutInterval: Self.operationMessageTimeout,
+      resourceTimeoutInterval: Self.operationMessageTimeout
+    )
+    if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+    guard response.statusCode == 200 else { throw AgentHTTPTransportError.invalidResponse }
+    return response.body
+  }
+
+  package func sendCommandOutputChunk(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    _ = try strictOutputChunk(body)
+    return try await sendCommandMessage(body: body, credential: credential)
+  }
+
+  package func sendCommandFailure(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    _ = try strictFailure(body)
+    return try await sendCommandMessage(body: body, credential: credential)
+  }
+
+  private func sendCommandMessage(
+    body: Data, credential: DeviceSessionCredential
+  ) async throws -> Data {
+    let response = try await send(
+      body: body, bodyLimit: Self.operationMessageBodyLimit,
+      responseBodyLimit: Self.operationMessageBodyLimit, path: Self.commandOfferPath,
+      idempotencyKey: nil, credential: credential,
+      timeoutInterval: Self.operationMessageTimeout,
+      resourceTimeoutInterval: Self.operationMessageTimeout
+    )
+    if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+    guard response.statusCode == 200 else { throw AgentHTTPTransportError.invalidResponse }
+    return response.body
   }
 
   package func sendOperationFailure(
@@ -623,8 +730,28 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body, limit: Self.operationOutputBodyLimit, decodeOperationOutputChunkV1)
   }
 
-  private func strictResult(_ body: Data) throws -> OperationResultV1 {
-    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeOperationResultV1)
+  private func strictResult(_ body: Data) throws -> String {
+    guard body.count <= Self.operationMessageBodyLimit else {
+      throw AgentHTTPTransportError.requestTooLarge
+    }
+    do {
+      switch try decodeOperationMessageV1(body) {
+      case .result(let result):
+        return result.operationId
+      case .commandResult(let result):
+        return result.operationId
+      default:
+        throw AgentHTTPTransportError.invalidRequest
+      }
+    } catch let error as AgentHTTPTransportError {
+      throw error
+    } catch {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+  }
+
+  private func strictCommandResult(_ body: Data) throws -> CommandResultV1 {
+    try strictOperationBody(body, limit: Self.operationMessageBodyLimit, decodeCommandResultV1)
   }
 
   private func strictFailure(_ body: Data) throws -> OperationFailureRequestV1 {

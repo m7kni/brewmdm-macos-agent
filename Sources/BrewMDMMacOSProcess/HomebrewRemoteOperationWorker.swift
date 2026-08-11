@@ -10,6 +10,19 @@ package protocol HomebrewRemoteOperationWorkerRunning: Sendable {
     ) async throws -> HomebrewContainmentRemoteOperationDisposition
 }
 
+// Commands are a distinct non-mutating execution capability.  This protocol
+// lets the sole offer poller dispatch them without granting the mutation worker
+// access to the command executor or journal.
+package protocol HomebrewRemoteCommandWorkerRunning: Sendable {
+    func drain() async -> Bool
+    func run(_ offer: CommandOfferV1) async -> Bool
+}
+
+private struct NoCommandWorker: HomebrewRemoteCommandWorkerRunning {
+    func drain() async -> Bool { true }
+    func run(_: CommandOfferV1) async -> Bool { false }
+}
+
 extension HomebrewContainmentRemoteOperationAdapter: HomebrewRemoteOperationWorkerRunning {}
 
 package enum HomebrewRemoteOperationWorkerCycleOutcome: Equatable, Sendable {
@@ -25,27 +38,40 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let client: HomebrewRemoteOperationClient
     private let committer: HomebrewRemoteOperationJournalCommitter
     private let runner: any HomebrewRemoteOperationWorkerRunning
+    private let commandWorker: any HomebrewRemoteCommandWorkerRunning
 
     package init(
         client: HomebrewRemoteOperationClient,
         committer: HomebrewRemoteOperationJournalCommitter,
-        adapter: HomebrewContainmentRemoteOperationAdapter
+        adapter: HomebrewContainmentRemoteOperationAdapter,
+        commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker()
     ) {
-        self.init(client: client, committer: committer, runner: adapter)
+        self.init(
+            client: client, committer: committer, runner: adapter,
+            commandWorker: commandWorker
+        )
     }
 
     package init(
         client: HomebrewRemoteOperationClient,
         committer: HomebrewRemoteOperationJournalCommitter,
-        runner: any HomebrewRemoteOperationWorkerRunning
+        runner: any HomebrewRemoteOperationWorkerRunning,
+        commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker()
     ) {
         self.client = client
         self.committer = committer
         self.runner = runner
+        self.commandWorker = commandWorker
     }
 
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
         guard !Task.isCancelled else { return .cancelled }
+
+        // Command output/result/failure receipts are durable predecessors of
+        // every successor offer, just like mutation receipts.
+        guard await commandWorker.drain(), !Task.isCancelled else {
+            return Task.isCancelled ? .cancelled : recoveryRetry
+        }
 
         // A terminal prelaunch/post-start failure binds the server's immutable
         // target state. It must be received before result recovery or any poll.
@@ -96,22 +122,27 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
-        let offer: OperationOfferV1?
+        let offer: HomebrewRemoteOffer?
         do {
-            offer = try await client.receiveOffer()
+            offer = try await client.receiveNextOffer()
         } catch {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
         guard let offer else { return .immediateRepoll }
         guard !Task.isCancelled else { return .cancelled }
 
-        do {
-            let operation = try committer.persistReceivedOffer(offer)
-            guard !Task.isCancelled else { return .cancelled }
-            let outcome = try await runner.run(operation)
-            return outcomeAllowsPolling(outcome) ? .operationProcessed : recoveryRetry
-        } catch {
-            return Task.isCancelled ? .cancelled : recoveryRetry
+        switch offer {
+        case .command(let command):
+            return await commandWorker.run(command) ? .operationProcessed : recoveryRetry
+        case .operation(let operation):
+            do {
+                let remoteOperation = try committer.persistReceivedOffer(operation)
+                guard !Task.isCancelled else { return .cancelled }
+                let outcome = try await runner.run(remoteOperation)
+                return outcomeAllowsPolling(outcome) ? .operationProcessed : recoveryRetry
+            } catch {
+                return Task.isCancelled ? .cancelled : recoveryRetry
+            }
         }
     }
 

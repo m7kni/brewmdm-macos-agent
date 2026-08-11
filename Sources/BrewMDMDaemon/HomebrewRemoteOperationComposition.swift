@@ -226,6 +226,11 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             client: client,
             now: Self.unixSeconds
         )
+        let commandWorker = HomebrewReadOnlyCommandWorker(
+            journal: DarwinHomebrewReadOnlyCommandJournal(),
+            client: client,
+            now: Self.unixSeconds
+        )
         let policyProvider = HomebrewRemotePolicyProvider(
             store: policyStore,
             bindingStore: bindingStore,
@@ -270,7 +275,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         worker = HomebrewRemoteOperationWorker(
             client: client,
             committer: committer,
-            adapter: adapter
+            adapter: adapter,
+            commandWorker: commandWorker
         )
     }
 
@@ -396,12 +402,16 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
 
     func operationPorts() -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
+            receiveCommandOffer: { try await receiveCommandOffer() },
             receiveOffer: { try await receiveOffer() },
             acknowledge: { try await operationRequest($0, kind: .acknowledge) },
             start: { try await operationRequest($0, kind: .start) },
             outputChunk: { try await operationRequest($0, kind: .outputChunk) },
+            commandOutputChunk: { try await operationRequest($0, kind: .commandOutputChunk) },
             result: { try await operationRequest($0, kind: .result) },
-            failure: { try await operationRequest($0, kind: .failure) }
+            commandResult: { try await operationRequest($0, kind: .commandResult) },
+            failure: { try await operationRequest($0, kind: .failure) },
+            commandFailure: { try await operationRequest($0, kind: .commandFailure) }
         )
     }
 
@@ -434,8 +444,11 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         case acknowledge
         case start
         case outputChunk
+        case commandOutputChunk
         case result
+        case commandResult
         case failure
+        case commandFailure
     }
 
     private func receiveOffer() async throws -> Data? {
@@ -459,6 +472,14 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         return reception.bytes
     }
 
+    private func receiveCommandOffer() async throws -> Data? {
+        let offer = try await authenticatedRequest { transport, credential in
+            try await transport.commandOffer(credential: credential)
+        }
+        try statusStore.recordCheckIn(at: now())
+        return offer
+    }
+
     private func operationRequest(
         _ body: Data,
         kind: OperationRequestKind
@@ -477,16 +498,19 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
                     body: body,
                     credential: credential
                 )
+            case .commandOutputChunk:
+                try await transport.sendCommandOutputChunk(body: body, credential: credential)
             case .result:
-                try await transport.sendOperationResult(
-                    body: body,
-                    credential: credential
-                )
+                try await transport.sendOperationResult(body: body, credential: credential)
+            case .commandResult:
+                try await transport.sendCommandResult(body: body, credential: credential)
             case .failure:
                 try await transport.sendOperationFailure(
                     body: body,
                     credential: credential
                 )
+            case .commandFailure:
+                try await transport.sendCommandFailure(body: body, credential: credential)
             }
         }
         if case .result = kind {
@@ -495,16 +519,21 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         switch kind {
         case .start:
             logger.record(.init(component: .daemon, event: .operationStarted))
-        case .result:
-            let disposition: BrewMDMEndpointLogDisposition =
-                (try? decodeOperationResultReceiptV1(receipt).targetState) == "succeeded"
-                ? .succeeded : .failed
+        case .result, .commandResult:
+            let disposition: BrewMDMEndpointLogDisposition
+            if (try? decodeOperationResultReceiptV1(receipt).targetState) == "succeeded"
+              || (try? decodeCommandResultReceiptV1(receipt).targetState) == "succeeded"
+            {
+                disposition = .succeeded
+            } else {
+                disposition = .failed
+            }
             logger.record(.init(
                 component: .daemon,
                 event: .operationTerminal,
                 disposition: disposition
             ))
-        case .failure:
+        case .failure, .commandFailure:
             logger.record(.init(
                 component: .daemon,
                 event: .operationTerminal,
@@ -513,7 +542,7 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
                     receipt: receipt
                 )
             ))
-        case .acknowledge, .outputChunk:
+        case .acknowledge, .outputChunk, .commandOutputChunk:
             break
         }
         try statusStore.recordCheckIn(at: now())

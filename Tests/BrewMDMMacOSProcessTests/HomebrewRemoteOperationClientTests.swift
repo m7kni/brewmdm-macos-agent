@@ -7,6 +7,20 @@ import Testing
 
 @Suite("remote operation HTTP client")
 struct HomebrewRemoteOperationClientTests {
+    @Test("a command offer is decoded before the mutation offer path is touched")
+    func commandOfferPrecedesMutationOffer() async throws {
+        let command = try commandOffer(subcommand: "doctor", mutating: false, target: nil)
+        let client = HomebrewRemoteOperationClient(
+            ports: ports(
+                receiveCommandOffer: { try JSONEncoder().encode(command) },
+                receiveOffer: { Issue.record("mutation offer must not be polled"); return nil }
+            ),
+            now: { 1 }
+        )
+
+        #expect(try await client.receiveNextOffer() == .command(command))
+    }
+
     @Test("an acknowledgement receipt must exactly bind the immutable request")
     func acknowledgementCorrelationIsExact() async throws {
         let request = acknowledgementRequest()
@@ -221,6 +235,25 @@ struct HomebrewRemoteOperationClientTests {
         #expect(await calls.value == 0)
     }
 
+    @Test("command result delivery encodes the dedicated receipt family")
+    func commandResultUsesDedicatedReceipt() async throws {
+        let result = commandResult()
+        let client = HomebrewRemoteOperationClient(
+            ports: ports(commandResult: { body in
+                #expect(try decodeCommandResultV1(body) == result)
+                return try commandResultReceipt(
+                    operationID: result.operationId,
+                    deliveryAttemptID: result.deliveryAttemptId,
+                    offerDigest: result.offerDigest,
+                    outputManifestDigest: digestText(result.outputManifest)
+                )
+            }),
+            now: { 1 }
+        )
+
+        #expect(try await client.sendCommandResult(result).targetState == "succeeded")
+    }
+
     @Test("an expired otherwise-valid offer is refused without exposing a transport response")
     func expiredOfferFailsClosed() async throws {
         let offer = try operationOffer(offeredAt: 1, leaseExpiresAt: 2)
@@ -314,16 +347,22 @@ struct HomebrewRemoteOperationClientTests {
     }
 
     private func ports(
+        receiveCommandOffer: @escaping @Sendable () async throws -> Data? = { nil },
         receiveOffer: @escaping @Sendable () async throws -> Data? = { nil },
         acknowledge: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         start: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         outputChunk: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
+        commandOutputChunk: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
         result: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
-        failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
+        commandResult: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
+        failure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() },
+        commandFailure: @escaping @Sendable (Data) async throws -> Data = { _ in Data() }
     ) -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
-            receiveOffer: receiveOffer, acknowledge: acknowledge, start: start,
-            outputChunk: outputChunk, result: result, failure: failure
+            receiveCommandOffer: receiveCommandOffer, receiveOffer: receiveOffer, acknowledge: acknowledge, start: start,
+            outputChunk: outputChunk, commandOutputChunk: commandOutputChunk,
+            result: result, commandResult: commandResult,
+            failure: failure, commandFailure: commandFailure
         )
     }
 
@@ -388,6 +427,20 @@ struct HomebrewRemoteOperationClientTests {
         )
     }
 
+    private func commandResult() -> CommandResultV1 {
+        .init(
+            operationId: "10000000-0000-4000-8000-000000000001",
+            deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+            offerDigest: digest(0x11), journalDigest: digest(0x22), exitStatus: 2,
+            outputManifest: .init(
+                disposition: "not-captured", chunkDigests: [],
+                aggregateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                    Data(SHA256.hash(data: Data()))
+                ), redactedBytes: 0, truncated: false
+            ), completedAt: 9
+        )
+    }
+
     private func operationOffer(offeredAt: UInt64, leaseExpiresAt: UInt64) throws -> OperationOfferV1 {
         try buildOperationOfferV1(.init(
             operationId: "10000000-0000-4000-8000-000000000001",
@@ -418,6 +471,13 @@ struct HomebrewRemoteOperationClientTests {
         outputManifestDigest: String
     ) -> Data {
         Data(#"{"schemaId":"urn:brewmdm:protocol:operation-result-receipt:v1","protocolVersion":1,"operationId":"\#(operationID)","deliveryAttemptId":"\#(deliveryAttemptID)","offerDigest":"\#(offerDigest)","containmentReportDigest":"\#(containmentReportDigest)","outputManifestDigest":"\#(outputManifestDigest)","targetState":"succeeded","acceptedAt":10}"#.utf8)
+    }
+
+    private func commandResultReceipt(
+        operationID: String, deliveryAttemptID: String, offerDigest: String,
+        outputManifestDigest: String
+    ) -> Data {
+        Data(#"{"schemaId":"urn:brewmdm:protocol:command-result-receipt:v1","protocolVersion":1,"operationId":"\#(operationID)","deliveryAttemptId":"\#(deliveryAttemptID)","offerDigest":"\#(offerDigest)","outputManifestDigest":"\#(outputManifestDigest)","targetState":"succeeded","acceptedAt":10}"#.utf8)
     }
 
     private func digestText(_ manifest: OperationOutputManifestV1) throws -> String {

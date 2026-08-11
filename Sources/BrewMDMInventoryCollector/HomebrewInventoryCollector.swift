@@ -22,6 +22,11 @@ public protocol HomebrewCommandRunning: Sendable {
     func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput
 }
 
+public enum HomebrewDependencyObservation: Equatable, Sendable { case declared, installed }
+public protocol HomebrewDependencyCommandRunning: Sendable {
+    func dependencies(for formula: String, observation: HomebrewDependencyObservation) async throws -> HomebrewCommandOutput
+}
+
 public protocol HomebrewInventoryClock: Sendable {
     func now() async -> Date
 }

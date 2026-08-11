@@ -7,6 +7,25 @@ import Testing
 
 @Suite("remote operation worker")
 struct HomebrewRemoteOperationWorkerTests {
+    @Test("a command offer never enters the mutation coordinator")
+    func commandOfferBypassesMutationRunner() async throws {
+        let command = try workerCommandOffer()
+        let fixture = try WorkerFixture(
+            poll: { Issue.record("mutation poll must not run after a command offer"); return nil },
+            commandPoll: { command }
+        )
+        let events = WorkerEvents()
+        let worker = fixture.worker(
+            runner: WorkerRunner(journal: nil, events: events, disposition: .terminalReplay),
+            commandWorker: WorkerCommandRunner(events: events)
+        )
+
+        let outcome = await worker.runCycle()
+        let values = await events.values
+        #expect(outcome == .operationProcessed)
+        #expect(values == ["command"])
+    }
+
     @Test("an empty offer reception returns immediate retry without creating a journal")
     func emptyReceptionImmediatelyRetries() async throws {
         let fixture = try WorkerFixture(poll: { nil })
@@ -147,6 +166,7 @@ private final class WorkerFixture: @unchecked Sendable {
 
     init(
         poll: @escaping @Sendable () async throws -> OperationOfferV1?,
+        commandPoll: @escaping @Sendable () async throws -> CommandOfferV1? = { nil },
         failure: @escaping @Sendable (Data) async throws -> Data = { try workerFailureReceipt(for: $0) }
     ) throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
@@ -156,6 +176,7 @@ private final class WorkerFixture: @unchecked Sendable {
         journal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
         offer = try fixtureOffer()
         let ports = HomebrewRemoteOperationHTTPPorts(
+            receiveCommandOffer: { try await commandPoll().map { try JSONEncoder().encode($0) } },
             receiveOffer: { [events] in
                 await events.append("receive")
                 return try await poll().map { try JSONEncoder().encode($0) }
@@ -176,9 +197,12 @@ private final class WorkerFixture: @unchecked Sendable {
     deinit { try? FileManager.default.removeItem(at: directory) }
 
     func worker(
-        runner: any HomebrewRemoteOperationWorkerRunning
+        runner: any HomebrewRemoteOperationWorkerRunning,
+        commandWorker: any HomebrewRemoteCommandWorkerRunning = WorkerCommandRunner(events: nil)
     ) -> HomebrewRemoteOperationWorker {
-        HomebrewRemoteOperationWorker(client: client, committer: committer, runner: runner)
+        HomebrewRemoteOperationWorker(
+            client: client, committer: committer, runner: runner, commandWorker: commandWorker
+        )
     }
 
     func persistPrelaunchPolicyChangedFailure() async throws {
@@ -244,6 +268,17 @@ private struct WorkerRunner: HomebrewRemoteOperationWorkerRunning {
             await events.append("run")
         }
         return disposition
+    }
+}
+
+private struct WorkerCommandRunner: HomebrewRemoteCommandWorkerRunning {
+    let events: WorkerEvents?
+
+    func drain() async -> Bool { true }
+
+    func run(_: CommandOfferV1) async -> Bool {
+        if let events { await events.append("command") }
+        return true
     }
 }
 
@@ -332,6 +367,22 @@ private func fixtureOffer() throws -> OperationOfferV1 {
             effectiveRevision: 7, authenticatedEnvelopeDigest: workerDigestText(0x30)
         ),
         offeredAt: 100, leaseExpiresAt: 101
+    ))
+}
+
+private func workerCommandOffer() throws -> CommandOfferV1 {
+    try buildCommandOfferV1(CommandOfferDraftV1(
+        operationId: "10000000-0000-4000-8000-000000000701",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000701",
+        requestDigest: workerDigestText(0x10),
+        targetBinding: TargetBindingV1(
+            endpointId: "30000000-0000-4000-8000-000000000701",
+            deviceKeyId: "40000000-0000-4000-8000-000000000701",
+            deviceKeyFingerprint: workerDigestText(0x20), authorityVersion: 1
+        ), subcommand: "doctor", mutating: false, target: nil, flags: [],
+        policyIdentity: PolicyIdentityV1(
+            effectiveRevision: 7, authenticatedEnvelopeDigest: workerDigestText(0x30)
+        ), offeredAt: 100, leaseExpiresAt: 101
     ))
 }
 

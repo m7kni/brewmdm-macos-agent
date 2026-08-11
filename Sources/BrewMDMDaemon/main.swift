@@ -106,7 +106,10 @@ Task {
     return
   }
   let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
+  let dependencyEdgeBuffer = HomebrewDependencyEdgePublicationBuffer()
   let inventoryReporter: HomebrewInventoryReportClient
+  let dependencyEdgesReporter: HomebrewDependencyEdgesReportClient
+  let customAttributeReporter: CustomAttributeReportClient
   let deviceFactsReporter: DeviceFactsReportClient
   let policyStore = DarwinAtomicPolicyTrustStore()
   do {
@@ -143,6 +146,24 @@ Task {
     let enforcementContext = try await PolicyTrustManager(
       store: policyStore
     ).enforcementContext(authority: authority)
+    let dependencyEdgeCollector = HomebrewDependencyEdgeCollector(
+      runner: MacOSHomebrewProcessRunner(),
+      clock: SystemHomebrewInventoryClock()
+    )
+    customAttributeReporter = CustomAttributeReportClient(
+      sessionAcquirer: custodian,
+      transport: transport,
+      now: { ISO8601DateFormatter().string(from: Date()) }
+    )
+    dependencyEdgesReporter = HomebrewDependencyEdgesReportClient(
+      collect: {
+        try await dependencyEdgeCollector.collect(
+          inventoryFormulae: await dependencyEdgeBuffer.consume()
+        )
+      },
+      sessionAcquirer: custodian,
+      transport: transport
+    )
     inventoryReporter = HomebrewInventoryReportClient(
       collect: {
         let snapshot = try await HomebrewInventoryCollectionLoggingBoundary(
@@ -154,6 +175,7 @@ Task {
           )
         }
         await reportedSignatureLatch.record(snapshot)
+        await dependencyEdgeBuffer.record(snapshot)
         return snapshot
       },
       sessionAcquirer: custodian,
@@ -173,6 +195,8 @@ Task {
     report: { _ in
       await reportedSignatureLatch.clear()
       _ = try await inventoryReporter.report()
+      try await dependencyEdgesReporter.report()
+      try await customAttributeReporter.report()
       return await reportedSignatureLatch.consume()
     },
     statusStore: statusStore,
