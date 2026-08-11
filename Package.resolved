@@ -6,7 +6,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/brewmdm/protocol.git",
       "state" : {
-        "revision" : "e48dd858a5934b4f7a74a6cfcc0e5a7b47df1b26"
+        "revision" : "93af50d0843af138486a04bec9c4d3a874da88f9"
       }
     }
   ],
