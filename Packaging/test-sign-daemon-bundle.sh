@@ -24,7 +24,7 @@ BREWMDM_BUILD_VARIANT=production \
 BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$repo_root/.build/checkouts/protocol/schema/endpoint-update-apply-limits.v1.json" \
 BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
-BREWMDM_APPLICATION_SIGNING_IDENTITY=9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B \
+BREWMDM_APPLICATION_SIGNING_IDENTITY=6CFC85F26110798A6C6F16AABA6D1797C4B90D2D \
 BREWMDM_DAEMON_BUNDLE="$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
 BREWMDM_CONTAINMENT_BUNDLE="$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app" \
 BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
@@ -32,18 +32,18 @@ BREWMDM_DAEMON_PROVISIONING_PROFILE="$BREWMDM_DAEMON_PROVISIONING_PROFILE" \
 /usr/bin/codesign -d --xml --entitlements "$signed_entitlements" \
     "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$signed_entitlements")" = \
-    D3CJ67Z95V.uk.brewmdm.daemon
+    YU65KTP3N8.uk.brewmdm.daemon
 if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$signed_entitlements" >/dev/null 2>&1; then
     exit 1
 fi
 /usr/bin/codesign -d --xml --entitlements "$containment_signed_entitlements" \
     "$package_root/Library/Application Support/BrewMDM/BrewMDMContainment.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$containment_signed_entitlements")" = \
-    D3CJ67Z95V.uk.brewmdm.daemon
+    YU65KTP3N8.uk.brewmdm.daemon
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$containment_signed_entitlements")" = \
-    D3CJ67Z95V
+    YU65KTP3N8
 test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$containment_signed_entitlements")" = \
-    D3CJ67Z95V.uk.brewmdm.daemon
+    YU65KTP3N8.uk.brewmdm.daemon
 if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:1' "$containment_signed_entitlements" >/dev/null 2>&1; then
     exit 1
 fi

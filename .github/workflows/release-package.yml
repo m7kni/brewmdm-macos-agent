@@ -72,8 +72,8 @@ jobs:
     runs-on: macos-mbp14
     timeout-minutes: 45
     env:
-      BREWMDM_APPLICATION_SIGNING_IDENTITY: 9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B
-      BREWMDM_SIGNING_IDENTITY: 89EEA41CC1E1DF7576830AD80CC3A2A93EDAB864
+      BREWMDM_APPLICATION_SIGNING_IDENTITY: 6CFC85F26110798A6C6F16AABA6D1797C4B90D2D
+      BREWMDM_SIGNING_IDENTITY: A85FC6317C7A95C3941AB09E952B59409D034873
       BREWMDM_VERSION_INPUT: ${{ inputs.version }}
       BREWMDM_SOURCE_REVISION: ${{ github.sha }}
       # Raw, under _INPUT names. The signer consumes the unsuffixed names, which
@@ -324,7 +324,7 @@ jobs:
             BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$GITHUB_WORKSPACE/.private-dependencies/protocol-e48dd858a5934b4f7a74a6cfcc0e5a7b47df1b26/schema/endpoint-update-trust-roots.v1.json" \
             BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \
             BREWMDM_ENDPOINT_UPDATE_MANIFEST_OUTPUT="$endpoint_update_manifest" \
-            BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER=D3CJ67Z95V \
+            BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER=YU65KTP3N8 \
             BREWMDM_ENDPOINT_UPDATE_ROLLOUT_RING="$rollout_ring" \
             BREWMDM_VERSION="$BREWMDM_VERSION_INPUT" \
               xcrun swift Packaging/generate-endpoint-update-manifest.swift

@@ -19,10 +19,10 @@ if [ -n "${BREWMDM_SIGNING_KEYCHAIN:-}" ]; then
     brewmdm_keychain_option="--keychain $BREWMDM_SIGNING_KEYCHAIN"
 fi
 
-expected_identity='9F7732F0EC39F7727A1FE204FD3522D29B9B5F7B'
-expected_certificate_sha256='67CA7D4F9B22F9E4645112F002628BDAEB0340C7FE18317392A898030485CFA3'
-expected_application_identifier='D3CJ67Z95V.uk.brewmdm.daemon'
-expected_team_identifier='D3CJ67Z95V'
+expected_identity='6CFC85F26110798A6C6F16AABA6D1797C4B90D2D'
+expected_certificate_sha256='FF18BDE98AB70EAC327FF39F7BCC55E775C1D89D662CB774F1B042B4E62D03C0'
+expected_application_identifier='YU65KTP3N8.uk.brewmdm.daemon'
+expected_team_identifier='YU65KTP3N8'
 profile_keychain_access_group="$expected_team_identifier.*"
 expected_keychain_access_group="$expected_application_identifier"
 
