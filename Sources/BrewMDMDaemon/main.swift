@@ -1,5 +1,6 @@
 import BrewMDMDaemon
 import BrewMDMDeviceIdentity
+import BrewMDMDiagnostics
 import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
@@ -39,7 +40,11 @@ do {
 }
 
 let statusStore = BrewMDMDaemonStatusStore()
-let endpointLogger = BrewMDMSystemEndpointLogger()
+let endpointLogger = DarwinDiagnosticsLevelLogger(
+  component: .daemon,
+  base: BrewMDMSystemEndpointLogger(),
+  now: currentUnixSeconds
+)
 endpointLogger.record(.init(component: .daemon, event: .daemonStarted))
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
 let bindingStore = DarwinBrewMDMEnrollmentBindingStore()

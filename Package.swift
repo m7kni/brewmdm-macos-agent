@@ -57,7 +57,10 @@ let package = Package(
         .target(name: "BrewMDMLogging"),
         .target(
             name: "BrewMDMDiagnostics",
-            dependencies: [.product(name: "BrewMDMProtocol", package: "protocol")]
+            dependencies: [
+                "BrewMDMLogging",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
         ),
         .target(
             name: "BrewMDMInventoryCore",
@@ -131,6 +134,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMBuild",
                 "BrewMDMEndpointUpdate",
+                "BrewMDMDiagnostics",
                 "BrewMDMLogging",
                 "BrewMDMServiceLifecycle",
                 "BrewMDMHomebrewOwnership",
@@ -223,6 +227,7 @@ let package = Package(
             name: "BrewMDMContainmentExecutor",
             dependencies: [
                 "BrewMDMDaemon",
+                "BrewMDMDiagnostics",
                 "BrewMDMLogging",
                 "BrewMDMInventoryCollector",
                 "BrewMDMMacOSProcess",
@@ -248,7 +253,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMRootHelper",
-            dependencies: ["BrewMDMLogging", "BrewMDMXPC"]
+            dependencies: ["BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"]
         ),
         .executableTarget(name: "BrewMDMCLI", dependencies: ["BrewMDMBuild", "BrewMDMXPC"]),
         .executableTarget(
@@ -271,7 +276,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BrewMDMDiagnosticsTests",
-            dependencies: ["BrewMDMDiagnostics", .product(name: "BrewMDMProtocol", package: "protocol")]
+            dependencies: ["BrewMDMDiagnostics", "BrewMDMLogging", .product(name: "BrewMDMProtocol", package: "protocol")]
         ),
         .testTarget(
             name: "BrewMDMInventoryCollectorTests",

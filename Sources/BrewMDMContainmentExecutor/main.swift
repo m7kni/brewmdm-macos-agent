@@ -1,4 +1,5 @@
 import BrewMDMDaemon
+import BrewMDMDiagnostics
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMLogging
@@ -16,7 +17,11 @@ private struct SystemInventoryClock: HomebrewInventoryClock {
 @main
 enum BrewMDMContainmentExecutorMain {
     static func main() async {
-        let logger = BrewMDMSystemEndpointLogger()
+        let logger = DarwinDiagnosticsLevelLogger(
+            component: .containment,
+            base: BrewMDMSystemEndpointLogger(),
+            now: currentUnixSeconds
+        )
         logger.record(BrewMDMEndpointLogRecord(
             component: .containment,
             event: .containmentStarted
@@ -277,4 +282,9 @@ private struct ContainmentSessionAcquirer: DeviceSessionAcquiring {
 
 private enum ContainmentCompositionError: Error {
     case unavailable
+}
+
+private func currentUnixSeconds() -> UInt64 {
+    let seconds = Date().timeIntervalSince1970
+    return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
 }

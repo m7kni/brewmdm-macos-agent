@@ -1,4 +1,5 @@
 import BrewMDMXPC
+import BrewMDMDiagnostics
 import BrewMDMLogging
 import Darwin
 import Foundation
@@ -100,7 +101,11 @@ public struct BrewMDMClosedStatusAuthorizer: BrewMDMRootHelperAuthorizing {
 enum BrewMDMRootHelperMain {
     static func main() {
         do {
-            let logger = BrewMDMSystemEndpointLogger()
+            let logger = DarwinDiagnosticsLevelLogger(
+                component: .rootHelper,
+                base: BrewMDMSystemEndpointLogger(),
+                now: currentUnixSeconds
+            )
             let configuration = try BrewMDMRootHelperLaunchConfiguration.make(
                 signingInfo: BrewMDMSecuritySelfSigningInfoProvider(),
                 effectiveUserIdentifier: geteuid()
@@ -146,4 +151,9 @@ enum BrewMDMRootHelperMain {
             exit(EXIT_FAILURE)
         }
     }
+}
+
+private func currentUnixSeconds() -> UInt64 {
+    let seconds = Date().timeIntervalSince1970
+    return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
 }
