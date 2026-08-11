@@ -43,7 +43,8 @@ public enum HomebrewInventorySourceV2 {
         linkedVersion: formula.linkedKeg,
         kegOnly: formula.kegOnly,
         pinned: formula.pinned,
-        outdated: formula.outdated
+        outdated: formula.outdated,
+        license: formula.license
       )
     }.sorted { compareIdentity($0.identity, $1.identity) < 0 }
 
@@ -367,6 +368,7 @@ private struct RawFormula: Decodable {
   let kegOnly: Bool
   let pinned: Bool
   let outdated: Bool
+  let license: String?
 
   private enum CodingKeys: String, CodingKey {
     case name
@@ -380,6 +382,7 @@ private struct RawFormula: Decodable {
     case kegOnly = "keg_only"
     case pinned
     case outdated
+    case license
   }
 
   init(from decoder: any Decoder) throws {
@@ -395,6 +398,7 @@ private struct RawFormula: Decodable {
     kegOnly = try values.decode(Bool.self, forKey: .kegOnly)
     pinned = try values.decode(Bool.self, forKey: .pinned)
     outdated = try values.decode(Bool.self, forKey: .outdated)
+    license = try values.decodeIfPresent(String.self, forKey: .license)
   }
 }
 
