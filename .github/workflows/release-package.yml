@@ -70,7 +70,10 @@ jobs:
     # OpenBao role binds runner_environment=self-hosted, so a hosted job is
     # rejected at login rather than merely scoped down.
     runs-on: macos-mbp14
-    timeout-minutes: 45
+    # Apple notarization can remain queued for longer than 45 minutes even
+    # after a successful signed upload. Leave enough time for the waiter to
+    # receive the terminal result, staple, and upload the protected artifact.
+    timeout-minutes: 90
     env:
       BREWMDM_APPLICATION_SIGNING_IDENTITY: 6CFC85F26110798A6C6F16AABA6D1797C4B90D2D
       BREWMDM_SIGNING_IDENTITY: A85FC6317C7A95C3941AB09E952B59409D034873
