@@ -102,8 +102,9 @@ public final class DarwinDiagnosticsLevelStore: @unchecked Sendable {
 
 public enum DarwinDiagnosticsLevelStoreError: Error, Equatable, Sendable { case persistenceFailure }
 
-/// Owns the one retention rule: failed refreshes leave a locally validated,
-/// unexpired record intact; only the record's expiry removes its effect.
+/// The endpoint is authoritative: a failed fetch or decode immediately
+/// restores the default, so an unavailable control plane cannot leave a Mac
+/// at a raised diagnostics level.
 package struct DarwinDiagnosticsLevelRefresh: Sendable {
     private let store: DarwinDiagnosticsLevelStore
     private let now: @Sendable () -> UInt64
@@ -122,7 +123,7 @@ package struct DarwinDiagnosticsLevelRefresh: Sendable {
                 try store.write(configuration)
             }
         } catch {
-            // Keep the previous document. Its local expiry is checked below.
+            try? store.remove()
         }
         return try? store.read(now: now())
     }

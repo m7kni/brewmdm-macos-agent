@@ -3,6 +3,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMDiagnostics
 import BrewMDMEndpointUpdate
 import BrewMDMLogging
+import BrewMDMMacOSProcess
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import Foundation
@@ -147,6 +148,7 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                 credential: credential
             )
             await refreshDiagnostics(using: transport)
+            await synchronizeBrewConfiguration(using: transport)
             let verifier = BrewMDMDaemonEndpointUpdateSignatureVerifier()
             let stager = EndpointUpdateStager(
                 store: stagingStore,
@@ -182,23 +184,47 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
         }
     }
 
-    /// Refresh failure deliberately leaves an unexpired stored document alone:
-    /// its own expiry remains the only retention bound. A successful default
-    /// response removes the file so sibling processes converge on absence.
+    /// The endpoint is authoritative: any unavailable, malformed, or rejected
+    /// response restores the default diagnostics level for sibling processes.
     private func refreshDiagnostics(using transport: BrewMDMDaemonEndpointUpdateTransport) async {
         do {
             let response = try await transport.diagnosticsConfiguration()
-            guard response.statusCode == 200,
-                  response.contentType == "application/json",
-                  response.contentEncoding == nil,
-                  response.cacheControl == "no-store"
-            else { return }
             _ = DarwinDiagnosticsLevelRefresh(store: diagnosticsStore, now: now).refresh {
-                response.body
+                guard response.statusCode == 200,
+                      response.contentType == "application/json",
+                      response.contentEncoding == nil,
+                      response.cacheControl == "no-store"
+                else { throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse }
+                return response.body
             }
         } catch {
-            // The saved, locally validated document remains authoritative until
-            // its expiry. Diagnostics refresh must never break update delivery.
+            _ = DarwinDiagnosticsLevelRefresh(store: diagnosticsStore, now: now).refresh {
+                throw error
+            }
+        }
+    }
+
+    /// Configuration convergence is retried on the next poll and must never
+    /// prevent update receipt draining or staging.
+    private func synchronizeBrewConfiguration(
+        using transport: BrewMDMDaemonEndpointUpdateTransport
+    ) async {
+        do {
+            try await HomebrewConfigurationSynchronizer().synchronize(
+                fetch: { try await transport.brewConfiguration() },
+                acknowledge: { revision, digest in
+                    try await transport.acknowledgeBrewConfiguration(
+                        revision: revision,
+                        digest: digest
+                    )
+                },
+                reportEffective: { document in
+                    try await transport.reportEffectiveBrewConfiguration(document)
+                }
+            )
+        } catch {
+            // Persistence, acknowledgement, and reporting are distinct facts.
+            // An incomplete convergence is retried from fetch on the next poll.
         }
     }
 }
@@ -280,11 +306,71 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
     }
 
     func diagnosticsConfiguration() async throws -> EndpointUpdateHTTPResponse {
-        try await sendRequest(method: "GET", path: "/agent/v1/diagnostics/configuration")
+        try await sendRequest(
+            method: "GET",
+            path: "/agent/v1/diagnostics/configuration",
+            responseLimit: AgentDiagnosticsLimitsV1.outerIngressBytes
+        )
     }
 
-    private func sendRequest(method: String, path: String) async throws -> EndpointUpdateHTTPResponse {
-        let urlRequest = try makeRequest(method: method, path: path, contentType: nil, body: nil)
+    func brewConfiguration() async throws -> Data {
+        let response = try await sendRequest(
+            method: "GET",
+            path: "/agent/v1/brew-configuration/effective",
+            responseLimit: BrewConfigurationLimitsV1.outerIngressBytes
+        )
+        guard response.statusCode == 200,
+              response.contentType == "application/json",
+              response.contentEncoding == nil,
+              response.cacheControl == "no-store"
+        else { throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse }
+        return response.body
+    }
+
+    func acknowledgeBrewConfiguration(revision: UInt64, digest: String) async throws {
+        let body = Data("{\"revision\":\(revision),\"digest\":\"\(digest)\"}".utf8)
+        try await postBrewConfiguration(
+            path: "/agent/v1/brew-configuration/acknowledgements",
+            body: body
+        )
+    }
+
+    func reportEffectiveBrewConfiguration(_ document: BrewConfigurationV1) async throws {
+        try await postBrewConfiguration(
+            path: "/agent/v1/brew-configuration/effective",
+            body: try BrewConfigurationProtocolV1.encode(document)
+        )
+    }
+
+    private func postBrewConfiguration(path: String, body: Data) async throws {
+        guard body.count <= BrewConfigurationLimitsV1.outerIngressBytes else {
+            throw BrewMDMDaemonEndpointUpdateTransportError.invalidRequest
+        }
+        let response = try await sendRequest(
+            method: "POST",
+            path: path,
+            contentType: "application/json",
+            body: body,
+            responseLimit: BrewConfigurationLimitsV1.outerIngressBytes
+        )
+        guard response.statusCode == 204, response.body.isEmpty,
+              response.contentEncoding == nil
+        else { throw BrewMDMDaemonEndpointUpdateTransportError.invalidResponse }
+    }
+
+    private func sendRequest(
+        method: String,
+        path: String,
+        contentType: String? = nil,
+        body: Data? = nil,
+        responseLimit: Int
+    ) async throws -> EndpointUpdateHTTPResponse {
+        let urlRequest = try makeRequest(
+            method: method,
+            path: path,
+            contentType: contentType,
+            body: body
+        )
         let delegate = BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate()
         let session = URLSession(configuration: Self.configuration(), delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -294,11 +380,11 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
         }
         if response.statusCode == 401 { throw EndpointUpdateAuthenticationError.unauthorized }
         var body = Data()
-        guard response.expectedContentLength <= AgentDiagnosticsLimitsV1.outerIngressBytes else {
+        guard response.expectedContentLength <= responseLimit else {
             throw BrewMDMDaemonEndpointUpdateTransportError.responseTooLarge
         }
         for try await byte in bytes {
-            guard body.count < AgentDiagnosticsLimitsV1.outerIngressBytes else {
+            guard body.count < responseLimit else {
                 throw BrewMDMDaemonEndpointUpdateTransportError.responseTooLarge
             }
             body.append(byte)

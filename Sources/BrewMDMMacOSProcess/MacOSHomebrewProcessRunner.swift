@@ -606,11 +606,12 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, Sendable {
             architecture: context.architecture,
             operatingSystemMajor: context.operatingSystemMajor
         )
-        let environment = HomebrewProcessEnvironment.make(
+        let baseline = HomebrewProcessEnvironment.make(
             accountName: context.accountName,
             homeDirectory: context.homeDirectory,
             temporaryDirectory: context.temporaryDirectory
         )
+        let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
         return try await executor.execute(
             specification: specification,
             environment: environment
@@ -656,11 +657,12 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         architecture: context.architecture,
         operatingSystemMajor: context.operatingSystemMajor
       )
-      let environment = HomebrewProcessEnvironment.make(
+      let baseline = HomebrewProcessEnvironment.make(
         accountName: context.accountName,
         homeDirectory: context.homeDirectory,
         temporaryDirectory: context.temporaryDirectory
       )
+      let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
       guard let capturing = runner.outputCapturingExecutor else {
         return HomebrewSafeOutputAccumulator().complete(error: .launchFailed)
       }
