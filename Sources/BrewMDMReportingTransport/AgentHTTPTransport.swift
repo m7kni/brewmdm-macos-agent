@@ -11,6 +11,11 @@ public protocol AgentHTTPTransport: Sendable {
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 
+  func deviceFacts(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
   func containment(
     body: Data,
     credential: DeviceSessionCredential
@@ -35,6 +40,14 @@ public protocol AgentHTTPTransport: Sendable {
 }
 
 extension AgentHTTPTransport {
+  public func deviceFacts(
+    body: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
   public func containment(
     body: Data,
     credential: DeviceSessionCredential

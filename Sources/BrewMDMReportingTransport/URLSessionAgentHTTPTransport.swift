@@ -39,6 +39,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
+  private static let deviceFactsPath = "/agent/v1/device-facts"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
   private static let cataloguePath = "/agent/v1/catalogue/query"
@@ -49,6 +50,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let operationStreamPath = "/agent/v1/operations/stream"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
+  private static let deviceFactsBodyLimit = Int(DeviceFactsLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
@@ -139,6 +141,19 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body: body,
       bodyLimit: Self.inventoryBodyLimit,
       path: Self.inventoryPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func deviceFacts(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.deviceFactsBodyLimit,
+      path: Self.deviceFactsPath,
       idempotencyKey: nil,
       credential: credential
     )

@@ -1,0 +1,54 @@
+import BrewMDMProtocol
+import Foundation
+import Testing
+@testable import BrewMDMInventoryCollector
+
+@Test("device facts collector reads and maps host facts instead of replaying a fixture")
+func deviceFactsCollectorReadsHostFacts() throws {
+    let now = Date(timeIntervalSince1970: 1_786_444_800)
+    let probe = DeviceFactsHostProbe(
+        now: { now },
+        operatingSystem: { ("25.0", "25A100") },
+        modelIdentifier: { "Mac15,6" },
+        marketingName: { "MacBook Pro" },
+        architecture: { .arm64 },
+        chip: { "Apple M3 Pro" },
+        physicalMemoryBytes: { 18_000_000_000 },
+        storage: { (1_000_000_000_000, 500_000_000_000) },
+        uptimeSeconds: { 3_600 },
+        locale: { "en_GB" },
+        timeZone: { "Europe/London" },
+        serialNumber: { "SERIAL123" },
+        systemIntegrityProtectionEnabled: { true },
+        fileVaultEnabled: { true },
+        gatekeeperEnabled: { true },
+        firewallEnabled: { false },
+        secureBoot: { .full },
+        xprotectVersion: { "5294" }
+    )
+    let facts = try MacOSDeviceFactsCollector(probe: probe).collect()
+    #expect(facts.operatingSystem.version == "25.0")
+    #expect(facts.operatingSystem.build == "25A100")
+    #expect(facts.hardware.modelIdentifier == "Mac15,6")
+    #expect(facts.hardware.serialNumber == "SERIAL123")
+    #expect(facts.hardware.storageFreeBytes == 500_000_000_000)
+    #expect(facts.runtime.lastBootAt == "2026-08-11T09:40:00Z")
+    #expect(facts.security.systemIntegrityProtectionEnabled == true)
+    #expect(facts.security.secureBoot == .full)
+    let encoded = try JSONEncoder().encode(facts)
+    #expect(try DeviceFactsProtocolV1.decode(encoded) == facts)
+}
+
+@Test("live device facts collector reads the macOS host")
+func liveDeviceFactsCollectorReadsHost() throws {
+    let facts = try MacOSDeviceFactsCollector().collect()
+    #expect(!facts.operatingSystem.version.isEmpty)
+    #expect(!facts.operatingSystem.build.isEmpty)
+    #expect(facts.hardware.modelIdentifier != nil)
+    #expect(facts.hardware.physicalMemoryBytes != nil)
+    #expect(facts.hardware.storageCapacityBytes != nil)
+    #expect(facts.hardware.serialNumber != nil)
+    #expect(facts.runtime.uptimeSeconds != nil)
+    #expect(facts.runtime.locale != nil)
+    #expect(facts.runtime.timeZone != nil)
+}

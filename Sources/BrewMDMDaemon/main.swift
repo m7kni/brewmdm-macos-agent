@@ -107,6 +107,7 @@ Task {
   }
   let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
   let inventoryReporter: HomebrewInventoryReportClient
+  let deviceFactsReporter: DeviceFactsReportClient
   let policyStore = DarwinAtomicPolicyTrustStore()
   do {
     let origin = try await custodian.reportingOrigin()
@@ -158,6 +159,12 @@ Task {
       sessionAcquirer: custodian,
       transport: transport
     )
+    let deviceFactsCollector = MacOSDeviceFactsCollector()
+    deviceFactsReporter = DeviceFactsReportClient(
+      collect: { try deviceFactsCollector.collect() },
+      sessionAcquirer: custodian,
+      transport: transport
+    )
   } catch {
     statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
     return
@@ -178,6 +185,7 @@ Task {
   )
   await inventoryChangeMonitor.publishStartupInventory()
   let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
+  let deviceFactsTask = Task { await publishDeviceFacts(deviceFactsReporter) }
   let endpointUpdateTask = Task {
     await BrewMDMDaemonEndpointUpdateComposition(
       agentVersion: agentVersion,
@@ -201,6 +209,8 @@ Task {
   ).run()
   endpointUpdateTask.cancel()
   await endpointUpdateTask.value
+  deviceFactsTask.cancel()
+  await deviceFactsTask.value
   inventoryChangeTask.cancel()
   await inventoryChangeTask.value
 }
@@ -213,4 +223,23 @@ withExtendedLifetime(
 private func currentUnixSeconds() -> UInt64 {
   let seconds = Date().timeIntervalSince1970
   return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
+}
+
+private func publishDeviceFacts(_ reporter: DeviceFactsReportClient) async {
+  while !Task.isCancelled {
+    let delay: Duration
+    do {
+      try await reporter.report()
+      delay = .seconds(6 * 60 * 60)
+    } catch is CancellationError {
+      return
+    } catch {
+      delay = .seconds(5 * 60)
+    }
+    do {
+      try await Task.sleep(for: delay)
+    } catch {
+      return
+    }
+  }
 }
