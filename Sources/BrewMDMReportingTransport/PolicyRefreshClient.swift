@@ -19,15 +19,18 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any PolicyHTTPTransport
   private let store: Store
+  private let acknowledgementReporter: PolicyApplicationAcknowledgementReporter?
 
   package init(
     sessionAcquirer: any DeviceSessionAcquiring,
     transport: any PolicyHTTPTransport,
-    store: Store
+    store: Store,
+    acknowledgementReporter: PolicyApplicationAcknowledgementReporter? = nil
   ) {
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport
     self.store = store
+    self.acknowledgementReporter = acknowledgementReporter
   }
 
   package func refresh(
@@ -94,9 +97,32 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       throw PolicyRefreshError.responseRejected
     }
     do {
-      return try await manager.accept(envelope)
+      let acceptance = try await manager.accept(envelope)
+      await acknowledgementReporter?.recordAndDeliver(
+        effectiveRevision: envelope.envelope.effectiveRevision,
+        outcome: .applied,
+        reason: nil
+      )
+      return acceptance
     } catch {
-      throw Self.mapManagerError(error)
+      let refreshError = Self.mapManagerError(error)
+      switch refreshError {
+      case .responseRejected:
+        await acknowledgementReporter?.recordAndDeliver(
+          effectiveRevision: envelope.envelope.effectiveRevision,
+          outcome: .refused,
+          reason: Self.refusalReason(error)
+        )
+      case .stateUnavailable, .unavailable:
+        await acknowledgementReporter?.recordAndDeliver(
+          effectiveRevision: envelope.envelope.effectiveRevision,
+          outcome: .failed,
+          reason: Self.failureReason(error)
+        )
+      case .authorityChanged, .cancelled:
+        break
+      }
+      throw refreshError
     }
   }
 
@@ -146,6 +172,24 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       .responseRejected
     case nil:
       .responseRejected
+    }
+  }
+
+  private static func refusalReason(_ error: any Error) -> String {
+    switch error as? PolicyTrustManagerError {
+    case .bundleRejected: "bundle-rejected"
+    case .rollback: "rollback"
+    case .equivocation: "equivocation"
+    default: "bundle-rejected"
+    }
+  }
+
+  private static func failureReason(_ error: any Error) -> String {
+    switch error as? PolicyTrustManagerError {
+    case .stateUnavailable: "state-unavailable"
+    case .contention: "contention"
+    case .persistenceFailure: "persistence-failure"
+    default: "persistence-failure"
     }
   }
 }

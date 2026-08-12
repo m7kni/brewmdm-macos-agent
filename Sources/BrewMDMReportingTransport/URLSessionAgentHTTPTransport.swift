@@ -35,7 +35,9 @@ package enum AgentOperationAuthenticationError: Error, Equatable, Sendable {
   case unauthorized
 }
 
-public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport {
+public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport,
+  PolicyApplicationAcknowledgementTransport
+{
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
   private static let inventoryPath = "/agent/v1/inventory/homebrew/snapshots"
@@ -48,6 +50,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
+  private static let policyApplicationAcknowledgementsPath =
+    "/agent/v1/policy/application-acknowledgements"
   private static let operationPollPath = "/agent/v1/operations/poll"
   private static let commandOfferPath = "/api/v1/agent/commands"
   private static let endpointSecretsPath = "/api/v1/agent/endpoint-secrets"
@@ -62,6 +66,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
+  private static let policyApplicationAcknowledgementBodyLimit = Int(
+    PolicyApplicationAcknowledgementLimitsV1.outerIngressBytes
+  )
   private static let operationOfferBodyLimit = Int(OperationTransportLimitsV1.offerIngressBytes)
   private static let operationMessageBodyLimit = min(
     Int(CommandLimitsV1.ingressBytes), Int(OperationTransportLimitsV1.messageIngressBytes)
@@ -275,6 +282,20 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       responseBodyLimit: Self.policyResponseBodyLimit,
       path: Self.effectivePolicyPath,
       sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  package func policyApplicationAcknowledgement(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.policyApplicationAcknowledgementBodyLimit,
+      responseBodyLimit: Self.policyApplicationAcknowledgementBodyLimit,
+      path: Self.policyApplicationAcknowledgementsPath,
       idempotencyKey: nil,
       credential: credential
     )

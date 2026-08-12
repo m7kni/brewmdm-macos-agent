@@ -797,10 +797,18 @@ private struct HomebrewRemotePolicyRefresher:
     func refresh() async throws {
         let binding = try bindingStore.read()
         let origin = try await custodian.reportingOrigin()
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        let acknowledgementReporter = PolicyApplicationAcknowledgementReporter(
+            sessionAcquirer: custodian,
+            transport: transport,
+            journal: DarwinPolicyApplicationAcknowledgementJournal.shared
+        )
+        await acknowledgementReporter.flushPending()
         _ = try await PolicyRefreshClient(
             sessionAcquirer: custodian,
-            transport: URLSessionAgentHTTPTransport(baseOrigin: origin),
-            store: store
+            transport: transport,
+            store: store,
+            acknowledgementReporter: acknowledgementReporter
         ).refresh(authority: try binding.policyBootstrapAuthority())
     }
 }

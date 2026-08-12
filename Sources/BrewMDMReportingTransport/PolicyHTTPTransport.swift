@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import Foundation
 
 package protocol PolicyHTTPTransport: Sendable {
   func policyTrustBootstrap(
@@ -6,6 +7,14 @@ package protocol PolicyHTTPTransport: Sendable {
   ) async throws -> AgentHTTPResponse
 
   func effectivePolicy(
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
+}
+
+package protocol PolicyApplicationAcknowledgementTransport: Sendable {
+  func policyApplicationAcknowledgement(
+    body: Data,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 }

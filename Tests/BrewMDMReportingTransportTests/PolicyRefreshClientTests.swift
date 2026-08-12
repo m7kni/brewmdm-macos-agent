@@ -2,6 +2,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -9,6 +10,170 @@ import Testing
 
 @Suite("Policy refresh client")
 struct PolicyRefreshClientTests {
+  @Test("accepted, refused, and failed policy transactions persist distinct endpoint-clock reports")
+  func applicationAcknowledgementsAreDistinctAndDurable() async throws {
+    let fixture = try PolicyTestFixture()
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(
+      fixture.bootstrap, authority: fixture.authority
+    )
+    let journal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let transport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(fixture.envelope)
+      ),
+      acknowledgementResponse: AgentHTTPResponse(
+        statusCode: 503, retryAfter: nil, body: Data()
+      )
+    )
+    let reporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: journal,
+      now: { Date(timeIntervalSince1970: 1_785_753_600) },
+      acknowledgementID: { "123e4567-e89b-42d3-a456-426614174099" }
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, store: store,
+      acknowledgementReporter: reporter
+    )
+
+    #expect(try await client.refresh(authority: fixture.authority) == .accepted)
+    let pending = await journal.pending()
+    #expect(pending.count == 1)
+    #expect(pending[0].outcome == .applied)
+    #expect(pending[0].reason == nil)
+    #expect(pending[0].occurredAt == "2026-08-03T10:40:00.000Z")
+    #expect(await transport.acknowledgements.count == 1)
+
+    let refusedReporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: journal,
+      now: { Date(timeIntervalSince1970: 1_785_753_601) },
+      acknowledgementID: { "123e4567-e89b-42d3-a456-426614174098" }
+    )
+    await refusedReporter.recordAndDeliver(
+      effectiveRevision: 12, outcome: .refused, reason: "rollback"
+    )
+    let failedReporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: journal,
+      now: { Date(timeIntervalSince1970: 1_785_753_602) },
+      acknowledgementID: { "123e4567-e89b-42d3-a456-426614174097" }
+    )
+    await failedReporter.recordAndDeliver(
+      effectiveRevision: 13, outcome: .failed, reason: "persistence-failure"
+    )
+    let outcomes = await journal.pending()
+    #expect(outcomes.map(\.outcome) == [.applied, .refused, .failed])
+    #expect(outcomes.map(\.reason) == [nil, "rollback", "persistence-failure"])
+  }
+
+  @Test("pending acknowledgement survives journal restart with the same lowercase UUID")
+  func acknowledgementJournalRestarts() async throws {
+    let directory = try makePolicyAcknowledgementTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let acknowledgement = PolicyApplicationAcknowledgementV1(
+      acknowledgementId: "123e4567-e89b-42d3-a456-426614174096",
+      effectiveRevision: 14, outcome: .failed, reason: "persistence-failure",
+      occurredAt: "2026-08-03T10:40:02.000Z"
+    )
+    let first = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    #expect(try first.enqueue(acknowledgement) == acknowledgement)
+    try first.markDelivered(acknowledgementID: acknowledgement.acknowledgementId)
+    let restarted = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    #expect(try restarted.pending().isEmpty)
+    let duplicate = PolicyApplicationAcknowledgementV1(
+      acknowledgementId: "123e4567-e89b-42d3-a456-426614174095",
+      effectiveRevision: 14, outcome: .failed, reason: "persistence-failure",
+      occurredAt: "2026-08-03T10:45:00.000Z"
+    )
+    #expect(try restarted.enqueue(duplicate) == nil)
+    #expect(try restarted.pending().isEmpty)
+  }
+
+  @Test("journal refuses corrupt records and unsafe record paths")
+  func acknowledgementJournalRejectsCorruptAndUnsafeFiles() async throws {
+    let corruptDirectory = try makePolicyAcknowledgementTestDirectory()
+    defer { try? FileManager.default.removeItem(at: corruptDirectory) }
+    let recordName = "policy-application-acknowledgements.v1"
+    let corruptRecord = corruptDirectory.appendingPathComponent(recordName)
+    try Data("corrupt".utf8).write(to: corruptRecord)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o600], ofItemAtPath: corruptRecord.path
+    )
+    let corrupt = DarwinPolicyApplicationAcknowledgementJournal(
+      testDirectory: corruptDirectory
+    )
+    #expect(throws: PolicyApplicationAcknowledgementDeliveryError.self) {
+      _ = try corrupt.pending()
+    }
+
+    let unsafeDirectory = try makePolicyAcknowledgementTestDirectory()
+    defer { try? FileManager.default.removeItem(at: unsafeDirectory) }
+    let target = unsafeDirectory.appendingPathComponent("target")
+    try Data("target".utf8).write(to: target)
+    let unsafeRecord = unsafeDirectory.appendingPathComponent(recordName)
+    try FileManager.default.createSymbolicLink(
+      at: unsafeRecord, withDestinationURL: target
+    )
+    let unsafe = DarwinPolicyApplicationAcknowledgementJournal(
+      testDirectory: unsafeDirectory
+    )
+    #expect(throws: PolicyApplicationAcknowledgementDeliveryError.self) {
+      _ = try unsafe.pending()
+    }
+  }
+
+  @Test("rollback and local persistence failures report refused and failed at refresh boundary")
+  func rollbackAndPersistenceFailureCreateAcknowledgements() async throws {
+    let initial = try PolicyTestFixture(effectiveRevision: 11)
+    let rollback = try PolicyTestFixture(rootKey: initial.rootKey, effectiveRevision: 10)
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(
+      initial.bootstrap, authority: initial.authority
+    )
+    #expect(try await PolicyTrustManager(store: store).accept(initial.envelope) == .accepted)
+    let journal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let transport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(rollback.envelope)
+      ),
+      acknowledgementResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+    )
+    let reporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: journal,
+      acknowledgementID: { "123e4567-e89b-42d3-a456-426614174094" }
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, store: store,
+      acknowledgementReporter: reporter
+    )
+
+    await #expect(throws: PolicyRefreshError.responseRejected) {
+      _ = try await client.refresh(authority: initial.authority)
+    }
+    #expect((await journal.pending()).map(\.reason) == ["rollback"])
+
+    let failedJournal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let failedReporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: failedJournal,
+      acknowledgementID: { "123e4567-e89b-42d3-a456-426614174093" }
+    )
+    let failureTransport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(initial.envelope)
+      ),
+      acknowledgementResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data()),
+      onEffective: { await store.failNextTransaction(with: .persistenceFailure) }
+    )
+    let failedClient = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: failureTransport, store: store,
+      acknowledgementReporter: failedReporter
+    )
+    await #expect(throws: PolicyRefreshError.unavailable) {
+      _ = try await failedClient.refresh(authority: initial.authority)
+    }
+    let failedPending = await failedJournal.pending()
+    #expect(failedPending.map(\.reason) == ["persistence-failure"])
+  }
+
   @Test("existing trusted state skips bootstrap and only fetches effective policy")
   func existingStateSkipsBootstrap() async throws {
     let fixture = try PolicyTestFixture()
@@ -353,6 +518,22 @@ private actor PolicyTestSessions: DeviceSessionAcquiring {
   }
 }
 
+private func makePolicyAcknowledgementTestDirectory() throws -> URL {
+  let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+    .appendingPathComponent("brewmdm-policy-ack-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false,
+    attributes: [.posixPermissions: 0o700]
+  )
+  try FileManager.default.setAttributes(
+    [.posixPermissions: 0o700], ofItemAtPath: directory.path
+  )
+  guard chown(directory.path, geteuid(), getegid()) == 0,
+    chmod(directory.path, S_IRWXU) == 0
+  else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
+  return directory
+}
+
 private actor PolicyTestRetryingSessions: DeviceSessionAcquiring {
   private var results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]
   private(set) var count = 0
@@ -367,17 +548,24 @@ private actor PolicyTestRetryingSessions: DeviceSessionAcquiring {
   }
 }
 
-private actor PolicyTestTransport: PolicyHTTPTransport {
+private actor PolicyTestTransport: PolicyHTTPTransport, PolicyApplicationAcknowledgementTransport {
   private let bootstrapResponse: AgentHTTPResponse?
   private let effectiveResponse: AgentHTTPResponse?
+  private let acknowledgementResponse: AgentHTTPResponse?
+  private let onEffective: @Sendable () async -> Void
   private(set) var requests: [String] = []
+  private(set) var acknowledgements: [Data] = []
 
   init(
     bootstrapResponse: AgentHTTPResponse? = nil,
-    effectiveResponse: AgentHTTPResponse? = nil
+    effectiveResponse: AgentHTTPResponse? = nil,
+    acknowledgementResponse: AgentHTTPResponse? = nil,
+    onEffective: @escaping @Sendable () async -> Void = {}
   ) {
     self.bootstrapResponse = bootstrapResponse
     self.effectiveResponse = effectiveResponse
+    self.acknowledgementResponse = acknowledgementResponse
+    self.onEffective = onEffective
   }
 
   func policyTrustBootstrap(
@@ -390,10 +578,19 @@ private actor PolicyTestTransport: PolicyHTTPTransport {
 
   func effectivePolicy(
     credential: DeviceSessionCredential
-  ) throws -> AgentHTTPResponse {
+  ) async throws -> AgentHTTPResponse {
     requests.append("effective")
+    await onEffective()
     guard let effectiveResponse else { throw AgentHTTPTransportError.transportFailed }
     return effectiveResponse
+  }
+
+  func policyApplicationAcknowledgement(
+    body: Data, credential: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    acknowledgements.append(body)
+    guard let acknowledgementResponse else { throw AgentHTTPTransportError.transportFailed }
+    return acknowledgementResponse
   }
 }
 
@@ -408,7 +605,8 @@ private struct PolicyTestFixture {
   init(
     instanceId: String = "123e4567-e89b-42d3-a456-426614174000",
     deviceId: String = "123e4567-e89b-42d3-a456-426614174001",
-    rootKey: P256.Signing.PrivateKey? = nil
+    rootKey: P256.Signing.PrivateKey? = nil,
+    effectiveRevision: UInt64 = 11
   ) throws {
     self.instanceId = instanceId
     self.deviceId = deviceId
@@ -454,7 +652,7 @@ private struct PolicyTestFixture {
       instanceId: instanceId,
       deviceId: deviceId,
       baselineRevision: 7,
-      effectiveRevision: 11,
+      effectiveRevision: effectiveRevision,
       signingKeyEpoch: 3,
       issuedAt: 1_785_753_600,
       payload: payload,

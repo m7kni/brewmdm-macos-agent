@@ -115,16 +115,23 @@ Task {
   do {
     let origin = try await custodian.reportingOrigin()
     let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+    let policyApplicationAcknowledgementReporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: custodian,
+      transport: transport,
+      journal: DarwinPolicyApplicationAcknowledgementJournal.shared
+    )
     let authority = try bindingStore.read().policyBootstrapAuthority()
     let policyRefresh = PolicyRefreshClient(
       sessionAcquirer: custodian,
       transport: transport,
-      store: policyStore
+      store: policyStore,
+      acknowledgementReporter: policyApplicationAcknowledgementReporter
     )
     let convergence = BrewMDMDaemonPolicyConvergence(
       statusUpdater: statusStore,
       logger: endpointLogger
     )
+    await policyApplicationAcknowledgementReporter.flushPending()
     let convergenceOutcome = await convergence.run {
       do {
         _ = try await policyRefresh.refresh(authority: authority)
