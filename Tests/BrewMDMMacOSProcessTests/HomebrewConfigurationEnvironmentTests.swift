@@ -3,6 +3,72 @@ import Foundation
 import Testing
 @testable import BrewMDMMacOSProcess
 
+@Test("unconfigured revision zero retains the runner's fresh safety environment")
+func unconfiguredRevisionZeroRetainsFreshSafetyEnvironment() throws {
+    let baseline = runnerBaseline()
+    let unconfigured = BrewConfigurationV1(
+        hashRevision: BrewConfigurationV1Constants.hashRevision,
+        revision: 0,
+        issuedAt: "1970-01-01T00:00:00Z",
+        settings: []
+    )
+
+    let bytes = try BrewConfigurationProtocolV1.encode(unconfigured)
+    let applied = try HomebrewConfigurationEnvironment.applying(bytes, to: baseline)
+
+    #expect(applied == baseline)
+}
+
+@Test("a later revision removing an override returns to the fresh runner baseline")
+func removedOverrideReturnsToFreshRunnerBaseline() throws {
+    let directory = try makeConfigurationDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    let baseline = runnerBaseline()
+    let override = BrewConfigurationV1(
+        hashRevision: BrewConfigurationV1Constants.hashRevision,
+        revision: 1,
+        issuedAt: "2026-08-12T16:00:00Z",
+        settings: [.init(name: "HOMEBREW_NO_AUTO_UPDATE", value: .bool(false))]
+    )
+    let removedOverride = BrewConfigurationV1(
+        hashRevision: BrewConfigurationV1Constants.hashRevision,
+        revision: 2,
+        issuedAt: "2026-08-12T16:01:00Z",
+        settings: []
+    )
+
+    try store.apply(BrewConfigurationProtocolV1.encode(override))
+    #expect(try store.environment(over: baseline)["HOMEBREW_NO_AUTO_UPDATE"] == "0")
+
+    try store.apply(BrewConfigurationProtocolV1.encode(removedOverride))
+    #expect(try store.environment(over: baseline) == baseline)
+}
+
+@Test("explicit configuration replaces runner safety values including false")
+func explicitConfigurationReplacesRunnerSafetyValuesIncludingFalse() throws {
+    let baseline = runnerBaseline()
+    let configuration = BrewConfigurationV1(
+        hashRevision: BrewConfigurationV1Constants.hashRevision,
+        revision: 1,
+        issuedAt: "2026-08-12T16:00:00Z",
+        settings: [
+            .init(name: "HOMEBREW_NO_AUTO_UPDATE", value: .bool(false)),
+            .init(name: "HOMEBREW_AUTO_UPDATE_SECS", value: .integer(300)),
+        ]
+    )
+
+    let applied = try HomebrewConfigurationEnvironment.applying(
+        BrewConfigurationProtocolV1.encode(configuration),
+        to: baseline
+    )
+
+    #expect(applied["HOMEBREW_NO_AUTO_UPDATE"] == "0")
+    #expect(applied["HOMEBREW_AUTO_UPDATE_SECS"] == "300")
+    #expect(applied["HOMEBREW_NO_ANALYTICS"] == "1")
+    #expect(applied["HOMEBREW_NO_INSTALL_CLEANUP"] == "1")
+}
+
 @Test("configuration projection is atomic and only admits the compiled vocabulary")
 func configurationProjectionIsAtomic() throws {
     let original = ["HOMEBREW_NO_ANALYTICS": "1", "PATH": "/usr/bin"]
@@ -80,6 +146,14 @@ private func makeConfigurationDirectory() throws -> URL {
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
+}
+
+private func runnerBaseline() -> [String: String] {
+    HomebrewProcessEnvironment.make(
+        accountName: "agent-user",
+        homeDirectory: "/Users/agent-user",
+        temporaryDirectory: "/private/tmp/brewmdm/"
+    )
 }
 
 private func configuration(revision: UInt64) -> BrewConfigurationV1 {
