@@ -5,6 +5,7 @@ import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMProtocol
 import BrewMDMReportingTransport
+import BrewMDMXPC
 import CryptoKit
 import Foundation
 import Synchronization
@@ -942,8 +943,8 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(await publicationProbe.reportCount == 0)
     }
 
-    @Test("publication failure records its bounded cause and does not stop later queued work")
-    func publicationFailureIsBoundedAndQueueContinues() async {
+    @Test("a later successful publication clears a stale publication failure")
+    func publicationSuccessClearsStaleFailure() async {
         let probe = PublicationProbe(failures: [true, false])
         let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
         let logger = EndpointLogRecorder()
@@ -962,8 +963,8 @@ struct HomebrewRemoteOperationCompositionTests {
 
         #expect(await eventually { await probe.reportCount == 2 })
         let snapshot = statusStore.daemonStatus()
-        #expect(snapshot.state.rawValue == "enrolled-not-converging")
-        #expect(snapshot.blockingReason?.rawValue == "inventory-publication-unavailable")
+        #expect(snapshot.state.rawValue == "enrolled")
+        #expect(snapshot.blockingReason == nil)
         #expect(snapshot.lastCheckInAt == 123)
         #expect(logger.records.contains(BrewMDMEndpointLogRecord(
             component: .daemon,
@@ -974,6 +975,76 @@ struct HomebrewRemoteOperationCompositionTests {
             component: .daemon,
             event: .inventoryPublished
         ))
+    }
+
+    @Test("a secondary artefact failure does not relabel a successful inventory snapshot")
+    func secondaryFailureDoesNotRelabelSnapshotSuccess() async {
+        let inventoryProbe = PublicationProbe()
+        let dependencyProbe = DependencyEdgesPublicationProbe(failures: [true, false])
+        let customAttributeProbe = PublicationProbe()
+        let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        let logger = EndpointLogRecorder()
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { signature in
+                try await inventoryProbe.report()
+                return signature
+            },
+            dependencyEdgesReport: { try await dependencyProbe.report() },
+            customAttributeReport: { try await customAttributeProbe.report() },
+            statusStore: statusStore,
+            logger: logger,
+            now: { 123 }
+        )
+
+        let signature = Data(repeating: 0x59, count: 32)
+        await publisher.publish(signature: signature)
+
+        #expect(await eventually { await customAttributeProbe.reportCount == 1 })
+        await publisher.publish(signature: signature)
+        #expect(await eventually { await dependencyProbe.reportCount == 2 })
+        #expect(await inventoryProbe.reportCount == 2)
+        #expect(await customAttributeProbe.reportCount == 2)
+        let snapshot = statusStore.daemonStatus()
+        #expect(snapshot.state == .enrolled)
+        #expect(snapshot.blockingReason == nil)
+        #expect(snapshot.lastCheckInAt == 123)
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .inventoryPublished
+        )))
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .dependencyEdgesPublicationFailed,
+            cause: .inventoryInvalidReport
+        )))
+        #expect(!logger.records.contains { $0.event == .inventoryPublicationFailed })
+    }
+
+    @Test("a custom attribute failure is named without relabelling the snapshot")
+    func customAttributeFailureIsNamed() async {
+        let logger = EndpointLogRecorder()
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { signature in signature },
+            customAttributeReport: {
+                throw AgentHTTPTransportError.transportFailed
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            logger: logger,
+            now: { 123 }
+        )
+
+        await publisher.publish()
+
+        #expect(await eventually {
+            logger.records.contains { $0.event == .customAttributePublicationFailed }
+        })
+        #expect(logger.records.contains(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .customAttributePublicationFailed,
+            cause: .transportFailure
+        )))
+        #expect(!logger.records.contains { $0.event == .inventoryPublicationFailed })
     }
 
     @Test("the inventory collection boundary records the collector's bounded cause")
@@ -1293,6 +1364,21 @@ private actor PublicationProbe {
 }
 
 private enum PublicationProbeError: Error { case unavailable }
+
+private actor DependencyEdgesPublicationProbe {
+    private var failures: [Bool]
+    private(set) var reportCount = 0
+
+    init(failures: [Bool]) {
+        self.failures = failures
+    }
+
+    func report() throws {
+        let shouldFail = failures.isEmpty ? false : failures.removeFirst()
+        reportCount += 1
+        if shouldFail { throw HomebrewDependencyEdgesReportError.invalidReport }
+    }
+}
 
 private final class StableStateScanProbe: @unchecked Sendable {
     private let lock = NSLock()

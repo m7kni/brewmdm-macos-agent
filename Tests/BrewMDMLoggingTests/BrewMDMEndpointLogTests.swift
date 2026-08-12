@@ -114,6 +114,16 @@ struct BrewMDMEndpointLogTests {
             )
             #expect(record.message == "event=catalogue-request-failed cause=\(value)")
         }
+        #expect(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .dependencyEdgesPublicationFailed,
+            cause: .inventoryInvalidReport
+        ).message == "event=dependency-edges-publication-failed cause=invalid-report")
+        #expect(BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .customAttributePublicationFailed,
+            cause: .transportFailure
+        ).message == "event=custom-attribute-publication-failed cause=transport-failure")
         for (disposition, value) in containmentDispositions {
             let record = BrewMDMEndpointLogRecord(
                 component: .containment,

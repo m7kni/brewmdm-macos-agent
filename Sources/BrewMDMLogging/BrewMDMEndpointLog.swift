@@ -28,6 +28,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case inventoryCollectionFailed = "inventory-collection-failed"
     case inventoryPublished = "inventory-published"
     case inventoryPublicationFailed = "inventory-publication-failed"
+    case dependencyEdgesPublicationFailed = "dependency-edges-publication-failed"
+    case customAttributePublicationFailed = "custom-attribute-publication-failed"
     case operationOfferWebSocketReceived = "operation-offer-websocket-received"
     case operationOfferLongPollReceived = "operation-offer-long-poll-received"
     case operationOfferLongPollFallback = "operation-offer-long-poll-fallback"
@@ -55,6 +57,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
             .debug
         case .enrollmentRefused, .policyReconciliationRefused, .convergenceBlocked,
              .inventoryCollectionFailed, .inventoryPublicationFailed,
+             .dependencyEdgesPublicationFailed, .customAttributePublicationFailed,
              .catalogueQueryFailed, .catalogueRequestFailed,
              .selfInstallRequestFailed,
              .rootHelperRequestRefused,

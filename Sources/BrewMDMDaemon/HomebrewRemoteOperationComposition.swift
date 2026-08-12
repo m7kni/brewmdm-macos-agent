@@ -65,8 +65,11 @@ package enum HomebrewRemoteOperationTerminalLogDisposition {
 
 package actor HomebrewInventoryPublicationPublisher {
     package typealias Reporter = @Sendable (Data?) async throws -> Data?
+    package typealias SecondaryReporter = @Sendable () async throws -> Void
 
     private let report: Reporter
+    private let dependencyEdgesReport: SecondaryReporter
+    private let customAttributeReport: SecondaryReporter
     private let statusStore: BrewMDMDaemonStatusStore
     private let logger: any BrewMDMEndpointLogging
     private let now: @Sendable () -> UInt64
@@ -80,11 +83,15 @@ package actor HomebrewInventoryPublicationPublisher {
 
     package init(
         report: @escaping Reporter,
+        dependencyEdgesReport: @escaping SecondaryReporter = {},
+        customAttributeReport: @escaping SecondaryReporter = {},
         statusStore: BrewMDMDaemonStatusStore,
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
         now: @escaping @Sendable () -> UInt64
     ) {
         self.report = report
+        self.dependencyEdgesReport = dependencyEdgesReport
+        self.customAttributeReport = customAttributeReport
         self.statusStore = statusStore
         self.logger = logger
         self.now = now
@@ -116,9 +123,10 @@ package actor HomebrewInventoryPublicationPublisher {
             guard let request = active else { return }
             do {
                 let reportedSignature = try await report(request.signature)
-                try statusStore.recordCheckIn(at: now())
+                try recordPublicationSuccess()
                 logger.record(.init(component: .daemon, event: .inventoryPublished))
-                if request.signature != nil, let reportedSignature {
+                let secondaryArtifactsPublished = await publishSecondaryArtifacts()
+                if secondaryArtifactsPublished, request.signature != nil, let reportedSignature {
                     lastSuccessfulSignature = reportedSignature
                     if reportedSignature == pending?.signature {
                         pending = nil
@@ -142,6 +150,65 @@ package actor HomebrewInventoryPublicationPublisher {
             }
             pending = nil
             active = next
+        }
+    }
+
+    private func recordPublicationSuccess() throws {
+        if statusStore.daemonStatus().blockingReason == .inventoryPublicationUnavailable {
+            statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        }
+        try statusStore.recordCheckIn(at: now())
+    }
+
+    private func publishSecondaryArtifacts() async -> Bool {
+        var allPublished = true
+        do {
+            try await dependencyEdgesReport()
+        } catch {
+            allPublished = false
+            logger.record(.init(
+                component: .daemon,
+                event: .dependencyEdgesPublicationFailed,
+                cause: Self.dependencyEdgesLogCause(error)
+            ))
+        }
+        do {
+            try await customAttributeReport()
+        } catch {
+            allPublished = false
+            logger.record(.init(
+                component: .daemon,
+                event: .customAttributePublicationFailed,
+                cause: Self.customAttributeLogCause(error)
+            ))
+        }
+        return allPublished
+    }
+
+    private static func dependencyEdgesLogCause(
+        _ error: any Error
+    ) -> BrewMDMEndpointLogCause {
+        switch error as? HomebrewDependencyEdgesReportError {
+        case .invalidReport: .inventoryInvalidReport
+        case .unavailable: .inventoryUnavailable
+        case .terminal: .inventoryTerminal
+        case .cancelled: .inventoryCancelled
+        case nil: .unclassified
+        }
+    }
+
+    private static func customAttributeLogCause(
+        _ error: any Error
+    ) -> BrewMDMEndpointLogCause {
+        switch error as? AgentHTTPTransportError {
+        case .invalidRequest: .invalidRequest
+        case .invalidOrigin: .invalidOrigin
+        case .transportFailed: .transportFailure
+        case .cancelled: .cancelled
+        case .requestTooLarge: .requestTooLarge
+        case .responseTooLarge: .responseTooLarge
+        case .invalidResponse: .invalidResponse
+        case nil: .unclassified
         }
     }
 

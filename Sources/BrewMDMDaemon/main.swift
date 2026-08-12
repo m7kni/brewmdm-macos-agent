@@ -195,10 +195,10 @@ Task {
     report: { _ in
       await reportedSignatureLatch.clear()
       _ = try await inventoryReporter.report()
-      try await dependencyEdgesReporter.report()
-      try await customAttributeReporter.report()
       return await reportedSignatureLatch.consume()
     },
+    dependencyEdgesReport: { try await dependencyEdgesReporter.report() },
+    customAttributeReport: { try await customAttributeReporter.report() },
     statusStore: statusStore,
     logger: endpointLogger,
     now: currentUnixSeconds
