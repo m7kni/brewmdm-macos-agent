@@ -184,11 +184,142 @@ struct OfflinePolicyEvaluatorTests {
         )
     }
 
+    @Test("candidate-only policy terms do not reject an unrelated effective-policy evaluation")
+    func candidateOnlyTermsAreIgnoredOutsideCandidateEvaluation() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"],
+            forbiddenPackages: [
+                .init(kind: .formula, identity: "homebrew/core/wget"),
+            ],
+            allowedTaps: ["homebrew/core"]
+        )
+
+        #expect(
+            evaluator.evaluate(
+                PolicyEvaluationInputV2(
+                    formulae: ["homebrew/core/git"],
+                    casks: [],
+                    requestedFormulae: [],
+                    requestedCasks: [],
+                    containsLocalPathInstall: false
+                )
+            ) == .evaluated(
+                PolicyEvaluationResultV2(
+                    prohibitedFormulae: [], prohibitedCasks: [],
+                    missingRequiredFormulae: [], missingRequiredCasks: [],
+                    deniedFormulae: [], deniedCasks: [], localPathInstallDenied: false
+                )
+            )
+        )
+    }
+
+    @Test("compound SPDX OR admits when one operand is permitted and AND refuses when one is forbidden")
+    func compoundSPDXEvaluation() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+
+        let orEvidence = candidateEvidence(expression: "Apache-2.0 OR GPL-3.0-only")
+        let andEvidence = candidateEvidence(expression: "Apache-2.0 AND GPL-3.0-only")
+
+        #expect(evaluator.evaluateCandidate(orEvidence).blocksAdmission == false)
+        #expect(evaluator.evaluateCandidate(orEvidence).directFinding == .permitted)
+        #expect(evaluator.evaluateCandidate(andEvidence).blocksAdmission == true)
+        #expect(evaluator.evaluateCandidate(andEvidence).directFinding == .forbiddenLicence)
+    }
+
+    @Test("unknown candidate licence evidence is a visible non-blocking coverage gap")
+    func unknownLicenceEvidence() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+        let evaluation = evaluator.evaluateCandidate(candidateEvidence(expression: nil))
+
+        #expect(evaluation.blocksAdmission == false)
+        #expect(evaluation.directFinding == .unknown)
+        #expect(evaluation.coverageComplete == false)
+    }
+
+    @Test("dependency licence violations are reported but do not block the direct candidate")
+    func dependencyViolationDoesNotBlock() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+        let candidate = InstallCandidatePackageReferenceV1(
+            kind: .formula, identity: "homebrew/core/app"
+        )
+        let evidence = InstallCandidateLicenceEvidenceV1(
+            observationId: "50000000-0000-4000-8000-000000000001",
+            collectedAt: "2026-08-12T01:02:03.000Z",
+            candidate: candidate,
+            closureComplete: true,
+            packages: [
+                .init(package: candidate, direct: true, closureDepth: 0, licenceExpression: "MIT"),
+                .init(
+                    package: .init(kind: .formula, identity: "homebrew/core/dependency"),
+                    direct: false, closureDepth: 1, licenceExpression: "GPL-3.0-only"
+                ),
+            ]
+        )
+
+        let evaluation = evaluator.evaluateCandidate(evidence)
+        #expect(evaluation.blocksAdmission == false)
+        #expect(evaluation.directFinding == .permitted)
+        #expect(evaluation.closureFindings == [
+            .init(identity: "homebrew/core/dependency", finding: .forbiddenLicence),
+        ])
+    }
+
+    @Test("forbidden package and allowed tap are independent admission conditions")
+    func packageAndTapAdmission() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenPackages: [
+                .init(kind: .formula, identity: "allowed/tap/blocked"),
+            ],
+            allowedTaps: ["allowed/tap"]
+        )
+
+        #expect(evaluator.admission(for: package("allowed/tap/ok")) == .admitted)
+        #expect(evaluator.admission(for: package("allowed/tap/blocked")) == .denied)
+        #expect(evaluator.admission(for: package("different/tap/ok")) == .denied)
+    }
+
+    @Test("absent and empty allowed-tap terms are unrestricted")
+    func emptyAllowedTapsAreUnrestricted() throws {
+        for taps in [[String]?.none, []] {
+            let evaluator = try makeEvaluator(
+                formulae: rules(admission: .open),
+                casks: rules(admission: .open),
+                allowedTaps: taps
+            )
+            #expect(evaluator.admission(for: package("any/tap/example")) == .admitted)
+        }
+    }
+
     private func makeEvaluator(
         formulae: EffectivePolicyRulesV2,
-        casks: EffectivePolicyRulesV2
+        casks: EffectivePolicyRulesV2,
+        forbiddenLicences: [EffectivePolicyEnvelopeV2SpdxLicenceIdentifier]? = nil,
+        forbiddenPackages: [EffectivePolicyEnvelopeV2PackageReference]? = nil,
+        allowedTaps: [EffectivePolicyEnvelopeV2TapIdentity]? = nil
     ) throws -> OfflinePolicyEvaluator {
-        let payload = EffectivePolicyPayloadV2(formulae: formulae, casks: casks)
+        let payload = EffectivePolicyPayloadV2(
+            formulae: formulae,
+            casks: casks,
+            forbiddenLicences: forbiddenLicences,
+            forbiddenPackages: forbiddenPackages,
+            allowedTaps: allowedTaps
+        )
         let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
         let privateKey = P256.Signing.PrivateKey()
         let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
@@ -250,6 +381,30 @@ struct OfflinePolicyEvaluatorTests {
             allowed: allowed,
             required: required,
             prohibited: prohibited
+        )
+    }
+
+    private func package(_ identity: String) -> PolicyPackageEvaluationInputV2 {
+        PolicyPackageEvaluationInputV2(kind: .formula, identity: identity, isLocalPath: false)
+    }
+
+    private func candidateEvidence(expression: String?) -> InstallCandidateLicenceEvidenceV1 {
+        let candidate = InstallCandidatePackageReferenceV1(
+            kind: .formula, identity: "homebrew/core/example"
+        )
+        return InstallCandidateLicenceEvidenceV1(
+            observationId: "50000000-0000-4000-8000-000000000001",
+            collectedAt: "2026-08-12T01:02:03.000Z",
+            candidate: candidate,
+            closureComplete: expression != nil,
+            packages: [
+                .init(
+                    package: candidate,
+                    direct: true,
+                    closureDepth: 0,
+                    licenceExpression: expression
+                ),
+            ]
         )
     }
 }

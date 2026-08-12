@@ -116,8 +116,8 @@ struct DarwinDiagnosticsLevelStoreTests {
         #expect(recorder.records.map(\.event) == [.rootHelperRequestRefused])
     }
 
-    @Test("a failed refresh immediately reverts to the default")
-    func failedRefreshImmediatelyRevertsToDefault() throws {
+    @Test("a failed refresh retains a previously validated document until its absolute expiry")
+    func failedRefreshRetainsUntilExpiry() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = DarwinDiagnosticsLevelStore(testDirectory: directory.path)
@@ -126,8 +126,9 @@ struct DarwinDiagnosticsLevelStoreTests {
 
         let observed = refresh.refresh { throw RefreshFailure.unavailable }
 
-        #expect(observed == nil)
-        #expect(try store.read(now: 150) == nil)
+        #expect(observed == configuration())
+        #expect(try store.read(now: 150) == configuration())
+        #expect(try store.read(now: configuration().expiresAt) == nil)
     }
 
     private func makeDirectory() throws -> URL {

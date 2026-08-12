@@ -101,11 +101,24 @@ extension AgentHTTPTransport {
 public struct AgentHTTPResponse: Equatable, Sendable {
   public let statusCode: Int
   public let retryAfter: String?
+  public let contentType: String?
+  public let contentEncoding: String?
+  public let cacheControl: String?
   public let body: Data
 
-  public init(statusCode: Int, retryAfter: String?, body: Data) {
+  public init(
+    statusCode: Int,
+    retryAfter: String?,
+    body: Data,
+    contentType: String? = nil,
+    contentEncoding: String? = nil,
+    cacheControl: String? = nil
+  ) {
     self.statusCode = statusCode
     self.retryAfter = retryAfter
+    self.contentType = contentType
+    self.contentEncoding = contentEncoding
+    self.cacheControl = cacheControl
     self.body = body
   }
 }

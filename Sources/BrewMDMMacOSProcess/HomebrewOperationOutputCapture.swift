@@ -1,6 +1,73 @@
 import BrewMDMProtocol
 import Foundation
 
+package struct HomebrewEndpointSecretContext: Sendable,
+  CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable
+{
+  package let environment: [String: String]
+  package let redactionValues: [String]
+  package let receipt: EndpointSecretReceiptV1?
+
+  package static let empty = HomebrewEndpointSecretContext(
+    environment: [:], redactionValues: [], receipt: nil
+  )
+
+  private init(
+    environment: [String: String],
+    redactionValues: [String],
+    receipt: EndpointSecretReceiptV1?
+  ) {
+    self.environment = environment
+    self.redactionValues = redactionValues
+    self.receipt = receipt
+  }
+
+  package init(delivery: EndpointSecretDeliveryV1, acceptedAt: UInt64) throws {
+    let bytes = try JSONEncoder().encode(delivery)
+    guard try EndpointSecretProtocolV1.decodeDelivery(bytes) == delivery else {
+      throw HomebrewEndpointSecretContextError.invalidDelivery
+    }
+    let environment = Dictionary(
+      uniqueKeysWithValues: delivery.bindings.map {
+        ($0.environmentVariableName, $0.wrappedValue)
+      }
+    )
+    guard environment.count == delivery.bindings.count else {
+      throw HomebrewEndpointSecretContextError.invalidDelivery
+    }
+    let receipt = EndpointSecretReceiptV1(
+      operationId: delivery.operationId,
+      deliveryAttemptId: delivery.deliveryAttemptId,
+      offerDigest: delivery.offerDigest,
+      deliveryId: delivery.deliveryId,
+      bindings: delivery.bindings.map {
+        EndpointSecretReceiptBindingV1(
+          secretId: $0.secretId,
+          revisionId: $0.revisionId,
+          environmentVariableName: $0.environmentVariableName
+        )
+      },
+      acceptedAt: acceptedAt
+    )
+    _ = try EndpointSecretProtocolV1.decodeReceipt(JSONEncoder().encode(receipt))
+    self.init(
+      environment: environment,
+      redactionValues: delivery.bindings.map(\.wrappedValue),
+      receipt: receipt
+    )
+  }
+
+  package var description: String { "HomebrewEndpointSecretContext(<redacted>)" }
+  package var debugDescription: String { description }
+  package var customMirror: Mirror {
+    Mirror(self, children: ["value": "<redacted>"], displayStyle: .struct)
+  }
+}
+
+package enum HomebrewEndpointSecretContextError: Error, Equatable, Sendable {
+  case invalidDelivery
+}
+
 // The gateway deliberately retains only closed classifications. Raw Homebrew
 // bytes are examined in the caller's transient, limits-derived buffer and are
 // never converted to Data or String here.
@@ -16,11 +83,80 @@ package struct HomebrewOperationOutputCapture: Equatable, Sendable {
   }
 }
 
+/// Streaming exact-value redaction. Only the longest possible secret prefix is
+/// retained between reads, and callers feed emitted bytes to the classification
+/// gateway immediately. Raw pre-redaction bytes never enter a capture object.
+struct HomebrewStreamingExactValueRedactor: Sendable {
+  private static let replacement = Array("[REDACTED]".utf8)
+  private let values: [[UInt8]]
+  private var pending: [UInt8] = []
+
+  init(values: [String]) {
+    self.values = Array(Set(values.filter { !$0.isEmpty }.map { Array($0.utf8) }))
+      .sorted { $0.count > $1.count }
+  }
+
+  mutating func consume(
+    _ bytes: UnsafeRawBufferPointer,
+    emit: (UnsafeRawBufferPointer) -> Void
+  ) {
+    guard let base = bytes.baseAddress else { return }
+    let source = base.assumingMemoryBound(to: UInt8.self)
+    for offset in 0..<bytes.count {
+      pending.append(source[offset])
+      drain(final: false, emit: emit)
+    }
+  }
+
+  mutating func finish(emit: (UnsafeRawBufferPointer) -> Void) {
+    drain(final: true, emit: emit)
+  }
+
+  private mutating func drain(
+    final: Bool,
+    emit: (UnsafeRawBufferPointer) -> Void
+  ) {
+    while !pending.isEmpty {
+      let possible = values.filter { $0.starts(with: pending) }
+      if !possible.isEmpty && !final { return }
+
+      if let match = values.first(where: { pending.starts(with: $0) }) {
+        Self.replacement.withUnsafeBytes(emit)
+        pending.removeFirst(match.count)
+        continue
+      }
+      if !possible.isEmpty, final, let exact = possible.first(where: { $0 == pending }) {
+        Self.replacement.withUnsafeBytes(emit)
+        pending.removeFirst(exact.count)
+        continue
+      }
+
+      var byte = pending.removeFirst()
+      withUnsafeBytes(of: &byte, emit)
+    }
+  }
+}
+
 package protocol HomebrewFixedOperationOutputCapturing: HomebrewFixedOperationExecuting {
   func executeCapturing(
     operation: HomebrewPolicyOperationV1,
     target: HomebrewPackageReferenceV1
   ) async -> HomebrewOperationOutputCapture
+  func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    secretContext: HomebrewEndpointSecretContext
+  ) async -> HomebrewOperationOutputCapture
+}
+
+extension HomebrewFixedOperationOutputCapturing {
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    secretContext _: HomebrewEndpointSecretContext
+  ) async -> HomebrewOperationOutputCapture {
+    await executeCapturing(operation: operation, target: target)
+  }
 }
 
 enum HomebrewProcessTermination: String, Sendable {

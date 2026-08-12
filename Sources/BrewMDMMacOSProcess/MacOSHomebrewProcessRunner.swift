@@ -307,8 +307,8 @@ protocol HomebrewProcessOutputAccumulating {
   associatedtype Output
 
   mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) throws
-  func complete(status: Int32) throws -> Output
-  func complete(error: MacOSHomebrewProcessError) -> Output
+  mutating func complete(status: Int32) throws -> Output
+  mutating func complete(error: MacOSHomebrewProcessError) -> Output
 }
 
 private struct HomebrewLegacyOutputAccumulator: HomebrewProcessOutputAccumulating {
@@ -339,18 +339,34 @@ private struct HomebrewLegacyOutputAccumulator: HomebrewProcessOutputAccumulatin
 
 private struct HomebrewSafeOutputAccumulator: HomebrewProcessOutputAccumulating {
   private var gateway = HomebrewOperationOutputGateway()
+  private var stdoutRedactor: HomebrewStreamingExactValueRedactor
+  private var stderrRedactor: HomebrewStreamingExactValueRedactor
 
-  mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) {
-    gateway.consume(bytes, stream: stream)
+  init(redactionValues: [String] = []) {
+    stdoutRedactor = HomebrewStreamingExactValueRedactor(values: redactionValues)
+    stderrRedactor = HomebrewStreamingExactValueRedactor(values: redactionValues)
   }
 
-  func complete(status: Int32) -> HomebrewOperationOutputCapture {
+  mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) {
+    switch stream {
+    case .stdout:
+      stdoutRedactor.consume(bytes) { gateway.consume($0, stream: .stdout) }
+    case .stderr:
+      stderrRedactor.consume(bytes) { gateway.consume($0, stream: .stderr) }
+    }
+  }
+
+  mutating func complete(status: Int32) -> HomebrewOperationOutputCapture {
+    stdoutRedactor.finish { gateway.consume($0, stream: .stdout) }
+    stderrRedactor.finish { gateway.consume($0, stream: .stderr) }
     let signal = status & 0x7f
     if signal != 0 { return gateway.finish(termination: .terminated) }
     return gateway.finish(termination: ((status >> 8) & 0xff) == 0 ? .succeeded : .exitedNonZero)
   }
 
-  func complete(error: MacOSHomebrewProcessError) -> HomebrewOperationOutputCapture {
+  mutating func complete(error: MacOSHomebrewProcessError) -> HomebrewOperationOutputCapture {
+    stdoutRedactor.finish { gateway.consume($0, stream: .stdout) }
+    stderrRedactor.finish { gateway.consume($0, stream: .stderr) }
     let termination: HomebrewProcessTermination
     switch error {
     case .cancelled: termination = .cancelled
@@ -495,7 +511,8 @@ protocol HomebrewProcessExecuting: Sendable {
 private protocol HomebrewProcessOutputCapturing: HomebrewProcessExecuting {
   func executeCapturing(
     specification: HomebrewProcessSpecification,
-    environment: [String: String]
+    environment: [String: String],
+    redactionValues: [String]
   ) async -> HomebrewOperationOutputCapture
 }
 
@@ -717,6 +734,14 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
     operation: HomebrewPolicyOperationV1,
     target: HomebrewPackageReferenceV1
   ) async -> HomebrewOperationOutputCapture {
+    await executeCapturing(operation: operation, target: target, secretContext: .empty)
+  }
+
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    secretContext: HomebrewEndpointSecretContext
+  ) async -> HomebrewOperationOutputCapture {
     let specification: HomebrewProcessSpecification
     do {
       specification = try HomebrewProcessSpecification(operation: operation, target: target)
@@ -731,16 +756,20 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         homeDirectory: context.homeDirectory,
         temporaryDirectory: context.temporaryDirectory
       )
-      let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
+      var environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
+      environment.merge(secretContext.environment) { _, secret in secret }
       guard let capturing = runner.outputCapturingExecutor else {
-        return HomebrewSafeOutputAccumulator().complete(error: .launchFailed)
+        var output = HomebrewSafeOutputAccumulator()
+        return output.complete(error: .launchFailed)
       }
       return await capturing.executeCapturing(
         specification: specification,
-        environment: environment
+        environment: environment,
+        redactionValues: secretContext.redactionValues
       )
     } catch {
-      return HomebrewSafeOutputAccumulator().complete(error: .launchFailed)
+      var output = HomebrewSafeOutputAccumulator()
+      return output.complete(error: .launchFailed)
     }
   }
 }
@@ -776,8 +805,9 @@ package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExec
       )
       let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
       guard let capturing = runner.readOnlyCommandCapturingExecutor else {
+        var output = HomebrewSafeOutputAccumulator()
         return HomebrewReadOnlyCommandExecution(
-          capture: HomebrewSafeOutputAccumulator().complete(error: .launchFailed),
+          capture: output.complete(error: .launchFailed),
           exitStatus: nil
         )
       }
@@ -786,8 +816,9 @@ package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExec
         environment: environment
       )
     } catch {
+      var output = HomebrewSafeOutputAccumulator()
       return HomebrewReadOnlyCommandExecution(
-        capture: HomebrewSafeOutputAccumulator().complete(error: .launchFailed),
+        capture: output.complete(error: .launchFailed),
         exitStatus: nil
       )
     }
@@ -897,10 +928,11 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
 
   func executeCapturing(
     specification: HomebrewProcessSpecification,
-    environment: [String: String]
+    environment: [String: String],
+    redactionValues: [String] = []
   ) async -> HomebrewOperationOutputCapture {
     let worker = Task.detached { () -> HomebrewOperationOutputCapture in
-      var output = HomebrewSafeOutputAccumulator()
+      var output = HomebrewSafeOutputAccumulator(redactionValues: redactionValues)
       do {
         return try Self.executeSynchronously(
           specification: specification, environment: environment, spawner: spawner, output: &output

@@ -257,6 +257,13 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             reportSink: HomebrewContainmentReportSink { report in
                 try await authenticatedTransport.submitContainmentReport(report)
             },
+            endpointSecrets: authenticatedTransport,
+            licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector(
+                metadataRunner: MacOSHomebrewProcessRunner(),
+                dependencyRunner: MacOSHomebrewProcessRunner(),
+                now: { Date() }
+            ),
+            licenceEvidenceReporter: authenticatedTransport,
             reportLatch: reportLatch
         )
         let adapter = HomebrewContainmentRemoteOperationAdapter(
@@ -561,6 +568,63 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
             sessionAcquirer: custodian
         ).perform { credential in
             try await request(transport, credential)
+        }
+    }
+}
+
+extension HomebrewRemoteAuthenticatedTransport: HomebrewEndpointSecretProviding {
+    package func stage(
+        for operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewEndpointSecretContext {
+        let operationID = operation.operationID.uuidString.lowercased()
+        let deliveryAttemptID = operation.deliveryAttemptID.uuidString.lowercased()
+        let offerDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            operation.canonicalOfferDigest
+        )
+        let deliveryBytes = try await authenticatedRequest { transport, credential in
+            try await transport.endpointSecretDelivery(
+                operationID: operationID,
+                deliveryAttemptID: deliveryAttemptID,
+                offerDigest: offerDigest,
+                credential: credential
+            )
+        }
+        guard let deliveryBytes else { return .empty }
+        let delivery = try EndpointSecretProtocolV1.decodeDelivery(deliveryBytes)
+        guard delivery.operationId == operationID,
+              delivery.deliveryAttemptId == deliveryAttemptID,
+              delivery.offerDigest == offerDigest
+        else { throw HomebrewRemoteOperationCompositionError.unavailable }
+        let context = try HomebrewEndpointSecretContext(
+            delivery: delivery,
+            acceptedAt: now()
+        )
+        guard let receipt = context.receipt else {
+            throw HomebrewRemoteOperationCompositionError.unavailable
+        }
+        let receiptBytes = try JSONEncoder().encode(receipt)
+        let response = try await authenticatedRequest { transport, credential in
+            try await transport.endpointSecretReceipt(receiptBytes, credential: credential)
+        }
+        guard try EndpointSecretProtocolV1.decodeReceipt(response) == receipt else {
+            throw HomebrewRemoteOperationCompositionError.unavailable
+        }
+        return context
+    }
+}
+
+extension HomebrewRemoteAuthenticatedTransport:
+    HomebrewCandidateLicenceEvidenceReporting
+{
+    package func submit(
+        _ evidence: InstallCandidateLicenceEvidenceV1
+    ) async throws {
+        let bytes = try JSONEncoder().encode(evidence)
+        try await authenticatedRequest { transport, credential in
+            try await transport.reportInstallCandidateLicenceEvidence(
+                bytes,
+                credential: credential
+            )
         }
     }
 }

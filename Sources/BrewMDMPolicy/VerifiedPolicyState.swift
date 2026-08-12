@@ -145,21 +145,40 @@ package enum VerifiedPolicyStateCodec {
         pinnedTrust: PolicyPinnedTrustV2,
         envelope: EffectivePolicyEnvelopeV2
     ) throws -> VerifiedPolicyState {
+        try makeLastKnownGood(
+            pinnedTrust: pinnedTrust,
+            candidate: TolerantEffectivePolicyEnvelope(envelope: envelope)
+        )
+    }
+
+    package static func makeLastKnownGood(
+        pinnedTrust: PolicyPinnedTrustV2,
+        candidate: TolerantEffectivePolicyEnvelope
+    ) throws -> VerifiedPolicyState {
         try validatePinnedTrust(pinnedTrust)
-        guard try EffectivePolicyProtocolV2.verifyEffectivePolicy(envelope, pinned: pinnedTrust) else {
+        let envelope = candidate.envelope
+        guard envelope.instanceId == pinnedTrust.instanceId,
+              envelope.deviceId == pinnedTrust.deviceId,
+              envelope.signingKeyEpoch == pinnedTrust.policyKeyEpoch,
+              let signature = envelope.signatures.last,
+              signature.epoch == envelope.signingKeyEpoch,
+              try verify(
+                publicKey: pinnedTrust.policyRootPublicKey,
+                signature: signature.signature,
+                signedBytes: candidate.signedBytes
+              )
+        else {
             throw VerifiedPolicyStateCodecError.invalidState
         }
-        let authenticatedEnvelopeBytes = try authenticatedEnvelopeBytes(envelope)
-        let canonicalPayloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(envelope.payload)
         let lastKnownGood = VerifiedPolicyLastKnownGood(
             verificationIdentity: VerifiedCachedPolicyVerificationIdentity(pinnedTrust),
             cachedPolicySigningEpoch: envelope.signingKeyEpoch,
             baselineRevision: envelope.baselineRevision,
             effectiveRevision: envelope.effectiveRevision,
-            authenticatedEnvelopeBytes: authenticatedEnvelopeBytes,
-            authenticatedEnvelopeDigest: digest(authenticatedEnvelopeBytes),
-            canonicalPayloadBytes: canonicalPayloadBytes,
-            canonicalPayloadDigest: digest(canonicalPayloadBytes),
+            authenticatedEnvelopeBytes: candidate.authenticatedEnvelopeBytes,
+            authenticatedEnvelopeDigest: digest(candidate.authenticatedEnvelopeBytes),
+            canonicalPayloadBytes: candidate.canonicalPayloadBytes,
+            canonicalPayloadDigest: digest(candidate.canonicalPayloadBytes),
             payload: envelope.payload
         )
         let state = VerifiedPolicyState.lastKnownGood(
@@ -309,10 +328,9 @@ package enum VerifiedPolicyStateCodec {
             state = try makeTrustOnly(pinnedTrust: pinnedTrust)
         } else {
             let canonicalPayloadBytes = try field(fields[11])
-            let payload = try EffectivePolicyProtocolV2.decodePayload(from: canonicalPayloadBytes)
-            guard try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload) == canonicalPayloadBytes else {
-                throw VerifiedPolicyStateCodecError.invalidState
-            }
+            let payload = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
+                from: canonicalPayloadBytes
+            )
             state = .lastKnownGood(
                 VerifiedPinnedPolicyTrust(pinnedTrust),
                 VerifiedPolicyLastKnownGood(
@@ -367,7 +385,9 @@ package enum VerifiedPolicyStateCodec {
               lastKnownGood.canonicalPayloadBytes.count <= EffectivePolicyV2Generated.canonicalPayloadBytes,
               lastKnownGood.authenticatedEnvelopeDigest == digest(lastKnownGood.authenticatedEnvelopeBytes),
               lastKnownGood.canonicalPayloadDigest == digest(lastKnownGood.canonicalPayloadBytes),
-              try EffectivePolicyProtocolV2.canonicalPayloadBytes(lastKnownGood.payload) == lastKnownGood.canonicalPayloadBytes
+              try TolerantEffectivePolicyEnvelope.projectKnownPayload(
+                from: lastKnownGood.canonicalPayloadBytes
+              ) == lastKnownGood.payload
         else { throw VerifiedPolicyStateCodecError.invalidState }
         try validateAuthenticatedEnvelope(
             lastKnownGood.authenticatedEnvelopeBytes,
@@ -419,22 +439,14 @@ package enum VerifiedPolicyStateCodec {
             Data(bytes[signatureOffset...]),
             cachedPolicySigningEpoch: lastKnownGood.cachedPolicySigningEpoch
         )
-        let envelope = EffectivePolicyEnvelopeV2(
-            instanceId: verificationIdentity.instanceId,
-            deviceId: verificationIdentity.deviceId,
-            baselineRevision: lastKnownGood.baselineRevision,
-            effectiveRevision: lastKnownGood.effectiveRevision,
-            signingKeyEpoch: lastKnownGood.cachedPolicySigningEpoch,
-            issuedAt: issuedAt,
-            payload: lastKnownGood.payload,
-            canonicalPayloadSha256: lastKnownGood.canonicalPayloadDigest,
-            canonicalPayloadLength: UInt64(lastKnownGood.canonicalPayloadBytes.count),
-            signatures: signatures
-        )
-        guard try EffectivePolicyProtocolV2.verifyEffectivePolicy(
-            envelope,
-            policyRootPublicKey: verificationIdentity.rootPublicKey
-        ) else { throw VerifiedPolicyStateCodecError.invalidState }
+        guard let signature = signatures.last,
+              signature.epoch == lastKnownGood.cachedPolicySigningEpoch,
+              try verify(
+                publicKey: verificationIdentity.rootPublicKey,
+                signature: signature.signature,
+                signedBytes: Data(bytes[..<signatureOffset])
+              )
+        else { throw VerifiedPolicyStateCodecError.invalidState }
     }
 
     private static func authenticatedEnvelopeBytes(
@@ -446,6 +458,20 @@ package enum VerifiedPolicyStateCodec {
         }.joined(separator: ",")
         result.append(Data("[\(signatures)]".utf8))
         return result
+    }
+
+    private static func verify(
+        publicKey: String,
+        signature: String,
+        signedBytes: Data
+    ) throws -> Bool {
+        let key = try P256.Signing.PublicKey(
+            x963Representation: DeviceAuthenticationProtocolV1.validateP256PublicKey(publicKey)
+        )
+        let value = try P256.Signing.ECDSASignature(
+            rawRepresentation: DeviceAuthenticationProtocolV1.validateP1363Signature(signature)
+        )
+        return key.isValidSignature(value, for: signedBytes)
     }
 
     private static func decodeFramePrefix(

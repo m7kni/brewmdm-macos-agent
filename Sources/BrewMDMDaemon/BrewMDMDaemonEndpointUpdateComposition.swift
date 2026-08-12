@@ -184,8 +184,8 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
         }
     }
 
-    /// The endpoint is authoritative: any unavailable, malformed, or rejected
-    /// response restores the default diagnostics level for sibling processes.
+    /// A valid document remains effective through refresh failure only until
+    /// its mandatory absolute expiry, which every sibling evaluates locally.
     private func refreshDiagnostics(using transport: BrewMDMDaemonEndpointUpdateTransport) async {
         do {
             let response = try await transport.diagnosticsConfiguration()
@@ -308,7 +308,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
     func diagnosticsConfiguration() async throws -> EndpointUpdateHTTPResponse {
         try await sendRequest(
             method: "GET",
-            path: "/agent/v1/diagnostics/configuration",
+            path: "/api/v1/agent/diagnostics-level",
             responseLimit: AgentDiagnosticsLimitsV1.outerIngressBytes
         )
     }

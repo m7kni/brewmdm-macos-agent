@@ -102,9 +102,9 @@ public final class DarwinDiagnosticsLevelStore: @unchecked Sendable {
 
 public enum DarwinDiagnosticsLevelStoreError: Error, Equatable, Sendable { case persistenceFailure }
 
-/// The endpoint is authoritative: a failed fetch or decode immediately
-/// restores the default, so an unavailable control plane cannot leave a Mac
-/// at a raised diagnostics level.
+/// A previously validated document remains effective through refresh failure
+/// until its absolute expiry. With no live document, every reader falls back to
+/// the source default.
 package struct DarwinDiagnosticsLevelRefresh: Sendable {
     private let store: DarwinDiagnosticsLevelStore
     private let now: @Sendable () -> UInt64
@@ -123,7 +123,8 @@ package struct DarwinDiagnosticsLevelRefresh: Sendable {
                 try store.write(configuration)
             }
         } catch {
-            try? store.remove()
+            // The store re-validates and evaluates absolute expiry on every
+            // read. A failed refresh cannot extend the document or replace it.
         }
         return try? store.read(now: now())
     }

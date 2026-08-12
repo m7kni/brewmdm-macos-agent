@@ -1,0 +1,10 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "description": "The protocol revision moves only through the three-repository lockstep cut.",
+      "matchPackageNames": ["github.com/brewmdm/protocol"],
+      "enabled": false
+    }
+  ]
+}

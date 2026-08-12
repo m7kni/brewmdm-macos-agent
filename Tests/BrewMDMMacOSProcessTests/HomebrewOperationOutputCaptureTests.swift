@@ -35,6 +35,69 @@ func outputGatewayTruncatesWithoutRetainingRawOutput() {
   #expect(capture.succeeded)
 }
 
+@Test("exact-value redaction spans capture chunks before the output gateway")
+func exactValueRedactionSpansChunks() {
+  let syntheticMarker = "__BREWMDM_SYNTHETIC_SECRET_MARKER__"
+  let raw = Data("warning:\(syntheticMarker):error".utf8)
+  #expect(raw.range(of: Data(syntheticMarker.utf8)) != nil)
+
+  var redactor = HomebrewStreamingExactValueRedactor(values: [syntheticMarker])
+  var captured = Data()
+  for chunk in [
+    Data("warning:__BREWMDM_SYNTHETIC_".utf8),
+    Data("SECRET_".utf8),
+    Data("MARKER__:error".utf8),
+  ] {
+    chunk.withUnsafeBytes { bytes in
+      redactor.consume(bytes) { captured.append(contentsOf: $0) }
+    }
+  }
+  redactor.finish { captured.append(contentsOf: $0) }
+
+  #expect(captured.range(of: Data(syntheticMarker.utf8)) == nil)
+  #expect(String(decoding: captured, as: UTF8.self) == "warning:[REDACTED]:error")
+}
+
+@Test("endpoint secrets stage only in volatile environment state and produce a value-free receipt")
+func endpointSecretContextIsVolatileAndValueFree() throws {
+  let syntheticMarker = "__BREWMDM_SYNTHETIC_SECRET_MARKER__"
+  let directory = FileManager.default.temporaryDirectory
+    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+  let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+    Data(repeating: 0x42, count: Int(CommandLimitsV1.digestBytes))
+  )
+  let delivery = EndpointSecretDeliveryV1(
+    operationId: "10000000-0000-4000-8000-000000000001",
+    deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+    offerDigest: digest,
+    deliveryId: "30000000-0000-4000-8000-000000000001",
+    bindings: [
+      .init(
+        secretId: "40000000-0000-4000-8000-000000000001",
+        revisionId: "50000000-0000-4000-8000-000000000001",
+        environmentVariableName: "BREWMDM_SYNTHETIC_TEST_VALUE",
+        wrappedValue: syntheticMarker
+      ),
+    ]
+  )
+
+  let context = try HomebrewEndpointSecretContext(delivery: delivery, acceptedAt: 10)
+  let specification = try HomebrewProcessSpecification(
+    operation: .install,
+    target: .init(kind: .formula, identity: "homebrew/core/example")
+  )
+  let receiptBytes = try JSONEncoder().encode(#require(context.receipt))
+
+  #expect(context.environment["BREWMDM_SYNTHETIC_TEST_VALUE"] == syntheticMarker)
+  #expect(!specification.arguments.contains(where: { $0.contains(syntheticMarker) }))
+  #expect(receiptBytes.range(of: Data(syntheticMarker.utf8)) == nil)
+  #expect(context.description == "HomebrewEndpointSecretContext(<redacted>)")
+  #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
+}
+
 @Test("the protocol accepts a started journal record before capture begins")
 func startedJournalRecordAllowsUnstartedCapture() throws {
   let digest = String(repeating: "A", count: 43)

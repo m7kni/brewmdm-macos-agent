@@ -87,9 +87,9 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     guard response.statusCode == 200 else {
       throw PolicyRefreshError.responseRejected
     }
-    let envelope: EffectivePolicyEnvelopeV2
+    let envelope: TolerantEffectivePolicyEnvelope
     do {
-      envelope = try EffectivePolicyProtocolV2.decodeEffectivePolicyEnvelope(from: response.body)
+      envelope = try TolerantEffectivePolicyEnvelope.decode(response.body)
     } catch {
       throw PolicyRefreshError.responseRejected
     }

@@ -9,6 +9,110 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
+  @Test("endpoint-secret delivery uses the exact query-only GET and value-free receipt POST")
+  func endpointSecretWireContract() async throws {
+    let digest = Self.digest
+    let delivery = EndpointSecretDeliveryV1(
+      operationId: "10000000-0000-4000-8000-000000000001",
+      deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+      offerDigest: digest,
+      deliveryId: "30000000-0000-4000-8000-000000000001",
+      bindings: [
+        .init(
+          secretId: "40000000-0000-4000-8000-000000000001",
+          revisionId: "50000000-0000-4000-8000-000000000001",
+          environmentVariableName: "BREWMDM_SYNTHETIC_TEST_VALUE",
+          wrappedValue: "__BREWMDM_SYNTHETIC_SECRET_MARKER__"
+        ),
+      ]
+    )
+    let receipt = EndpointSecretReceiptV1(
+      operationId: delivery.operationId,
+      deliveryAttemptId: delivery.deliveryAttemptId,
+      offerDigest: delivery.offerDigest,
+      deliveryId: delivery.deliveryId,
+      bindings: delivery.bindings.map {
+        .init(
+          secretId: $0.secretId,
+          revisionId: $0.revisionId,
+          environmentVariableName: $0.environmentVariableName
+        )
+      },
+      acceptedAt: 10
+    )
+    let deliveryBytes = try JSONEncoder().encode(delivery)
+    let receiptBytes = try JSONEncoder().encode(receipt)
+    let headers = ["Content-Type": "application/json", "Cache-Control": "no-store"]
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, headers: headers, bodyChunks: [deliveryBytes]),
+      plansByRequestBody: [
+        receiptBytes: .http(statusCode: 200, headers: headers, bodyChunks: [receiptBytes]),
+      ]
+    )
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+
+    _ = try await transport.endpointSecretDelivery(
+      operationID: delivery.operationId,
+      deliveryAttemptID: delivery.deliveryAttemptId,
+      offerDigest: digest,
+      credential: credential
+    )
+    _ = try await transport.endpointSecretReceipt(receiptBytes, credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.method) == ["GET", "POST"])
+    #expect(requests.map(\.path) == Array(repeating: "/api/v1/agent/endpoint-secrets", count: 2))
+    #expect(requests[0].query == "operationId=10000000-0000-4000-8000-000000000001&deliveryAttemptId=20000000-0000-4000-8000-000000000001&offerDigest=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    #expect(requests[0].contentType == nil)
+    #expect(requests[0].body.isEmpty)
+    #expect(requests[1].query == nil)
+    #expect(requests[1].contentType == "application/json")
+    #expect(requests.allSatisfy { $0.contentEncoding == nil && $0.idempotencyKey == nil })
+  }
+
+  @Test("candidate licence evidence uses the frozen authenticated ingestion route")
+  func candidateLicenceEvidenceWireContract() async throws {
+    let candidate = InstallCandidatePackageReferenceV1(
+      kind: .formula,
+      identity: "homebrew/core/example"
+    )
+    let evidence = InstallCandidateLicenceEvidenceV1(
+      observationId: "50000000-0000-4000-8000-000000000001",
+      collectedAt: "2026-08-12T01:02:03.000Z",
+      candidate: candidate,
+      closureComplete: true,
+      packages: [
+        .init(
+          package: candidate,
+          direct: true,
+          closureDepth: 0,
+          licenceExpression: "MIT"
+        ),
+      ]
+    )
+    let body = try JSONEncoder().encode(evidence)
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(
+        statusCode: 200,
+        headers: ["Content-Type": "application/json", "Cache-Control": "no-store"],
+        bodyChunks: [Data("{}".utf8)]
+      )
+    )
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+
+    try await transport.reportInstallCandidateLicenceEvidence(body, credential: credential)
+
+    let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(request.method == "POST")
+    #expect(request.path == "/api/v1/agent/install-candidate-licence-evidence")
+    #expect(request.query == nil)
+    #expect(request.body == body)
+  }
+
   @Test("origin validation accepts only an exact HTTPS origin")
   func originValidation() throws {
     _ = try URLSessionAgentHTTPTransport(baseOrigin: #require(URL(string: "https://brewmdm.uk")))
@@ -1078,6 +1182,7 @@ extension String {
 private struct CapturedAgentHTTPRequest: Sendable {
   let method: String?
   let path: String
+  let query: String?
   let contentType: String?
   let contentEncoding: String?
   let idempotencyKey: String?
@@ -1088,6 +1193,7 @@ private struct CapturedAgentHTTPRequest: Sendable {
   init(_ request: URLRequest) {
     method = request.httpMethod
     path = request.url?.path ?? ""
+    query = request.url?.query
     contentType = request.value(forHTTPHeaderField: "Content-Type")
     contentEncoding = request.value(forHTTPHeaderField: "Content-Encoding")
     idempotencyKey = request.value(forHTTPHeaderField: "Idempotency-Key")

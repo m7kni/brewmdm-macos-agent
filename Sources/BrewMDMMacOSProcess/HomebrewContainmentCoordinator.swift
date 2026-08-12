@@ -1,5 +1,6 @@
 import BrewMDMPolicy
 import BrewMDMProtocol
+import BrewMDMInventoryCollector
 import CryptoKit
 import Foundation
 
@@ -307,6 +308,28 @@ package protocol HomebrewFixedOperationExecuting: Sendable {
     ) async throws
 }
 
+package protocol HomebrewEndpointSecretProviding: Sendable {
+    func stage(
+        for operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewEndpointSecretContext
+}
+
+package protocol HomebrewCandidateLicenceEvidenceReporting: Sendable {
+    func submit(_ evidence: InstallCandidateLicenceEvidenceV1) async throws
+}
+
+package struct NoCandidateLicenceEvidenceReporter:
+    HomebrewCandidateLicenceEvidenceReporting
+{
+    package func submit(_: InstallCandidateLicenceEvidenceV1) async throws {}
+}
+
+package struct NoHomebrewEndpointSecrets: HomebrewEndpointSecretProviding {
+    package func stage(
+        for _: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewEndpointSecretContext { .empty }
+}
+
 package protocol HomebrewContainmentReportSinking: Sendable {
     func submit(_ report: HomebrewContainmentReportV1) async throws
 }
@@ -396,6 +419,9 @@ package actor HomebrewContainmentCoordinator:
     private let executor: any HomebrewFixedOperationExecuting
     private let reportSink: any HomebrewContainmentReportSinking
     private let reportLatch: any HomebrewContainmentReportLatching
+    private let endpointSecrets: any HomebrewEndpointSecretProviding
+    private let licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector?
+    private let licenceEvidenceReporter: any HomebrewCandidateLicenceEvidenceReporting
 
     package init(
         policyProvider: any HomebrewPolicyEnforcementContextProviding,
@@ -403,6 +429,10 @@ package actor HomebrewContainmentCoordinator:
         stateCollector: any HomebrewAuthoritativeStateCollecting,
         executor: any HomebrewFixedOperationExecuting,
         reportSink: any HomebrewContainmentReportSinking,
+        endpointSecrets: any HomebrewEndpointSecretProviding = NoHomebrewEndpointSecrets(),
+        licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector? = nil,
+        licenceEvidenceReporter: any HomebrewCandidateLicenceEvidenceReporting =
+            NoCandidateLicenceEvidenceReporter(),
         reportLatch: any HomebrewContainmentReportLatching =
             VolatileHomebrewContainmentReportLatch()
     ) {
@@ -411,6 +441,9 @@ package actor HomebrewContainmentCoordinator:
         self.stateCollector = stateCollector
         self.executor = executor
         self.reportSink = reportSink
+        self.endpointSecrets = endpointSecrets
+        self.licenceEvidenceCollector = licenceEvidenceCollector
+        self.licenceEvidenceReporter = licenceEvidenceReporter
         self.reportLatch = reportLatch
     }
 
@@ -744,6 +777,41 @@ package actor HomebrewContainmentCoordinator:
             )
         }
 
+        if scheduledReconciliation,
+           (operation == .install || operation == .upgrade),
+           policy.evaluator.requiresCandidateLicenceEvidence
+        {
+            guard let licenceEvidenceCollector,
+                  let evidence = try? await licenceEvidenceCollector.collect(
+                    candidate: target,
+                    closure: plan.references
+                  )
+            else {
+                return try await record(
+                    outcome: .containmentUnknown,
+                    executionID: executionID,
+                    operation: operation,
+                    target: target,
+                    policy: policy,
+                    planDigest: planDigest,
+                    preState: preState
+                )
+            }
+            let evaluation = policy.evaluator.evaluateCandidate(evidence)
+            try? await licenceEvidenceReporter.submit(evidence)
+            guard !evaluation.blocksAdmission else {
+                return try await record(
+                    outcome: .predictedMemberDenied,
+                    executionID: executionID,
+                    operation: operation,
+                    target: target,
+                    policy: policy,
+                    planDigest: planDigest,
+                    preState: preState
+                )
+            }
+        }
+
         if let remoteOperation = activeRemoteOperation,
            let activeRemoteCommitter
         {
@@ -942,6 +1010,60 @@ package actor HomebrewContainmentCoordinator:
                 )
             }
             policy = launchPolicy
+            if (operation == .install || operation == .upgrade),
+               launchPolicy.evaluator.requiresCandidateLicenceEvidence
+            {
+                guard let licenceEvidenceCollector,
+                      let evidence = try? await licenceEvidenceCollector.collect(
+                        candidate: target,
+                        closure: launchPlan.references
+                      )
+                else {
+                    return try await record(
+                        outcome: .containmentUnknown,
+                        executionID: executionID,
+                        operation: operation,
+                        target: target,
+                        policy: policy,
+                        planDigest: planDigest,
+                        preState: preState,
+                        reservedReport: reservedReport
+                    )
+                }
+                let evaluation = launchPolicy.evaluator.evaluateCandidate(evidence)
+                try? await licenceEvidenceReporter.submit(evidence)
+                guard !evaluation.blocksAdmission else {
+                    return try await record(
+                        outcome: .predictedMemberDenied,
+                        executionID: executionID,
+                        operation: operation,
+                        target: target,
+                        policy: policy,
+                        planDigest: planDigest,
+                        preState: preState,
+                        reservedReport: reservedReport
+                    )
+                }
+            }
+            let secretContext: HomebrewEndpointSecretContext
+            if let remoteOperation = activeRemoteOperation {
+                do {
+                    secretContext = try await endpointSecrets.stage(for: remoteOperation)
+                } catch {
+                    return try await record(
+                        outcome: .containmentUnknown,
+                        executionID: executionID,
+                        operation: operation,
+                        target: target,
+                        policy: policy,
+                        planDigest: planDigest,
+                        preState: preState,
+                        reservedReport: reservedReport
+                    )
+                }
+            } else {
+                secretContext = .empty
+            }
             // This is the irreversible boundary: the journal marker is fsynced
             // before the child can emit output, and capture returns a safe
             // terminal summary even for cancellation, timeout, or I/O failure.
@@ -962,7 +1084,8 @@ package actor HomebrewContainmentCoordinator:
             }
             let capture = await captureExecutor.executeCapturing(
                 operation: operation,
-                target: target
+                target: target,
+                secretContext: secretContext
             )
             activeRemoteOutputCapture = capture
             executionSucceeded = capture.succeeded

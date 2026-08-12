@@ -50,6 +50,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let operationPollPath = "/agent/v1/operations/poll"
   private static let commandOfferPath = "/api/v1/agent/commands"
+  private static let endpointSecretsPath = "/api/v1/agent/endpoint-secrets"
+  private static let candidateLicenceEvidencePath =
+    "/api/v1/agent/install-candidate-licence-evidence"
   private static let operationStreamPath = "/agent/v1/operations/stream"
   private static let controlBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let inventoryBodyLimit = HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes
@@ -335,6 +338,92 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
   }
 
+  package func endpointSecretDelivery(
+    operationID: String,
+    deliveryAttemptID: String,
+    offerDigest: String,
+    credential: DeviceSessionCredential
+  ) async throws -> Data? {
+    let response = try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Int(EndpointSecretLimitsV1.outerIngressBytes),
+      path: Self.endpointSecretsPath,
+      queryItems: [
+        URLQueryItem(name: "operationId", value: operationID),
+        URLQueryItem(name: "deliveryAttemptId", value: deliveryAttemptID),
+        URLQueryItem(name: "offerDigest", value: offerDigest),
+      ],
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    guard response.contentEncoding == nil, response.cacheControl == "no-store" else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    switch response.statusCode {
+    case 200 where response.contentType == "application/json":
+      _ = try EndpointSecretProtocolV1.decodeDelivery(response.body)
+      return response.body
+    case 204 where response.body.isEmpty:
+      return nil
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  package func endpointSecretReceipt(
+    _ body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data {
+    _ = try EndpointSecretProtocolV1.decodeReceipt(body)
+    let response = try await send(
+      body: body,
+      bodyLimit: Int(EndpointSecretLimitsV1.outerIngressBytes),
+      responseBodyLimit: Int(EndpointSecretLimitsV1.outerIngressBytes),
+      path: Self.endpointSecretsPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    guard response.statusCode == 200,
+          response.contentType == "application/json",
+          response.contentEncoding == nil,
+          response.cacheControl == "no-store"
+    else {
+      if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    _ = try EndpointSecretProtocolV1.decodeReceipt(response.body)
+    return response.body
+  }
+
+  package func reportInstallCandidateLicenceEvidence(
+    _ body: Data,
+    credential: DeviceSessionCredential
+  ) async throws {
+    _ = try LicenceEvidenceProtocolV1.decode(body)
+    let response = try await send(
+      body: body,
+      bodyLimit: Int(InstallCandidateLicenceLimitsV1.outerIngressBytes),
+      responseBodyLimit: Int(InstallCandidateLicenceLimitsV1.outerIngressBytes),
+      path: Self.candidateLicenceEvidencePath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    guard response.statusCode == 200,
+          response.contentType == "application/json",
+          response.contentEncoding == nil,
+          response.cacheControl == "no-store",
+          !response.body.isEmpty
+    else {
+      if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
   package func webSocketOperationOffer(
     credential: DeviceSessionCredential
   ) async throws -> Data {
@@ -553,6 +642,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     bodyLimit: Int?,
     responseBodyLimit: Int = Self.responseBodyLimit,
     path: String,
+    queryItems: [URLQueryItem] = [],
     sendsJSON: Bool = true,
     idempotencyKey: String?,
     credential: DeviceSessionCredential?,
@@ -566,7 +656,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       throw AgentHTTPTransportError.cancelled
     }
 
-    var request = URLRequest(url: endpoint(path: path))
+    var request = URLRequest(url: endpoint(path: path, queryItems: queryItems))
     request.httpMethod = method
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = timeoutInterval
@@ -624,7 +714,10 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
         return AgentHTTPResponse(
           statusCode: response.statusCode,
           retryAfter: response.value(forHTTPHeaderField: "Retry-After"),
-          body: responseBody
+          body: responseBody,
+          contentType: response.value(forHTTPHeaderField: "Content-Type"),
+          contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
+          cacheControl: response.value(forHTTPHeaderField: "Cache-Control")
         )
       } onCancel: {
         session.invalidateAndCancel()
@@ -641,12 +734,13 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
   }
 
-  private func endpoint(path: String) -> URL {
+  private func endpoint(path: String, queryItems: [URLQueryItem] = []) -> URL {
     var components = URLComponents(
       url: baseOrigin,
       resolvingAgainstBaseURL: false
     )!
     components.percentEncodedPath = path
+    components.queryItems = queryItems.isEmpty ? nil : queryItems
     return components.url!
   }
 

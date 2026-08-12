@@ -1,5 +1,6 @@
 import BrewMDMPolicy
 import BrewMDMProtocol
+import BrewMDMInventoryCollector
 import CryptoKit
 import Darwin
 import Foundation
@@ -464,6 +465,108 @@ struct HomebrewContainmentCoordinatorTests {
         )
 
         #expect(result.outcome == .predictedMemberDenied)
+        #expect(await executor.executionCount == 0)
+    }
+
+    @Test("scheduled install enforces direct candidate licence admission")
+    func scheduledInstallEnforcesCandidateLicenceAdmission() async throws {
+        let target = reference(.formula, "homebrew/core/gpl-example")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open, required: [target.identity]),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+        let absent = try authoritativeState([])
+        let executor = FixedExecutor()
+        let runner = CoordinatorLicenceEvidenceRunner()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [absent, absent]),
+            executor: executor,
+            reportSink: ReportSink(),
+            licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector(
+                metadataRunner: runner,
+                dependencyRunner: runner,
+                now: { Date(timeIntervalSince1970: 1_786_499_323) }
+            )
+        )
+
+        let result = try await coordinator.executeScheduled(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000106")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .predictedMemberDenied)
+        #expect(await executor.executionCount == 0)
+        #expect(await runner.metadataRequestCount == 1)
+    }
+
+    @Test("scheduled install enforces the exhaustive allowed-tap term")
+    func scheduledInstallEnforcesAllowedTaps() async throws {
+        let target = reference(.formula, "outside/tap/example")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open, required: [target.identity]),
+            casks: rules(admission: .open),
+            allowedTaps: ["homebrew/core"]
+        )
+        let absent = try authoritativeState([])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [absent]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeScheduled(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000107")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .predictedMemberDenied)
+        #expect(await executor.executionCount == 0)
+    }
+
+    @Test("scheduled upgrade remains fail-closed before mutation")
+    func scheduledUpgradeRemainsFailClosed() async throws {
+        let target = reference(.formula, "homebrew/core/gpl-example")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"],
+            allowedTaps: ["homebrew/core"]
+        )
+        let outdated = try authoritativeState([
+            stateEntry(target, marker: 0x41, isOutdated: true),
+        ])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: [outdated]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeScheduled(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000108")!,
+            operation: .upgrade,
+            target: target
+        )
+
+        #expect(result.outcome == .targetDenied)
         #expect(await executor.executionCount == 0)
     }
 
@@ -1034,6 +1137,153 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await committer.startCount == 1)
         #expect(await committer.decisionCount == 1)
         #expect(await committer.reportDeliveryCount == 1)
+    }
+
+    @Test("remote formula upgrade enforces direct candidate licence admission")
+    func remoteUpgradeEnforcesCandidateLicenceAdmission() async throws {
+        let target = reference(.formula, "homebrew/core/gpl-example")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+        let outdated = try authoritativeState([
+            stateEntry(target, marker: 0x51, isOutdated: true),
+        ])
+        let executor = CapturingFixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let runner = CoordinatorLicenceEvidenceRunner()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [
+                outdated, outdated, outdated, outdated,
+            ]),
+            executor: executor,
+            reportSink: ReportSink(),
+            licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector(
+                metadataRunner: runner,
+                dependencyRunner: runner,
+                now: { Date(timeIntervalSince1970: 1_786_499_323) }
+            )
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000213")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .predictedMemberDenied)
+        #expect(await executor.executionCount == 0)
+        #expect(await runner.metadataRequestCount == 1)
+    }
+
+    @Test("remote formula upgrade enforces the exhaustive allowed-tap term")
+    func remoteUpgradeEnforcesAllowedTaps() async throws {
+        let target = reference(.formula, "outside/tap/example")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            allowedTaps: ["homebrew/core"]
+        )
+        let outdated = try authoritativeState([
+            stateEntry(target, marker: 0x52, isOutdated: true),
+        ])
+        let predictor = PlanPredictor(failing: true)
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: predictor,
+            stateCollector: StateCollector(states: [outdated]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000214")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: RecordingRemoteCommitter())
+
+        #expect(result.outcome == .targetDenied)
+        #expect(await predictor.predictionCount == 0)
+        #expect(await executor.executionCount == 0)
+    }
+
+    @Test("explicit remote uninstall bypasses install-candidate licence admission")
+    func remoteUninstallBypassesCandidateLicenceAdmission() async throws {
+        let target = reference(.formula, "homebrew/core/gpl-example")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+        let installed = try authoritativeState([
+            stateEntry(target, marker: 0x31),
+        ])
+        let absent = try authoritativeState([])
+        let executor = CapturingFixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .uninstall,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [
+                installed, installed, installed, installed, absent,
+            ]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000212")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .uninstall,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .executedContained)
+        #expect(result.report?.operation == .uninstall)
+        #expect(await executor.executionCount == 1)
+        #expect(await committer.startCount == 1)
+        #expect(await committer.decisionCount == 1)
     }
 
     @Test("remote report receipt is journalled before latch clearance")
@@ -1712,9 +1962,16 @@ struct HomebrewContainmentCoordinatorTests {
     private func makePolicyContext(
         formulae: EffectivePolicyRulesV2,
         casks: EffectivePolicyRulesV2,
+        forbiddenLicences: [String]? = nil,
+        allowedTaps: [String]? = nil,
         authorityInstanceId: String? = nil
     ) async throws -> PolicyEnforcementContext {
-        let payload = EffectivePolicyPayloadV2(formulae: formulae, casks: casks)
+        let payload = EffectivePolicyPayloadV2(
+            formulae: formulae,
+            casks: casks,
+            forbiddenLicences: forbiddenLicences,
+            allowedTaps: allowedTaps
+        )
         let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
         let privateKey = P256.Signing.PrivateKey()
         let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
@@ -2311,6 +2568,31 @@ private actor TestPolicyStore: PolicyTrustStore {
             record = .valid(state)
             return result
         }
+    }
+}
+
+private actor CoordinatorLicenceEvidenceRunner: HomebrewCommandRunning,
+    HomebrewDependencyCommandRunning
+{
+    private(set) var metadataRequestCount = 0
+
+    func run(_ command: HomebrewCommand) throws -> HomebrewCommandOutput {
+        guard case .formulaMetadata(let identities) = command,
+              identities == ["homebrew/core/gpl-example"]
+        else { throw TestBoundaryError.unavailable }
+        metadataRequestCount += 1
+        let body = #"{"formulae":[{"name":"gpl-example","tap":"homebrew/core","full_name":"homebrew/core/gpl-example","desc":null,"homepage":null,"versions":{"stable":"1"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false,"license":"GPL-3.0-only"}],"casks":[]}"#
+        return HomebrewCommandOutput(stdout: Data(body.utf8))
+    }
+
+    func dependencies(
+        for formula: String,
+        observation: HomebrewDependencyObservation
+    ) throws -> HomebrewCommandOutput {
+        guard formula == "homebrew/core/gpl-example", observation == .declared else {
+            throw TestBoundaryError.unavailable
+        }
+        return HomebrewCommandOutput(stdout: Data())
     }
 }
 

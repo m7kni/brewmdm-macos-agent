@@ -37,6 +37,28 @@ func readOnlyExecutionCapturesNonzeroExitStatus() async throws {
     try expectDirectChildReaped(spawner.processIdentifier)
 }
 
+@Test("capturing execution redacts a secret emitted from the supplied child environment")
+func capturingExecutionRedactsSuppliedEnvironment() async throws {
+    let marker = "__BREWMDM_SYNTHETIC_SECRET_MARKER__"
+    let variable = "BREWMDM_SYNTHETIC_TEST_VALUE"
+    let environment = [variable: marker]
+    #expect(environment[variable] == marker)
+    let spawner = FixtureHomebrewSpawner(mode: .environmentMarker)
+    let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
+
+    let capture = await executor.executeCapturing(
+        specification: HomebrewProcessSpecification(command: .version),
+        environment: environment,
+        redactionValues: [marker]
+    )
+
+    #expect(spawner.suppliedEnvironment[variable] == marker)
+    #expect(capture.summary.stdoutCategories == ["unrecognised"])
+    #expect(!String(reflecting: capture).contains(marker))
+    #expect(!String(reflecting: capture.summary).contains(marker))
+    try expectDirectChildReaped(spawner.processIdentifier)
+}
+
 @Test("read-only execution drains and truncates capture without changing exit status")
 func readOnlyExecutionTruncatesBoundedCapture() async throws {
     let spawner = FixtureHomebrewSpawner(mode: .operationOutputLimitPlusOne)
@@ -167,6 +189,7 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
         case stderrLimitPlusOne
         case operationOutputLimitPlusOne
         case exitedNonZero
+        case environmentMarker
         case timeoutWithDescendant
         case cancellableWait
         case continuousOutputIgnoringTermination
@@ -176,6 +199,7 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
     private let lock = NSLock()
     private var recordedProcessIdentifier: pid_t?
     private var descendantPIDFile: URL?
+    private var recordedEnvironment: [String: String] = [:]
 
     init(mode: Mode) {
         self.mode = mode
@@ -193,6 +217,10 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
             else { return -1 }
             return value
         }
+    }
+
+    var suppliedEnvironment: [String: String] {
+        lock.withLock { recordedEnvironment }
     }
 
     func spawnHomebrew(
@@ -234,10 +262,16 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
 
         let fixture = try fixtureCommand()
         let arguments = ["/bin/sh", "-c", fixture.script]
-        var fixtureEnvironment = ["PATH=/usr/bin:/bin"]
-        if let descendantPIDFile = fixture.descendantPIDFile {
-            fixtureEnvironment.append("BREWMDM_DESCENDANT_PID_FILE=\(descendantPIDFile.path)")
+        var childEnvironment = environment
+        if childEnvironment["PATH"] == nil {
+            childEnvironment["PATH"] = "/usr/bin:/bin"
         }
+        if let descendantPIDFile = fixture.descendantPIDFile {
+            childEnvironment["BREWMDM_DESCENDANT_PID_FILE"] = descendantPIDFile.path
+        }
+        let fixtureEnvironment = childEnvironment
+            .map { "\($0.key)=\($0.value)" }
+            .sorted()
         var processIdentifier: pid_t = 0
         let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
             withMutableCStringArray(arguments) { argumentPointers in
@@ -264,6 +298,7 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
         lock.withLock {
             recordedProcessIdentifier = processIdentifier
             descendantPIDFile = fixture.descendantPIDFile
+            recordedEnvironment = environment
         }
 
         if mode == .continuousOutputIgnoringTermination {
@@ -294,6 +329,8 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
             return ("head -c \(OperationOutputLimitsV1.totalBytes + 1) /dev/zero", nil)
         case .exitedNonZero:
             return ("printf 'warning\\n' >&2; exit 2", nil)
+        case .environmentMarker:
+            return ("printf '%s' \"$BREWMDM_SYNTHETIC_TEST_VALUE\"", nil)
         case .timeoutWithDescendant:
             let file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("brewmdm-descendant-\(UUID().uuidString)")

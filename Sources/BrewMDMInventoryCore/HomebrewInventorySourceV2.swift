@@ -26,6 +26,16 @@ extension HomebrewInventorySourceError: CustomStringConvertible {
 }
 
 public enum HomebrewInventorySourceV2 {
+  public struct FormulaLicenceMetadata: Equatable, Sendable {
+    public let identity: String
+    public let licenceExpression: String?
+
+    public init(identity: String, licenceExpression: String?) {
+      self.identity = identity
+      self.licenceExpression = licenceExpression
+    }
+  }
+
   public static func decodeAndProject(_ data: Data) throws -> HomebrewInventoryContentV1 {
     let source = try decodeSource(data)
 
@@ -104,6 +114,31 @@ public enum HomebrewInventorySourceV2 {
     return (formulae + casks).sorted {
       compareUTF8($0.kind.rawValue + "\u{0}" + $0.identity, $1.kind.rawValue + "\u{0}" + $1.identity) < 0
     }
+  }
+
+  /// Reuses the existing local `brew info --json=v2 --formula` boundary for
+  /// install-candidate evidence. The expression is retained byte-for-byte.
+  public static func decodeFormulaLicenceMetadata(
+    _ data: Data
+  ) throws -> [FormulaLicenceMetadata] {
+    let source = try decodeSource(data)
+    guard source.casks.isEmpty else { throw HomebrewInventorySourceError.invalidSource }
+    let values = try source.formulae.map { formula -> FormulaLicenceMetadata in
+      guard let identity = catalogueIdentity(tap: formula.tap, token: formula.name) else {
+        throw HomebrewInventorySourceError.invalidSource
+      }
+      return FormulaLicenceMetadata(
+        identity: identity,
+        licenceExpression: formula.license
+      )
+    }
+    let references = values.map {
+      HomebrewPackageReferenceV1(kind: .formula, identity: $0.identity)
+    }
+    guard try canonicalizeHomebrewPackageReferencesV1(references) == references else {
+      throw HomebrewInventorySourceError.invalidSource
+    }
+    return values
   }
 
   public static func decodeOutdatedAndProject(

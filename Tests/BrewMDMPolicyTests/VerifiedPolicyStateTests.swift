@@ -62,6 +62,56 @@ struct VerifiedPolicyStateTests {
         #expect(lastKnownGood.payload == fixture.envelope.payload)
     }
 
+    @Test("a signed payload retains but ignores an unknown policy term while known terms enforce")
+    func signedUnknownPolicyTermIsIgnored() throws {
+        let fixture = try signedFixture()
+        let candidate = try TolerantEffectivePolicyEnvelope.decode(
+            try envelopeDataWithSignedUnknownTerm(fixture)
+        )
+        let state = try VerifiedPolicyStateCodec.makeLastKnownGood(
+            pinnedTrust: fixture.pinnedTrust,
+            candidate: candidate
+        )
+        let decoded = try VerifiedPolicyStateCodec.decode(
+            VerifiedPolicyStateCodec.encode(state)
+        )
+        let lastKnownGood = try #require(decoded.lastKnownGood)
+        let evaluator = OfflinePolicyEvaluator(lastKnownGood: lastKnownGood)
+
+        #expect(String(decoding: lastKnownGood.canonicalPayloadBytes, as: UTF8.self)
+            .contains("\"futureSyntheticTerm\""))
+        #expect(
+            evaluator.evaluate(
+                PolicyEvaluationInputV2(
+                    formulae: [],
+                    casks: [],
+                    requestedFormulae: [],
+                    requestedCasks: [],
+                    containsLocalPathInstall: false
+                )
+            ) == .evaluated(
+                PolicyEvaluationResultV2(
+                    prohibitedFormulae: [],
+                    prohibitedCasks: [],
+                    missingRequiredFormulae: ["homebrew/core/git"],
+                    missingRequiredCasks: [],
+                    deniedFormulae: [],
+                    deniedCasks: [],
+                    localPathInstallDenied: false
+                )
+            )
+        )
+        #expect(
+            evaluator.admission(
+                for: PolicyPackageEvaluationInputV2(
+                    kind: .cask,
+                    identity: "homebrew/cask/chrome",
+                    isLocalPath: false
+                )
+            ) == .denied
+        )
+    }
+
     @Test("authenticated envelope identity includes the exact canonical signature set")
     func authenticatedEnvelopeIncludesSignatures() throws {
         let fixture = try signedFixture()
@@ -403,6 +453,56 @@ private func signedFixture(
             policyRootFingerprint: fingerprint
         ),
         envelope: envelope
+    )
+}
+
+private func envelopeDataWithSignedUnknownTerm(
+    _ fixture: SignedPolicyFixture
+) throws -> Data {
+    let knownBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(fixture.envelope.payload)
+    var payload = try #require(
+        JSONSerialization.jsonObject(with: knownBytes) as? [String: Any]
+    )
+    payload["futureSyntheticTerm"] = ["ignored-by-this-endpoint"]
+    let canonicalPayload = try JSONSerialization.data(
+        withJSONObject: payload,
+        options: [.sortedKeys, .withoutEscapingSlashes]
+    )
+    let digest = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+        Data(SHA256.hash(data: canonicalPayload))
+    )
+    var object: [String: Any] = [
+        "schemaId": fixture.envelope.schemaId,
+        "protocolVersion": fixture.envelope.protocolVersion,
+        "instanceId": fixture.envelope.instanceId,
+        "deviceId": fixture.envelope.deviceId,
+        "baselineRevision": fixture.envelope.baselineRevision,
+        "effectiveRevision": fixture.envelope.effectiveRevision,
+        "signingKeyEpoch": fixture.envelope.signingKeyEpoch,
+        "issuedAt": fixture.envelope.issuedAt,
+        "payload": payload,
+        "canonicalPayloadSha256": digest,
+        "canonicalPayloadLength": canonicalPayload.count,
+        "signatures": fixture.envelope.signatures.map {
+            ["epoch": $0.epoch, "signature": $0.signature]
+        },
+    ]
+    let unsigned = try JSONSerialization.data(
+        withJSONObject: object,
+        options: [.sortedKeys, .withoutEscapingSlashes]
+    )
+    let candidate = try TolerantEffectivePolicyEnvelope.decode(unsigned)
+    let rawSignature = try fixture.privateKey.signature(for: candidate.signedBytes).rawRepresentation
+    let signature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(rawSignature)
+    )
+    object["signatures"] = [[
+        "epoch": fixture.envelope.signingKeyEpoch,
+        "signature": signature,
+    ]]
+    return try JSONSerialization.data(
+        withJSONObject: object,
+        options: [.sortedKeys, .withoutEscapingSlashes]
     )
 }
 
