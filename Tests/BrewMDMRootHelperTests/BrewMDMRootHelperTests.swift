@@ -134,6 +134,86 @@ struct BrewMDMRootHelperTests {
 
 @Suite("root-helper device-identity authority boundary")
 struct BrewMDMRootHelperDeviceIdentityTests {
+    @Test("an ACL-refused existing key is deleted and replaced")
+    func aclRefusedExistingKeyIsRecovered() throws {
+        let fixture = DeviceIdentityKeyRecoveryFixture(
+            existingKey: "orphaned",
+            signingStatus: errSecInteractionNotAllowed
+        )
+
+        let key = try BrewMDMSystemKeychainDeviceIdentityRecovery.loadOrCreate(
+            loadExisting: { fixture.existingKey },
+            verifyExisting: { try fixture.verify($0) },
+            deleteExisting: { fixture.delete($0) },
+            create: { fixture.create() },
+            onACLRefusalRecovery: { fixture.recordRecovery() }
+        )
+
+        #expect(key == "fresh")
+        #expect(fixture.verifiedKeys == ["orphaned"])
+        #expect(fixture.deletedKeys == ["orphaned"])
+        #expect(fixture.createCount == 1)
+        #expect(fixture.recoveryCount == 1)
+    }
+
+    @Test("a healthy existing key survives the recovery check")
+    func healthyExistingKeyIsUntouched() throws {
+        let fixture = DeviceIdentityKeyRecoveryFixture(existingKey: "healthy")
+
+        let key = try BrewMDMSystemKeychainDeviceIdentityRecovery.loadOrCreate(
+            loadExisting: { fixture.existingKey },
+            verifyExisting: { try fixture.verify($0) },
+            deleteExisting: { fixture.delete($0) },
+            create: { fixture.create() }
+        )
+
+        #expect(key == "healthy")
+        #expect(fixture.verifiedKeys == ["healthy"])
+        #expect(fixture.deletedKeys.isEmpty)
+        #expect(fixture.createCount == 0)
+        #expect(fixture.recoveryCount == 0)
+    }
+
+    @Test("an absent key keeps the create path without a recovery attempt")
+    func absentKeyUsesCreatePath() throws {
+        let fixture = DeviceIdentityKeyRecoveryFixture(existingKey: nil)
+
+        let key = try BrewMDMSystemKeychainDeviceIdentityRecovery.loadOrCreate(
+            loadExisting: { fixture.existingKey },
+            verifyExisting: { try fixture.verify($0) },
+            deleteExisting: { fixture.delete($0) },
+            create: { fixture.create() }
+        )
+
+        #expect(key == "fresh")
+        #expect(fixture.verifiedKeys.isEmpty)
+        #expect(fixture.deletedKeys.isEmpty)
+        #expect(fixture.createCount == 1)
+        #expect(fixture.recoveryCount == 0)
+    }
+
+    @Test("a non-ACL signing failure leaves the existing key intact")
+    func nonACLSigningFailureDoesNotRecover() throws {
+        let fixture = DeviceIdentityKeyRecoveryFixture(
+            existingKey: "unusable",
+            signingStatus: errSecParam
+        )
+
+        #expect(throws: BrewMDMSystemKeychainDeviceIdentityRecoveryFailure.self) {
+            _ = try BrewMDMSystemKeychainDeviceIdentityRecovery.loadOrCreate(
+                loadExisting: { fixture.existingKey },
+                verifyExisting: { try fixture.verify($0) },
+                deleteExisting: { fixture.delete($0) },
+                create: { fixture.create() },
+                onACLRefusalRecovery: { fixture.recordRecovery() }
+            )
+        }
+        #expect(fixture.verifiedKeys == ["unusable"])
+        #expect(fixture.deletedKeys.isEmpty)
+        #expect(fixture.createCount == 0)
+        #expect(fixture.recoveryCount == 0)
+    }
+
     @Test("the closed authorizer rejects a peer with the wrong effective user identifier")
     func closedAuthorizerRejectsWrongUser() {
         let authorizer = BrewMDMClosedDeviceIdentityAuthorizer(
@@ -558,6 +638,41 @@ private final class DeviceIdentityUnavailableCustody: BrewMDMRootHelperDeviceIde
     ) throws -> BrewMDMRootHelperDeviceIdentitySigningResult {
         callCount += 1
         throw error
+    }
+}
+
+private final class DeviceIdentityKeyRecoveryFixture: @unchecked Sendable {
+    let existingKey: String?
+    private let signingStatus: OSStatus?
+    private(set) var verifiedKeys = [String]()
+    private(set) var deletedKeys = [String]()
+    private(set) var createCount = 0
+    private(set) var recoveryCount = 0
+
+    init(existingKey: String?, signingStatus: OSStatus? = nil) {
+        self.existingKey = existingKey
+        self.signingStatus = signingStatus
+    }
+
+    func verify(_ key: String) throws {
+        verifiedKeys.append(key)
+        if let signingStatus {
+            throw BrewMDMSystemKeychainDeviceIdentityRecoveryFailure
+                .signingStatus(signingStatus)
+        }
+    }
+
+    func delete(_ key: String) {
+        deletedKeys.append(key)
+    }
+
+    func create() -> String {
+        createCount += 1
+        return "fresh"
+    }
+
+    func recordRecovery() {
+        recoveryCount += 1
     }
 }
 

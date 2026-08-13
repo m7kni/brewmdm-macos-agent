@@ -13,8 +13,11 @@ public final class BrewMDMSystemKeychainDeviceIdentityCustody:
     private static let keyLabel = "BrewMDM root-helper device identity v1"
 
     private let lock = NSLock()
+    private let recoveryObserver: @Sendable () -> Void
 
-    public init() {}
+    public init(recoveryObserver: @escaping @Sendable () -> Void = {}) {
+        self.recoveryObserver = recoveryObserver
+    }
 
     public func identity() throws -> BrewMDMRootHelperDeviceIdentityResult {
         try lock.withLock {
@@ -64,10 +67,16 @@ public final class BrewMDMSystemKeychainDeviceIdentityCustody:
 
     private func loadOrCreateKey() throws -> SecKey {
         let keychain = try openSystemKeychain()
-        if let key = try loadKey(from: keychain) {
-            return key
-        }
+        return try BrewMDMSystemKeychainDeviceIdentityRecovery.loadOrCreate(
+            loadExisting: { try loadKey(from: keychain) },
+            verifyExisting: { try verifyKeyCanSign($0) },
+            deleteExisting: { try deleteKey($0, from: keychain) },
+            create: { try createKey(in: keychain) },
+            onACLRefusalRecovery: recoveryObserver
+        )
+    }
 
+    private func createKey(in keychain: SecKeychain) throws -> SecKey {
         var trustedApplication: SecTrustedApplication?
         guard SecTrustedApplicationCreateFromPath(nil, &trustedApplication) == errSecSuccess,
               let trustedApplication
@@ -109,6 +118,42 @@ public final class BrewMDMSystemKeychainDeviceIdentityCustody:
             return winner
         }
         throw BrewMDMRootHelperDeviceIdentityCustodyError.custodyUnavailable
+    }
+
+    private func verifyKeyCanSign(_ key: SecKey) throws {
+        let algorithm = SecKeyAlgorithm.ecdsaSignatureMessageX962SHA256
+        guard SecKeyIsAlgorithmSupported(key, .sign, algorithm) else {
+            throw BrewMDMRootHelperDeviceIdentityCustodyError.signingFailed
+        }
+        var signingError: Unmanaged<CFError>?
+        guard SecKeyCreateSignature(
+            key,
+            algorithm,
+            Data("BrewMDM device identity key health check v1".utf8) as CFData,
+            &signingError
+        ) != nil
+        else {
+            if let signingError {
+                throw BrewMDMSystemKeychainDeviceIdentityRecoveryFailure.signingStatus(
+                    OSStatus(CFErrorGetCode(signingError.takeRetainedValue()))
+                )
+            }
+            throw BrewMDMRootHelperDeviceIdentityCustodyError.signingFailed
+        }
+    }
+
+    private func deleteKey(_ key: SecKey, from keychain: SecKeychain) throws {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassKey,
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            kSecAttrApplicationTag: Self.applicationTag,
+            kSecUseKeychain: keychain,
+            kSecValueRef: key,
+        ]
+        guard SecItemDelete(query as CFDictionary) == errSecSuccess else {
+            throw BrewMDMRootHelperDeviceIdentityCustodyError.custodyUnavailable
+        }
     }
 
     private func openSystemKeychain() throws -> SecKeychain {
@@ -160,5 +205,39 @@ public final class BrewMDMSystemKeychainDeviceIdentityCustody:
             throw BrewMDMRootHelperDeviceIdentityCustodyError.custodyUnavailable
         }
         return representation
+    }
+}
+
+enum BrewMDMSystemKeychainDeviceIdentityRecoveryFailure: Error, Equatable,
+    Sendable
+{
+    case signingStatus(OSStatus)
+}
+
+enum BrewMDMSystemKeychainDeviceIdentityRecovery {
+    static func loadOrCreate<Key>(
+        loadExisting: () throws -> Key?,
+        verifyExisting: (Key) throws -> Void,
+        deleteExisting: (Key) throws -> Void,
+        create: () throws -> Key,
+        onACLRefusalRecovery: () -> Void = {}
+    ) throws -> Key {
+        guard let existingKey = try loadExisting() else {
+            return try create()
+        }
+        do {
+            try verifyExisting(existingKey)
+            return existingKey
+        } catch let error as BrewMDMSystemKeychainDeviceIdentityRecoveryFailure {
+            guard case let .signingStatus(status) = error,
+                  status == errSecInteractionNotAllowed
+            else {
+                throw error
+            }
+            try deleteExisting(existingKey)
+            let freshKey = try create()
+            onACLRefusalRecovery()
+            return freshKey
+        }
     }
 }

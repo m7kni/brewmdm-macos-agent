@@ -126,7 +126,15 @@ enum BrewMDMRootHelperMain {
                     expectedUserIdentifier: account.userIdentifier,
                     expectedGroupIdentifier: account.groupIdentifier
                 ),
-                custody: BrewMDMSystemKeychainDeviceIdentityCustody(),
+                custody: BrewMDMSystemKeychainDeviceIdentityCustody(
+                    recoveryObserver: {
+                        logger.record(BrewMDMEndpointLogRecord(
+                            component: .rootHelper,
+                            event: .deviceIdentityKeyRecovered,
+                            cause: .deviceIdentityACLRefused
+                        ))
+                    }
+                ),
                 logger: logger
             )
             let deviceIdentityListener = BrewMDMRootHelperListener(

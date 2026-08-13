@@ -46,8 +46,14 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case rootHelperStarted = "root-helper-started"
     case rootHelperRequestCompleted = "root-helper-request-completed"
     case rootHelperRequestRefused = "root-helper-request-refused"
+    case deviceIdentityKeyRecovered = "device-identity-key-recovered"
     case endpointUpdatePollFailed = "endpoint-update-poll-failed"
     case endpointUpdateTrustLineage = "endpoint-update-trust-lineage"
+    case compiledProtocolRevision = "compiled-protocol-revision"
+    case enrollmentIdentityProvider = "enrollment-identity-provider"
+    case policyTrustRoots = "policy-trust-roots"
+    case endpointUpdateAssessor = "endpoint-update-assessor"
+    case endpointUpdateTarget = "endpoint-update-target"
 
     fileprivate var level: BrewMDMEndpointLogLevel {
         switch self {
@@ -69,7 +75,10 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
              .operationOfferLongPollFallback, .operationStarted, .operationTerminal,
              .catalogueRequestSucceeded, .selfInstallRequestSucceeded,
              .containmentStarted, .containmentTerminal, .rootHelperStarted,
-             .endpointUpdateTrustLineage:
+             .deviceIdentityKeyRecovered,
+             .endpointUpdateTrustLineage, .compiledProtocolRevision,
+             .enrollmentIdentityProvider, .policyTrustRoots,
+             .endpointUpdateAssessor, .endpointUpdateTarget:
             .info
         }
     }
@@ -120,6 +129,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case responseTooLarge
     case custodyUnavailable
     case signingFailed
+    case deviceIdentityACLRefused
     // Endpoint-update delivery. Every one of these previously produced exactly
     // the same observable behaviour as a healthy endpoint with no update
     // available: a 200 and silence. See macos-agent#39.
@@ -203,6 +213,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .responseTooLarge: "response-too-large"
         case .custodyUnavailable: "custody-unavailable"
         case .signingFailed: "signing-failed"
+        case .deviceIdentityACLRefused: "device-identity-acl-refused"
         case .persistence: "persistence"
         case .manifestRejected: "manifest-rejected"
         case .manifestExpired: "manifest-expired"
@@ -237,6 +248,22 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
 package enum BrewMDMEndpointLogTrustLineage: String, Equatable, Sendable {
     case testOnly = "test-only"
     case production
+}
+
+package enum BrewMDMEnrollmentLogOrigin: String, Equatable, Sendable {
+    case managedConfiguration = "managed-configuration"
+}
+package enum BrewMDMDeviceIdentityKeyProviderLogIdentity: String, Equatable, Sendable {
+    case rootHelper = "root-helper"
+}
+package enum BrewMDMPolicyTrustRootsLogIdentity: String, Equatable, Sendable {
+    case pinnedPolicyRoot = "pinned-policy-root"
+}
+package enum BrewMDMEndpointUpdateGatekeeperLogIdentity: String, Equatable, Sendable {
+    case darwinSecurityAssessment = "darwin-security-assessment"
+}
+package enum BrewMDMEndpointUpdateMetadataReaderLogIdentity: String, Equatable, Sendable {
+    case xar = "xar"
 }
 
 package enum BrewMDMEndpointLogDisposition: String, Equatable, Sendable {
@@ -301,6 +328,16 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     /// and that question cost three notarised builds to leave open.
     package let digest: String?
     package let lineage: BrewMDMEndpointLogTrustLineage?
+    package let protocolRevision: String?
+    package let enrollmentOrigin: BrewMDMEnrollmentLogOrigin?
+    package let keyProvider: BrewMDMDeviceIdentityKeyProviderLogIdentity?
+    package let policyTrustRoots: BrewMDMPolicyTrustRootsLogIdentity?
+    package let gatekeeper: BrewMDMEndpointUpdateGatekeeperLogIdentity?
+    package let metadataReader: BrewMDMEndpointUpdateMetadataReaderLogIdentity?
+    package let packageIdentifier: String?
+    package let developerTeamIdentifier: String?
+    package let agentVersion: String?
+    package let macOSVersion: String?
 
     package init(
         component: BrewMDMEndpointLogComponent,
@@ -309,7 +346,17 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         cause: BrewMDMEndpointLogCause? = nil,
         disposition: BrewMDMEndpointLogDisposition? = nil,
         digest: String? = nil,
-        lineage: BrewMDMEndpointLogTrustLineage? = nil
+        lineage: BrewMDMEndpointLogTrustLineage? = nil,
+        protocolRevision: String? = nil,
+        enrollmentOrigin: BrewMDMEnrollmentLogOrigin? = nil,
+        keyProvider: BrewMDMDeviceIdentityKeyProviderLogIdentity? = nil,
+        policyTrustRoots: BrewMDMPolicyTrustRootsLogIdentity? = nil,
+        gatekeeper: BrewMDMEndpointUpdateGatekeeperLogIdentity? = nil,
+        metadataReader: BrewMDMEndpointUpdateMetadataReaderLogIdentity? = nil,
+        packageIdentifier: String? = nil,
+        developerTeamIdentifier: String? = nil,
+        agentVersion: String? = nil,
+        macOSVersion: String? = nil
     ) {
         self.component = component
         self.event = event
@@ -318,6 +365,16 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         self.disposition = disposition
         self.digest = digest
         self.lineage = lineage
+        self.protocolRevision = protocolRevision
+        self.enrollmentOrigin = enrollmentOrigin
+        self.keyProvider = keyProvider
+        self.policyTrustRoots = policyTrustRoots
+        self.gatekeeper = gatekeeper
+        self.metadataReader = metadataReader
+        self.packageIdentifier = packageIdentifier
+        self.developerTeamIdentifier = developerTeamIdentifier
+        self.agentVersion = agentVersion
+        self.macOSVersion = macOSVersion
     }
 
     package var level: BrewMDMEndpointLogLevel { event.level }
@@ -329,6 +386,16 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         if let disposition { fields.append("disposition=\(disposition.rawValue)") }
         if let digest { fields.append("digest=\(digest)") }
         if let lineage { fields.append("lineage=\(lineage.rawValue)") }
+        if let protocolRevision { fields.append("protocol-revision=\(protocolRevision)") }
+        if let enrollmentOrigin { fields.append("enrollment-origin=\(enrollmentOrigin.rawValue)") }
+        if let keyProvider { fields.append("key-provider=\(keyProvider.rawValue)") }
+        if let policyTrustRoots { fields.append("policy-trust-roots=\(policyTrustRoots.rawValue)") }
+        if let gatekeeper { fields.append("gatekeeper=\(gatekeeper.rawValue)") }
+        if let metadataReader { fields.append("metadata-reader=\(metadataReader.rawValue)") }
+        if let packageIdentifier { fields.append("package-identifier=\(packageIdentifier)") }
+        if let developerTeamIdentifier { fields.append("developer-team-identifier=\(developerTeamIdentifier)") }
+        if let agentVersion { fields.append("agent-version=\(agentVersion)") }
+        if let macOSVersion { fields.append("macos-version=\(macOSVersion)") }
         return fields.joined(separator: " ")
     }
 }
