@@ -60,6 +60,12 @@ do {
 } catch {
   exit(EX_CONFIG)
 }
+endpointLogger.record(.init(
+  component: .daemon,
+  event: .enrollmentIdentityProvider,
+  enrollmentOrigin: .managedConfiguration,
+  keyProvider: .rootHelper
+))
 let custodian = BrewMDMEnrollmentCustodian(
   configurationReader: configurationReader,
   keyProvider: deviceIdentityKeyProvider,

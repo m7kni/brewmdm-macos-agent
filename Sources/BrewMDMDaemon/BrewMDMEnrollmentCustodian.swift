@@ -399,12 +399,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             } catch {
                 throw BrewMDMEnrollmentCustodyError.keyUnavailable
             }
-            logger.record(.init(
-                component: .daemon,
-                event: .enrollmentIdentityProvider,
-                enrollmentOrigin: .managedConfiguration,
-                keyProvider: .rootHelper
-            ))
             let fingerprint = try await Self.fingerprint(signingKey)
 
             do {
