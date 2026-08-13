@@ -61,6 +61,7 @@ struct BrewMDMNativePresentationTests {
       (HomebrewPolicyOperationV1.install, "Installing"),
       (.uninstall, "Removing"),
       (.upgrade, nil),
+      (.tapAdd, "Adding tap"),
     ] {
       let summary = try runningOperation(operation)
       let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(

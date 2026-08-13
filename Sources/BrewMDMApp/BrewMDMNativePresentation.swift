@@ -393,6 +393,7 @@ enum BrewMDMNativePresentation {
     case .install: "Installing"
     case .upgrade: nil
     case .uninstall: "Removing"
+    case .tapAdd: "Adding tap"
     }
   }
 
@@ -401,6 +402,7 @@ enum BrewMDMNativePresentation {
     case .install: "Installing"
     case .upgrade: "Upgrading"
     case .uninstall: "Removing"
+    case .tapAdd: "Adding tap"
     }
   }
 
@@ -409,6 +411,7 @@ enum BrewMDMNativePresentation {
     case .install: "Install"
     case .upgrade: "Upgrade"
     case .uninstall: "Uninstall"
+    case .tapAdd: "Add Tap"
     }
   }
 

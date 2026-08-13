@@ -152,6 +152,8 @@ struct HomebrewProcessSpecification: Sendable {
                 throw HomebrewMutationProcessError.unsupportedOperation
             }
             arguments = ["upgrade", "--formula", "--force-bottle", target.identity]
+        case .tapAdd:
+            throw HomebrewMutationProcessError.unsupportedOperation
         }
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
@@ -922,6 +924,8 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
                 target: target,
                 references: try canonicalizeHomebrewPackageReferencesV1([target])
             )
+        case .tapAdd:
+            throw HomebrewMutationProcessError.unsupportedOperation
         }
     }
 }

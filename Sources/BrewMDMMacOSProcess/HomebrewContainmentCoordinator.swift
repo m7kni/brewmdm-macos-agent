@@ -1360,6 +1360,8 @@ package actor HomebrewContainmentCoordinator:
                 && preEntry?.isOutdated == true
                 && postEntry?.isOutdated == false
                 && preEntry?.contentDigest != postEntry?.contentDigest
+        case .tapAdd:
+            return false
         }
     }
 

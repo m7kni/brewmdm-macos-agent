@@ -1603,6 +1603,8 @@ package final class HomebrewRemoteOperationJournalCommitter:
         case .install: operation = .install
         case .upgrade: operation = .upgrade
         case .uninstall: operation = .uninstall
+        case .tapAdd:
+            throw HomebrewRemoteOperationJournalError.corrupt
         }
         return HomebrewContainmentRemoteOperation(
             operationID: operationID,
