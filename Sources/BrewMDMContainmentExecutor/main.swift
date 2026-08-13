@@ -121,6 +121,11 @@ enum BrewMDMContainmentExecutorMain {
             reportSink: reportSink,
             reportLatch: DarwinHomebrewContainmentReportLatch()
         ).run(commandArguments: commandArguments, executionID: UUID())
+        // Recording is deliberately after the containment execution and is
+        // best-effort. Its failure cannot alter the brew mutation result.
+        BrewCommandTelemetryRecorder(
+            directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+        ).record(command: commandArguments[0], arguments: Array(commandArguments.dropFirst()))
         let presentation = HomebrewContainmentCommandPresentation(
             outcome: result.outcome,
             reportDeliveryPending: result.reportDeliveryPending

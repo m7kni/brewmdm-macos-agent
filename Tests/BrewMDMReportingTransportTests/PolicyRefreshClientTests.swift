@@ -88,6 +88,36 @@ struct PolicyRefreshClientTests {
     #expect(try restarted.pending().isEmpty)
   }
 
+  @Test("a real journal retries its pending acknowledgement after restart")
+  func acknowledgementJournalRetriesAfterRestart() async throws {
+    let directory = try makePolicyAcknowledgementTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let acknowledgement = PolicyApplicationAcknowledgementV1(
+      acknowledgementId: "123e4567-e89b-42d3-a456-426614174092",
+      effectiveRevision: 15, outcome: .refused, reason: "rollback",
+      occurredAt: "2026-08-03T10:40:03.000Z"
+    )
+    let first = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    #expect(try first.enqueue(acknowledgement) == acknowledgement)
+
+    let restarted = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    let transport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data()),
+      acknowledgementResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil,
+        body: Data(#"{"status":"committed","receivedAt":"2026-08-03T10:40:04Z"}"#.utf8)
+      )
+    )
+    let reporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: restarted
+    )
+
+    await reporter.flushPending()
+
+    #expect(await transport.acknowledgements.count == 1)
+    #expect(try restarted.pending().isEmpty)
+  }
+
   @Test("journal refuses corrupt records and unsafe record paths")
   func acknowledgementJournalRejectsCorruptAndUnsafeFiles() async throws {
     let corruptDirectory = try makePolicyAcknowledgementTestDirectory()
@@ -101,7 +131,7 @@ struct PolicyRefreshClientTests {
     let corrupt = DarwinPolicyApplicationAcknowledgementJournal(
       testDirectory: corruptDirectory
     )
-    #expect(throws: PolicyApplicationAcknowledgementDeliveryError.self) {
+    #expect(throws: PolicyApplicationAcknowledgementDeliveryError.rejected) {
       _ = try corrupt.pending()
     }
 

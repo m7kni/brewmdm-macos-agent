@@ -28,6 +28,11 @@ public protocol AgentHTTPTransport: Sendable {
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 
+  func commandAnalytics(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
   func catalogueSelfInstall(
     body: Data,
     idempotencyKey: String,
@@ -68,6 +73,14 @@ extension AgentHTTPTransport {
     body: Data,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func commandAnalytics(
+    body: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
     throw AgentHTTPTransportError.invalidRequest
   }
 

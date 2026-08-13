@@ -142,6 +142,46 @@ struct HomebrewContainmentScheduledInvocationTests {
         #expect(await operations.recordedOperations.count == 1)
     }
 
+    @Test("state collection failure fails closed with no scheduled operation")
+    func stateCollectionFailureFailsClosed() async throws {
+        let collector = ScheduledStateCollector(error: .unavailable)
+        let operations = ScheduledOperationRunner()
+        let runner = HomebrewContainmentScheduledInvocationRunner(
+            policyEvaluator: ScheduledPolicyEvaluator(result: scheduledEvaluation()),
+            stateCollector: collector,
+            operationRunner: operations,
+            invocationGate: ScheduledInvocationGate()
+        )
+
+        let result = try await runner.run()
+
+        #expect(result == .stateUnavailable)
+        #expect(await collector.callCount == 1)
+        #expect(await operations.recordedOperations.isEmpty)
+    }
+
+    @Test("a refusing invocation gate invokes no downstream scheduled work")
+    func refusingInvocationGateStopsBeforeDownstreamWork() async throws {
+        let policy = ScheduledPolicyEvaluator(result: scheduledEvaluation())
+        let collector = ScheduledStateCollector(state: try scheduledState([]))
+        let operations = ScheduledOperationRunner()
+        let runner = HomebrewContainmentScheduledInvocationRunner(
+            policyEvaluator: policy,
+            stateCollector: collector,
+            operationRunner: operations,
+            invocationGate: ScheduledRefusingInvocationGate()
+        )
+
+        await #expect(throws: ScheduledTestError.unavailable) {
+            _ = try await runner.run()
+        }
+
+        #expect(await policy.callCount == 0)
+        #expect(await collector.callCount == 0)
+        #expect(await operations.flushCount == 0)
+        #expect(await operations.recordedOperations.isEmpty)
+    }
+
     @Test("scheduled presentation is fixed and closed")
     func presentationIsFixedAndClosed() {
         #expect(HomebrewContainmentScheduledPresentation(
@@ -196,16 +236,24 @@ private actor ScheduledPolicyEvaluator: HomebrewContainmentScheduledPolicyEvalua
 }
 
 private actor ScheduledStateCollector: HomebrewAuthoritativeStateCollecting {
-    private let state: HomebrewAuthoritativePackageState
+    private let state: HomebrewAuthoritativePackageState?
+    private let error: ScheduledTestError?
     private(set) var callCount = 0
 
     init(state: HomebrewAuthoritativePackageState) {
         self.state = state
+        error = nil
     }
 
-    func collect() -> HomebrewAuthoritativePackageState {
+    init(error: ScheduledTestError) {
+        state = nil
+        self.error = error
+    }
+
+    func collect() throws -> HomebrewAuthoritativePackageState {
         callCount += 1
-        return state
+        if let error { throw error }
+        return state!
     }
 }
 
@@ -252,6 +300,12 @@ private actor ScheduledOperationRunner: HomebrewContainmentScheduledOperationRun
 private struct ScheduledInvocationGate: HomebrewContainmentInvocationGating {
     func acquire() -> any HomebrewContainmentInvocationLease {
         ScheduledInvocationLease()
+    }
+}
+
+private struct ScheduledRefusingInvocationGate: HomebrewContainmentInvocationGating {
+    func acquire() throws -> any HomebrewContainmentInvocationLease {
+        throw ScheduledTestError.unavailable
     }
 }
 

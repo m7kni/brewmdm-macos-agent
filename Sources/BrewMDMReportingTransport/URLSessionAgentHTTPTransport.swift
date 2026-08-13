@@ -45,6 +45,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let customAttributesPath = "/api/v1/agent/custom-attributes"
   private static let deviceFactsPath = "/agent/v1/device-facts"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
+  private static let commandAnalyticsPath = "/agent/v1/command-analytics"
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
   private static let cataloguePath = "/agent/v1/catalogue/query"
   private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
@@ -64,6 +65,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let customAttributesBodyLimit = Int(CustomAttributesLimitsV1.outerIngressBytes)
   private static let deviceFactsBodyLimit = Int(DeviceFactsLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
+  private static let commandAnalyticsBodyLimit = Int(BrewCommandTelemetryLimitsV1.outerIngressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
   private static let policyApplicationAcknowledgementBodyLimit = Int(
@@ -202,6 +204,20 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       bodyLimit: Self.containmentBodyLimit,
       responseBodyLimit: Self.containmentBodyLimit,
       path: Self.containmentPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func commandAnalytics(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.commandAnalyticsBodyLimit,
+      responseBodyLimit: 0,
+      path: Self.commandAnalyticsPath,
       idempotencyKey: nil,
       credential: credential
     )
