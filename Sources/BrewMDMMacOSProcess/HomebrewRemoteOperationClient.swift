@@ -208,7 +208,17 @@ package struct HomebrewRemoteOperationClient: Sendable {
         _ result: CommandResultV1
     ) async throws -> CommandResultReceiptV1 {
         let bytes = try commandResultBytes(result)
-        let response = try await retry { try await ports.commandResult(bytes) }
+        return try await sendCommandResult(resultBytes: bytes)
+    }
+
+    package func sendCommandResult(
+        resultBytes: Data
+    ) async throws -> CommandResultReceiptV1 {
+        let result: CommandResultV1
+        do { result = try decodeCommandResultV1(resultBytes) } catch {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
+        }
+        let response = try await retry { try await ports.commandResult(resultBytes) }
         do {
             let receipt = try decodeCommandResultReceiptV1(response)
             let manifestDigest = try digestText(.outputManifest(result.outputManifest))

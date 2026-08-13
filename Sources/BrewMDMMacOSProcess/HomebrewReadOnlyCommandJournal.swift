@@ -376,8 +376,8 @@ package final class HomebrewReadOnlyCommandWorker: HomebrewRemoteCommandWorkerRu
                 try journal.write(try updated(envelope, phase: "output-delivered", outputReceipt: try bytes(receipt)))
                 return true
             case "result-pending":
-                let result = try decodeCommandResultV1(required(envelope.result))
-                let receipt = try await client.sendCommandResult(result)
+                let result = try required(envelope.result)
+                let receipt = try await client.sendCommandResult(resultBytes: result)
                 try journal.write(try updated(envelope, phase: "completed", resultReceipt: try bytes(receipt)))
                 return true
             case "failure-pending":
