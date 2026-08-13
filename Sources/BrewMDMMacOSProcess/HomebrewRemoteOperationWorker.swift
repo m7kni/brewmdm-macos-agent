@@ -18,9 +18,19 @@ package protocol HomebrewRemoteCommandWorkerRunning: Sendable {
     func run(_ offer: CommandOfferV1) async -> Bool
 }
 
+/// Refreshes policy independently of remote-operation delivery, so an
+/// already-running daemon can converge when no operation is offered.
+package protocol HomebrewRemotePolicyConvergenceRefreshing: Sendable {
+    func refresh() async
+}
+
 private struct NoCommandWorker: HomebrewRemoteCommandWorkerRunning {
     func drain() async -> Bool { true }
     func run(_: CommandOfferV1) async -> Bool { false }
+}
+
+private struct NoPolicyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefreshing {
+    func refresh() async {}
 }
 
 extension HomebrewContainmentRemoteOperationAdapter: HomebrewRemoteOperationWorkerRunning {}
@@ -39,16 +49,20 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let committer: HomebrewRemoteOperationJournalCommitter
     private let runner: any HomebrewRemoteOperationWorkerRunning
     private let commandWorker: any HomebrewRemoteCommandWorkerRunning
+    private let policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
 
     package init(
         client: HomebrewRemoteOperationClient,
         committer: HomebrewRemoteOperationJournalCommitter,
         adapter: HomebrewContainmentRemoteOperationAdapter,
-        commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker()
+        commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker(),
+        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
+            NoPolicyConvergenceRefresher()
     ) {
         self.init(
             client: client, committer: committer, runner: adapter,
-            commandWorker: commandWorker
+            commandWorker: commandWorker,
+            policyConvergenceRefresher: policyConvergenceRefresher
         )
     }
 
@@ -56,12 +70,15 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         client: HomebrewRemoteOperationClient,
         committer: HomebrewRemoteOperationJournalCommitter,
         runner: any HomebrewRemoteOperationWorkerRunning,
-        commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker()
+        commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker(),
+        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
+            NoPolicyConvergenceRefresher()
     ) {
         self.client = client
         self.committer = committer
         self.runner = runner
         self.commandWorker = commandWorker
+        self.policyConvergenceRefresher = policyConvergenceRefresher
     }
 
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
@@ -121,6 +138,12 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         guard await drainPendingResult(), !Task.isCancelled else {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
+
+        // Policy delivery is independent of mutation offers. This must run in
+        // an otherwise-idle cycle so the daemon does not require a restart to
+        // acknowledge the revision it has converged to.
+        await policyConvergenceRefresher.refresh()
+        guard !Task.isCancelled else { return .cancelled }
 
         let offer: HomebrewRemoteOffer?
         do {

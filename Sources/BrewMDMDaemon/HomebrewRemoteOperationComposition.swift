@@ -333,15 +333,16 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             licenceEvidenceReporter: authenticatedTransport,
             reportLatch: reportLatch
         )
+        let policyRefresher = HomebrewRemotePolicyRefresher(
+            custodian: custodian,
+            bindingStore: bindingStore,
+            store: policyStore
+        )
         let adapter = HomebrewContainmentRemoteOperationAdapter(
             invocationGate: invocationGate,
             reportLatch: reportLatch,
             targetBindingProvider: targetBindingProvider,
-            policyRefresher: HomebrewRemotePolicyRefresher(
-                custodian: custodian,
-                bindingStore: bindingStore,
-                store: policyStore
-            ),
+            policyRefresher: policyRefresher,
             policyIdentityProvider: policyProvider,
             runner: coordinator,
             committer: committer
@@ -350,7 +351,11 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             client: client,
             committer: committer,
             adapter: adapter,
-            commandWorker: commandWorker
+            commandWorker: commandWorker,
+            policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
+                policyRefresher: policyRefresher,
+                logger: logger
+            )
         )
     }
 
@@ -795,6 +800,10 @@ private struct HomebrewRemotePolicyRefresher:
     let store: DarwinAtomicPolicyTrustStore
 
     func refresh() async throws {
+        _ = try await refreshAndReturnAcceptance()
+    }
+
+    func refreshAndReturnAcceptance() async throws -> PolicyTrustAcceptance {
         let binding = try bindingStore.read()
         let origin = try await custodian.reportingOrigin()
         let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
@@ -804,11 +813,25 @@ private struct HomebrewRemotePolicyRefresher:
             journal: DarwinPolicyApplicationAcknowledgementJournal.shared
         )
         await acknowledgementReporter.flushPending()
-        _ = try await PolicyRefreshClient(
+        return try await PolicyRefreshClient(
             sessionAcquirer: custodian,
             transport: transport,
             store: store,
             acknowledgementReporter: acknowledgementReporter
         ).refresh(authority: try binding.policyBootstrapAuthority())
+    }
+}
+
+private struct HomebrewRemotePolicyConvergenceRefresher:
+    HomebrewRemotePolicyConvergenceRefreshing, Sendable
+{
+    let policyRefresher: HomebrewRemotePolicyRefresher
+    let logger: any BrewMDMEndpointLogging
+
+    func refresh() async {
+        guard (try? await policyRefresher.refreshAndReturnAcceptance()) == .accepted else {
+            return
+        }
+        logger.record(.init(component: .daemon, event: .policyConverged))
     }
 }

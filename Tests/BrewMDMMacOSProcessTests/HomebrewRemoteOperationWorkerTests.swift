@@ -37,6 +37,28 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(await fixture.events.values == ["receive"])
     }
 
+    @Test("an already-running idle worker acknowledges only the revision it converges to")
+    func idleWorkerConvergesPolicyAndAcknowledgesLatestRevision() async throws {
+        // Catches the broken implementation where an idle daemon repolls offers without refreshing policy.
+        let fixture = try WorkerFixture(poll: { nil })
+        let acknowledgements = DrainedPolicyAcknowledgements()
+        await acknowledgements.markDelivered(revision: 1)
+        #expect(await acknowledgements.pendingRevisions.isEmpty)
+        let refresher = LatestRevisionPolicyRefresher(
+            deliveredRevisions: [2, 3],
+            acknowledgements: acknowledgements,
+            events: fixture.events
+        )
+        let worker = fixture.worker(
+            runner: WorkerRunner(journal: nil, events: fixture.events, disposition: .terminalReplay),
+            policyConvergenceRefresher: refresher
+        )
+
+        #expect(await worker.runCycle() == .immediateRepoll)
+        #expect(await acknowledgements.pendingRevisions == [3])
+        #expect(await fixture.events.values == ["policy-refresh", "receive"])
+    }
+
     @Test("a received offer is durable before the adapter receives it")
     func offerIsPersistedBeforeAdapterRun() async throws {
         let fixture = try WorkerFixture(poll: { try fixtureOffer() })
@@ -198,10 +220,16 @@ private final class WorkerFixture: @unchecked Sendable {
 
     func worker(
         runner: any HomebrewRemoteOperationWorkerRunning,
-        commandWorker: any HomebrewRemoteCommandWorkerRunning = WorkerCommandRunner(events: nil)
+        commandWorker: any HomebrewRemoteCommandWorkerRunning = WorkerCommandRunner(events: nil),
+        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
+            NoopWorkerPolicyConvergenceRefresher()
     ) -> HomebrewRemoteOperationWorker {
         HomebrewRemoteOperationWorker(
-            client: client, committer: committer, runner: runner, commandWorker: commandWorker
+            client: client,
+            committer: committer,
+            runner: runner,
+            commandWorker: commandWorker,
+            policyConvergenceRefresher: policyConvergenceRefresher
         )
     }
 
@@ -279,6 +307,42 @@ private struct WorkerCommandRunner: HomebrewRemoteCommandWorkerRunning {
     func run(_: CommandOfferV1) async -> Bool {
         if let events { await events.append("command") }
         return true
+    }
+}
+
+private struct NoopWorkerPolicyConvergenceRefresher:
+    HomebrewRemotePolicyConvergenceRefreshing
+{
+    func refresh() async {}
+}
+
+private actor DrainedPolicyAcknowledgements {
+    private var delivered: Set<UInt64> = []
+    private var pending: [UInt64] = []
+
+    func markDelivered(revision: UInt64) {
+        delivered.insert(revision)
+        pending.removeAll { $0 == revision }
+    }
+
+    func recordConverged(revision: UInt64) {
+        guard !delivered.contains(revision), !pending.contains(revision) else { return }
+        pending.append(revision)
+    }
+
+    var pendingRevisions: [UInt64] { pending }
+}
+
+private struct LatestRevisionPolicyRefresher: HomebrewRemotePolicyConvergenceRefreshing {
+    let deliveredRevisions: [UInt64]
+    let acknowledgements: DrainedPolicyAcknowledgements
+    let events: WorkerEvents
+
+    func refresh() async {
+        await events.append("policy-refresh")
+        if let convergedRevision = deliveredRevisions.last {
+            await acknowledgements.recordConverged(revision: convergedRevision)
+        }
     }
 }
 
