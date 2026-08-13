@@ -1,4 +1,5 @@
 import BrewMDMDaemon
+import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMDiagnostics
 import BrewMDMInventoryCollector
@@ -46,6 +47,11 @@ let endpointLogger = DarwinDiagnosticsLevelLogger(
   now: currentUnixSeconds
 )
 endpointLogger.record(.init(component: .daemon, event: .daemonStarted))
+endpointLogger.record(.init(
+  component: .daemon,
+  event: .compiledProtocolRevision,
+  protocolRevision: BrewMDMAgentBuild.compiledProtocolRevision
+))
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
 let bindingStore = DarwinBrewMDMEnrollmentBindingStore()
 let deviceIdentityKeyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider
@@ -153,6 +159,11 @@ Task {
     let enforcementContext = try await PolicyTrustManager(
       store: policyStore
     ).enforcementContext(authority: authority)
+    endpointLogger.record(.init(
+      component: .daemon,
+      event: .policyTrustRoots,
+      policyTrustRoots: .pinnedPolicyRoot
+    ))
     let dependencyEdgeCollector = HomebrewDependencyEdgeCollector(
       runner: MacOSHomebrewProcessRunner(),
       clock: SystemHomebrewInventoryClock()

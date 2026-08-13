@@ -27,6 +27,21 @@ struct BrewMDMEndpointLogTests {
         #expect(record.message == "event=endpoint-update-trust-lineage lineage=production")
     }
 
+    @Test("process identity records have fixed event shapes and info severity")
+    func processIdentityRecordShapes() {
+        let records: [(BrewMDMEndpointLogRecord, String)] = [
+            (.init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "55cc5ba63d28f05f9e8530805d9aea2ad6506a26"), "event=compiled-protocol-revision protocol-revision=55cc5ba63d28f05f9e8530805d9aea2ad6506a26"),
+            (.init(component: .daemon, event: .enrollmentIdentityProvider, enrollmentOrigin: .managedConfiguration, keyProvider: .rootHelper), "event=enrollment-identity-provider enrollment-origin=managed-configuration key-provider=root-helper"),
+            (.init(component: .daemon, event: .policyTrustRoots, policyTrustRoots: .pinnedPolicyRoot), "event=policy-trust-roots policy-trust-roots=pinned-policy-root"),
+            (.init(component: .daemon, event: .endpointUpdateAssessor, gatekeeper: .darwinSecurityAssessment, metadataReader: .xar), "event=endpoint-update-assessor gatekeeper=darwin-security-assessment metadata-reader=xar"),
+            (.init(component: .daemon, event: .endpointUpdateTarget, packageIdentifier: "uk.brewmdm.agent.production", developerTeamIdentifier: "ABCDE12345", agentVersion: "0.3.25", macOSVersion: "26.0.0"), "event=endpoint-update-target package-identifier=uk.brewmdm.agent.production developer-team-identifier=ABCDE12345 agent-version=0.3.25 macos-version=26.0.0"),
+        ]
+        for (record, shape) in records {
+            #expect(record.level == .info)
+            #expect(record.message == shape)
+        }
+    }
+
     @Test("bounded HTTP causes reject values outside the protocol status range")
     func boundedHTTPStatus() throws {
         #expect(BrewMDMEndpointLogCause(httpStatusCode: 99) == nil)

@@ -74,6 +74,20 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                     == .testOnly ? .testOnly : .production
             )
         )
+        logger.record(.init(
+            component: .daemon,
+            event: .endpointUpdateAssessor,
+            gatekeeper: .darwinSecurityAssessment,
+            metadataReader: .xar
+        ))
+        logger.record(.init(
+            component: .daemon,
+            event: .endpointUpdateTarget,
+            packageIdentifier: target.packageIdentifier,
+            developerTeamIdentifier: target.developerTeamIdentifier,
+            agentVersion: target.agentVersion,
+            macOSVersion: target.macOSVersion
+        ))
         while !Task.isCancelled {
             var pollAfterSeconds = UInt64(
                 EndpointUpdateRolloutLimitsV1.assignmentPollIntervalFloorSeconds
