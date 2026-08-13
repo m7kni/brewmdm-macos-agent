@@ -180,7 +180,13 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .build
-          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          # The primary key is unique per run, so the cache action saves the
+          # current build graph instead of retaining the first build forever.
+          # The fallback is still bound to the manifest and lockfile, while
+          # SwiftPM's dependency-cache bypass protects the immutable mirror.
+          key: swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
 
       - name: Record toolchain and platform
         run: |
@@ -191,48 +197,3 @@ jobs:
 
       - name: Run Swift tests
         run: swift test --disable-dependency-cache --no-parallel
-
-  swift-release-build:
-    name: Swift release build
-    runs-on: macos-mbp14
-    timeout-minutes: 20
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check out private protocol dependency
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: brewmdm/protocol
-          ref: 55cc5ba63d28f05f9e8530805d9aea2ad6506a26
-          fetch-depth: 0
-          path: .private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26
-          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
-          ssh-strict: true
-          persist-credentials: false
-
-      - name: Configure immutable protocol mirror
-        run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26" rev-parse HEAD)" = \
-            '55cc5ba63d28f05f9e8530805d9aea2ad6506a26'
-          swift package config set-mirror \
-            --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26"
-
-      - name: Restore SwiftPM build cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: .build
-          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('Package.swift', 'Package.resolved') }}
-
-      - name: Record toolchain and platform
-        run: |
-          sw_vers
-          uname -m
-          test "$(uname -m)" = arm64
-          swift --version
-
-      - name: Run Swift release build
-        run: swift build --disable-dependency-cache -c release

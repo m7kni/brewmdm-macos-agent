@@ -100,8 +100,12 @@ perl -0pi -e 's/path: \.build/path: .swiftpm/' "$temporary_root/ci.yml"
 expect_failure changed-swiftpm-cache-path "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/swiftpm-v1/swiftpm-v2/' "$temporary_root/ci.yml"
+perl -0pi -e 's/swiftpm-v2/swiftpm-v3/' "$temporary_root/ci.yml"
 expect_failure changed-swiftpm-cache-key "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/restore-keys:/restore-keyz:/' "$temporary_root/ci.yml"
+expect_failure missing-swiftpm-cache-restore-key "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
