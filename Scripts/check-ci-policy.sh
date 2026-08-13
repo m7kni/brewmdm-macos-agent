@@ -12,6 +12,7 @@ test -f "$workflow" || fail
 
 revision='e729d34e9db15395609965a2c95b32b269e5ccd5'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
+swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
 package_skeleton=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
@@ -52,6 +53,14 @@ test "$(grep -Fxc '              trust_namespace=trusted-main' "$workflow")" -eq
 test "$(grep -Fxc '              trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          manifest_hash=\$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print \$1}')" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "$swiftpm_scratch_path" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          if test -e "$scratch_path"; then' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            scratch_path_preexisted=true' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d '\'' '\'')' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            scratch_path_disk_size_kib=$(/usr/bin/du -sk "$scratch_path" | /usr/bin/awk '\''{print $1}'\'')' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            scratch_path_preexisted=false' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            scratch_path_entry_count=0' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            scratch_path_disk_size_kib=0' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "$swiftpm_scratch_log" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          mkdir -p "$scratch_path"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          printf '\''path=%s\n'\'' "$scratch_path" >> "$GITHUB_OUTPUT"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: swift test --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache --no-parallel' "$workflow")" -eq 1 || fail

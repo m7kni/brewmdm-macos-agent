@@ -204,6 +204,16 @@ jobs:
           esac
           manifest_hash=$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
           scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"
+          if test -e "$scratch_path"; then
+            scratch_path_preexisted=true
+            scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+            scratch_path_disk_size_kib=$(/usr/bin/du -sk "$scratch_path" | /usr/bin/awk '{print $1}')
+          else
+            scratch_path_preexisted=false
+            scratch_path_entry_count=0
+            scratch_path_disk_size_kib=0
+          fi
+          printf 'swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"
           mkdir -p "$scratch_path"
           printf 'path=%s\n' "$scratch_path" >> "$GITHUB_OUTPUT"
 
