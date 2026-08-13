@@ -109,6 +109,14 @@ public struct OfflinePolicyEvaluator: Sendable {
         inputs.map(admission(for:))
     }
 
+    /// `allowedTaps` is distinct from package admission.  A non-empty policy
+    /// list authorises only an exact canonical tap identity; absent and empty
+    /// lists intentionally remain unrestricted.
+    package func allowsTap(_ identity: String) -> Bool {
+        guard let allowedTaps = payload.allowedTaps, !allowedTaps.isEmpty else { return true }
+        return allowedTaps.contains(identity)
+    }
+
     /// Evaluates install-candidate evidence entirely from the verified policy and
     /// endpoint-collected metadata. Unknown evidence is visible but never blocks.
     public func evaluateCandidate(
@@ -173,11 +181,10 @@ public struct OfflinePolicyEvaluator: Sendable {
     }
 
     private func tapIsAllowed(_ identity: String?) -> Bool {
-        guard let allowedTaps = payload.allowedTaps, !allowedTaps.isEmpty else { return true }
         guard let identity else { return false }
         let components = identity.split(separator: "/", omittingEmptySubsequences: false)
         guard components.count >= 3 else { return false }
-        return allowedTaps.contains("\(components[0])/\(components[1])")
+        return allowsTap("\(components[0])/\(components[1])")
     }
 
     private static func areCanonicalIdentities(

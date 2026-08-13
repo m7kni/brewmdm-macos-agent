@@ -306,6 +306,19 @@ struct OfflinePolicyEvaluatorTests {
         }
     }
 
+    @Test("tap authority is an exact independent policy check")
+    func tapAuthorityIsExact() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            allowedTaps: ["acme/tools"]
+        )
+
+        #expect(evaluator.allowsTap("acme/tools"))
+        #expect(!evaluator.allowsTap("acme/other"))
+        #expect(!evaluator.allowsTap("acme/tools/extra"))
+    }
+
     private func makeEvaluator(
         formulae: EffectivePolicyRulesV2,
         casks: EffectivePolicyRulesV2,

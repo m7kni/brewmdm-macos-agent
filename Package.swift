@@ -10,7 +10,7 @@ guard ["test", "production"].contains(buildVariant) else {
 }
 let variantSwiftSettings: [SwiftSetting] = [
     .define(buildVariant == "test" ? "BREWMDM_BUILD_VARIANT_TEST" : "BREWMDM_BUILD_VARIANT_PRODUCTION"),
-    .define("BREWMDM_PROTOCOL_REVISION_55CC5BA63D28F05F9E8530805D9AEA2AD6506A26"),
+    .define("BREWMDM_PROTOCOL_REVISION_E729D34E9DB15395609965A2C95B32B269E5CCD5"),
 ]
 let endpointUpdateDependencies: [Target.Dependency] = [
     .product(name: "BrewMDMProtocol", package: "protocol"),

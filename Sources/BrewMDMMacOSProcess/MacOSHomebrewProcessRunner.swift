@@ -159,6 +159,17 @@ struct HomebrewProcessSpecification: Sendable {
         timeout = readBoundary.timeout
     }
 
+    init(tapName: String, remote: String) throws {
+        guard tapName.range(of: "^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9-]{0,98}$", options: .regularExpression) != nil,
+              TapOperationExecutor.isCanonicalPublicRemote(remote)
+        else { throw HomebrewMutationProcessError.invalidTarget }
+        arguments = ["tap", tapName, remote]
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+
     init(dependencyPlanFor target: HomebrewPackageReferenceV1) throws {
         try Self.validate(target)
         guard target.kind == .formula else {
@@ -700,6 +711,28 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
         return try await executor.execute(
             specification: specification,
+            environment: environment
+        )
+    }
+
+    func runTap(name: String, remote: String, gitEnvironment: [String: String]) async throws -> Data {
+        let context = try CurrentMacOSHost.context()
+        try MacOSHostSupport.validate(
+            effectiveUserID: context.effectiveUserID,
+            architecture: context.architecture,
+            operatingSystemMajor: context.operatingSystemMajor
+        )
+        var environment = HomebrewProcessEnvironment.make(
+            accountName: context.accountName,
+            homeDirectory: context.homeDirectory,
+            temporaryDirectory: context.temporaryDirectory
+        )
+        // This is an allowlist overlay, never a merge from ProcessInfo.  In
+        // particular, inherited credential, askpass, keychain and SSH agent
+        // variables have no route into the public transport process.
+        environment.merge(gitEnvironment) { _, configured in configured }
+        return try await executor.execute(
+            specification: try HomebrewProcessSpecification(tapName: name, remote: remote),
             environment: environment
         )
     }
