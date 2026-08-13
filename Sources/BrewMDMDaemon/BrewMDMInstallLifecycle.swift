@@ -1,6 +1,7 @@
 import BrewMDMHomebrewOwnership
 import BrewMDMServiceLifecycle
 import Foundation
+import Security
 
 package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case admission
@@ -16,8 +17,78 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case homebrewOwnershipRestorationReadback = "homebrew-ownership-restoration-readback"
     case installRollback = "install-rollback"
     case serviceAccountRemoval = "service-account-removal"
+    case deviceIdentityKeyRemoval = "device-identity-key-removal"
     case stateWrite = "state-write"
     case stateRemoval = "state-removal"
+}
+
+package protocol BrewMDMDeviceIdentityKeyRemoving: Sendable {
+    func removeDeviceIdentityKeyIfPresent() throws
+}
+
+package struct BrewMDMSystemKeychainDeviceIdentityKeyRemovalQuery: Equatable, Sendable {
+    package static let applicationTag = "uk.brewmdm.root-helper.device-identity.v1"
+    package static let systemKeychainPath = "/Library/Keychains/System.keychain"
+
+    package let applicationTag: String
+    package let systemKeychainPath: String
+
+    package init(
+        applicationTag: String = Self.applicationTag,
+        systemKeychainPath: String = Self.systemKeychainPath
+    ) {
+        self.applicationTag = applicationTag
+        self.systemKeychainPath = systemKeychainPath
+    }
+}
+
+package enum BrewMDMSystemKeychainDeviceIdentityKeyRemoval {
+    package static func remove<Keychain>(
+        query: BrewMDMSystemKeychainDeviceIdentityKeyRemovalQuery = .init(),
+        openKeychain: (String) throws -> Keychain,
+        delete: (Keychain, Data) throws -> OSStatus
+    ) throws {
+        let keychain = try openKeychain(query.systemKeychainPath)
+        let status = try delete(keychain, Data(query.applicationTag.utf8))
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw BrewMDMSystemKeychainDeviceIdentityKeyRemovalError.deletionFailed(status)
+        }
+    }
+}
+
+package enum BrewMDMSystemKeychainDeviceIdentityKeyRemovalError: Error, Equatable, Sendable {
+    case deletionFailed(OSStatus)
+}
+
+package final class DarwinBrewMDMSystemKeychainDeviceIdentityKeyRemover:
+    BrewMDMDeviceIdentityKeyRemoving,
+    @unchecked Sendable
+{
+    package init() {}
+
+    package func removeDeviceIdentityKeyIfPresent() throws {
+        try BrewMDMSystemKeychainDeviceIdentityKeyRemoval.remove(
+            openKeychain: { path in
+                var keychain: SecKeychain?
+                guard SecKeychainOpen(path, &keychain) == errSecSuccess,
+                      let keychain
+                else {
+                    throw BrewMDMSystemKeychainDeviceIdentityKeyRemovalError.deletionFailed(
+                        errSecNoSuchKeychain
+                    )
+                }
+                return keychain
+            },
+            delete: { keychain, applicationTag in
+                let query: [CFString: Any] = [
+                    kSecClass: kSecClassKey,
+                    kSecAttrApplicationTag: applicationTag,
+                    kSecMatchSearchList: [keychain] as CFArray,
+                ]
+                return SecItemDelete(query as CFDictionary)
+            }
+        )
+    }
 }
 
 package protocol BrewMDMInstallLifecycleStageRecording: Sendable {
@@ -49,6 +120,13 @@ private struct BrewMDMDiscardingInstallLifecycleStageRecorder:
     Sendable
 {
     func record(_: BrewMDMInstallLifecycleStage) {}
+}
+
+private struct BrewMDMDiscardingDeviceIdentityKeyRemover:
+    BrewMDMDeviceIdentityKeyRemoving,
+    Sendable
+{
+    func removeDeviceIdentityKeyIfPresent() throws {}
 }
 
 package enum BrewMDMHomebrewOwnershipRestorationPlanError: Error, Equatable, Sendable {
@@ -229,18 +307,22 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private let serviceSystem: any BrewMDMServiceAccountSystem
     private let ownershipSystem: any HomebrewOwnershipMigrationSystem
     private let stateStore: any BrewMDMInstallStateStoring
+    private let deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving
     private let stageRecorder: any BrewMDMInstallLifecycleStageRecording
 
     package init(
         serviceSystem: any BrewMDMServiceAccountSystem,
         ownershipSystem: any HomebrewOwnershipMigrationSystem,
         stateStore: any BrewMDMInstallStateStoring,
+        deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
+            BrewMDMDiscardingDeviceIdentityKeyRemover(),
         stageRecorder: any BrewMDMInstallLifecycleStageRecording =
             BrewMDMDiscardingInstallLifecycleStageRecorder()
     ) {
         self.serviceSystem = serviceSystem
         self.ownershipSystem = ownershipSystem
         self.stateStore = stateStore
+        self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
         self.stageRecorder = stageRecorder
     }
 
@@ -358,6 +440,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
             stageRecorder.record(.serviceAccountRemoval)
             try serviceSystem.removeBrewMDMServiceAccountIfExact()
         }
+        stageRecorder.record(.deviceIdentityKeyRemoval)
+        try deviceIdentityKeyRemover.removeDeviceIdentityKeyIfPresent()
         stageRecorder.record(.stateRemoval)
         try stateStore.remove()
     }

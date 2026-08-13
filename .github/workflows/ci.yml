@@ -119,27 +119,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: brewmdm/protocol
-          ref: 55cc5ba63d28f05f9e8530805d9aea2ad6506a26
+          ref: e729d34e9db15395609965a2c95b32b269e5ccd5
           fetch-depth: 0
-          path: .private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26
+          path: .private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
 
       - name: Configure immutable protocol mirror
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26" rev-parse HEAD)" = \
-            '55cc5ba63d28f05f9e8530805d9aea2ad6506a26'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5" rev-parse HEAD)" = \
+            'e729d34e9db15395609965a2c95b32b269e5ccd5'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5"
 
       - name: Run packaging checks
         shell: bash
         run: |
           set -euo pipefail
           Packaging/test-package-skeleton.sh
-          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26" Packaging/test-release-metadata.sh
+          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5" Packaging/test-release-metadata.sh
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})
@@ -161,23 +161,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: brewmdm/protocol
-          ref: 55cc5ba63d28f05f9e8530805d9aea2ad6506a26
+          ref: e729d34e9db15395609965a2c95b32b269e5ccd5
           fetch-depth: 0
-          path: .private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26
+          path: .private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
 
       - name: Configure immutable protocol mirror
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26" rev-parse HEAD)" = \
-            '55cc5ba63d28f05f9e8530805d9aea2ad6506a26'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5" rev-parse HEAD)" = \
+            'e729d34e9db15395609965a2c95b32b269e5ccd5'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e729d34e9db15395609965a2c95b32b269e5ccd5"
 
-      - name: Resolve stable build-cache slot
-        id: build-cache-slot
+      - name: Resolve stable SwiftPM scratch path
+        id: swiftpm-scratch
         shell: bash
         run: |
           set -euo pipefail
@@ -189,19 +189,23 @@ jobs:
             "$cache_slot"-[0-9]*) ;;
             *) exit 1 ;;
           esac
-          printf 'name=%s\n' "$cache_slot" >> "$GITHUB_OUTPUT"
-
-      - name: Restore SwiftPM build cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: .build
-          # SwiftPM build products retain absolute workspace paths. Bind the
-          # cache to the stable host-slot prefix of the JIT runner name so a
-          # fallback never restores another slot's non-relocatable graph. The
-          # run-unique primary key still publishes the current graph.
-          key: swiftpm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-cache-slot.outputs.name }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-run-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            swiftpm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-cache-slot.outputs.name }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+          # `_work` is wiped between JIT jobs, while the runner account home is
+          # retained. Keep SwiftPM state there so its incremental metadata is
+          # never archive-restored. Trust, slot, variant and manifest identity
+          # prevent untrusted or non-relocatable products crossing boundaries.
+          test -n "${HOME:-}"
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/heads/main|workflow_dispatch:refs/heads/main)
+              trust_namespace=trusted-main
+              ;;
+            *)
+              trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+              ;;
+          esac
+          manifest_hash=$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"
+          mkdir -p "$scratch_path"
+          printf 'path=%s\n' "$scratch_path" >> "$GITHUB_OUTPUT"
 
       - name: Record toolchain and platform
         run: |
@@ -211,4 +215,4 @@ jobs:
           swift --version
 
       - name: Run Swift tests
-        run: swift test --disable-dependency-cache --no-parallel
+        run: swift test --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache --no-parallel

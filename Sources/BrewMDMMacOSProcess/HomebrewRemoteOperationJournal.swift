@@ -341,8 +341,8 @@ package struct JournalEnvelopeV1: Codable, Sendable {
             let value = try decodeHomebrewContainmentReportV1(report)
             let canonicalDigest = try reportDigest(value)
             guard value.executionId == journal.operationId,
-                  value.operation == decodedOffer.operation,
-                  value.target == decodedOffer.target,
+                  value.operation.rawValue == decodedOffer.operation.rawValue,
+                  value.target == HomebrewContainmentTargetV1(decodedOffer.target),
                   value.effectiveRevision == decodedOffer.policyIdentity.effectiveRevision,
         value.authenticatedEnvelopeDigest
           == decodedOffer.policyIdentity.authenticatedEnvelopeDigest,

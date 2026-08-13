@@ -39,6 +39,7 @@ struct BrewMDMInstallLifecycleMain {
                 serviceSystem: serviceAccounts,
                 ownershipSystem: DarwinHomebrewOwnershipMigrationSystem(),
                 stateStore: DarwinBrewMDMInstallStateStore(),
+                deviceIdentityKeyRemover: DarwinBrewMDMSystemKeychainDeviceIdentityKeyRemover(),
                 stageRecorder: stages
             )
             switch command {

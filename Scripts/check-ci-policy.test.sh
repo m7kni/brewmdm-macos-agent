@@ -32,7 +32,7 @@ perl -0pi -e 's/macos-mbp14/macos-26-intel/' "$temporary_root/ci.yml"
 expect_failure non-arm64-runner "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/55cc5ba63d28f05f9e8530805d9aea2ad6506a26/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/e729d34e9db15395609965a2c95b32b269e5ccd5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -92,24 +92,20 @@ perl -0pi -e 's#\"\$RUNNER_TEMP/actionlint/actionlint\" \.github/workflows/\*\.y
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#actions/cache\@5a3ec84eff668545956fd18022155c47e93e2684#actions/cache\@main#' "$temporary_root/ci.yml"
-expect_failure mutable-swiftpm-cache-action "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/path: \.build/path: .swiftpm/' "$temporary_root/ci.yml"
-expect_failure changed-swiftpm-cache-path "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/swiftpm-v3/swiftpm-v4/' "$temporary_root/ci.yml"
-expect_failure changed-swiftpm-cache-key "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/cache_slot=\$\{RUNNER_NAME%-\*\}/cache_slot=shared/' "$temporary_root/ci.yml"
-expect_failure shared-swiftpm-cache-slot "$temporary_root/ci.yml"
+expect_failure shared-swiftpm-scratch-slot "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/restore-keys:/restore-keyz:/' "$temporary_root/ci.yml"
-expect_failure missing-swiftpm-cache-restore-key "$temporary_root/ci.yml"
+perl -0pi -e 's#\$HOME/\.brewmdm-swiftpm#\$RUNNER_TEMP/brewmdm-swiftpm#' "$temporary_root/ci.yml"
+expect_failure nonpersistent-swiftpm-scratch-root "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/trust_namespace=trusted-main/trust_namespace=shared/' "$temporary_root/ci.yml"
+expect_failure shared-untrusted-swiftpm-scratch "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/--scratch-path "\$\{\{ steps\.swiftpm-scratch\.outputs\.path \}\}" //' "$temporary_root/ci.yml"
+expect_failure missing-swiftpm-scratch-path "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"

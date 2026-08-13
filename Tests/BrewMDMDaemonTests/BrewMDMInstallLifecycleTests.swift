@@ -127,6 +127,57 @@ struct BrewMDMInstallLifecycleTests {
         #expect(state.isAbsent)
     }
 
+    @Test("uninstall removes the System-keychain device identity and accepts its absence")
+    func uninstallRemovesDeviceIdentityKeyIdempotently() throws {
+        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
+        let service = LifecycleServiceSystemFixture()
+        let ownership = LifecycleOwnershipSystemFixture()
+        let key = LifecycleDeviceIdentityKeyFixture(isPresent: true)
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state,
+            deviceIdentityKeyRemover: key
+        )
+
+        try lifecycle.uninstall()
+        #expect(!key.isPresent)
+        #expect(key.removalCalls == 1)
+
+        try key.removeDeviceIdentityKeyIfPresent()
+        #expect(!key.isPresent)
+        #expect(key.removalCalls == 2)
+    }
+
+    @Test("System-keychain removal uses the application tag and treats absent as success")
+    func systemKeychainDeviceIdentityRemovalIsIdempotent() throws {
+        var keyIsPresent = true
+        var openedPath: String?
+        var deletedApplicationTag: Data?
+
+        let remove = {
+            try BrewMDMSystemKeychainDeviceIdentityKeyRemoval.remove(
+                openKeychain: { path in
+                    openedPath = path
+                    return "opened-system-keychain"
+                },
+                delete: { _, applicationTag in
+                    deletedApplicationTag = applicationTag
+                    defer { keyIsPresent = false }
+                    return keyIsPresent ? errSecSuccess : errSecItemNotFound
+                }
+            )
+        }
+
+        try remove()
+        #expect(!keyIsPresent)
+        #expect(openedPath == "/Library/Keychains/System.keychain")
+        #expect(deletedApplicationTag == Data("uk.brewmdm.root-helper.device-identity.v1".utf8))
+
+        try remove()
+        #expect(!keyIsPresent)
+    }
+
     @Test("restoration read-back rejects a numeric ownership substitution")
     func restorationReadbackRequiresNumericOwnership() {
         let expected = BrewMDMInstallState.fixture(createdAccount: true).ownership
@@ -189,6 +240,23 @@ struct BrewMDMInstallLifecycleTests {
 
 private enum LifecycleFixtureError: Error {
     case removeAccount
+}
+
+private final class LifecycleDeviceIdentityKeyFixture:
+    BrewMDMDeviceIdentityKeyRemoving,
+    @unchecked Sendable
+{
+    private(set) var isPresent: Bool
+    private(set) var removalCalls = 0
+
+    init(isPresent: Bool) {
+        self.isPresent = isPresent
+    }
+
+    func removeDeviceIdentityKeyIfPresent() throws {
+        removalCalls += 1
+        isPresent = false
+    }
 }
 
 private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
