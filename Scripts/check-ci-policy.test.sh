@@ -100,8 +100,12 @@ perl -0pi -e 's/path: \.build/path: .swiftpm/' "$temporary_root/ci.yml"
 expect_failure changed-swiftpm-cache-path "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/swiftpm-v2/swiftpm-v3/' "$temporary_root/ci.yml"
+perl -0pi -e 's/swiftpm-v3/swiftpm-v4/' "$temporary_root/ci.yml"
 expect_failure changed-swiftpm-cache-key "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/cache_slot=\$\{RUNNER_NAME%-\*\}/cache_slot=shared/' "$temporary_root/ci.yml"
+expect_failure shared-swiftpm-cache-slot "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/restore-keys:/restore-keyz:/' "$temporary_root/ci.yml"

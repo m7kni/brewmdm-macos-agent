@@ -176,17 +176,32 @@ jobs:
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-55cc5ba63d28f05f9e8530805d9aea2ad6506a26"
 
+      - name: Resolve stable build-cache slot
+        id: build-cache-slot
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_slot=${RUNNER_NAME%-*}
+          case "$cache_slot" in
+            ''|*[!A-Za-z0-9._-]*) exit 1 ;;
+          esac
+          case "$RUNNER_NAME" in
+            "$cache_slot"-[0-9]*) ;;
+            *) exit 1 ;;
+          esac
+          printf 'name=%s\n' "$cache_slot" >> "$GITHUB_OUTPUT"
+
       - name: Restore SwiftPM build cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .build
-          # The primary key is unique per run, so the cache action saves the
-          # current build graph instead of retaining the first build forever.
-          # The fallback is still bound to the manifest and lockfile, while
-          # SwiftPM's dependency-cache bypass protects the immutable mirror.
-          key: swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          # SwiftPM build products retain absolute workspace paths. Bind the
+          # cache to the stable host-slot prefix of the JIT runner name so a
+          # fallback never restores another slot's non-relocatable graph. The
+          # run-unique primary key still publishes the current graph.
+          key: swiftpm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-cache-slot.outputs.name }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-run-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            swiftpm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-cache-slot.outputs.name }}-test-${{ matrix.variant }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
 
       - name: Record toolchain and platform
         run: |

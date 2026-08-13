@@ -12,8 +12,8 @@ test -f "$workflow" || fail
 
 revision='55cc5ba63d28f05f9e8530805d9aea2ad6506a26'
 cache_action='actions/cache@5a3ec84eff668545956fd18022155c47e93e2684'
-swiftpm_test_cache_key="          key: swiftpm-v2-\${{ runner.os }}-\${{ runner.arch }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}-run-\${{ github.run_id }}-\${{ github.run_attempt }}"
-swiftpm_test_cache_restore_key="            swiftpm-v2-\${{ runner.os }}-\${{ runner.arch }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}-"
+swiftpm_test_cache_key="          key: swiftpm-v3-\${{ runner.os }}-\${{ runner.arch }}-\${{ steps.build-cache-slot.outputs.name }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}-run-\${{ github.run_id }}-\${{ github.run_attempt }}"
+swiftpm_test_cache_restore_key="            swiftpm-v3-\${{ runner.os }}-\${{ runner.arch }}-\${{ steps.build-cache-slot.outputs.name }}-test-\${{ matrix.variant }}-\${{ hashFiles('Package.swift', 'Package.resolved') }}-"
 package_skeleton=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
@@ -46,6 +46,11 @@ test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.g
 test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: .build' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      - name: Resolve stable build-cache slot' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        id: build-cache-slot' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          cache_slot=${RUNNER_NAME%-*}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            "$cache_slot"-[0-9]*) ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          printf '\''name=%s\n'\'' "$cache_slot" >> "$GITHUB_OUTPUT"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "$swiftpm_test_cache_key" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          restore-keys: |' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "$swiftpm_test_cache_restore_key" "$workflow")" -eq 1 || fail
