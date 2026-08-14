@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMDaemon
 import BrewMDMHomebrewOwnership
 import BrewMDMServiceLifecycle
@@ -7,7 +8,10 @@ import OSLog
 @main
 struct BrewMDMInstallLifecycleMain {
     static func main() {
-        let logger = Logger(subsystem: "uk.brewmdm", category: "installer-lifecycle")
+        let logger = Logger(
+            subsystem: BrewMDMAgentBuild.variant.productIdentifierPrefix,
+            category: "installer-lifecycle"
+        )
         let arguments = Array(CommandLine.arguments.dropFirst())
         guard let command = BrewMDMInstallLifecycleCommand.parse(arguments) else {
             let message = BrewMDMInstallLifecycleFailureLog.message(

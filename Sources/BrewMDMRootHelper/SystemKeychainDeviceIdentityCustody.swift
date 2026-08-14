@@ -1,4 +1,5 @@
 import BrewMDMXPC
+import BrewMDMBuild
 import CryptoKit
 import Foundation
 import Security
@@ -8,7 +9,7 @@ public final class BrewMDMSystemKeychainDeviceIdentityCustody:
 {
     private static let systemKeychainPath = "/Library/Keychains/System.keychain"
     private static let applicationTag = Data(
-        "uk.brewmdm.root-helper.device-identity.v1".utf8
+        "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).root-helper.device-identity.v1".utf8
     )
     private static let keyLabel = "BrewMDM root-helper device identity v1"
 

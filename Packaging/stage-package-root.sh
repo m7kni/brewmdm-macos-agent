@@ -5,11 +5,13 @@ set -eu
 : "${BREWMDM_PACKAGE_ROOT:?set BREWMDM_PACKAGE_ROOT}"
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
 : "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"
+: "${BREWMDM_PRODUCT_IDENTIFIER_PREFIX:?set BREWMDM_PRODUCT_IDENTIFIER_PREFIX}"
 : "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
 : "${BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS:?set BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS}"
 
 case "$BREWMDM_BUILD_VARIANT" in
-    test|production) ;;
+    test) test "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX" = "uk.brewmdm" ;;
+    production) test "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX" = "app.brewmdm" ;;
     *) exit 1 ;;
 esac
 
@@ -40,6 +42,20 @@ stage_plist() {
     /usr/bin/install -m 644 "$source" "$destination"
 }
 
+stage_identifier_plist() {
+    source=$1
+    destination=$2
+    test -f "$source"
+    /usr/bin/sed \
+        "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX/g" \
+        "$source" > "$destination"
+    /usr/bin/plutil -lint "$destination" >/dev/null
+    if /usr/bin/grep -F '__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__' "$destination" >/dev/null; then
+        exit 65
+    fi
+    /bin/chmod 644 "$destination"
+}
+
 stage_bundle_plist() {
     source=$1
     destination=$2
@@ -47,7 +63,7 @@ stage_bundle_plist() {
         __BREWMDM_VERSION__
     test "$(/usr/bin/plutil -extract BrewMDMBuildVariant raw -o - "$source")" = \
         __BREWMDM_BUILD_VARIANT__
-    stage_plist "$source" "$destination"
+    stage_identifier_plist "$source" "$destination"
     /usr/bin/plutil -replace CFBundleShortVersionString -string "$BREWMDM_VERSION" "$destination"
     /usr/bin/plutil -replace BrewMDMBuildVariant -string "$BREWMDM_BUILD_VARIANT" "$destination"
     test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$destination")" = \
@@ -109,13 +125,18 @@ stage_bundle_plist "$repo_root/Packaging/BrewMDMApp-Info.plist" "$app_bundle/Con
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-endpoint-apply" "$application_support/brewmdm-endpoint-apply"
-stage_executable "$repo_root/Installer/brewmdm-uninstall" "$application_support/brewmdm-uninstall"
-stage_executable "$BREWMDM_RELEASE_ARTIFACTS/uk.brewmdm.root-helper" "$privileged_helpers/uk.brewmdm.root-helper"
+/usr/bin/sed \
+    "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX/g" \
+    "$repo_root/Installer/brewmdm-uninstall" > "$application_support/brewmdm-uninstall"
+/bin/chmod 755 "$application_support/brewmdm-uninstall"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-root-helper" \
+    "$privileged_helpers/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.root-helper"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-cli" "$cli_directory/brewmdm"
 
-stage_plist "$repo_root/Launchd/uk.brewmdm.daemon.plist" "$launch_daemons/uk.brewmdm.daemon.plist"
-apply_plist="$launch_daemons/uk.brewmdm.apply.plist"
-stage_plist "$repo_root/Launchd/uk.brewmdm.apply.plist" "$apply_plist"
+stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.daemon.plist" \
+    "$launch_daemons/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.daemon.plist"
+apply_plist="$launch_daemons/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.apply.plist"
+stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.apply.plist" "$apply_plist"
 apply_cadence=$(
     /usr/bin/plutil -extract applyIntervalSeconds raw -o - \
         "$BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS"
@@ -127,8 +148,8 @@ test "$apply_cadence" -gt 0
 /usr/bin/plutil -replace StartInterval -integer "$apply_cadence" "$apply_plist"
 test "$(/usr/bin/plutil -extract StartInterval raw -o - "$apply_plist")" = \
     "$apply_cadence"
-containment_plist="$launch_daemons/uk.brewmdm.containment.plist"
-stage_plist "$repo_root/Launchd/uk.brewmdm.containment.plist" "$containment_plist"
+containment_plist="$launch_daemons/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.containment.plist"
+stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.containment.plist" "$containment_plist"
 containment_cadence=$(
     /usr/bin/plutil -extract scheduledReconciliationCadenceSeconds raw -o - \
         "$BREWMDM_CONTAINMENT_RUNTIME_LIMITS"
@@ -140,5 +161,7 @@ test "$containment_cadence" -gt 0
 /usr/bin/plutil -replace StartInterval -integer "$containment_cadence" "$containment_plist"
 test "$(/usr/bin/plutil -extract StartInterval raw -o - "$containment_plist")" = \
     "$containment_cadence"
-stage_plist "$repo_root/Launchd/uk.brewmdm.root-helper.plist" "$launch_daemons/uk.brewmdm.root-helper.plist"
-stage_plist "$repo_root/Launchd/uk.brewmdm.user-agent.plist" "$launch_agents/uk.brewmdm.user-agent.plist"
+stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.root-helper.plist" \
+    "$launch_daemons/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.root-helper.plist"
+stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.user-agent.plist" \
+    "$launch_agents/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.user-agent.plist"

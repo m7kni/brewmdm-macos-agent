@@ -7,7 +7,8 @@ already believed. Both of those cost most of a day on macos-agent#47.
 ## Query the log store; do not stream it
 
 ```sh
-ssh macos26 "/usr/bin/log show --predicate 'subsystem == \"uk.brewmdm\"' --last 24h --style compact --info"
+identifier_prefix=app.brewmdm # production; use uk.brewmdm for test
+ssh macos26 "/usr/bin/log show --predicate 'subsystem == \"$identifier_prefix\"' --last 24h --style compact --info"
 ```
 
 **Pass `--info`, or you will not see half of what is there.** `log show` displays
@@ -33,8 +34,8 @@ a diagnosis. The records were there the whole time. Verified 2026-08-10 on
 `macos26`, over the same 24 hours:
 
 ```
-$ log config --status --subsystem uk.brewmdm
-Mode for 'uk.brewmdm'  INFO PERSIST_DEFAULT …
+$ log config --status --subsystem "$identifier_prefix"
+Mode for 'app.brewmdm'  INFO PERSIST_DEFAULT …
 
 $ /usr/bin/log show … | awk '{print $3}' | sort | uniq -c     #  81 E
 $ /usr/bin/log show … --info | awk '{print $3}' | sort | uniq -c     #  81 E   67 I
@@ -45,7 +46,7 @@ controls whether `log show` prints the second group. `debug` is different: it is
 not captured at all until
 
 ```sh
-sudo log config --mode "level:debug" --subsystem uk.brewmdm
+sudo log config --mode "level:debug" --subsystem "$identifier_prefix"
 ```
 
 so that part of the original belief was correct.
@@ -64,7 +65,7 @@ answer:
 
 | Check | What it actually reports |
 | --- | --- |
-| `pkgutil --pkg-info uk.brewmdm.agent.test` | a string `build-package.sh` expanded from a shell variable |
+| `pkgutil --pkg-info <prefix>.agent.<variant>` | the compiled variant's identifier (`uk.brewmdm.agent.test` or `app.brewmdm.agent.production`) |
 | the artifact filename | the same shell variable |
 | `BrewMDMAgentBuild.variant` | the define as seen by `BrewMDMBuild`, which is a different target |
 | `strings` finding a trust root's public key | that the key is present, not that anything consults it |

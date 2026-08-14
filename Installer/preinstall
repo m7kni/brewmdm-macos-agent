@@ -11,9 +11,10 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
 fi
 
 build_variant="__BREWMDM_BUILD_VARIANT__"
+identifier_prefix="__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__"
 case "$build_variant" in
-    test) other_package_identifier='uk.brewmdm.agent.production' ;;
-    production) other_package_identifier='uk.brewmdm.agent.test' ;;
+    test) other_package_identifier="app.brewmdm.agent.production" ;;
+    production) other_package_identifier="uk"'.brewmdm.agent.test' ;;
     *) exit 64 ;;
 esac
 
@@ -21,7 +22,7 @@ esac
 # shared payload paths. Refuse a cross-variant overwrite before it touches any
 # installed binary.
 if /usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1; then
-    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'
+    /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'
     exit 65
 fi
 
@@ -32,20 +33,20 @@ check_installed_variant() {
         return
     fi
     if [ ! -d "$bundle" ] || [ -L "$bundle" ]; then
-        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
+        /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
         exit 65
     fi
     info_plist="$bundle/Contents/Info.plist"
     if [ ! -f "$info_plist" ] || [ -L "$info_plist" ]; then
-        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
+        /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
         exit 65
     fi
     if ! installed_variant=$(/usr/bin/plutil -extract BrewMDMBuildVariant raw -o - "$info_plist" 2>/dev/null); then
-        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
+        /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: existing BrewMDM bundle has invalid build-variant metadata.'
         exit 65
     fi
     if [ "$installed_variant" != "$build_variant" ]; then
-        /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: refusing to replace an installed BrewMDM build with a different variant; uninstall and re-enrol first.'
+        /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: refusing to replace an installed BrewMDM build with a different variant; uninstall and re-enrol first.'
         exit 65
     fi
 }
@@ -58,11 +59,11 @@ check_installed_variant '/Library/Application Support/BrewMDM/BrewMDMContainment
 # migration executable performs its own complete snapshot/read-back contract
 # after this fixed, non-mutating preflight succeeds.
 if [ ! -d /opt/homebrew ] || [ -L /opt/homebrew ]; then
-    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
+    /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
     exit 65
 fi
 if [ ! -f /opt/homebrew/bin/brew ] || [ -L /opt/homebrew/bin/brew ]; then
-    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
+    /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
     exit 65
 fi
 

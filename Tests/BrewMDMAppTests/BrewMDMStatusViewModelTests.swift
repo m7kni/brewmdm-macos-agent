@@ -935,12 +935,12 @@ struct BrewMDMStatusViewModelTests {
         let configuration = try BrewMDMAppLaunchConfiguration.make(
             signingInfo: SigningInfoFixture(
                 teamIdentifier: "ABCDE12345",
-                bundleIdentifier: "uk.brewmdm.app"
+                bundleIdentifier: BrewMDMExecutableContract.appBundleIdentifier
             )
         )
 
-        #expect(configuration.machServiceName.rawValue == "uk.brewmdm.daemon.status")
-        #expect(configuration.daemonIdentity.bundleIdentifier == "uk.brewmdm.daemon")
+        #expect(configuration.machServiceName.rawValue == BrewMDMDaemonStatusContract.machServiceName)
+        #expect(configuration.daemonIdentity.bundleIdentifier == BrewMDMExecutableContract.daemonBundleIdentifier)
     }
 
     @Test("refuses an app bundle identity other than the signed companion")
@@ -949,7 +949,7 @@ struct BrewMDMStatusViewModelTests {
             try BrewMDMAppLaunchConfiguration.make(
                 signingInfo: SigningInfoFixture(
                     teamIdentifier: "ABCDE12345",
-                    bundleIdentifier: "uk.brewmdm.not-the-app"
+                    bundleIdentifier: BrewMDMExecutableContract.appBundleIdentifier + ".unexpected"
                 )
             )
         }

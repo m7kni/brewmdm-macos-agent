@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import BrewMDMBuild
+import BrewMDMBuild
 import Foundation
 
 public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
@@ -296,7 +297,8 @@ public struct BrewMDMDaemonStatusMachServiceName: Equatable, Sendable {
 }
 
 public enum BrewMDMDaemonStatusContract {
-  public static let machServiceName = "uk.brewmdm.daemon.status"
+  public static let machServiceName =
+    "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).daemon.status"
 }
 
 public struct BrewMDMLocalMacOSUser: Equatable, Sendable {

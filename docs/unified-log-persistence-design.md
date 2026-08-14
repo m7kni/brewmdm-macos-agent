@@ -7,14 +7,14 @@ boundary, not implementation authority.
 ## Decision and boundary
 
 The privilege owner would have to be a new, fixed-purpose root LaunchDaemon, proposed as
-`uk.brewmdm.unified-log-persistence`. It is not the root helper. The existing
+`<prefix>.unified-log-persistence`. It is not the root helper. The existing
 root helper is custody/signing-only and its two closed XPC surfaces must not
 grow a log-configuration or command-execution operation.
 
 The owner has no `MachServices`, no listener, no network client, no device-key
 access, no caller-supplied path or argument, and no general command execution.
 Its only host mutation is a compiler-fixed invocation of `/usr/bin/log config`
-for the `uk.brewmdm` subsystem and exactly these existing categories:
+for the variant-derived `<prefix>` subsystem and exactly these existing categories:
 
 | Diagnostics member | Unified-log category | Requested mode |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ resets a subsystem to default with `--reset`. The current endpoint logger uses
 the same subsystem and precisely those categories
 ([`BrewMDMEndpointLog.swift`](../Sources/BrewMDMLogging/BrewMDMEndpointLog.swift)).
 
-The existing `uk.brewmdm.apply` job is not an alternative owner: it is the
+The existing `<prefix>.apply` job is not an alternative owner: it is the
 endpoint-update apply boundary. Combining log configuration with package
 installation would widen that already privileged operation. The installer is
 also not an alternative: it can establish and remove a default state, but it
@@ -101,7 +101,8 @@ The exit status of each fixed operation determines the corresponding event.
 The operator observes the actual mode with the existing local command:
 
 ```sh
-/usr/bin/log config --status --subsystem uk.brewmdm
+identifier_prefix=app.brewmdm # production; use uk.brewmdm for test
+/usr/bin/log config --status --subsystem "$identifier_prefix"
 ```
 
 That command is evidence for a person, not parsed free text that grants or
@@ -116,7 +117,7 @@ Run this only against a signed candidate on a disposable enrolled endpoint;
 this design does not authorize live installation or policy changes.
 
 1. Record the initial category status using `/usr/bin/log config --status
-   --subsystem uk.brewmdm`.
+   --subsystem "$identifier_prefix"`.
 2. Deliver a signed, short-lived directive setting `daemon` to `debug` and the
    other two members to their baseline levels. Verify the owner emits its fixed
    applied record and the status command reports daemon `PERSIST_DEBUG`.
@@ -126,7 +127,7 @@ this design does not authorize live installation or policy changes.
 4. After reboot, query the store—not a stream—with a bounded time window:
 
    ```sh
-   /usr/bin/log show --predicate 'subsystem == "uk.brewmdm" AND category == "daemon" AND eventMessage CONTAINS "event=policy-reconciliation-attempt"' --last 24h --style compact --debug
+   /usr/bin/log show --predicate 'subsystem == "app.brewmdm" AND category == "daemon" AND eventMessage CONTAINS "event=policy-reconciliation-attempt"' --last 24h --style compact --debug
    ```
 
    The record must be returned after the producing process and the OS have both
@@ -152,7 +153,7 @@ wave.
 
 | Finding | Evidence | Result |
 | --- | --- | --- |
-| A new privilege path is required | `log config` requires root; current daemon runs as `brewmdm` in [`uk.brewmdm.daemon.plist`](../Launchd/uk.brewmdm.daemon.plist). | A new fixed root LaunchDaemon would require explicit approval. |
+| A new privilege path is required | `log config` requires root; current daemon runs as `brewmdm` in [`<prefix>.daemon.plist`](../Launchd/uk.brewmdm.daemon.plist). | A new fixed root LaunchDaemon would require explicit approval. |
 | A protocol change is required | The current diagnostics schema expressly forbids privileged effect for its unsigned document. | A signed effective-policy directive is required before root reads any diagnostics selection. |
 | A new Mach service is not required | The proposed worker has no clients, no listener and no request/reply operation. | No `MachServices` entry or XPC API. |
 

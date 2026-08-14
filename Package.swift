@@ -37,7 +37,7 @@ let package = Package(
         .executable(name: "brewmdm-user-agent", targets: ["BrewMDMUserAgent"]),
         .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
         .executable(name: "brewmdm-endpoint-apply", targets: ["BrewMDMEndpointApply"]),
-        .executable(name: "uk.brewmdm.root-helper", targets: ["BrewMDMRootHelper"]),
+        .executable(name: "brewmdm-root-helper", targets: ["BrewMDMRootHelper"]),
         .executable(name: "brewmdm-cli", targets: ["BrewMDMCLI"]),
         .executable(name: "BrewMDM", targets: ["BrewMDMApp"]),
     ],
@@ -55,7 +55,7 @@ let package = Package(
             ],
             swiftSettings: variantSwiftSettings
         ),
-        .target(name: "BrewMDMLogging"),
+        .target(name: "BrewMDMLogging", dependencies: ["BrewMDMBuild"]),
         .target(
             name: "BrewMDMDiagnostics",
             dependencies: [
@@ -204,7 +204,12 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMInstallLifecycleExecutable",
-            dependencies: ["BrewMDMDaemon", "BrewMDMServiceLifecycle", "BrewMDMHomebrewOwnership"],
+            dependencies: [
+                "BrewMDMBuild",
+                "BrewMDMDaemon",
+                "BrewMDMServiceLifecycle",
+                "BrewMDMHomebrewOwnership",
+            ],
             path: "Sources/BrewMDMDaemon",
             exclude: [
                 "BrewMDMDaemonLaunchGate.swift",
@@ -255,12 +260,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMRootHelper",
-            dependencies: ["BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"]
+            dependencies: ["BrewMDMBuild", "BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"]
         ),
         .executableTarget(name: "BrewMDMCLI", dependencies: ["BrewMDMBuild", "BrewMDMXPC"]),
         .executableTarget(
             name: "BrewMDMApp",
             dependencies: [
+                "BrewMDMBuild",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ]

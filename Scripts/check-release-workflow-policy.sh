@@ -253,14 +253,16 @@ test "$(grep -Fxc '          name: brewmdm-macos-agent-${{ inputs.build_variant 
 # pinned by the two case arms, so it cannot be reassigned unnoticed.
 test "$(grep -Fc 'BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY' "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'endpoint_update_allow_test_only' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc 'package_identifier="uk.brewmdm.agent.$BREWMDM_BUILD_VARIANT"' "$packager")" -eq 1 || fail
+test "$(grep -Fc 'BrewMDMAgentBuild.variant.productIdentifierPrefix' "$packager")" -eq 1 || fail
+test "$(grep -Fc 'BrewMDMAgentBuild.variant.installerPackageIdentifier' "$packager")" -eq 1 || fail
+test "$(grep -Fxc 'package_identifier=$compiled_package_identifier' "$packager")" -eq 1 || fail
 test "$(grep -Fxc 'package_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"' "$packager")" -eq 1 || fail
 test "$(grep -Fc -- '--scripts "$package_scripts"' "$packager")" -eq 1 || fail
 test "$(grep -Fc 's/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g' "$packager")" -eq 1 || fail
-test "$(grep -Fxc "    test) other_package_identifier='uk.brewmdm.agent.production' ;;" "$preinstall")" -eq 1 || fail
-test "$(grep -Fxc "    production) other_package_identifier='uk.brewmdm.agent.test' ;;" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc '    test) other_package_identifier="app.brewmdm.agent.production" ;;' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "    production) other_package_identifier=\"uk\"'.brewmdm.agent.test' ;;" "$preinstall")" -eq 1 || fail
 test "$(grep -Fxc 'if /usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1; then' "$preinstall")" -eq 1 || fail
-test "$(grep -Fxc "    /usr/bin/logger -s -t uk.brewmdm.installer 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "    /usr/bin/logger -s -t \"\$identifier_prefix.installer\" 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'" "$preinstall")" -eq 1 || fail
 if grep -Fq -- '--scripts "$repo_root/Installer"' "$packager"; then
     fail
 fi

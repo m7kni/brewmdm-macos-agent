@@ -13,8 +13,10 @@ independent launchd jobs drive everything, and **they never talk to each other**
 
 | Job | Runs as | Cadence | What it does |
 | --- | --- | --- | --- |
-| `uk.brewmdm.daemon` | `brewmdm` (unprivileged), `KeepAlive` | 300 s poll | resolve, verify, download, assess, stage |
-| `uk.brewmdm.apply` | root, `RunAtLoad false` | `StartInterval` 300 s | install a staged package |
+| `<prefix>.daemon` | `brewmdm` (unprivileged), `KeepAlive` | 300 s poll | resolve, verify, download, assess, stage |
+| `<prefix>.apply` | root, `RunAtLoad false` | `StartInterval` 300 s | install a staged package |
+
+`<prefix>` is `uk.brewmdm` for test builds and `app.brewmdm` for production builds.
 
 Both intervals come from the protocol, not from the agent:
 `assignmentPollIntervalFloorSeconds` in `endpoint-update-rollout-limits.v1.json`

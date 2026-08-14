@@ -48,7 +48,7 @@ Each OTLP `ResourceLogs` has exactly these resource attributes:
 | OTLP resource attribute | Value | Cardinality rule |
 | --- | --- | --- |
 | `service.name` | `brewmdm.endpoint` | one fixed value |
-| `service.namespace` | `uk.brewmdm` | one fixed value |
+| `service.namespace` | compiled product identifier prefix | `uk.brewmdm` for test; `app.brewmdm` for production |
 | `telemetry.sdk.name` | `brewmdm` | one fixed value |
 | `telemetry.sdk.language` | `swift` | one fixed value |
 

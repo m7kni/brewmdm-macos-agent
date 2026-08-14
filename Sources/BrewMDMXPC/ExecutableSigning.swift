@@ -1,12 +1,14 @@
+import BrewMDMBuild
 import Foundation
 import Security
 
 public enum BrewMDMExecutableContract {
-    public static let machServiceName = "uk.brewmdm.root-helper"
-    public static let rootHelperBundleIdentifier = "uk.brewmdm.root-helper"
-    public static let daemonBundleIdentifier = "uk.brewmdm.daemon"
-    public static let cliBundleIdentifier = "uk.brewmdm.cli"
-    public static let appBundleIdentifier = "uk.brewmdm.app"
+    private static let identifierPrefix = BrewMDMAgentBuild.variant.productIdentifierPrefix
+    public static let machServiceName = "\(identifierPrefix).root-helper"
+    public static let rootHelperBundleIdentifier = "\(identifierPrefix).root-helper"
+    public static let daemonBundleIdentifier = "\(identifierPrefix).daemon"
+    public static let cliBundleIdentifier = "\(identifierPrefix).cli"
+    public static let appBundleIdentifier = "\(identifierPrefix).app"
 }
 
 public struct BrewMDMSelfSigningInfo: Equatable, Sendable {

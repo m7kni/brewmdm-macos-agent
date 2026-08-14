@@ -16,8 +16,10 @@ runs the gate against the integrated tree.
 
 - The **root helper signs, and does nothing else.** No command execution, no Homebrew mutation. Adding
   either is not a shortcut, it is a new privilege path.
-- Four launchd labels: `uk.brewmdm.daemon` (UserName=brewmdm, **non-root**), `uk.brewmdm.apply`
-  (root), `uk.brewmdm.containment`, `uk.brewmdm.root-helper`.
+- Four variant-derived launchd labels under the compiled product identifier prefix:
+  `<prefix>.daemon` (UserName=brewmdm, **non-root**), `<prefix>.apply` (root),
+  `<prefix>.containment`, `<prefix>.root-helper`. Test uses `uk.brewmdm`; production uses
+  `app.brewmdm`.
 - Read-only remote commands run in the daemon's existing non-root `brewmdm` context, never the
   privileged mutation path, and never through the root helper.
 - The companion is read-only: no execution, no new mach service.

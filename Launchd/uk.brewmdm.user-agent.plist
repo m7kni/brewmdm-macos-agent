@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>uk.brewmdm.user-agent</string>
+    <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.user-agent</string>
     <key>Program</key>
     <string>/Library/Application Support/BrewMDM/brewmdm-user-agent</string>
     <key>ProcessType</key>

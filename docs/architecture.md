@@ -138,8 +138,8 @@ It is not a sandbox around Homebrew, macOS, or a local administrator. A denied
 predicted identity prevents the supported operation from beginning; formula and
 cask inputs never fall through an untyped path.
 
-The package also installs `uk.brewmdm.containment` as a fixed system
-LaunchDaemon. It runs at load and at the protocol-owned reconciliation cadence
+The package also installs `<prefix>.containment` as a variant-derived system
+LaunchDaemon, where `<prefix>` is `uk.brewmdm` for test and `app.brewmdm` for production. It runs at load and at the protocol-owned reconciliation cadence
 with zero arguments. Each scheduled run must refresh authenticated policy
 before mutation, flush the durable pending-report latch, install missing
 required formulae, and uninstall prohibited formulae or casks. A missing

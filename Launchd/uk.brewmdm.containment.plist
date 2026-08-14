@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>uk.brewmdm.containment</string>
+    <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.containment</string>
     <key>Program</key>
     <string>/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment</string>
     <key>ProcessType</key>

@@ -1,9 +1,11 @@
 import AppKit
+import BrewMDMBuild
 import Foundation
 import SwiftUI
 
 struct BrewMDMFirstRunLaunchPolicy {
-  static let shownKey = "uk.brewmdm.app.first-run.v1.shown"
+  static let shownKey =
+    "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).app.first-run.v1.shown"
 
   private let defaults: UserDefaults
   let shouldPresent: Bool

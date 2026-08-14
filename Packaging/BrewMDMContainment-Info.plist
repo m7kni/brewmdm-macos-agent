@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>brewmdm-containment</string>
     <key>CFBundleIdentifier</key>
-    <string>uk.brewmdm.containment</string>
+    <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.containment</string>
     <key>CFBundleName</key>
     <string>BrewMDM Containment</string>
     <key>CFBundlePackageType</key>

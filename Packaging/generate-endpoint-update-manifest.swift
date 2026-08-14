@@ -345,7 +345,8 @@ private func generate() throws {
           packageSize <= limits.maximumPackageSizeBytes,
           provenance.package.byteSize == packageSize,
           provenance.package.sha256 == packageDigestHex,
-          provenance.package.identifier == "uk.brewmdm.agent.\(buildVariant)",
+          provenance.package.identifier ==
+            "\(buildVariant == "test" ? "uk.brewmdm" : "app.brewmdm").agent.\(buildVariant)",
           provenance.package.version == "\(version)-\(buildVariant)",
           valid(
               provenance.package.identifier,

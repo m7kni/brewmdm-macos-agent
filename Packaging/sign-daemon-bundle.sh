@@ -6,6 +6,7 @@ set -eu
 : "${BREWMDM_CONTAINMENT_BUNDLE:?set BREWMDM_CONTAINMENT_BUNDLE}"
 : "${BREWMDM_DAEMON_BUNDLE:?set BREWMDM_DAEMON_BUNDLE}"
 : "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
+: "${BREWMDM_PRODUCT_IDENTIFIER_PREFIX:?set BREWMDM_PRODUCT_IDENTIFIER_PREFIX}"
 
 # Optional, mirrors build-package.sh: point codesign at an explicit keychain
 # instead of the ambient search list, which a launchd-managed runner does not
@@ -21,8 +22,8 @@ fi
 
 expected_identity='6CFC85F26110798A6C6F16AABA6D1797C4B90D2D'
 expected_certificate_sha256='FF18BDE98AB70EAC327FF39F7BCC55E775C1D89D662CB774F1B042B4E62D03C0'
-expected_application_identifier='YU65KTP3N8.uk.brewmdm.daemon'
 expected_team_identifier='YU65KTP3N8'
+expected_application_identifier="$expected_team_identifier.$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.daemon"
 profile_keychain_access_group="$expected_team_identifier.*"
 expected_keychain_access_group="$expected_application_identifier"
 
@@ -93,12 +94,12 @@ containment_profile_certificate_sha256=$(
 test "$containment_profile_certificate_sha256" = "$expected_certificate_sha256"
 /usr/bin/codesign --force --options runtime --timestamp \
     $brewmdm_keychain_option \
-    --identifier uk.brewmdm.containment \
+    --identifier "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.containment" \
     --entitlements "$entitlements" \
     --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
     "$BREWMDM_CONTAINMENT_BUNDLE"
 /usr/bin/codesign --verify --strict --verbose=4 "$BREWMDM_CONTAINMENT_BUNDLE"
-test "$(/usr/bin/codesign -d --verbose=4 "$BREWMDM_CONTAINMENT_BUNDLE" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = uk.brewmdm.containment
+test "$(/usr/bin/codesign -d --verbose=4 "$BREWMDM_CONTAINMENT_BUNDLE" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.containment"
 /usr/bin/codesign -d --xml --entitlements "$containment_signed_entitlements" \
     "$BREWMDM_CONTAINMENT_BUNDLE"
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$containment_signed_entitlements")" = "$expected_application_identifier"
@@ -116,12 +117,12 @@ containment_certificate_sha256=$(
 test "$containment_certificate_sha256" = "$expected_certificate_sha256"
 /usr/bin/codesign --force --options runtime --timestamp \
     $brewmdm_keychain_option \
-    --identifier uk.brewmdm.daemon \
+    --identifier "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.daemon" \
     --entitlements "$entitlements" \
     --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
     "$BREWMDM_DAEMON_BUNDLE"
 /usr/bin/codesign --verify --deep --strict --verbose=4 "$BREWMDM_DAEMON_BUNDLE"
-test "$(/usr/bin/codesign -d --verbose=4 "$BREWMDM_DAEMON_BUNDLE" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = uk.brewmdm.daemon
+test "$(/usr/bin/codesign -d --verbose=4 "$BREWMDM_DAEMON_BUNDLE" 2>&1 | /usr/bin/sed -n 's/^Identifier=//p')" = "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.daemon"
 /usr/bin/codesign -d --xml --entitlements "$signed_entitlements" "$BREWMDM_DAEMON_BUNDLE"
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$signed_entitlements")" = "$expected_application_identifier"
 test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$signed_entitlements")" = "$expected_team_identifier"

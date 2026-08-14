@@ -3,6 +3,11 @@ import Testing
 
 @Suite("closed endpoint logging")
 struct BrewMDMEndpointLogTests {
+    @Test("uses the compiled variant product namespace as the subsystem")
+    func variantSubsystem() {
+        #expect(BrewMDMSystemEndpointLogger.subsystem == "app.brewmdm")
+    }
+
     @Test("records render only closed public vocabulary")
     func closedRendering() throws {
         let record = BrewMDMEndpointLogRecord(
@@ -34,7 +39,7 @@ struct BrewMDMEndpointLogTests {
             (.init(component: .daemon, event: .enrollmentIdentityProvider, enrollmentOrigin: .managedConfiguration, keyProvider: .rootHelper), "event=enrollment-identity-provider enrollment-origin=managed-configuration key-provider=root-helper"),
             (.init(component: .daemon, event: .policyTrustRoots, policyTrustRoots: .pinnedPolicyRoot), "event=policy-trust-roots policy-trust-roots=pinned-policy-root"),
             (.init(component: .daemon, event: .endpointUpdateAssessor, gatekeeper: .darwinSecurityAssessment, metadataReader: .xar), "event=endpoint-update-assessor gatekeeper=darwin-security-assessment metadata-reader=xar"),
-            (.init(component: .daemon, event: .endpointUpdateTarget, packageIdentifier: "uk.brewmdm.agent.production", developerTeamIdentifier: "ABCDE12345", agentVersion: "0.3.25", macOSVersion: "26.0.0"), "event=endpoint-update-target package-identifier=uk.brewmdm.agent.production developer-team-identifier=ABCDE12345 agent-version=0.3.25 macos-version=26.0.0"),
+            (.init(component: .daemon, event: .endpointUpdateTarget, packageIdentifier: "app.brewmdm.agent.production", developerTeamIdentifier: "ABCDE12345", agentVersion: "0.3.25", macOSVersion: "26.0.0"), "event=endpoint-update-target package-identifier=app.brewmdm.agent.production developer-team-identifier=ABCDE12345 agent-version=0.3.25 macos-version=26.0.0"),
         ]
         for (record, shape) in records {
             #expect(record.level == .info)

@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import Foundation
 import OSLog
 
@@ -405,10 +406,15 @@ package protocol BrewMDMEndpointLogging: Sendable {
 }
 
 package struct BrewMDMSystemEndpointLogger: BrewMDMEndpointLogging, Sendable {
+    package static let subsystem = BrewMDMAgentBuild.variant.productIdentifierPrefix
+
     package init() {}
 
     package func record(_ record: BrewMDMEndpointLogRecord) {
-        let logger = Logger(subsystem: "uk.brewmdm", category: record.component.rawValue)
+        let logger = Logger(
+            subsystem: Self.subsystem,
+            category: record.component.rawValue
+        )
         switch record.level {
         case .debug:
             logger.debug("\(record.message, privacy: .public)")

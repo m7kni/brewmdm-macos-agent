@@ -172,7 +172,10 @@ struct BrewMDMInstallLifecycleTests {
         try remove()
         #expect(!keyIsPresent)
         #expect(openedPath == "/Library/Keychains/System.keychain")
-        #expect(deletedApplicationTag == Data("uk.brewmdm.root-helper.device-identity.v1".utf8))
+        #expect(
+            deletedApplicationTag
+                == Data(BrewMDMSystemKeychainDeviceIdentityKeyRemovalQuery.applicationTag.utf8)
+        )
 
         try remove()
         #expect(!keyIsPresent)

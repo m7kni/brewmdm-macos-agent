@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>uk.brewmdm.apply</string>
+    <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.apply</string>
     <key>ProgramArguments</key>
     <array>
         <string>/Library/Application Support/BrewMDM/brewmdm-endpoint-apply</string>

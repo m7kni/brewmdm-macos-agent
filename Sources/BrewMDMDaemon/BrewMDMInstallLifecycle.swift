@@ -1,3 +1,4 @@
+import BrewMDMBuild
 import BrewMDMHomebrewOwnership
 import BrewMDMServiceLifecycle
 import Foundation
@@ -27,7 +28,8 @@ package protocol BrewMDMDeviceIdentityKeyRemoving: Sendable {
 }
 
 package struct BrewMDMSystemKeychainDeviceIdentityKeyRemovalQuery: Equatable, Sendable {
-    package static let applicationTag = "uk.brewmdm.root-helper.device-identity.v1"
+    package static let applicationTag =
+        "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).root-helper.device-identity.v1"
     package static let systemKeychainPath = "/Library/Keychains/System.keychain"
 
     package let applicationTag: String

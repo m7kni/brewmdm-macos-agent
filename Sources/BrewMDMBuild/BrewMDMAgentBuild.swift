@@ -16,8 +16,15 @@ public enum BrewMDMAgentBuildVariant: String, CaseIterable, Codable, Equatable, 
         }
     }
 
+    public var productIdentifierPrefix: String {
+        switch self {
+        case .test: ["uk", "brewmdm"].joined(separator: ".")
+        case .production: "app.brewmdm"
+        }
+    }
+
     public var installerPackageIdentifier: String {
-        "uk.brewmdm.agent.\(rawValue)"
+        "\(productIdentifierPrefix).agent.\(rawValue)"
     }
 
     public func packageVersion(baseVersion: String) -> String {

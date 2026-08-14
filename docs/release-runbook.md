@@ -10,7 +10,8 @@ sudo "/Library/Application Support/BrewMDM/brewmdm-uninstall"
 ```
 
 The uninstaller removes only the private key whose
-`kSecAttrApplicationTag` is `uk.brewmdm.root-helper.device-identity.v1`. It
+`kSecAttrApplicationTag` is `<prefix>.root-helper.device-identity.v1`, using `uk.brewmdm` for
+test builds and `app.brewmdm` for production builds. It
 opens the System keychain and supplies it as `kSecMatchSearchList`; the normal
 keychain search list, the key label, and the application label do not locate
 this item. A missing item (`errSecItemNotFound`, `-25300`) is already a
@@ -26,7 +27,7 @@ sudo /usr/bin/swift - <<'SWIFT'
 import Foundation
 import Security
 
-let applicationTag = Data("uk.brewmdm.root-helper.device-identity.v1".utf8)
+let applicationTag = Data("<prefix>.root-helper.device-identity.v1".utf8)
 var keychain: SecKeychain?
 guard SecKeychainOpen("/Library/Keychains/System.keychain", &keychain) == errSecSuccess,
       let keychain

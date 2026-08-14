@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import CryptoKit
+import BrewMDMBuild
 import Foundation
 import Security
 
@@ -242,9 +243,10 @@ public final class BrewMDMRootHelperXPCReply: NSObject, NSSecureCoding {
 }
 
 public enum BrewMDMRootHelperDeviceIdentityContract {
-    public static let machServiceName = "uk.brewmdm.root-helper.device-identity"
+    private static let identifierPrefix = BrewMDMAgentBuild.variant.productIdentifierPrefix
+    public static let machServiceName = "\(identifierPrefix).root-helper.device-identity"
     public static let custodyIdentifier = "system-keychain-root-helper/v1"
-    public static let containmentBundleIdentifier = "uk.brewmdm.containment"
+    public static let containmentBundleIdentifier = "\(identifierPrefix).containment"
 
     public static func messageIsValid(_ message: Data) -> Bool {
         !message.isEmpty

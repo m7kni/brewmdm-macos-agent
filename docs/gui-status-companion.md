@@ -6,7 +6,7 @@ The Owner web UI remains the tenant-scoped authority for passkey-backed administ
 
 ## Local boundary
 
-The app validates its own `uk.brewmdm.app` code identity, then connects only to the daemon's status Mach service while pinning `uk.brewmdm.daemon`. Same-Team code-signing admission grants local readership only. Invalid or unavailable status information is presented as unavailable.
+The app validates its own `<prefix>.app` code identity, then connects only to the daemon's status Mach service while pinning `<prefix>.daemon`. `<prefix>` is `uk.brewmdm` for test and `app.brewmdm` for production. Same-Team code-signing admission grants local readership only. Invalid or unavailable status information is presented as unavailable.
 
 The app has no mutation path. It does not invoke Homebrew, a shell, launchd, the daemon executable, or the containment executable; read or write policy, journal, enrolment, report-latch, root-key, or session state; or refresh policy, approve enrolment, retry reporting, repair installation, or create a session. A new user action that mutates state, contacts a new peer, acquires or handles credentials, or sends anything off this Mac requires its own reviewed authority contract. Actions confined to what the app already holds and already shows — copying displayed status to the clipboard, opening a local view, filtering a list — do not.
 
@@ -16,4 +16,4 @@ Remote operation handling remains outside the GUI. Offers, acknowledgement, star
 
 ## Packaging boundary
 
-The app is independently signed as `uk.brewmdm.app` and remains separate from the daemon and containment app bundles. It has no embedded provisioning profile or keychain-access-group entitlement, and it has no access to the profile used by the daemon and its sibling containment bundle. This separation is required for the existing AMFI/code-signing boundary; it does not introduce Apple account, signing-profile, entitlement, notarisation, or distribution work.
+The app is independently signed as `<prefix>.app` and remains separate from the daemon and containment app bundles. It has no embedded provisioning profile or keychain-access-group entitlement, and it has no access to the profile used by the daemon and its sibling containment bundle. This separation is required for the existing AMFI/code-signing boundary; it does not introduce Apple account, signing-profile, entitlement, notarisation, or distribution work.

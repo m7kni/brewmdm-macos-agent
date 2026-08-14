@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>brewmdmd</string>
     <key>CFBundleIdentifier</key>
-    <string>uk.brewmdm.daemon</string>
+    <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.daemon</string>
     <key>CFBundleName</key>
     <string>BrewMDM Daemon</string>
     <key>CFBundlePackageType</key>

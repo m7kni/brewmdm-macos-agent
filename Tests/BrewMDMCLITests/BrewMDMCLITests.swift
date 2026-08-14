@@ -15,7 +15,7 @@ struct BrewMDMCLITests {
         #expect(configuration.daemonIdentity.bundleIdentifier == BrewMDMExecutableContract.daemonBundleIdentifier)
         #expect(throws: BrewMDMCLILaunchError.unexpectedSelfIdentifier) {
             try BrewMDMCLILaunchConfiguration.make(
-                signingInfo: CLISigningInfoFixture(.init(teamIdentifier: "ABCDE12345", bundleIdentifier: "uk.brewmdm.other"))
+                signingInfo: CLISigningInfoFixture(.init(teamIdentifier: "ABCDE12345", bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier + ".unexpected"))
             )
         }
         #expect(throws: CLISigningInfoFixtureError.failed) {

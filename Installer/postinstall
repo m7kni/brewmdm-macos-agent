@@ -10,6 +10,8 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
     exit 77
 fi
 
+identifier_prefix="__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__"
+
 lifecycle="/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
 if [ ! -x "$lifecycle" ]; then
     exit 69
@@ -55,12 +57,12 @@ esac
 
 recover_fixed_services() {
     recovery_failed=0
-    for label in uk.brewmdm.root-helper uk.brewmdm.daemon uk.brewmdm.containment uk.brewmdm.apply
+    for suffix in root-helper daemon containment apply
     do
-        ensure_system_service "$label" >/dev/null 2>&1 || recovery_failed=1
+        ensure_system_service "$identifier_prefix.$suffix" >/dev/null 2>&1 || recovery_failed=1
     done
-    if [ "$console_uid" -ne 0 ] && ! /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
-        /bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist >/dev/null 2>&1 || recovery_failed=1
+    if [ "$console_uid" -ne 0 ] && ! /bin/launchctl print "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null 2>&1; then
+        /bin/launchctl bootstrap "gui/$console_uid" "/Library/LaunchAgents/$identifier_prefix.user-agent.plist" >/dev/null 2>&1 || recovery_failed=1
     fi
     return "$recovery_failed"
 }
@@ -85,20 +87,20 @@ trap 'recover_fixed_services || true' EXIT HUP INT TERM
 # replaced the on-disk payload.
 "$lifecycle" install
 
-ensure_system_service uk.brewmdm.apply
-restart_system_service uk.brewmdm.root-helper
-restart_system_service uk.brewmdm.daemon
-restart_system_service uk.brewmdm.containment
+ensure_system_service "$identifier_prefix.apply"
+restart_system_service "$identifier_prefix.root-helper"
+restart_system_service "$identifier_prefix.daemon"
+restart_system_service "$identifier_prefix.containment"
 
 if [ "$console_uid" -ne 0 ]; then
-    if /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null 2>&1; then
-        /bin/launchctl bootout "gui/$console_uid/uk.brewmdm.user-agent"
+    if /bin/launchctl print "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null 2>&1; then
+        /bin/launchctl bootout "gui/$console_uid/$identifier_prefix.user-agent"
         # Same race as the system services, and the one that actually fired on
         # 2026-08-10: the GUI agent is the last restart, so its bootstrap lands
         # while three other teardowns are still settling.
-        wait_for_service_gone "gui/$console_uid/uk.brewmdm.user-agent" || exit 75
+        wait_for_service_gone "gui/$console_uid/$identifier_prefix.user-agent" || exit 75
     fi
-    /bin/launchctl bootstrap "gui/$console_uid" /Library/LaunchAgents/uk.brewmdm.user-agent.plist
-    /bin/launchctl print "gui/$console_uid/uk.brewmdm.user-agent" >/dev/null
+    /bin/launchctl bootstrap "gui/$console_uid" "/Library/LaunchAgents/$identifier_prefix.user-agent.plist"
+    /bin/launchctl print "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null
 fi
 trap - EXIT HUP INT TERM

@@ -38,6 +38,7 @@ fi
 
 : "${BREWMDM_VERSION:?set BREWMDM_VERSION}"
 : "${BREWMDM_BUILD_VARIANT:?set BREWMDM_BUILD_VARIANT}"
+: "${BREWMDM_PRODUCT_IDENTIFIER_PREFIX:?set BREWMDM_PRODUCT_IDENTIFIER_PREFIX}"
 : "${BREWMDM_SOURCE_REVISION:?set BREWMDM_SOURCE_REVISION}"
 : "${BREWMDM_BUILD_TIMESTAMP:?set BREWMDM_BUILD_TIMESTAMP}"
 case "$BREWMDM_SOURCE_REVISION" in
@@ -49,10 +50,11 @@ case "$BREWMDM_BUILD_TIMESTAMP" in
     *) exit 1 ;;
 esac
 case "$BREWMDM_BUILD_VARIANT" in
-    test|production) ;;
+    test) test "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX" = "uk.brewmdm" ;;
+    production) test "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX" = "app.brewmdm" ;;
     *) exit 1 ;;
 esac
-package_identifier="uk.brewmdm.agent.$BREWMDM_BUILD_VARIANT"
+package_identifier="$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.agent.$BREWMDM_BUILD_VARIANT"
 package_version="$BREWMDM_VERSION-$BREWMDM_BUILD_VARIANT"
 
 package_directory=$(CDPATH= cd -- "$(dirname -- "$BREWMDM_RELEASE_PACKAGE")" && pwd)
