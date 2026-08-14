@@ -5,11 +5,11 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 21:47'
+updated_date: '2026-08-14 22:18'
 labels:
   - companion-app
   - status-seam
-milestone: m-1
+milestone: wave36
 dependencies: []
 references:
   - docs/history/issues/0022.md

@@ -4,9 +4,11 @@ title: Cut macos-agent CI wall-clock without weakening pinned CI policy
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-14 22:18'
 labels:
   - ci
   - performance
+milestone: wave36
 dependencies: []
 references:
   - docs/history/issues/0044.md

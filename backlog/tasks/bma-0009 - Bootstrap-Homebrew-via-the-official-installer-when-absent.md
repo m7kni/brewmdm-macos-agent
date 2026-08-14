@@ -4,9 +4,11 @@ title: Bootstrap Homebrew via the official installer when absent
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-14 22:18'
 labels:
   - homebrew-bootstrap
   - backlog
+milestone: wave36
 dependencies: []
 references:
   - docs/history/issues/0062.md
