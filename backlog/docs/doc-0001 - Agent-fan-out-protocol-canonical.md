@@ -3,10 +3,10 @@ id: doc-0001
 title: Agent fan-out protocol (canonical)
 type: specification
 created_date: '2026-08-14 15:29'
-updated_date: '2026-08-14 15:29'
+updated_date: '2026-08-14 18:12'
 ---
 > **Imported verbatim from `~/repos/agent-fanout-generic.md` on 2026-08-14.** This copy is
-> authoritative for `brewmdm/macos-agent`. It is deliberately not summarised, compressed or adapted —
+> authoritative for `brewmdm/control-plane`. It is deliberately not summarised, compressed or adapted —
 > a compression drifts from its source while looking authoritative. An edit to the source is not
 > finished until this copy is re-imported in the same change.
 >
@@ -16,6 +16,12 @@ updated_date: '2026-08-14 15:29'
 >
 > **This document owns all model routing.** The BrewMDM wave operating model doc deliberately carries
 > none, so that a Claude Code lane cannot pick up a Codex model name or `fork_turns` by reading it.
+>
+> **RE-IMPORTED IN FULL 2026-08-14.** The first import was **truncated at source line 970 and lost
+> both appendices** — that is, it lost exactly the routing this header says the document owns. A wave
+> told to read its harness profile before writing lanes would have found no profile at all. Source is
+> 1185 lines; Appendix A begins at 1038 and Appendix B at 1102. Check the tail, not the head, when
+> verifying a re-import.
 
 ---
 
