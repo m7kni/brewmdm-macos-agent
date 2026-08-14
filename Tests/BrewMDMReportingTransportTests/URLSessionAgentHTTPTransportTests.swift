@@ -505,6 +505,79 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(closure.cancelPendingTasks == true)
   }
 
+  @Test("production WebSocket close cancels the Foundation task and invalidates pending session work")
+  func foundationWebSocketCloseCancelsPendingSessionWork() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let observer = AgentSessionCloseObserver()
+    let session = URLSession(
+      configuration: URLSessionAgentHTTPTransport.makeConfiguration(
+        protocolClasses: [AgentHTTPStubURLProtocol.self]
+      ),
+      delegate: observer,
+      delegateQueue: nil
+    )
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+    let connection = FoundationAgentWebSocketConnection(
+      session: session,
+      task: task,
+      delegate: AgentWebSocketHandshakeDelegate(),
+      receiveMessage: { try await task.receive() }
+    )
+    let pending = session.dataTask(
+      with: try #require(URL(string: "https://brewmdm.uk/pending-session-work"))
+    )
+    pending.resume()
+    await AgentHTTPStubURLProtocol.waitForStart()
+
+    connection.close(with: .goingAway, cancelPendingTasks: true)
+
+    await AgentHTTPStubURLProtocol.waitForStop()
+    #expect(
+      await observer.waitForCompletion(of: pending)
+        == .failed(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
+    )
+    await observer.waitForInvalidation()
+    #expect(await session.tasks().isEmpty)
+  }
+
+  @Test("non-cancelling production WebSocket close finishes pending session work")
+  func foundationWebSocketCloseFinishesPendingSessionWork() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilReleased)
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let observer = AgentSessionCloseObserver()
+    let session = URLSession(
+      configuration: URLSessionAgentHTTPTransport.makeConfiguration(
+        protocolClasses: [AgentHTTPStubURLProtocol.self]
+      ),
+      delegate: observer,
+      delegateQueue: nil
+    )
+    let task = session.webSocketTask(
+      with: try #require(URL(string: "wss://brewmdm.uk/agent/v1/operations/stream"))
+    )
+    let connection = FoundationAgentWebSocketConnection(
+      session: session,
+      task: task,
+      delegate: AgentWebSocketHandshakeDelegate(),
+      receiveMessage: { try await task.receive() }
+    )
+    let pending = session.dataTask(
+      with: try #require(URL(string: "https://brewmdm.uk/pending-session-work"))
+    )
+    pending.resume()
+    await AgentHTTPStubURLProtocol.waitForStart()
+
+    connection.close(with: .normalClosure, cancelPendingTasks: false)
+
+    AgentHTTPStubURLProtocol.releaseBlockedRequests()
+    #expect(await observer.waitForCompletion(of: pending) == .succeeded)
+    await observer.waitForInvalidation()
+    #expect(await session.tasks().isEmpty)
+  }
+
   @Test("operation stream denies ambient authentication except server trust evaluation")
   func operationStreamAuthenticationDisposition() {
     #expect(
@@ -1423,6 +1496,7 @@ private enum AgentHTTPStubPlan: Sendable {
   case http(statusCode: Int, headers: [String: String] = [:], bodyChunks: [Data])
   case failure(secret: String)
   case blockUntilStopped
+  case blockUntilReleased
 }
 
 private struct AgentHTTPStubState: Sendable {
@@ -1431,9 +1505,12 @@ private struct AgentHTTPStubState: Sendable {
   var capturedRequests: [CapturedAgentHTTPRequest] = []
   var stopCount = 0
   var stopWaiters: [CheckedContinuation<Void, Never>] = []
+  var startCount = 0
+  var startWaiters: [CheckedContinuation<Void, Never>] = []
+  var blockedProtocols: [ObjectIdentifier: AgentHTTPStubURLProtocol] = [:]
 }
 
-private final class AgentHTTPStubURLProtocol: URLProtocol {
+private final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
   private static let state = Mutex(AgentHTTPStubState())
 
   static func reset(
@@ -1471,16 +1548,47 @@ private final class AgentHTTPStubURLProtocol: URLProtocol {
     }
   }
 
+  static func waitForStart() async {
+    await withCheckedContinuation { continuation in
+      let alreadyStarted = state.withLock { state in
+        if state.startCount > 0 {
+          return true
+        }
+        state.startWaiters.append(continuation)
+        return false
+      }
+      if alreadyStarted {
+        continuation.resume()
+      }
+    }
+  }
+
+  static func releaseBlockedRequests() {
+    let protocols = state.withLock { state in
+      let protocols = Array(state.blockedProtocols.values)
+      state.blockedProtocols.removeAll()
+      return protocols
+    }
+    for protocolInstance in protocols {
+      protocolInstance.finishSuccessfully()
+    }
+  }
+
   override class func canInit(with request: URLRequest) -> Bool { true }
 
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
     let captured = CapturedAgentHTTPRequest(request)
-    let plan = Self.state.withLock { state -> AgentHTTPStubPlan? in
+    let result = Self.state.withLock { state -> (AgentHTTPStubPlan?, [CheckedContinuation<Void, Never>]) in
       state.capturedRequests.append(captured)
-      return state.plansByRequestBody[captured.body] ?? state.defaultPlan
+      state.startCount += 1
+      let waiters = state.startWaiters
+      state.startWaiters.removeAll()
+      return (state.plansByRequestBody[captured.body] ?? state.defaultPlan, waiters)
     }
+    for waiter in result.1 { waiter.resume() }
+    let plan = result.0
     guard let plan else {
       client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
       return
@@ -1511,10 +1619,13 @@ private final class AgentHTTPStubURLProtocol: URLProtocol {
       )
     case .blockUntilStopped:
       break
+    case .blockUntilReleased:
+      Self.state.withLock { $0.blockedProtocols[ObjectIdentifier(self)] = self }
     }
   }
 
   override func stopLoading() {
+    _ = Self.state.withLock { $0.blockedProtocols.removeValue(forKey: ObjectIdentifier(self)) }
     let waiters = Self.state.withLock { state in
       state.stopCount += 1
       defer { state.stopWaiters.removeAll() }
@@ -1522,6 +1633,96 @@ private final class AgentHTTPStubURLProtocol: URLProtocol {
     }
     for waiter in waiters {
       waiter.resume()
+    }
+  }
+
+  private func finishSuccessfully() {
+    guard let response = HTTPURLResponse(
+      url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil
+    ) else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+private enum AgentSessionTaskCompletion: Equatable, Sendable {
+  case succeeded
+  case failed(domain: String, code: Int)
+}
+
+private final class AgentSessionCloseObserver: NSObject, URLSessionTaskDelegate {
+  private struct State: Sendable {
+    var completions: [Int: AgentSessionTaskCompletion] = [:]
+    var completionWaiters: [
+      Int: [CheckedContinuation<AgentSessionTaskCompletion, Never>]
+    ] = [:]
+    var invalidated = false
+    var invalidationWaiters: [CheckedContinuation<Void, Never>] = []
+  }
+
+  private let state = Mutex(State())
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didCompleteWithError error: Error?
+  ) {
+    let completion: AgentSessionTaskCompletion
+    if let error {
+      let nsError = error as NSError
+      completion = .failed(domain: nsError.domain, code: nsError.code)
+    } else {
+      completion = .succeeded
+    }
+    let waiters = state.withLock { state in
+      state.completions[task.taskIdentifier] = completion
+      defer { state.completionWaiters[task.taskIdentifier] = nil }
+      return state.completionWaiters[task.taskIdentifier] ?? []
+    }
+    for waiter in waiters { waiter.resume(returning: completion) }
+  }
+
+  func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+    let waiters = state.withLock { state in
+      state.invalidated = true
+      defer { state.invalidationWaiters.removeAll() }
+      return state.invalidationWaiters
+    }
+    for waiter in waiters { waiter.resume() }
+  }
+
+  func waitForCompletion(of task: URLSessionTask) async -> AgentSessionTaskCompletion {
+    await withCheckedContinuation { continuation in
+      let completion: AgentSessionTaskCompletion? = state.withLock { state in
+        if let completion = state.completions[task.taskIdentifier] {
+          return completion
+        }
+        state.completionWaiters[task.taskIdentifier, default: []].append(continuation)
+        return nil
+      }
+      if let completion { continuation.resume(returning: completion) }
+    }
+  }
+
+  func waitForInvalidation() async {
+    await withCheckedContinuation { continuation in
+      let alreadyInvalidated = state.withLock { state in
+        if state.invalidated { return true }
+        state.invalidationWaiters.append(continuation)
+        return false
+      }
+      if alreadyInvalidated { continuation.resume() }
+    }
+  }
+}
+
+private extension URLSession {
+  func tasks() async -> [URLSessionTask] {
+    await withCheckedContinuation { continuation in
+      getAllTasks { continuation.resume(returning: $0) }
     }
   }
 }
