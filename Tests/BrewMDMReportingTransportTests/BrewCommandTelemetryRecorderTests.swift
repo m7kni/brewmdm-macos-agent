@@ -5,6 +5,31 @@ import Testing
 
 @Suite("Brew command telemetry recorder")
 struct BrewCommandTelemetryRecorderTests {
+  @Test("accepts only exact versioned user-origin handoff records")
+  func exactUserOriginHandoffDecoding() {
+    let accepted = BrewCommandObservationV1.decode(Data([1, 0, 0]))
+    #expect(accepted?.subcommand == BrewMDMBrewSubcommand.allCases[0])
+    #expect(accepted?.argumentShape == BrewMDMBrewArgumentShape.allCases[0])
+    #expect(BrewCommandObservationV1.decode(Data([1, 0])) == nil)
+    #expect(BrewCommandObservationV1.decode(Data([2, 0, 0])) == nil)
+    #expect(BrewCommandObservationV1.decode(Data([1, 255, 0])) == nil)
+    #expect(BrewCommandObservationV1.decode(Data([1, 0, 255])) == nil)
+  }
+
+  @Test("user-origin state is durable separately and contains no raw text")
+  func userOriginStateIsSeparate() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let recorder = BrewCommandTelemetryRecorder.userOrigin(directory: directory)
+    recorder.record(observation: .init(
+      subcommand: .install,
+      argumentShape: .singlePackage
+    ))
+    #expect(recorder.snapshot().counters.count == 1)
+    let bytes = try Data(contentsOf: directory.appendingPathComponent("brew-command-user-origin-telemetry.v1.json"))
+    #expect(!String(decoding: bytes, as: UTF8.self).contains("sensitive-package-name"))
+  }
+
   @Test("uses closed vocabulary, retains no argument text, and survives restart")
   func closedVocabularyAndRestart() throws {
     let directory = try temporaryDirectory()

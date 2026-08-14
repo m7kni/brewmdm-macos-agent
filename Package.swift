@@ -233,7 +233,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMCommandObserver",
-            dependencies: ["BrewMDMBuild"],
+            dependencies: [
+                "BrewMDMBuild",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ],
             path: "Sources/BrewMDMCommandObserver"
         ),
         .executableTarget(

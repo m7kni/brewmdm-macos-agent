@@ -1,11 +1,11 @@
 ---
 id: BMA-0005
 title: 'Ship brew command telemetry: containment gate plus PATH shim'
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 19:35'
+updated_date: '2026-08-14 19:40'
 labels:
   - telemetry
   - path-shim
@@ -79,4 +79,12 @@ Do this **before** any signed test build. A signed build carrying an inert shim 
 Telemetry stays detached from the invocation disposition, as wave 33 established: a reporting outage must not alter or delay brew behaviour.
 
 Wave 34 frozen receiver/handoff seam. The unprivileged observer sends one exact 3-byte Unix datagram to /private/var/run/brewmdm/command-observation.v1.sock: byte 0 is record version 1; byte 1 is the zero-based index in the pinned generated BrewMDMBrewSubcommand.allCases declaration order; byte 2 is the zero-based index in BrewMDMBrewArgumentShape.allCases. Any other length, version, or index is dropped without logging source bytes. The observer reads the launcher's NUL-delimited stdin only after it can open the fixed socket, maps command text immediately to the closed generated enum (unknown to other), maps only argument shape, sends once, and retains no source text. The daemon owns a non-blocking datagram receiver, timestamps receipt, and writes accepted values to a separate user-origin BrewCommandTelemetryRecorder file so BrewMDM-owned activity cannot prove shim availability. The user-origin reporter uses a distinct consumer route with the unchanged BrewCommandTelemetryV1 body. No protocol revision, Mach service, privilege path, disposition dependency, signed build, or host mutation is authorised. Remaining lifecycle, collision, receiver composition, and reporting are reclassified to EXECUTION.
+
+Wave 34 execution parked at the two-attempt boundary. Retained coherent source partial: the observer now opens the fixed Unix datagram socket before reading stdin, immediately maps NUL-delimited argv to the pinned closed subcommand and argument-shape enums, and emits the frozen 3-byte record; exact-length/version/index decoding and a physically separate user-origin recorder filename are implemented. Observed RED: the focused recorder suite failed because BrewCommandObservationV1 and userOrigin recorder state did not exist. Observed GREEN: swift test --no-parallel --filter BrewCommandTelemetryRecorderTests passed 6 tests, including malformed-record refusal, separate durable user state, existing restart survival, and outage bounds. A receiver/composition attempt then hit a Swift buffer-exclusivity compile error; it was removed instead of taking a third attempt. Unproven and still required: bounded daemon socket bind/drain, detached user-origin reporting to the distinct server route, lifecycle and collision reconciliation, external-manager skip, availability reasons, launcher failure matrix, and signed/on-device proof. Resume after BMC-0006 has an explicitly pre-assigned schema number: fix receiver buffer-count exclusivity test-first, compose the receiver and distinct route, then continue lifecycle/collision work.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked with a proven package-ready partial: frozen 3-byte handoff encoding/decoding, socket-before-stdin observer ordering, and separate durable user-origin recorder state. Receiver composition failed to compile on buffer exclusivity at the two-attempt boundary and was removed. Resume only after the control-plane schema identifier is pre-assigned; first implement and test the bounded receiver, then distinct reporting and lifecycle/collision/unavailable behavior. No signed build, install, host, or live proof was attempted.
+<!-- SECTION:FINAL_SUMMARY:END -->

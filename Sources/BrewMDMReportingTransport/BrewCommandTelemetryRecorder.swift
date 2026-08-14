@@ -21,11 +21,25 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
   private let now: @Sendable () -> Date
   private var state: State
 
-  public init(directory: URL, now: @escaping @Sendable () -> Date = Date.init) {
-    self.url = directory.appendingPathComponent("brew-command-telemetry.v1.json")
+  public init(directory: URL, filename: String = "brew-command-telemetry.v1.json", now: @escaping @Sendable () -> Date = Date.init) {
+    self.url = directory.appendingPathComponent(filename)
     self.now = now
     let current = now()
     self.state = Self.load(from: url) ?? State(windowStartedAt: current, truncated: false, counters: [:])
+  }
+
+  /// User-origin state is intentionally physically distinct from commands the
+  /// daemon executes, so the latter can never make the PATH stream look live.
+  public static func userOrigin(directory: URL, now: @escaping @Sendable () -> Date = Date.init) -> BrewCommandTelemetryRecorder {
+    BrewCommandTelemetryRecorder(
+      directory: directory,
+      filename: "brew-command-user-origin-telemetry.v1.json",
+      now: now
+    )
+  }
+
+  public func record(observation: BrewCommandObservationV1) {
+    record(command: observation.subcommand.rawValue, arguments: Self.arguments(for: observation.argumentShape))
   }
 
   /// Records a command best-effort. A local telemetry write failure is dropped
@@ -96,6 +110,16 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
     case (0, 1): return .singlePackage
     case (0, _): return .multiplePackages
     default: return .mixed
+    }
+  }
+
+  private static func arguments(for shape: BrewMDMBrewArgumentShape) -> [String] {
+    switch shape {
+    case .none: []
+    case .flagsOnly: ["-"]
+    case .singlePackage: ["value"]
+    case .multiplePackages: ["value", "value"]
+    case .mixed: ["-", "value"]
     }
   }
 
