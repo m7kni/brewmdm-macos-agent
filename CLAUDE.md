@@ -12,13 +12,27 @@ The campaign model, standing constraints and wave procedures are the two board d
 waves — so **count it, never trust a written number**:
 
 ```sh
-rg --hidden -io -F <sha> . | wc -l
+rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
 ```
+
+**The two exclusions are new, and without them the command over-reports — corrected 2026-08-14.**
+It used to read `rg --hidden -io -F <sha> . | wc -l`, which returned exactly 37. Since the Backlog.md
+migration it returns **44**: three task files and two archived issues mention the outgoing revision.
+Those seven occurrences are records of what an earlier wave pinned, and both are places you must not
+rewrite — archived history would be falsified, and task markdown is CLI-owned. Excluding them gives
+the true 14 files and 37 pins. Measured against `f4fe5cdc34e95776251a5255013d8d83cedc80ba` while
+repinning to `a7e05730ce22121150627131c719d79f885b381d`.
+
+The failure this prevents is not a stall on the wrong number: it is a `sed` across the raw match list
+rewriting the SHA inside archived issues and tracker tasks.
 
 Both flags are load-bearing and both have already cost a half-landed repin:
 
 - **`-i`** — a case-sensitive sweep returned **35** against the true 37 on 2026-08-14, leaving two
-  pins stale while the repin looked complete.
+  pins stale while the repin looked complete. It did **not** reproduce on the
+  `f4fe5cd` → `a7e0573` repin later that day, where case-sensitive and case-insensitive both
+  returned 44: every occurrence was already lowercase. Keep `-i` regardless — it costs nothing and
+  the one time it mattered it was invisible.
 - **`--hidden`** — `rg` skips dot-directories by default, and `.github/workflows/ci.yml` alone holds
   11 pins with `release-package.yml` holding 10. That is 21 of the 37 invisible without it.
 

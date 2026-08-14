@@ -4,6 +4,7 @@ title: Implement the seven approved daemon status enrichment asks
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-14 17:56'
 labels:
   - companion-app
   - status-seam
@@ -59,3 +60,27 @@ Migrated from GitHub issue #22; full original at docs/history/issues/0022.md.
 - [ ] #6 Ask 6 — installed version strings reaching the app.
 - [ ] #7 Ask 7 — status transition log.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+## Protocol half of asks 1, 3, 5, 6, 7 is cut (2026-08-14, assistant, not a wave)
+
+protocol `a7e05730ce22121150627131c719d79f885b381d` (CI 31824917078 green) carries every protocol surface these five asks need. Batch document: `protocol/docs/protocol-batch-2026-08-14-companion-enrichment.md`. Both consumers repinned in lockstep: control-plane `8ccaca4e17bcb20b26e568bb594dc941714d2614` (CI 31825035695), macos-agent `2bc061ad0919a3428334674536ca850c31b84dfd` (CI 31825651114). Deployed and verified on stage.
+
+**No acceptance criterion is ticked.** The cut unblocks implementation; it delivers none of it. Nothing in either consumer reads a new bound or the new payload member.
+
+Bounds now in `companion-app-runtime-limits.v1.json`, frozen at the values this task proposed: `operationHistoryEntryCount` 100 (ask 1), `catalogueSnapshotCacheEntries` 1 and `catalogueSnapshotCacheMaxAgeSeconds` 900 (ask 3), `installedVersionEntryCount` 20000 and `installedVersionStringBytes` 256 (ask 6), `statusTransitionEntryCount` 100 and `statusTransitionTextBytes` 512 (ask 7).
+
+### Correction: ask 5 does NOT touch the signing path
+
+This task recorded that an administrator contact 'makes it a change to `effectivePolicySignedFrames` and the policy-signing path, the highest-blast-radius surface in the system'. **That was WRONG**, and it is worth keeping the framing because the belief was reasonable and it is what kept ask 5 out of an earlier batch: a signed field sounds like a signing change.
+
+The ten effective-policy signature frames terminate at the canonical payload digest and length (`typescript/src/effective-policy.ts` `parseEffectivePolicySignedBytesV2`, frames 0-9). Payload members are therefore signed through `canonicalPayloadSha256` and never appear as frames. `administratorContact` went in as an optional closed member of the payload, `effectivePolicySignedFrames` stayed 10, and no signing or verification code changed. `vectors/valid/effective-policy-v2.json` is unchanged byte for byte including its signatures, which is the evidence.
+
+Shape frozen as `{ "email": ... }` — a closed object, one required member, 254-byte cap in `effective-policy-limits.v1.json`, conservative ASCII grammar requiring at least two lowercase DNS labels. `displayName`, a URL, a telephone number and any per-device override were deliberately excluded as attacker-useful free text shown to a user with nothing requiring them; each can be added additively later.
+
+### Still open on this task
+
+Ask 2 (progress) needs an assessment of whether Homebrew's categorical output distinguishes phases before any enum can be cut; if it does not, it closes as not-implementable. Ask 4 is a control-plane HTTP receipt contract, not a `brewmdm/protocol` change, and was excluded on that basis.
+<!-- SECTION:NOTES:END -->
