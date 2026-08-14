@@ -92,9 +92,21 @@ esac
 EOF
 chmod 700 "$fake_launchctl"
 
-if BREWMDM_TEST_LAUNCHD_STATE="$state" BREWMDM_TEST_LAUNCHD_FAIL_ONCE="$fail_once" \
-    BREWMDM_TEST_IDENTIFIER_PREFIX="$identifier_prefix" \
-    "$temporary_root/postinstall" ignored ignored /; then
+run_postinstall_with_lifecycle_status() {
+    script=$1
+    lifecycle_status=$2
+    printf '#!/bin/sh\nexit %s\n' "$lifecycle_status" > "$temporary_root/lifecycle"
+    chmod 700 "$temporary_root/lifecycle"
+    BREWMDM_TEST_LAUNCHD_STATE="$state" BREWMDM_TEST_LAUNCHD_FAIL_ONCE="$fail_once" \
+        BREWMDM_TEST_IDENTIFIER_PREFIX="$identifier_prefix" \
+        "$script" ignored ignored /
+}
+
+set +e
+run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 0
+bootstrap_status=$?
+set -e
+if [ "$bootstrap_status" -eq 0 ]; then
     echo 'postinstall unexpectedly hid injected bootstrap failure' >&2
     exit 1
 fi
@@ -107,9 +119,7 @@ done
 # A normal upgrade with the GUI job already loaded must replace it rather than
 # failing bootstrap with "service already loaded".
 : > "$fail_once"
-BREWMDM_TEST_LAUNCHD_STATE="$state" BREWMDM_TEST_LAUNCHD_FAIL_ONCE="$fail_once" \
-    BREWMDM_TEST_IDENTIFIER_PREFIX="$identifier_prefix" \
-    "$temporary_root/postinstall" ignored ignored /
+run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 0
 grep -Fx "$identifier_prefix.user-agent" "$state" >/dev/null
 
 # A job that never finishes tearing down must fail with the distinct code rather
@@ -155,5 +165,36 @@ if [ "$wrong_domain_status" -eq 0 ]; then
     echo 'launchctl fake accepted a root LaunchDaemon in a GUI domain' >&2
     exit 1
 fi
+
+# The EXIT trap must restore every variant-derived service while preserving the
+# failure from the lifecycle executable. This is deliberately exercised once
+# against a no-compensation mutant so the assertion cannot pass only because
+# the original harness never injected a lifecycle failure.
+assert_lifecycle_failure_compensates() {
+    script=$1
+    : > "$state"
+    set +e
+    run_postinstall_with_lifecycle_status "$script" 42
+    lifecycle_status=$?
+    set -e
+    [ "$lifecycle_status" -eq 42 ] || return 1
+    for suffix in root-helper daemon containment apply user-agent
+    do
+        grep -Fx "$identifier_prefix.$suffix" "$state" >/dev/null || return 1
+    done
+}
+
+no_compensation_postinstall="$temporary_root/postinstall-no-compensation"
+sed "s#trap 'recover_fixed_services || true' EXIT HUP INT TERM#trap - EXIT HUP INT TERM#" \
+    "$temporary_root/postinstall" > "$no_compensation_postinstall"
+chmod 700 "$no_compensation_postinstall"
+if assert_lifecycle_failure_compensates "$no_compensation_postinstall"; then
+    echo 'postinstall lifecycle-compensation mutant unexpectedly passed' >&2
+    exit 1
+fi
+echo 'red: lifecycle-compensation mutant was rejected'
+
+assert_lifecycle_failure_compensates "$temporary_root/postinstall"
+echo 'green: lifecycle failure preserves status and restores variant services'
 
 echo 'service bootstrap compensation passed'

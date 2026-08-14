@@ -21,10 +21,21 @@ esac
 # Package receipt identifiers are distinct, but PackageKit can still replace
 # shared payload paths. Refuse a cross-variant overwrite before it touches any
 # installed binary.
-if /usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1; then
-    /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'
-    exit 65
-fi
+set +e
+/usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1
+receipt_status=$?
+set -e
+case "$receipt_status" in
+    0)
+        /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'
+        exit 65
+        ;;
+    1) ;;
+    *)
+        /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: unable to inspect existing package receipts; refusing install.'
+        exit 65
+        ;;
+esac
 
 # Missing or malformed metadata on an existing bundle also fails closed.
 check_installed_variant() {

@@ -22,6 +22,7 @@ Scripts/resolve-protocol-root.test.sh
 Scripts/normalize-endpoint-update-window.test.sh
 Scripts/check-containment-composition.test.sh
 Scripts/check-license.sh
+Scripts/test-brew-command-path-shim.sh
 Installer/test-brewmdm-uninstall.sh
 Installer/test-service-bootstrap.sh
 swift test --no-parallel

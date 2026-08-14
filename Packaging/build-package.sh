@@ -102,9 +102,10 @@ case "$package_scripts" in
     *) exit 64 ;;
 esac
 trap '/bin/rm -rf -- "$compiled_variant_directory" "$package_scripts"' EXIT HUP INT TERM
-/usr/bin/sed "s/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g" \
-    "$repo_root/Installer/preinstall" | \
-    /usr/bin/sed "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$product_identifier_prefix/g" \
+/usr/bin/sed \
+    -e "s/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g" \
+    -e "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$product_identifier_prefix/g" \
+    "$repo_root/Installer/preinstall" \
     > "$package_scripts/preinstall"
 /usr/bin/sed "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$product_identifier_prefix/g" \
     "$repo_root/Installer/postinstall" > "$package_scripts/postinstall"

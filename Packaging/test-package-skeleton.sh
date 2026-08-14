@@ -10,6 +10,68 @@ case "$temporary_root" in
 esac
 trap 'status=$?; rm -rf -- "$temporary_root"; exit "$status"' EXIT HUP INT TERM
 
+production_gap_status=0
+
+assert_no_tree_literal() {
+    literal=$1
+    shift
+    inventory="$temporary_root/tree-inventory"
+
+    if ! /usr/bin/find "$@" -print > "$inventory"; then
+        echo "package path scan failed" >&2
+        exit 1
+    fi
+    set +e
+    /usr/bin/grep -F "$literal" "$inventory" >/dev/null
+    status=$?
+    set -e
+    case "$status" in
+        0) echo "forbidden package path found: $literal" >&2; exit 1 ;;
+        1) ;;
+        *) echo "package path match failed (exit $status)" >&2; exit 1 ;;
+    esac
+
+    set +e
+    /usr/bin/grep -R -a -F "$literal" "$@" >/dev/null
+    status=$?
+    set -e
+    case "$status" in
+        0) echo "forbidden package content found: $literal" >&2; exit 1 ;;
+        1) ;;
+        *) echo "package content scan failed (exit $status)" >&2; exit 1 ;;
+    esac
+}
+
+if (assert_no_tree_literal uk.brewmdm "$temporary_root/missing-scan-root") 2>/dev/null; then
+    echo 'negative package scan accepted a scan error' >&2
+    exit 1
+fi
+
+# Execute the production script-generation block with its first input absent.
+# The preinstall render must fail instead of being masked by later work.
+missing_source_root="$temporary_root/missing-preinstall-source"
+missing_source_output="$temporary_root/missing-preinstall-output"
+missing_source_driver="$temporary_root/missing-preinstall-driver"
+/bin/mkdir -p "$missing_source_root/Installer" "$missing_source_output"
+/bin/cp "$repo_root/Installer/postinstall" "$missing_source_root/Installer/postinstall"
+/usr/bin/sed -n \
+    '/^package_scripts=.*mktemp/,/^\/bin\/chmod 755 "$package_scripts\/preinstall" "$package_scripts\/postinstall"/p' \
+    "$repo_root/Packaging/build-package.sh" > "$missing_source_driver"
+test -s "$missing_source_driver"
+set +e
+BREWMDM_PACKAGE_OUTPUT="$missing_source_output" \
+BREWMDM_BUILD_VARIANT=production \
+repo_root="$missing_source_root" \
+product_identifier_prefix=app.brewmdm \
+compiled_variant_directory="$temporary_root/missing-preinstall-compiled-variant" \
+    /bin/sh -eu "$missing_source_driver" 2> "$temporary_root/missing-preinstall.stderr"
+missing_source_status=$?
+set -e
+if [ "$missing_source_status" -eq 0 ]; then
+    echo 'build-package script generation accepted a missing preinstall source' >&2
+    production_gap_status=1
+fi
+
 apply_plist_template="$repo_root/Launchd/uk.brewmdm.apply.plist"
 test -f "$apply_plist_template"
 /usr/bin/plutil -lint "$apply_plist_template" >/dev/null
@@ -113,6 +175,14 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleIsRelocatable' "$component_pl
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleHasStrictIdentifier' "$component_plist")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_plist")" = upgrade
 
+protocol_checkout=$("$repo_root/Scripts/resolve-protocol-root.sh")
+protocol_checkout=$(CDPATH= cd -- "$protocol_checkout" && pwd -P)
+protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")
+if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
+    echo "resolved protocol checkout revision does not match Package.resolved" >&2
+    exit 1
+fi
+
 BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release
 release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
 for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
@@ -127,26 +197,26 @@ done
 # compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
 # object to differ byte-for-byte before asking the packager to reject it.
 test_build_root="$temporary_root/test-variant-build"
-BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --scratch-path "$test_build_root" -c release
-test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
+swiftpm_config="$temporary_root/swiftpm-config"
+/bin/mkdir -p "$swiftpm_config"
+/usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
+    --original https://github.com/brewmdm/protocol.git \
+    --mirror "file://$protocol_checkout"
+BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache --skip-update \
+    --config-path "$swiftpm_config" --scratch-path "$test_build_root" -c release
+test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache --skip-update \
+    --config-path "$swiftpm_config" --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
 if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
     echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2
     exit 1
 fi
 
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
-BREWMDM_BUILD_VARIANT=production /usr/bin/swift package show-dependencies --format json > "$protocol_dependency_graph"
+BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \
+    --scratch-path "$test_build_root" show-dependencies --format json > "$protocol_dependency_graph"
 test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
-protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
-protocol_checkouts_root=$(CDPATH= cd -- "$repo_root/.build/checkouts" && pwd -P)
-case "$protocol_checkout" in
-    "$protocol_checkouts_root"/*) ;;
-    *) echo "unexpected protocol checkout path: $protocol_checkout" >&2; exit 1 ;;
-esac
-protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")
-if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
+test_protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
+if [ "$(git -C "$test_protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
     echo "protocol checkout revision does not match Package.resolved" >&2
     exit 1
 fi
@@ -232,9 +302,22 @@ preinstall_diagnostic='preinstall: /opt/homebrew missing or not a real Homebrew 
 preinstall_test_script="$temporary_root/preinstall"
 homebrew_prefix="$temporary_root/homebrew"
 receipt_database="$temporary_root/package-receipts"
+pkgutil_fake="$temporary_root/pkgutil"
+installer_state_root="$temporary_root/installer-state"
 installed_app="$temporary_root/installed/BrewMDM.app"
 installed_daemon="$temporary_root/installed/BrewMDMDaemon.app"
 installed_containment="$temporary_root/installed/BrewMDMContainment.app"
+
+/bin/sh -c 'printf "%s\n" \
+    "#!/bin/sh" \
+    "case \${BREWMDM_TEST_PKGUTIL_MODE:-database} in" \
+    "    present) exit 0 ;;" \
+    "    absent) exit 1 ;;" \
+    "    error) exit 74 ;;" \
+    "    database) exec /usr/bin/grep -Fx \"\$2\" \"\$BREWMDM_TEST_RECEIPT_DATABASE\" ;;" \
+    "    *) exit 64 ;;" \
+    "esac" > "$1"' ignored "$pkgutil_fake"
+/bin/chmod 755 "$pkgutil_fake"
 
 prepare_preinstall_test_script() {
     incoming_variant=${1:-production}
@@ -246,7 +329,8 @@ prepare_preinstall_test_script() {
     /usr/bin/sed \
         -e "s/__BREWMDM_BUILD_VARIANT__/$incoming_variant/g" \
         -e "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$incoming_identifier_prefix/g" \
-        -e "s#/usr/sbin/pkgutil --pkg-info \"\$other_package_identifier\"#/usr/bin/grep -Fx \"\$other_package_identifier\" \"$receipt_database\"#" \
+        -e "s#/usr/sbin/pkgutil#$pkgutil_fake#g" \
+        -e "s#/private/var/db/brewmdm-installer#$installer_state_root#g" \
         -e "s#/Applications/BrewMDM.app#$installed_app#g" \
         -e "s#/Library/Application Support/BrewMDM/BrewMDMDaemon.app#$installed_daemon#g" \
         -e "s#/Library/Application Support/BrewMDM/BrewMDMContainment.app#$installed_containment#g" \
@@ -262,7 +346,9 @@ expect_preinstall_homebrew_failure() {
     stderr_path="$temporary_root/preinstall-$test_name.stderr"
 
     set +e
-    "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
+    BREWMDM_TEST_PKGUTIL_MODE=absent \
+    BREWMDM_TEST_RECEIPT_DATABASE="$receipt_database" \
+        "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
     status=$?
     set -e
 
@@ -291,7 +377,9 @@ expect_preinstall_cross_variant_receipt_failure() {
     prepare_preinstall_test_script "$incoming_variant"
 
     set +e
-    "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
+    BREWMDM_TEST_PKGUTIL_MODE=present \
+    BREWMDM_TEST_RECEIPT_DATABASE="$receipt_database" \
+        "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
     status=$?
     set -e
 
@@ -319,7 +407,9 @@ expect_preinstall_same_variant_receipt_to_pass_receipt_guard() {
     prepare_preinstall_test_script "$incoming_variant"
 
     set +e
-    "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
+    BREWMDM_TEST_PKGUTIL_MODE=absent \
+    BREWMDM_TEST_RECEIPT_DATABASE="$receipt_database" \
+        "$preinstall_test_script" ignored ignored / >/dev/null 2>"$stderr_path"
     status=$?
     set -e
 
@@ -353,6 +443,23 @@ expect_preinstall_cross_variant_receipt_failure production test
 expect_preinstall_cross_variant_receipt_failure test production
 expect_preinstall_same_variant_receipt_to_pass_receipt_guard production
 
+prepare_preinstall_test_script production
+set +e
+BREWMDM_TEST_PKGUTIL_MODE=error \
+BREWMDM_TEST_RECEIPT_DATABASE="$receipt_database" \
+    "$preinstall_test_script" ignored ignored / >/dev/null \
+    2> "$temporary_root/preinstall-pkgutil-error.stderr"
+pkgutil_error_status=$?
+set -e
+if [ "$pkgutil_error_status" -ne 65 ] || \
+    ! /usr/bin/grep -F \
+        'preinstall: unable to inspect existing package receipts; refusing install.' \
+        "$temporary_root/preinstall-pkgutil-error.stderr" >/dev/null
+then
+    echo 'preinstall accepted a pkgutil operational error as receipt absence' >&2
+    production_gap_status=1
+fi
+
 : > "$receipt_database"
 /bin/rm -rf -- "$installed_app" "$installed_daemon" "$installed_containment"
 /bin/mkdir -p "$installed_app/Contents"
@@ -360,7 +467,10 @@ expect_preinstall_same_variant_receipt_to_pass_receipt_guard production
 /usr/bin/plutil -insert BrewMDMBuildVariant -string test "$installed_app/Contents/Info.plist"
 prepare_preinstall_test_script
 set +e
-"$preinstall_test_script" ignored ignored / >/dev/null 2>"$temporary_root/preinstall-variant.stderr"
+BREWMDM_TEST_PKGUTIL_MODE=absent \
+BREWMDM_TEST_RECEIPT_DATABASE="$receipt_database" \
+    "$preinstall_test_script" ignored ignored / >/dev/null \
+    2>"$temporary_root/preinstall-variant.stderr"
 status=$?
 set -e
 test "$status" -eq 65
@@ -652,13 +762,13 @@ check_extracted_containment_plist
 check_extracted_root_helper_plist
 check_extracted_plist /Library/LaunchAgents/app.brewmdm.user-agent.plist
 
-if /usr/bin/find "$expanded/Payload" "$expanded/Scripts" -print | \
-    /usr/bin/grep -F 'uk.brewmdm' >/dev/null
-then
-    exit 1
-fi
-if /usr/bin/grep -R -a -F 'uk.brewmdm' "$expanded/Payload" "$expanded/Scripts" >/dev/null; then
-    exit 1
+assert_no_tree_literal uk.brewmdm "$expanded/Payload" "$expanded/Scripts"
+assert_no_tree_literal __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__ \
+    "$expanded/Payload" "$expanded/Scripts"
+
+if [ "$production_gap_status" -ne 0 ]; then
+    echo 'package skeleton reached the expected production-gap boundary' >&2
+    exit "$production_gap_status"
 fi
 
 echo 'package skeleton passed'
