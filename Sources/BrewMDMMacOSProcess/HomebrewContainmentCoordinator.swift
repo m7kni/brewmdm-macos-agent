@@ -503,7 +503,8 @@ package actor HomebrewContainmentCoordinator:
 
     package func executeTapOperation(
         _ offer: TapOperationOfferV1, acceptedStartPreState: Data, fixedPlanBytes: Data,
-        recorder: any TapAttemptEventRecording = NoTapAttemptEventRecorder()
+        recorder: any TapAttemptEventRecording = NoTapAttemptEventRecorder(),
+        finalTargetBindingProvider: any HomebrewContainmentRemoteTargetBindingProviding
     ) async throws -> Data {
         guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
         guard let tapExecutor else { throw HomebrewContainmentCoordinatorError.invalidState }
@@ -520,6 +521,42 @@ package actor HomebrewContainmentCoordinator:
             try reconcileTapReport(report, offer: offer, recorder: recorder)
             return try canonicalTapReportBytes(report)
         }
+
+        let finalTargetMatches: Bool
+        do {
+            let binding = try await finalTargetBindingProvider.currentTargetBinding()
+            finalTargetMatches = binding.endpointID == offer.targetBinding.endpointId
+                && binding.deviceKeyID == offer.targetBinding.deviceKeyId
+                && binding.deviceKeyFingerprint == offer.targetBinding.deviceKeyFingerprint
+                && binding.authorityVersion == offer.targetBinding.authorityVersion
+        } catch {
+            finalTargetMatches = false
+        }
+        let finalPolicy: PolicyEnforcementContext?
+        do {
+            finalPolicy = try await policyProvider.enforcementContext()
+        } catch {
+            finalPolicy = nil
+        }
+        guard let finalPolicy,
+              finalPolicy.effectiveRevision == offer.policyIdentity.effectiveRevision,
+              finalPolicy.authenticatedEnvelopeDigest
+                == offer.policyIdentity.authenticatedEnvelopeDigest,
+              finalPolicy.evaluator.allowsTap(offer.tap.name)
+        else {
+            return try retainTapLaunchRefusal(
+                offer: offer, acceptedStartPreState: acceptedStartPreState,
+                fixedPlanBytes: fixedPlanBytes, outcome: .policyUnavailableOrCorrupt,
+                recorder: recorder
+            )
+        }
+        guard finalTargetMatches else {
+            return try retainTapLaunchRefusal(
+                offer: offer, acceptedStartPreState: acceptedStartPreState,
+                fixedPlanBytes: fixedPlanBytes, outcome: .targetDenied,
+                recorder: recorder
+            )
+        }
         let succeeded: Bool
         do {
             try await tapExecutor.execute(name: offer.tap.name, remote: offer.tap.gitRemoteURL)
@@ -529,9 +566,31 @@ package actor HomebrewContainmentCoordinator:
         }
         let postState = try? await stateCollector.collect()
         let report = try makeTapReport(
-            offer: offer, policy: policy, preState: preState, postState: postState,
+            offer: offer, policy: finalPolicy, preState: preState, postState: postState,
             outcome: succeeded ? .executedContained : .executionFailedContained
         )
+        try reconcileTapReport(report, offer: offer, recorder: recorder)
+        return try canonicalTapReportBytes(report)
+    }
+
+    private func retainTapLaunchRefusal(
+        offer: TapOperationOfferV1, acceptedStartPreState: Data, fixedPlanBytes: Data,
+        outcome: HomebrewContainmentOutcomeV1, recorder: any TapAttemptEventRecording
+    ) throws -> Data {
+        let report = HomebrewContainmentReportV1(
+            executionId: offer.operationId, containmentOperation: .tapAdd,
+            containmentTarget: .init(kind: .tap, identity: offer.tap.name),
+            effectiveRevision: offer.policyIdentity.effectiveRevision,
+            authenticatedEnvelopeDigest: offer.policyIdentity.authenticatedEnvelopeDigest,
+            planDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                Data(SHA256.hash(data: fixedPlanBytes))
+            ),
+            preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                acceptedStartPreState
+            ),
+            postStateDigest: nil, outcome: outcome, unexpectedChanges: []
+        )
+        _ = try buildHomebrewContainmentReportBytesV1(report)
         try reconcileTapReport(report, offer: offer, recorder: recorder)
         return try canonicalTapReportBytes(report)
     }

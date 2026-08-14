@@ -52,6 +52,7 @@ for executable in \
     BrewMDM \
     brewmdm-user-agent \
     brewmdm-install-lifecycle \
+    brewmdm-command-observer \
     brewmdm-endpoint-apply \
     brewmdm-root-helper \
     brewmdm-cli

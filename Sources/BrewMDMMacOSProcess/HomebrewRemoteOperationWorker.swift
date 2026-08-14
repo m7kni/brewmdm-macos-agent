@@ -64,6 +64,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let committer: HomebrewRemoteOperationJournalCommitter
     private let runner: any HomebrewRemoteOperationWorkerRunning
     private let commandWorker: any HomebrewRemoteCommandWorkerRunning
+    private let commandTelemetryReporter: @Sendable (CommandOfferV1) async -> Void
     private let tapWorker: any HomebrewRemoteTapWorkerRunning
     private let policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
 
@@ -72,13 +73,15 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         committer: HomebrewRemoteOperationJournalCommitter,
         adapter: HomebrewContainmentRemoteOperationAdapter,
         commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker(),
+        commandTelemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void = { _ in },
         tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
             NoPolicyConvergenceRefresher()
     ) {
         self.init(
             client: client, committer: committer, runner: adapter,
-            commandWorker: commandWorker, tapWorker: tapWorker,
+            commandWorker: commandWorker, commandTelemetryReporter: commandTelemetryReporter,
+            tapWorker: tapWorker,
             policyConvergenceRefresher: policyConvergenceRefresher
         )
     }
@@ -88,6 +91,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         committer: HomebrewRemoteOperationJournalCommitter,
         runner: any HomebrewRemoteOperationWorkerRunning,
         commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker(),
+        commandTelemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void = { _ in },
         tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
             NoPolicyConvergenceRefresher()
@@ -96,6 +100,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         self.committer = committer
         self.runner = runner
         self.commandWorker = commandWorker
+        self.commandTelemetryReporter = commandTelemetryReporter
         self.tapWorker = tapWorker
         self.policyConvergenceRefresher = policyConvergenceRefresher
     }
@@ -185,7 +190,11 @@ package struct HomebrewRemoteOperationWorker: Sendable {
 
         switch offer {
         case .command(let command):
-            return await commandWorker.run(command) ? .operationProcessed : recoveryRetry
+            let processed = await commandWorker.run(command)
+            // Reporting is intentionally detached from command processing: a
+            // telemetry outage must not delay or alter the read-only invocation.
+            Task { await commandTelemetryReporter(command) }
+            return processed ? .operationProcessed : recoveryRetry
         case .operation(let operation):
             do {
                 let remoteOperation = try committer.persistReceivedOffer(operation)

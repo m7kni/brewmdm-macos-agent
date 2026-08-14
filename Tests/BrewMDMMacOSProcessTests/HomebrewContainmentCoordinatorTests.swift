@@ -68,7 +68,13 @@ struct HomebrewContainmentCoordinatorTests {
             offer, acceptedStartPreState: acceptedDigest,
             fixedPlanBytes: try buildHomebrewDependencyPlanBytesV3(
                 operation: .tapAdd, target: .init(kind: .tap, identity: offer.tap.name), references: []
-            )
+            ),
+            finalTargetBindingProvider: CompositionTapBindingProvider(bindings: [.init(
+                endpointID: offer.targetBinding.endpointId,
+                deviceKeyID: offer.targetBinding.deviceKeyId,
+                deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
+                authorityVersion: offer.targetBinding.authorityVersion
+            )])
         )
         let report = try decodeHomebrewContainmentReportV1(bytes)
 
@@ -76,6 +82,106 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(report.preStateDigest == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(acceptedDigest))
         #expect(await launcher.count == 0)
         #expect(try latchDirectory.latch().pendingReport() == report)
+    }
+
+    @Test("production tap composition refuses policy revocation at the launch boundary")
+    func productionTapCompositionRefusesLaunchBoundaryPolicyRevocation() async throws {
+        let admitted = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open),
+            allowedTaps: ["acme/tools"]
+        )
+        let revoked = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open),
+            allowedTaps: []
+        )
+        let state = try authoritativeState([])
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x11, count: 32)
+        )
+        let offer = try buildTapOperationOfferV1(.init(
+            operationId: "10000000-0000-4000-8000-000000000031",
+            deliveryAttemptId: "20000000-0000-4000-8000-000000000031",
+            requestDigest: digest,
+            targetBinding: .init(
+                endpointId: "30000000-0000-4000-8000-000000000001",
+                deviceKeyId: "40000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: digest, authorityVersion: 1
+            ),
+            tap: .init(name: "acme/tools", gitRemoteURL: "https://github.com/acme/homebrew-tools"),
+            policyIdentity: .init(
+                effectiveRevision: admitted.effectiveRevision,
+                authenticatedEnvelopeDigest: admitted.authenticatedEnvelopeDigest
+            ), offeredAt: 1, leaseExpiresAt: 100
+        ))
+        let fixture = try ProductionTapCompositionFixture(
+            policy: admitted, state: state, offer: offer, crashAt: nil,
+            policySequence: Array(repeating: admitted, count: 7) + [revoked]
+        )
+
+        #expect(try await fixture.makeWorker().runThrowing(
+            offer, exactOfferBytes: JSONEncoder().encode(offer)
+        ))
+
+        #expect(await fixture.launcher.count == 0)
+        #expect(await fixture.submittedReports().map(\.outcome) == [.policyUnavailableOrCorrupt])
+        #expect(fixture.recorder.events.contains {
+            $0.boundary == .latchReplace && $0.phase == .did
+        })
+        #expect(try fixture.latch.pendingReport() == nil)
+    }
+
+    @Test("production tap composition refuses target authority change at the launch boundary")
+    func productionTapCompositionRefusesLaunchBoundaryTargetAuthorityChange() async throws {
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open),
+            allowedTaps: ["acme/tools"]
+        )
+        let state = try authoritativeState([])
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x11, count: 32)
+        )
+        let offer = try buildTapOperationOfferV1(.init(
+            operationId: "10000000-0000-4000-8000-000000000032",
+            deliveryAttemptId: "20000000-0000-4000-8000-000000000032",
+            requestDigest: digest,
+            targetBinding: .init(
+                endpointId: "30000000-0000-4000-8000-000000000001",
+                deviceKeyId: "40000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: digest, authorityVersion: 1
+            ),
+            tap: .init(name: "acme/tools", gitRemoteURL: "https://github.com/acme/homebrew-tools"),
+            policyIdentity: .init(
+                effectiveRevision: policy.effectiveRevision,
+                authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest
+            ), offeredAt: 1, leaseExpiresAt: 100
+        ))
+        let offeredBinding = HomebrewContainmentRemoteTargetBinding(
+            endpointID: offer.targetBinding.endpointId,
+            deviceKeyID: offer.targetBinding.deviceKeyId,
+            deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
+            authorityVersion: offer.targetBinding.authorityVersion
+        )
+        let changedBinding = HomebrewContainmentRemoteTargetBinding(
+            endpointID: offer.targetBinding.endpointId,
+            deviceKeyID: "40000000-0000-4000-8000-000000000099",
+            deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
+            authorityVersion: offer.targetBinding.authorityVersion + 1
+        )
+        let fixture = try ProductionTapCompositionFixture(
+            policy: policy, state: state, offer: offer, crashAt: nil,
+            bindingSequence: Array(repeating: offeredBinding, count: 3) + [changedBinding]
+        )
+
+        #expect(try await fixture.makeWorker().runThrowing(
+            offer, exactOfferBytes: JSONEncoder().encode(offer)
+        ))
+
+        #expect(await fixture.launcher.count == 0)
+        #expect(await fixture.submittedReports().map(\.outcome) == [.targetDenied])
+        #expect(fixture.recorder.events.contains {
+            $0.boundary == .latchReplace && $0.phase == .did
+        })
+        #expect(try fixture.latch.pendingReport() == nil)
     }
 
     @Test("production tap composition recovers every durable boundary without relaunch")
@@ -2249,21 +2355,30 @@ private final class ProductionTapCompositionFixture: @unchecked Sendable {
         policy: PolicyEnforcementContext,
         state: HomebrewAuthoritativePackageState,
         offer: TapOperationOfferV1,
-        crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)?
+        crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)?,
+        policySequence: [PolicyEnforcementContext]? = nil,
+        bindingSequence: [HomebrewContainmentRemoteTargetBinding]? = nil
     ) throws {
         directory = try ContainmentReportLatchDirectoryFixture()
         recorder = CompositionTapEventRecorder(crashAt: crashAt)
-        policyProvider = PolicyProvider(contexts: [policy])
+        policyProvider = PolicyProvider(contexts: policySequence ?? [policy])
         stateCollector = StateCollector(states: Array(repeating: state, count: 512))
-        bindingProvider = CompositionTapBindingProvider(binding: .init(
+        let offeredBinding = HomebrewContainmentRemoteTargetBinding(
             endpointID: offer.targetBinding.endpointId,
             deviceKeyID: offer.targetBinding.deviceKeyId,
             deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
             authorityVersion: offer.targetBinding.authorityVersion
-        ))
+        )
+        bindingProvider = CompositionTapBindingProvider(
+            bindings: bindingSequence ?? [offeredBinding]
+        )
     }
 
     var latch: DarwinHomebrewContainmentReportLatch { directory.latch() }
+
+    func submittedReports() async -> [HomebrewContainmentReportV1] {
+        await reportSink.reports
+    }
 
     func makeWorker() -> TapOperationJournalWorker {
         let coordinator = HomebrewContainmentCoordinator(
@@ -2288,12 +2403,19 @@ private final class ProductionTapCompositionFixture: @unchecked Sendable {
     }
 }
 
-private struct CompositionTapBindingProvider:
+private actor CompositionTapBindingProvider:
     HomebrewContainmentRemoteTargetBindingProviding
 {
-    let binding: HomebrewContainmentRemoteTargetBinding
+    private var bindings: [HomebrewContainmentRemoteTargetBinding]
 
-    func currentTargetBinding() -> HomebrewContainmentRemoteTargetBinding { binding }
+    init(bindings: [HomebrewContainmentRemoteTargetBinding]) {
+        self.bindings = bindings
+    }
+
+    func currentTargetBinding() throws -> HomebrewContainmentRemoteTargetBinding {
+        guard !bindings.isEmpty else { throw TestBoundaryError.exhausted }
+        return bindings.count == 1 ? bindings[0] : bindings.removeFirst()
+    }
 }
 
 private final class CompositionTapEventRecorder:

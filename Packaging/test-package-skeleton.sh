@@ -132,6 +132,9 @@ fi
 
 build_package_source="$repo_root/Packaging/build-package.sh"
 /usr/bin/grep -Fx \
+    'sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-command-observer" "$product_identifier_prefix.command-observer"' \
+    "$build_package_source" >/dev/null
+/usr/bin/grep -Fx \
     'sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-endpoint-apply" "$product_identifier_prefix.endpoint-apply"' \
     "$build_package_source" >/dev/null
 
@@ -185,7 +188,7 @@ fi
 
 BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release
 release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
-for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
 do
     if [ ! -f "$release_artifacts/$executable" ]; then
         echo "release artifact missing: $release_artifacts/$executable" >&2
@@ -662,6 +665,7 @@ sign_payload "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.ap
 sign_payload "$package_root/Applications/BrewMDM.app" app.brewmdm.app
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-user-agent" app.brewmdm.user-agent
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" app.brewmdm.install-lifecycle
+sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-command-observer" app.brewmdm.command-observer
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-endpoint-apply" app.brewmdm.endpoint-apply
 sign_payload "$package_root/Library/PrivilegedHelperTools/app.brewmdm.root-helper" app.brewmdm.root-helper
 sign_payload "$package_root/usr/local/bin/brewmdm" app.brewmdm.cli
@@ -684,6 +688,9 @@ check_payload_file ./Applications/BrewMDM.app/Contents/Info.plist
 check_payload_file ./Applications/BrewMDM.app/Contents/MacOS/BrewMDM
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-user-agent
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle
+check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-command-observer
+check_payload_file ./Library/Application\ Support/BrewMDM/brew-command-launcher
+check_payload_file ./Library/Application\ Support/BrewMDM/brew-command-tombstone
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-endpoint-apply
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-uninstall
 check_payload_file ./Library/PrivilegedHelperTools/app.brewmdm.root-helper
@@ -704,6 +711,9 @@ check_root_bom_file() {
     test "$(/usr/bin/lsbom -p f/m "$bom" | /usr/bin/grep -Fx "$expected")" = "$expected"
 }
 check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-endpoint-apply' 100755
+check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-command-observer' 100755
+check_root_bom_file './Library/Application Support/BrewMDM/brew-command-launcher' 100755
+check_root_bom_file './Library/Application Support/BrewMDM/brew-command-tombstone' 100755
 check_root_bom_file './Library/LaunchDaemons/app.brewmdm.apply.plist' 100644
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/bundle-version/*)' "$package_info")" = 0
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/relocate/*)' "$package_info")" = 0
@@ -752,6 +762,7 @@ check_extracted_containment_bundle
 check_extracted_app_bundle
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-user-agent app.brewmdm.user-agent
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle app.brewmdm.install-lifecycle
+check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-command-observer app.brewmdm.command-observer
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-endpoint-apply app.brewmdm.endpoint-apply
 check_extracted_executable /Library/PrivilegedHelperTools/app.brewmdm.root-helper app.brewmdm.root-helper
 check_extracted_executable /usr/local/bin/brewmdm app.brewmdm.cli

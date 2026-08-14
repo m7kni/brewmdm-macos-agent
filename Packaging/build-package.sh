@@ -167,6 +167,7 @@ BREWMDM_PRODUCT_IDENTIFIER_PREFIX="$product_identifier_prefix" \
 sign_app_bundle "$BREWMDM_PACKAGE_ROOT/Applications/BrewMDM.app"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-user-agent" "$product_identifier_prefix.user-agent"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" "$product_identifier_prefix.install-lifecycle"
+sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-command-observer" "$product_identifier_prefix.command-observer"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-endpoint-apply" "$product_identifier_prefix.endpoint-apply"
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/$product_identifier_prefix.root-helper" "$product_identifier_prefix.root-helper"
 sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" "$product_identifier_prefix.cli"

@@ -3,14 +3,14 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "1a346c8149030227c672ecfb0f9ac812e800b716"
+let protocolRevision = "f4fe5cdc34e95776251a5255013d8d83cedc80ba"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
 }
 let variantSwiftSettings: [SwiftSetting] = [
     .define(buildVariant == "test" ? "BREWMDM_BUILD_VARIANT_TEST" : "BREWMDM_BUILD_VARIANT_PRODUCTION"),
-    .define("BREWMDM_PROTOCOL_REVISION_1A346C8149030227C672ECFB0F9AC812E800B716"),
+    .define("BREWMDM_PROTOCOL_REVISION_f4fe5cdc34e95776251a5255013d8d83cedc80ba"),
 ]
 let endpointUpdateDependencies: [Target.Dependency] = [
     .product(name: "BrewMDMProtocol", package: "protocol"),
@@ -36,6 +36,7 @@ let package = Package(
         .executable(name: "brewmdm-containment", targets: ["BrewMDMContainmentExecutor"]),
         .executable(name: "brewmdm-user-agent", targets: ["BrewMDMUserAgent"]),
         .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
+        .executable(name: "brewmdm-command-observer", targets: ["BrewMDMCommandObserver"]),
         .executable(name: "brewmdm-endpoint-apply", targets: ["BrewMDMEndpointApply"]),
         .executable(name: "brewmdm-root-helper", targets: ["BrewMDMRootHelper"]),
         .executable(name: "brewmdm-cli", targets: ["BrewMDMCLI"]),
@@ -229,6 +230,11 @@ let package = Package(
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
+        ),
+        .executableTarget(
+            name: "BrewMDMCommandObserver",
+            dependencies: ["BrewMDMBuild"],
+            path: "Sources/BrewMDMCommandObserver"
         ),
         .executableTarget(
             name: "BrewMDMContainmentExecutor",

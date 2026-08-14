@@ -298,6 +298,26 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             client: client,
             now: Self.unixSeconds
         )
+        let commandTelemetryRecorder = BrewCommandTelemetryRecorder(
+            directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+        )
+        let commandTelemetryReporter: @Sendable (CommandOfferV1) async -> Void = { offer in
+            // Preserve only the argument shape. The recorder deliberately
+            // retains neither flag text nor a package target.
+            commandTelemetryRecorder.record(
+                command: offer.subcommand,
+                arguments: offer.flags.map { _ in "-" }
+                    + (offer.target == nil ? [] : ["target"])
+            )
+            guard let origin = try? await custodian.reportingOrigin(),
+                  let transport = try? URLSessionAgentHTTPTransport(baseOrigin: origin)
+            else { return }
+            await BrewCommandTelemetryReportClient(
+                recorder: commandTelemetryRecorder,
+                sessionAcquirer: custodian,
+                transport: transport
+            ).reportBestEffort()
+        }
         let policyProvider = HomebrewRemotePolicyProvider(
             store: policyStore,
             bindingStore: bindingStore,
@@ -359,6 +379,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             committer: committer,
             adapter: adapter,
             commandWorker: commandWorker,
+            commandTelemetryReporter: commandTelemetryReporter,
             tapWorker: tapWorker,
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 policyRefresher: policyRefresher,

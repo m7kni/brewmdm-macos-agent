@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import Foundation
+import OSLog
 
 /// Durable, best-effort delivery for an endpoint's policy-application fact.
 /// It is deliberately separate from inventory publication: a report failure
@@ -53,25 +54,37 @@ package enum PolicyApplicationAcknowledgementDeliveryError: Error, Equatable, Se
   case cancelled
 }
 
+package enum PolicyApplicationAcknowledgementDeliveryLogEvent: String, Equatable, Sendable {
+  case delivered = "acknowledgement-delivered"
+  case refused = "acknowledgement-refused"
+  case failed = "acknowledgement-failed"
+}
+
 package struct PolicyApplicationAcknowledgementReporter: Sendable {
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any PolicyApplicationAcknowledgementTransport
   private let journal: any PolicyApplicationAcknowledgementJournal
   private let now: @Sendable () -> Date
   private let acknowledgementID: @Sendable () -> String
+  private let logger: @Sendable (PolicyApplicationAcknowledgementDeliveryLogEvent) -> Void
 
   package init(
     sessionAcquirer: any DeviceSessionAcquiring,
     transport: any PolicyApplicationAcknowledgementTransport,
     journal: any PolicyApplicationAcknowledgementJournal,
     now: @escaping @Sendable () -> Date = Date.init,
-    acknowledgementID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
+    acknowledgementID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
+    logger: @escaping @Sendable (PolicyApplicationAcknowledgementDeliveryLogEvent) -> Void = {
+      event in Logger(subsystem: "brewmdm", category: "policy-application-acknowledgement")
+        .info("\(event.rawValue, privacy: .public)")
+    }
   ) {
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport
     self.journal = journal
     self.now = now
     self.acknowledgementID = acknowledgementID
+    self.logger = logger
   }
 
   package func recordAndDeliver(
@@ -107,10 +120,15 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
       let response = try await transport.policyApplicationAcknowledgement(
         body: body, credential: credential
       )
-      guard response.statusCode == 200, Self.validReceipt(response.body) else { return }
+      guard response.statusCode == 200, Self.validReceipt(response.body) else {
+        logger(.refused)
+        return
+      }
       try await journal.markDelivered(acknowledgementID: acknowledgement.acknowledgementId)
+      logger(.delivered)
     } catch {
       // This is intentionally best effort. The pending durable record is the retry source.
+      logger(.failed)
     }
   }
 

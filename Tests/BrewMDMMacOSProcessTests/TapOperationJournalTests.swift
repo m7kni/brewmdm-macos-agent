@@ -1,8 +1,11 @@
 import BrewMDMProtocol
+import BrewMDMPolicy
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
+@testable import BrewMDMDaemon
 @testable import BrewMDMMacOSProcess
 
 @Suite("authenticated tap operation journal")
@@ -154,6 +157,31 @@ struct TapOperationJournalTests {
             fixture.offer, exactOfferBytes: fixture.offerBytes
         ))
         #expect(await fixture.store.boundariesFollowDurableWrites)
+
+        let events = fixture.recorder.events
+        func assertImmediatelyPreceded(
+            _ boundary: TapAttemptBoundary, by state: TapOperationJournalState
+        ) {
+            let boundaryIndex = events.firstIndex {
+                $0.boundary == boundary && $0.phase == .will
+            }
+            #expect(boundaryIndex != nil, "missing \(boundary.rawValue).will")
+            guard let boundaryIndex,
+                  let expectedSequence = fixture.store.directoryFsyncSequence(for: state)
+            else { return }
+            let durablePredecessor = events[..<boundaryIndex].last {
+                $0.boundary == .journalDirectoryFsync && $0.phase == .did
+            }
+            #expect(
+                durablePredecessor?.sequence == expectedSequence,
+                "\(boundary.rawValue) must follow the \(state.rawValue) directory fsync"
+            )
+        }
+
+        assertImmediatelyPreceded(.networkAck, by: .acknowledgementPending)
+        assertImmediatelyPreceded(.networkStart, by: .startPending)
+        assertImmediatelyPreceded(.mutationLaunch, by: .launchIntent)
+        assertImmediatelyPreceded(.networkResult, by: .resultPending)
     }
 
     @Test("changed pre-state records a no-launch containment result")
@@ -164,6 +192,9 @@ struct TapOperationJournalTests {
         await fixture.containment.mismatchAfterStart()
         #expect(try await fixture.worker.runThrowing(fixture.offer, exactOfferBytes: fixture.offerBytes))
         #expect(await fixture.containment.launchCount == 0)
+        #expect(
+            try decodeOperationResultReceiptV1(fixture.transport.resultReceiptBytes).targetState == "failed"
+        )
     }
 
     @Test("changed pre-state replays one durable no-launch result across restart points")
@@ -230,7 +261,7 @@ struct TapOperationJournalTests {
         #expect(events.enumerated().allSatisfy { $0.element.sequence == UInt64($0.offset + 1) })
     }
 
-    @Test("every observed recorder hook restarts without a second mutation launch")
+    @Test("every recorder occurrence restarts without a second mutation launch")
     func recorderCrashMatrixPreservesAtMostOneLaunch() async throws {
         // Catches recovery that rebuilds launch authority after a crash at a
         // real persistence, network, containment, or launch boundary.
@@ -238,14 +269,95 @@ struct TapOperationJournalTests {
         #expect(try await baseline.worker.runThrowing(
             baseline.offer, exactOfferBytes: baseline.offerBytes
         ))
-        for event in baseline.recorder.events {
-            let fixture = try TapWorkerFixture(crashAfter: nil, crashAt: (event.boundary, event.phase))
+        let baselineEvents = baseline.recorder.events
+        let repeatedDirectoryFsyncs = baselineEvents.filter {
+            $0.boundary == .journalDirectoryFsync && $0.phase == .did
+        }
+        #expect(repeatedDirectoryFsyncs.count > 1, "baseline must include repeated durable hooks")
+
+        var injectedSequences = Set<UInt64>()
+        for event in baselineEvents {
+            let fixture = try TapWorkerFixture(
+                crashAfter: nil, crashAtSequence: event.sequence
+            )
             _ = try? await fixture.worker.runThrowing(
                 fixture.offer, exactOfferBytes: fixture.offerBytes
             )
-            #expect(try await fixture.restartedWorker.drainThrowing(), "\(event.boundary.rawValue).\(event.phase.rawValue)")
-            #expect(await fixture.containment.launchCount <= 1, "\(event.boundary.rawValue).\(event.phase.rawValue)")
+            #expect(
+                fixture.recorder.interruptedSequence == event.sequence,
+                "sequence \(event.sequence) \(event.boundary.rawValue).\(event.phase.rawValue)"
+            )
+            injectedSequences.insert(event.sequence)
+            #expect(try await fixture.restartedWorker.drainThrowing(), "sequence \(event.sequence)")
+            #expect(await fixture.containment.launchCount <= 1, "sequence \(event.sequence)")
         }
+        #expect(injectedSequences == Set(baselineEvents.map(\.sequence)))
+        #expect(repeatedDirectoryFsyncs.allSatisfy { injectedSequences.contains($0.sequence) })
+    }
+
+    @Test("production assembly crashes every recorder occurrence with state-specific durability")
+    func productionAssemblyCrashMatrixCoversEveryRecorderOccurrence() async throws {
+        let baseline = try await ProductionTapJournalMatrixFixture(crashAtSequence: nil)
+        #expect(try await baseline.makeWorker().runThrowing(
+            baseline.offer, exactOfferBytes: baseline.offerBytes
+        ))
+        #expect(baseline.makeTapWorkerCalls == 1)
+
+        let events = baseline.recorder.events
+        let repeatedDirectoryFsyncs = events.filter {
+            $0.boundary == .journalDirectoryFsync && $0.phase == .did
+        }
+        #expect(repeatedDirectoryFsyncs.count > 1)
+
+        func assertImmediatelyPreceded(
+            _ boundary: TapAttemptBoundary, by state: TapOperationJournalState
+        ) {
+            guard let boundaryIndex = events.firstIndex(where: {
+                $0.boundary == boundary && $0.phase == .will
+            }), let expected = baseline.store.directoryFsyncSequence(for: state)
+            else {
+                Issue.record("missing production \(boundary.rawValue) or \(state.rawValue) fsync")
+                return
+            }
+            let predecessor = events[..<boundaryIndex].last {
+                $0.boundary == .journalDirectoryFsync && $0.phase == .did
+            }
+            #expect(predecessor?.sequence == expected)
+        }
+        assertImmediatelyPreceded(.networkAck, by: .acknowledgementPending)
+        assertImmediatelyPreceded(.networkStart, by: .startPending)
+        assertImmediatelyPreceded(.mutationLaunch, by: .launchIntent)
+        assertImmediatelyPreceded(.networkResult, by: .resultPending)
+
+        var injected = Set<UInt64>()
+        for event in events {
+            let fixture = try await ProductionTapJournalMatrixFixture(
+                crashAtSequence: event.sequence
+            )
+            _ = try? await fixture.makeWorker().runThrowing(
+                fixture.offer, exactOfferBytes: fixture.offerBytes
+            )
+            #expect(fixture.recorder.interruptedSequence == event.sequence)
+            injected.insert(event.sequence)
+            #expect(try await fixture.makeWorker().drainThrowing(), "sequence \(event.sequence)")
+            #expect(await fixture.launcher.count <= 1, "sequence \(event.sequence)")
+            #expect(fixture.transport.allAcceptedResultsBindRegisteredReports)
+        }
+        #expect(injected == Set(events.map(\.sequence)))
+        #expect(repeatedDirectoryFsyncs.allSatisfy { injected.contains($0.sequence) })
+
+        let launchIntentFsync = try #require(
+            baseline.store.directoryFsyncSequence(for: .launchIntent)
+        )
+        let unknownRecovery = try await ProductionTapJournalMatrixFixture(
+            crashAtSequence: launchIntentFsync
+        )
+        _ = try? await unknownRecovery.makeWorker().runThrowing(
+            unknownRecovery.offer, exactOfferBytes: unknownRecovery.offerBytes
+        )
+        #expect(try await unknownRecovery.makeWorker().drainThrowing())
+        #expect(await unknownRecovery.launcher.count == 0)
+        #expect(unknownRecovery.transport.resultTargetStates == ["failed"])
     }
 
     @Test("failure transport recorder crashes replay the exact durable request")
@@ -264,17 +376,25 @@ struct TapOperationJournalTests {
 
 private final class TapWorkerFixture: @unchecked Sendable {
     let store: CrashTapJournalStore
-    let containment = CountingContainment()
-    let transport = TapTransport()
+    let containment: CountingContainment
+    let transport: TapTransport
     let recorder: RecordingTapAttemptEventRecorder
     let offer: TapOperationOfferV1
     let offerBytes: Data
     let worker: TapOperationJournalWorker
     let restartedWorker: TapOperationJournalWorker
 
-    init(crashAfter: TapOperationJournalState?, crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)? = nil) throws {
-        recorder = RecordingTapAttemptEventRecorder(crashAt: crashAt)
+    init(
+        crashAfter: TapOperationJournalState?,
+        crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)? = nil,
+        crashAtSequence: UInt64? = nil
+    ) throws {
+        recorder = RecordingTapAttemptEventRecorder(
+            crashAt: crashAt, crashAtSequence: crashAtSequence
+        )
         store = CrashTapJournalStore(crashAfter: crashAfter)
+        transport = TapTransport()
+        containment = CountingContainment(terminalTransport: transport)
         let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x11, count: 32))
         offer = try buildTapOperationOfferV1(.init(
             operationId: "10000000-0000-4000-8000-000000000001",
@@ -511,15 +631,26 @@ private final class RecordingTapAttemptEventRecorder: TapAttemptEventRecording, 
     private var next: UInt64 = 0
     private var stored: [TapAttemptBoundaryEvent] = []
     private let crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)?
+    private let crashAtSequence: UInt64?
     private var crashed = false
-    init(crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)? = nil) { self.crashAt = crashAt }
+    private(set) var interruptedSequence: UInt64?
+
+    init(
+        crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)? = nil,
+        crashAtSequence: UInt64? = nil
+    ) {
+        self.crashAt = crashAt
+        self.crashAtSequence = crashAtSequence
+    }
     func record(operationID: String, deliveryAttemptID: String, boundary: TapAttemptBoundary, phase: TapAttemptBoundaryPhase) throws {
         try lock.withLock {
             next += 1
             stored.append(.init(operationID: operationID, deliveryAttemptID: deliveryAttemptID,
                                 sequence: next, boundary: boundary, phase: phase))
-            if !crashed, crashAt?.0 == boundary, crashAt?.1 == phase {
+            if !crashed,
+               crashAtSequence == next || (crashAt?.0 == boundary && crashAt?.1 == phase) {
                 crashed = true
+                interruptedSequence = next
                 throw TapAttemptBoundaryInterruption.injected
             }
         }
@@ -533,6 +664,7 @@ private final class CrashTapJournalStore: TapOperationJournalPersisting, @unchec
     private var crashed = false
     private var record: TapOperationJournalRecord?
     private var eventLog: [[String]] = []
+    private var directoryFsyncSequences: [TapOperationJournalState: UInt64] = [:]
     private var retired = false
 
     init(crashAfter: TapOperationJournalState?) { self.crashAfter = crashAfter }
@@ -549,6 +681,9 @@ private final class CrashTapJournalStore: TapOperationJournalPersisting, @unchec
             try recorder.record(operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId, boundary: .journalRename, phase: .did)
             try recorder.record(operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId, boundary: .journalDirectoryFsync, phase: .will)
             try recorder.record(operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId, boundary: .journalDirectoryFsync, phase: .did)
+            if let recorder = recorder as? RecordingTapAttemptEventRecorder {
+                directoryFsyncSequences[value.state] = recorder.events.last?.sequence
+            }
             eventLog.append(["write", "file-fsync", "rename", "directory-fsync"])
             if !crashed, value.state == crashAfter {
                 crashed = true
@@ -571,14 +706,19 @@ private final class CrashTapJournalStore: TapOperationJournalPersisting, @unchec
                 || $0 == ["retire", "directory-fsync"]
         } } }
     }
+    func directoryFsyncSequence(for state: TapOperationJournalState) -> UInt64? {
+        lock.withLock { directoryFsyncSequences[state] }
+    }
 }
 
 private actor CountingContainment: TapOperationContainmentCoordinating {
+    private let terminalTransport: TapTransport
     private(set) var launchCount = 0
     private(set) var deliveryCount = 0
     private var prepareCount = 0
     private var mismatch = false
     private var crashAfterDelivery = false
+    init(terminalTransport: TapTransport) { self.terminalTransport = terminalTransport }
     func mismatchAfterStart() { mismatch = true }
     func crashAfterFirstDelivery() { crashAfterDelivery = true }
     func prepare(_: TapOperationOfferV1) async throws -> Data {
@@ -626,7 +766,9 @@ private actor CountingContainment: TapOperationContainmentCoordinating {
             planDigest: planDigest, preStateDigest: preStateDigest, postStateDigest: outcome == .containmentUnknown ? nil : digest,
             outcome: outcome, unexpectedChanges: []
         )
-        return try encodeHomebrewContainmentReportTransportV1(report)
+        let bytes = try encodeHomebrewContainmentReportTransportV1(report)
+        try terminalTransport.bindTerminalReport(bytes)
+        return bytes
     }
 }
 
@@ -634,19 +776,40 @@ private final class TapTransport: @unchecked Sendable {
     private let lock = NSLock()
     private var storedResultReceiptBytes = Data()
     private var storedResultRequests: [Data] = []
+    private var acceptedResultBindings: [(Data, HomebrewContainmentReportV1)] = []
+    private var acceptedResultStates: [String] = []
+    private var terminalReports: [String: HomebrewContainmentReportV1] = [:]
     var resultReceiptBytes: Data { lock.withLock { storedResultReceiptBytes } }
     var resultRequests: [Data] { lock.withLock { storedResultRequests } }
+    var resultTargetStates: [String] { lock.withLock { acceptedResultStates } }
+    var allAcceptedResultsBindRegisteredReports: Bool { lock.withLock {
+        acceptedResultBindings.allSatisfy { bytes, report in
+            guard let result = try? decodeOperationResultV1(bytes),
+                  let digest = try? canonicalHomebrewContainmentReportDigest(report)
+            else { return false }
+            return result.containmentReportDigest
+                == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(digest)
+                && result.postStateDigest == report.postStateDigest
+        }
+    } }
+    func bindTerminalReport(_ bytes: Data) throws {
+        let report = try decodeHomebrewContainmentReportV1(bytes)
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            try canonicalHomebrewContainmentReportDigest(report)
+        )
+        lock.withLock { terminalReports[digest] = report }
+    }
     func ports() -> HomebrewRemoteOperationHTTPPorts {
         HomebrewRemoteOperationHTTPPorts(
             receiveOffer: { nil },
             acknowledge: { try TapTransport.acknowledgementReceipt($0) },
             start: { try TapTransport.startReceipt($0) },
             outputChunk: { _ in Data() },
-            result: { [weak self] request in
-                let receipt = try TapTransport.resultReceipt(request)
-                self?.lock.withLock {
-                    self?.storedResultRequests.append(request)
-                    self?.storedResultReceiptBytes = receipt
+            result: { [self] request in
+                let receipt = try resultReceipt(request)
+                lock.withLock {
+                    storedResultRequests.append(request)
+                    storedResultReceiptBytes = receipt
                 }
                 return receipt
             },
@@ -666,14 +829,280 @@ private final class TapTransport: @unchecked Sendable {
         let request = try decodeOperationStartRequestV1(bytes)
         return try json(["schemaId": "urn:brewmdm:protocol:operation-start-receipt:v1", "protocolVersion": 1, "operationId": request.operationId, "deliveryAttemptId": request.deliveryAttemptId, "offerDigest": request.offerDigest, "state": "running", "policyIdentity": ["effectiveRevision": request.policyIdentity.effectiveRevision, "authenticatedEnvelopeDigest": request.policyIdentity.authenticatedEnvelopeDigest], "acceptedAt": 2])
     }
-    private static func resultReceipt(_ bytes: Data) throws -> Data {
+    private func resultReceipt(_ bytes: Data) throws -> Data {
         let result = try decodeOperationResultV1(bytes)
         let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
             try hashOperationV1(.outputManifest(result.outputManifest))
         )
-        return try json(["schemaId": "urn:brewmdm:protocol:operation-result-receipt:v1", "protocolVersion": 1, "operationId": result.operationId, "deliveryAttemptId": result.deliveryAttemptId, "offerDigest": result.offerDigest, "containmentReportDigest": result.containmentReportDigest, "outputManifestDigest": digest, "targetState": "succeeded", "acceptedAt": 2])
+        let report = try lock.withLock { () throws -> HomebrewContainmentReportV1 in
+            guard let report = terminalReports[result.containmentReportDigest] else {
+                throw FixtureServerError.conflict
+            }
+            return report
+        }
+        guard result.postStateDigest == report.postStateDigest else {
+            throw FixtureServerError.conflict
+        }
+        let targetState: String = switch report.outcome {
+        case .executedContained, .executedWithAdmittedDivergence:
+            "succeeded"
+        default:
+            "failed"
+        }
+        lock.withLock {
+            acceptedResultBindings.append((bytes, report))
+            acceptedResultStates.append(targetState)
+        }
+        return try Self.json(["schemaId": "urn:brewmdm:protocol:operation-result-receipt:v1", "protocolVersion": 1, "operationId": result.operationId, "deliveryAttemptId": result.deliveryAttemptId, "offerDigest": result.offerDigest, "containmentReportDigest": result.containmentReportDigest, "outputManifestDigest": digest, "targetState": targetState, "acceptedAt": 2])
     }
     private static func json(_ object: [String: Any]) throws -> Data {
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
+}
+
+// This fixture deliberately crosses the production assembly point. Its only
+// doubles are system boundaries: policy/state observation, a launch counter,
+// and the server terminal-state machine. The journal, adapter, coordinator,
+// latch, and recorder are the production implementations.
+private final class ProductionTapJournalMatrixFixture: @unchecked Sendable {
+    let recorder: RecordingTapAttemptEventRecorder
+    let store: ProductionMatrixJournalStore
+    let transport: TapTransport
+    let launcher: ProductionMatrixTapLauncher
+    let offer: TapOperationOfferV1
+    let offerBytes: Data
+    private let directory: ProductionMatrixDirectory
+    private let coordinator: HomebrewContainmentCoordinator
+    private let bindingProvider: ProductionMatrixBindingProvider
+    private let callLock = NSLock()
+    private var calls = 0
+
+    init(crashAtSequence: UInt64?) async throws {
+        let policy = try await productionMatrixPolicyContext()
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x11, count: 32)
+        )
+        offer = try buildTapOperationOfferV1(.init(
+            operationId: "10000000-0000-4000-8000-000000000071",
+            deliveryAttemptId: "20000000-0000-4000-8000-000000000071",
+            requestDigest: digest,
+            targetBinding: .init(
+                endpointId: "30000000-0000-4000-8000-000000000001",
+                deviceKeyId: "40000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: digest, authorityVersion: 1
+            ),
+            tap: .init(name: "acme/tools", gitRemoteURL: "https://github.com/acme/homebrew-tools"),
+            policyIdentity: .init(
+                effectiveRevision: policy.effectiveRevision,
+                authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest
+            ), offeredAt: 1, leaseExpiresAt: 100
+        ))
+        offerBytes = try JSONEncoder().encode(offer)
+        directory = try ProductionMatrixDirectory()
+        recorder = RecordingTapAttemptEventRecorder(crashAtSequence: crashAtSequence)
+        store = ProductionMatrixJournalStore(
+            directory: directory.path, recorder: recorder
+        )
+        transport = TapTransport()
+        launcher = ProductionMatrixTapLauncher()
+        let binding = HomebrewContainmentRemoteTargetBinding(
+            endpointID: offer.targetBinding.endpointId,
+            deviceKeyID: offer.targetBinding.deviceKeyId,
+            deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
+            authorityVersion: offer.targetBinding.authorityVersion
+        )
+        bindingProvider = ProductionMatrixBindingProvider(binding: binding)
+        let reports = ProductionMatrixReportSink(transport: transport)
+        let state = try HomebrewAuthoritativePackageState(entries: [])
+        coordinator = HomebrewContainmentCoordinator(
+            policyProvider: ProductionMatrixPolicyProvider(policy: policy),
+            predictor: ProductionMatrixPlanPredictor(),
+            stateCollector: ProductionMatrixStateCollector(state: state),
+            executor: ProductionMatrixFixedExecutor(),
+            tapExecutor: TapOperationExecutor(launcher: launcher),
+            reportSink: reports,
+            reportLatch: directory.latch()
+        )
+    }
+
+    var makeTapWorkerCalls: Int { callLock.withLock { calls } }
+
+    func makeWorker() -> TapOperationJournalWorker {
+        callLock.withLock { calls += 1 }
+        return HomebrewRemoteOperationComposition.makeTapWorker(
+            journalStore: store,
+            client: HomebrewRemoteOperationClient(
+                ports: transport.ports(), now: { 2 }, wait: { _ in }
+            ),
+            targetBindingProvider: bindingProvider,
+            coordinator: coordinator,
+            now: { 2 },
+            recorder: recorder
+        )
+    }
+}
+
+private final class ProductionMatrixJournalStore: TapOperationJournalPersisting, @unchecked Sendable {
+    private let base: DarwinTapOperationJournal
+    private let recorder: RecordingTapAttemptEventRecorder
+    private let lock = NSLock()
+    private var directoryFsyncSequences: [TapOperationJournalState: UInt64] = [:]
+
+    init(directory: String, recorder: RecordingTapAttemptEventRecorder) {
+        base = DarwinTapOperationJournal(testDirectory: directory)
+        self.recorder = recorder
+    }
+
+    func read() throws -> TapOperationJournalRecord? { try base.read() }
+
+    func replaceDurably(
+        _ record: TapOperationJournalRecord, recorder _: any TapAttemptEventRecording
+    ) throws {
+        try base.replaceDurably(record, recorder: recorder)
+        guard let sequence = recorder.events.last(where: {
+            $0.boundary == .journalDirectoryFsync && $0.phase == .did
+        })?.sequence else { return }
+        lock.withLock { directoryFsyncSequences[record.state] = sequence }
+    }
+
+    func retireDurably(
+        _ record: TapOperationJournalRecord, recorder: any TapAttemptEventRecording
+    ) throws {
+        try base.retireDurably(record, recorder: recorder)
+    }
+
+    func directoryFsyncSequence(for state: TapOperationJournalState) -> UInt64? {
+        lock.withLock { directoryFsyncSequences[state] }
+    }
+}
+
+private actor ProductionMatrixPolicyProvider: HomebrewPolicyEnforcementContextProviding {
+    private let policy: PolicyEnforcementContext
+    init(policy: PolicyEnforcementContext) { self.policy = policy }
+    func enforcementContext() throws -> PolicyEnforcementContext { policy }
+}
+
+private actor ProductionMatrixStateCollector: HomebrewAuthoritativeStateCollecting {
+    private let state: HomebrewAuthoritativePackageState
+    init(state: HomebrewAuthoritativePackageState) { self.state = state }
+    func collect() throws -> HomebrewAuthoritativePackageState { state }
+}
+
+private actor ProductionMatrixPlanPredictor: HomebrewDependencyPlanPredicting {
+    func predict(
+        operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1
+    ) throws -> HomebrewDependencyPlanV2 { throw TapTestError.simulatedCrash }
+}
+
+private actor ProductionMatrixFixedExecutor: HomebrewFixedOperationExecuting {
+    func execute(
+        operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1
+    ) throws {}
+}
+
+private actor ProductionMatrixTapLauncher: TapOperationLaunching {
+    private(set) var count = 0
+    func launch(arguments _: [String], environment _: [String: String]) throws { count += 1 }
+}
+
+private actor ProductionMatrixBindingProvider:
+    HomebrewContainmentRemoteTargetBindingProviding
+{
+    private let binding: HomebrewContainmentRemoteTargetBinding
+    init(binding: HomebrewContainmentRemoteTargetBinding) { self.binding = binding }
+    func currentTargetBinding() throws -> HomebrewContainmentRemoteTargetBinding { binding }
+}
+
+private actor ProductionMatrixReportSink: HomebrewContainmentReportSinking {
+    private let transport: TapTransport
+    init(transport: TapTransport) { self.transport = transport }
+    func submit(_ report: HomebrewContainmentReportV1) throws {
+        try transport.bindTerminalReport(encodeHomebrewContainmentReportTransportV1(report))
+    }
+}
+
+private final class ProductionMatrixDirectory: @unchecked Sendable {
+    let path: String
+
+    init() throws {
+        path = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-tap-matrix-\(UUID().uuidString)", directoryHint: .isDirectory)
+            .path
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        guard chown(path, geteuid(), getegid()) == 0, chmod(path, S_IRWXU) == 0 else {
+            throw TapTestError.simulatedCrash
+        }
+    }
+
+    func latch() -> DarwinHomebrewContainmentReportLatch {
+        DarwinHomebrewContainmentReportLatch(
+            testDirectory: path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: path) }
+}
+
+private actor ProductionMatrixPolicyStore: PolicyTrustStore {
+    private var record: PolicyTrustStoreRecord
+    init(record: PolicyTrustStoreRecord) { self.record = record }
+    func transaction<Result: Sendable>(
+        _ body: @Sendable (PolicyTrustStoreRecord) throws -> PolicyTrustStoreMutation<Result>
+    ) throws -> Result {
+        switch try body(record) {
+        case .noChange(let result): return result
+        case .replace(let state, let result):
+            record = .valid(state)
+            return result
+        }
+    }
+}
+
+private func productionMatrixPolicyContext() async throws -> PolicyEnforcementContext {
+    let payload = EffectivePolicyPayloadV2(
+        formulae: .init(admission: .open, allowed: [], required: [], prohibited: []),
+        casks: .init(admission: .open, allowed: [], required: [], prohibited: []),
+        allowedTaps: ["acme/tools"]
+    )
+    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
+    let key = P256.Signing.PrivateKey()
+    let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    let fingerprint = try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+    let pinnedTrust = PolicyPinnedTrustV2(
+        instanceId: "20000000-0000-4000-8000-000000000002",
+        deviceId: "30000000-0000-4000-8000-000000000003",
+        policyKeyEpoch: 7, policyRootPublicKey: publicKey, policyRootFingerprint: fingerprint
+    )
+    var envelope = EffectivePolicyEnvelopeV2(
+        instanceId: pinnedTrust.instanceId, deviceId: pinnedTrust.deviceId,
+        baselineRevision: 11, effectiveRevision: 13, signingKeyEpoch: pinnedTrust.policyKeyEpoch,
+        issuedAt: 1_800_000_000, payload: payload,
+        canonicalPayloadSha256: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(SHA256.hash(data: payloadBytes))
+        ), canonicalPayloadLength: UInt64(payloadBytes.count),
+        signatures: [.init(
+            epoch: pinnedTrust.policyKeyEpoch,
+            signature: try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+                EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                    try key.signature(for: Data()).rawRepresentation
+                )
+            )
+        )]
+    )
+    envelope.signatures[0].signature = try DeviceAuthenticationProtocolV1
+        .normalizeP1363Signature(EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            try key.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(envelope)).rawRepresentation
+        ))
+    let state = try VerifiedPolicyStateCodec.makeLastKnownGood(
+        pinnedTrust: pinnedTrust, envelope: envelope
+    )
+    return try await PolicyTrustManager(
+        store: ProductionMatrixPolicyStore(record: .valid(state))
+    ).enforcementContext(authority: .init(
+        instanceId: pinnedTrust.instanceId, deviceId: pinnedTrust.deviceId,
+        activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x44, count: EffectivePolicyV2Generated.payloadDigestBytes)
+        ), deviceAuthorityVersion: 1, canonicalOrigin: "https://control.brewmdm.example",
+        expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
+    ))
 }

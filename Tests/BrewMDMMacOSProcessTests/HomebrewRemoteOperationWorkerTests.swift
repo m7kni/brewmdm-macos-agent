@@ -26,6 +26,29 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(values == ["command"])
     }
 
+    @Test("a stalled telemetry delivery cannot delay or alter a read-only command invocation")
+    func stalledTelemetryDoesNotBlockCommandInvocation() async throws {
+        let command = try workerCommandOffer()
+        let fixture = try WorkerFixture(
+            poll: { Issue.record("mutation poll must not run after a command offer"); return nil },
+            commandPoll: { command }
+        )
+        let events = WorkerEvents()
+        let telemetry = BlockingCommandTelemetryReporter()
+        let worker = HomebrewRemoteOperationWorker(
+            client: fixture.client,
+            committer: fixture.committer,
+            runner: WorkerRunner(journal: nil, events: events, disposition: .terminalReplay),
+            commandWorker: WorkerCommandRunner(events: events),
+            commandTelemetryReporter: { offer in await telemetry.report(offer) }
+        )
+
+        #expect(await worker.runCycle() == .operationProcessed)
+        #expect(await events.values == ["command"])
+        await telemetry.waitUntilCalled()
+        await telemetry.release()
+    }
+
     @Test("an empty offer reception returns immediate retry without creating a journal")
     func emptyReceptionImmediatelyRetries() async throws {
         let fixture = try WorkerFixture(poll: { nil })
@@ -461,6 +484,29 @@ private struct PostStartFailureRunner: HomebrewRemoteOperationWorkerRunning {
 private actor WorkerEvents {
     private(set) var values: [String] = []
     func append(_ value: String) { values.append(value) }
+}
+
+private actor BlockingCommandTelemetryReporter {
+    private var called = false
+    private var calledWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func report(_: CommandOfferV1) async {
+        called = true
+        calledWaiters.forEach { $0.resume() }
+        calledWaiters.removeAll()
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilCalled() async {
+        guard !called else { return }
+        await withCheckedContinuation { calledWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
 }
 
 private actor WorkerBodies {

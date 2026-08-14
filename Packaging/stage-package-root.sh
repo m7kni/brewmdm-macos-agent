@@ -124,7 +124,12 @@ stage_executable "$BREWMDM_RELEASE_ARTIFACTS/BrewMDM" "$app_bundle/Contents/MacO
 stage_bundle_plist "$repo_root/Packaging/BrewMDMApp-Info.plist" "$app_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-command-observer" "$application_support/brewmdm-command-observer"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-endpoint-apply" "$application_support/brewmdm-endpoint-apply"
+/usr/bin/install -m 755 "$repo_root/Resources/BrewCommandPathShim/brew-command-launcher" \
+    "$application_support/brew-command-launcher"
+/usr/bin/install -m 755 "$repo_root/Resources/BrewCommandPathShim/brew-command-tombstone" \
+    "$application_support/brew-command-tombstone"
 /usr/bin/sed \
     "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX/g" \
     "$repo_root/Installer/brewmdm-uninstall" > "$application_support/brewmdm-uninstall"

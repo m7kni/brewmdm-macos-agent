@@ -51,7 +51,7 @@ package struct TapOperationContainmentAdapter: TapOperationContainmentCoordinati
         _ = try await prepare(offer)
         return try await coordinator.executeTapOperation(
             offer, acceptedStartPreState: acceptedStartPreState, fixedPlanBytes: fixedPlanBytes,
-            recorder: recorder
+            recorder: recorder, finalTargetBindingProvider: targetBindingProvider
         )
     }
 
