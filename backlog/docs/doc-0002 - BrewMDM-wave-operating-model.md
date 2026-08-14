@@ -3,7 +3,7 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-14 15:49'
+updated_date: '2026-08-14 22:16'
 ---
 This document carries what is true of **BrewMDM** and nothing that is true of campaigns in general.
 
@@ -111,7 +111,11 @@ A lane that tries these burns hours or builds something thrown away.
   would be thrown away. Vault writes need a short-lived admin token the operator mints; script the
   whole onboarding and have him run it, which also keeps the token out of the transcript.
 - **Production endpoint-update keypairs**, and revoking superseded third-party keys.
-- **Deploys, host mutation and runner configuration.**
+- **Host mutation and runner configuration.** **CORRECTION 2026-08-14: this bullet used to read
+  "Deploys, host mutation and runner configuration", and the deploy half is now WRONG.** Rob granted
+  standing authority to deploy to **staging** at any time for any valid reason — see the staging
+  section below for the authority and the fix-forward obligation that comes with it. Production
+  deploys and host mutation remain his. Do not restore the old wording.
 
 ## Corrections — kept with their framing
 
@@ -162,84 +166,145 @@ Naming these is the highest-value thing any goal does. Every one has already bit
 
 ---
 
-## This repo's own boundaries
+## The wave cycle — the assistant's side
 
-- **Four variant-derived launchd labels** under the compiled product identifier prefix:
-  `<prefix>.daemon` (UserName `brewmdm`, **non-root**), `<prefix>.apply` (root),
-  `<prefix>.containment`, `<prefix>.root-helper`. The test variant and the production variant use
-  different prefixes, so an identifier hardcoded to one is wrong in the other.
-- **Read-only remote commands run in the daemon's existing non-root context**, never the privileged
-  mutation path and never through the root helper.
-- `/private/var/db/brewmdm` is the service-account home. The atomic policy trust store is the
-  atomic-write precedent — follow it rather than inventing another.
+The programme runs as waves. Each wave gets a goal file and a launch prompt in this repo's gitignored
+`codex/`, and returns a run report. "Do the usual", "what's next", a pasted report or a path to one
+all mean the same cycle.
 
-## There is no general brew wrapper
+**1. Verify every claim. Do not trust the report.** Reports here are reliable on lane outcomes and
+have a consistent blind spot on **side effects and scope**. Four checks, every cycle, because each has
+already been wrong:
 
-The containment invocation gate is a lease and mutex (`acquire()` / `release()`). Local invocation
-maps only `install` and `uninstall`. **Nothing observes every brew invocation**, and any design
-assuming otherwise needs a PATH shim that does not exist yet. This has been assumed more than once.
+- **Branches and worktrees.** Run the patch-identity sweep yourself rather than accepting the
+  adjective. One wave called twelve branches "preserved" when nine were byte-identical duplicates of
+  `main`, and never mentioned worktrees at all.
+- **Every red CI run on `main` during the wave**, not the one the report names. One wave disclosed
+  one; six commits had failed.
+- **Side effects counted, not recalled.** Query live state. A run reports what it *meant* to create.
+- **Blockers re-derived against source.** A blocker can be real as stated and still wrong: one wave
+  correctly proved a test could not be constructed under the pinned protocol, but the acceptance
+  criterion it had been given was the defect, not the protocol. Read the schema, not a summary of it.
 
-## Traps in this repo
+  **A blocker citing a fence is the specific case to re-derive every time.** One wave parked work
+  reporting the log site was inside a fenced file. True of the *existing* nearby event; false of the
+  work itself, which happens in an unfenced file whose initialiser already ended in defaulted
+  parameters — so the change would have touched no call site at all. **The lane searched for where
+  the nearest similar thing already is, not for where the work belongs**, which is the natural search
+  and the wrong one. Ask whether the *work site* is fenced or merely a site that resembles it, and
+  check whether a defaulted parameter, a new file or a second construction site routes around it. A
+  fence on one file rarely fences a behaviour.
 
-- **SwiftPM builds are a resource mutex — one at a time.** Concurrent lanes run focused tests and a
-  single owner runs the gate against the integrated tree.
-- **`log` is a zsh builtin**, so a bare `log show` over ssh hits the builtin and errors. Use
-  `/usr/bin/log`. This is what made endpoint logs look unpersisted when they were not.
-- **Swift symbols are mangled**, so a literal `nm | grep <TypeName>` returns nothing on a binary that
-  plainly uses it — generic arguments in particular. Demangle before concluding anything.
-- Agent versions are always `X.Y.Z-waveN.<sha>` prereleases, ordered by full semver precedence with
-  prerelease below release. **The comparator already exists; do not write a second ordering.**
-- **A rarely-dispatched workflow rots silently.** The release workflow runs a bare `Scripts/check.sh`;
-  after a checkout-path change only `ci.yml` was updated, and every dispatch failed printing
-  *nothing*, because `test -f` under `set -eu` exits mute. After any dependency-path change, dispatch
-  the manual workflows too, or move the resolution into the shared script.
-- **The shipped uninstaller `exit 70`s on any endpoint that has run**, and fails *after* restoring
-  Homebrew ownership but *before* clearing state — so the next install is a silent no-op. Reset by
-  hand.
-- **Foundation's `URLComponents.host` decodes punycode**, and a `components.string == value` guard
-  does **not** catch it. Swift's `split(separator:)` omits empty subsequences by default while Go's
-  `strings.Split` preserves them, so the two languages disagree in both directions on host
-  validation unless `omittingEmptySubsequences: false` is passed explicitly.
+**2. Unblock what only the assistant can** — chiefly building, signing, notarising and deploying
+packages. Deploying restarts daemons, which publishes inventory, so record the baseline observation
+ids **before** handing over or no change-trigger proof can be distinguished from a restart-trigger
+one.
 
-## Self-hosted macOS signing — every failure looks like an absence
+**3. Capture findings durably.** The bar: a future session with no memory of this one reconstructs
+everything from the tracker alone.
 
-The release pipeline went green after six distinct defects, **none of which can surface on a
-GitHub-hosted runner**. The pattern is the lesson: they all present as *absence* — "no identity
-found", or an identity quietly missing from a list — never as an error naming the broken link.
+**4. Correct the assistant's own wrong claims in the durable store**, not just in chat.
 
-- **A blocked action produces NO diagnostic.** `allowed_actions: selected` with an empty pattern list
-  fails the run at `startup_failure` with no log, no annotation and no job. Check the repository's
-  actions permissions before debugging anything else.
-- **Nested `uses:` are resolved at setup regardless of `if:`.** A composite action's inner action must
-  be allow-listed even when its condition is false and it never runs.
-- **The runner daemon's `PATH` is not a login `PATH`.** The system `openssl` is Apple's LibreSSL and
-  has no `-legacy`; Homebrew is absent. Resolve interpreters explicitly and assert the version.
-- **`security cms -D` writes to a keychain as a side effect** and fails on an account with none.
-  `openssl smime -inform der -verify -noverify` decodes a provisioning profile to byte-identical
-  output with no keychain, on both LibreSSL and OpenSSL 3.
-- **Developer ID G1 and G2 intermediates share a common name.** A G2-issued identity on a host
-  carrying only G1 is simply *missing* from `find-identity` — compare **authority key identifiers**,
-  not subjects.
-- **`codesign` uses the ambient search list**, and a launchd-managed runner does not reliably see one.
-  Pass `--keychain` explicitly: `find-identity <keychain>` succeeding proves nothing about codesign.
-- **`find-identity -v` without `-p` uses the basic X.509 policy**, which rejects these certs on a
-  G1-only host while the codeSign policy accepts them. Gate on the policy you actually use.
+**5. Look at screenshots.** Layout defects have been found only that way; no gate catches them.
 
-**Iterate on the host, not through dispatches.** Each dispatch costs about five minutes and notarises
-a real package with Apple. Reproducing the command sequence as the runner account over SSH takes
-seconds — but note `sudo -u` from SSH gets its own security session, so a probe can succeed where the
-job fails. That difference is itself diagnostic.
+**6. Deliver both artefacts, always** — the goal file and a launch prompt referencing it by absolute
+path, in the same reply, both copy-paste ready. A launch prompt alone is not the deliverable: the file
+is what survives compaction and the prompt is only the pointer. Never make the operator ask twice.
 
-**Standing authorisation:** dispatching a **test-variant** signed release and hand-installing it on
-the lab endpoints, to unblock work that needs live endpoint proof, does not need asking. Production
-signing still needs the operator's ceremony.
+## Staging rebuild — proven end to end, and the traps in it
 
-## Waves
+Deploying a schema-bearing commit means dropping `brewmdm_internal` and re-enrolling both VMs. It is
+the assistant's job, not a lane's, and takes about 40 minutes. **A full drop and load is standing
+authorised — do it and report it; never ask, and never flag it as a risk.**
 
-Goal files, launch prompts and run reports for the whole programme live in the control-plane repo's
-gitignored `codex/`, because a wave spans all three repositories. The assistant's side of the cycle —
-what to verify in a report and what reports here are reliably wrong about — is in that repo's copy of
-this document.
+### Deploying to staging is standing authorised, and so is breaking it (Rob, 2026-08-14)
+
+**Deploy to staging at any time, for any valid reason, without asking.** Staging is destroyable by
+design; that is what it is for. A wave does not need deploy authority written into its goal, and an
+overnight run does not need to wait until morning to prove live behaviour.
+
+**The obligation attached to that authority is fix-forward, and it is the whole point of it.** If a
+deploy breaks staging, you own getting it working again before you stop, because a broken staging
+blocks every later run — including work nobody has queued yet. Do not leave it broken and report it
+as a finding; that converts your problem into everyone else's.
+
+**Rollback or restore-from-backup only when you have exhausted every fix-forward avenue.** Not when
+fixing forward looks slow, not when the cause is unclear — exhausted. Reverting is the last resort
+here, not the safe default, and reaching for it early is how a fixable stage stays broken.
+
+The normal route is the reconcile model in `brewmdm/environments`: edit
+`deploy/control-plane/releases/<env>.env`, commit it, `make deploy ENV=stage`, `make verify
+ENV=stage`. There is deliberately no way to pass a commit on the command line. `make latest` prints
+the newest candidate the registry actually has. **Never build locally and pipe an image over ssh —
+that path is deleted.** **Never hand-edit `/etc/brewmdm/stage/runtime.env`.**
+
+**Getting the image onto the host.** CI publishes to GHCR as `main-<7char>`, so building locally is
+usually wasted work — but the fetch script **cannot pull from the staging host**: verified, neither
+account there has any Docker registry auth at all, so it fails `unauthorized`. Route it through the
+Mac, which is already authenticated, and **do not provision a registry credential onto the staging
+host to avoid this**.
+
+**The multi-arch index trap applies on the Mac too.** `docker pull --platform` and `docker tag` both
+leave you holding the *index*, whose `docker image inspect` reports empty `.Os`, empty `.Architecture`
+and no labels — and the deploy script reads exactly those three fields and refuses. **Resolve the
+`linux/amd64` child manifest and pull it BY DIGEST**; that is what materialises a real
+single-platform image. Verify before shipping: `.Os`/`.Architecture` must read `linux amd64`, and the
+`org.opencontainers.image.revision` label must equal the commit.
+
+**`release.coordinate` LIES about what is deployed.** It once named a commit five behind the running
+container. It is written by the deploy script and does not self-heal when a deploy takes another
+route. **The image label is authoritative**, not the coordinate file.
+
+**The `unavailable` crash loop is a stale credential, not a code fault.** A dev-auth credential file
+opened `O_EXCL` that no shutdown path removed. **Pre-empt it: after dropping the database and BEFORE
+deploying, move the credential aside.** Once the database is gone the credential is stale by
+definition, so waiting for the crash loop to tell you costs a whole deploy cycle for nothing. The
+error is deliberately opaque; a one-line patched diagnostic image is how you read it. The
+`credential.orphaned-*` siblings accumulating beside it are inert residue.
+
+**Re-enrolment specifics.** Bootout the daemon, remove the enrolment binding and policy trust state
+plus their `.tmp`/`.lock` siblings, bootstrap, approve the claim. **Claims expire in 10 minutes and a
+restart mints a new one, so always approve the newest claim by `createdAt`** — a stale claim sitting
+in the queue is how you approve the wrong one. **Activate the policy BEFORE expecting convergence**:
+enrolling into a policy-less instance wedges both endpoints on `policy-trust-unavailable` until the
+daemon is restarted after a baseline exists. A drop orphans the previous endpoint IDs, so any endpoint
+ID from an earlier wave's notes is stale.
+
+## Things already true here that get re-derived otherwise
+
+- `device_homebrew_inventory_current_packages.facts` is jsonb holding the whole package record —
+  including `installed[].installedOnRequest`, which is on the wire, already stored, and queried by
+  nothing.
+- **No dependency edges exist anywhere**: no table, no column, no protocol field.
+- **No device facts exist.** The device-metadata schema is custodian assignments and operator notes
+  only, and the enrolment schemas carry none.
+- Schema is applied **whole**, compared against a digest — there is no incremental migration, so a
+  changed file reapplies everything. Migration numbers are an append-only registry: pre-assign them in
+  the goal, and a lane wanting a different one stops and says so.
+- **Owner API header contracts**, each of which returns a bare 400 or 401 with no explanation: every
+  owner route needs a double-submit `X-CSRF-Token` equal to the `__Host-brewmdm-csrf` cookie
+  **including on GET**; the enrolment claim *list* route rejects any request carrying a
+  `Content-Type` header at all; enrolment routes require `Idempotency-Key` of **≥16 characters** while
+  owner endpoint-update routes **reject** it entirely.
+- Policy activation requires the `required` array; omitting it returns a bare
+  `{"error":"invalid-request"}`.
+- Guessing a column name has cost time twice. Introspect `information_schema.columns` instead.
+
+## Environment
+
+- Staging is one host over direct SSH, with the control plane and PostgreSQL in containers and the
+  database `brewmdm_internal`. Aliases are in the ssh config.
+- **The lab VMs run US Pacific local time**, so log timestamps are UTC-7. Not a clock fault.
+- Signing material and CI secrets are referenced **by path** only, and the secret store is
+  tailnet-only. Policy and role always share a name; roles bind the self-hosted runner environment and
+  `refs/heads/main`, so a GitHub-hosted job is rejected **at login**.
+- **GitHub-hosted runners are not used in this org at all.** The self-hosted runner is org-scoped and
+  runs as a dedicated service account, so a signing keychain never touches a login keychain — but it
+  **persists between jobs**, which makes the release workflow's cleanup step load-bearing rather than
+  hygiene.
+- macOS `bash` is 3.2 and **caches hashed command paths**, returning 127 after a binary is deleted
+  until `hash -r`; `zsh` re-resolves. Reproduced directly.
+
 ## What adopting the tracker changed, and what it did not
 
 The fan-out protocol doc is harness-generic and predates this board, so it describes a goal file that
