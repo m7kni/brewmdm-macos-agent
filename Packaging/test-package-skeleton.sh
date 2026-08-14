@@ -202,9 +202,9 @@ swiftpm_config="$temporary_root/swiftpm-config"
 /usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
     --original https://github.com/brewmdm/protocol.git \
     --mirror "file://$protocol_checkout"
-BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache --skip-update \
+BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --config-path "$swiftpm_config" --scratch-path "$test_build_root" -c release
-test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache --skip-update \
+test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --config-path "$swiftpm_config" --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
 if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
     echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2

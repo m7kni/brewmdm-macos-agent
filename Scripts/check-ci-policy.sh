@@ -80,10 +80,15 @@ test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift package show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'protocol_checkouts_root=$(CDPATH= cd -- "$repo_root/.build/checkouts" && pwd -P)' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'protocol_checkout=$("$repo_root/Scripts/resolve-protocol-root.sh")' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'swiftpm_config="$temporary_root/swiftpm-config"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --original https://github.com/brewmdm/protocol.git \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --scratch-path "$test_build_root" show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
+if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
 if grep -F '.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json' "$package_skeleton" >/dev/null; then fail; fi
 test "$(grep -Fxc "          BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" Packaging/test-release-metadata.sh" "$workflow")" -eq 1 || fail
 
