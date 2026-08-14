@@ -2,7 +2,30 @@
 
 Swift package: daemon, containment executor, root helper, companion, installer and packaging.
 
-Parent guidance is in `../CLAUDE.md` — lockstep pinning, standing constraints, and how waves run.
+The campaign model, standing constraints and wave procedures are the two board documents:
+`backlog doc list --plain`.
+
+## Pinning the protocol — this repo holds the pins, and counting them wrong half-lands the repin
+
+`protocol` is the shared contract and this repo pins it by **full 40-character SHA**, currently in
+**14 files / 37 occurrences**. That figure has been stale before — it read "12 files" for several
+waves — so **count it, never trust a written number**:
+
+```sh
+rg --hidden -io -F <sha> . | wc -l
+```
+
+Both flags are load-bearing and both have already cost a half-landed repin:
+
+- **`-i`** — a case-sensitive sweep returned **35** against the true 37 on 2026-08-14, leaving two
+  pins stale while the repin looked complete.
+- **`--hidden`** — `rg` skips dot-directories by default, and `.github/workflows/ci.yml` alone holds
+  11 pins with `release-package.yml` holding 10. That is 21 of the 37 invisible without it.
+
+Acceptance for any repin: a `--hidden -i` search for the **old** SHA returns nothing, and the new
+count equals the old. And a repin only ever proves this repo **compiles** against the new revision —
+never that it **reads** a changed field. State which contracts are proven read and which only
+proven compiled.
 
 ## Gate
 
@@ -16,6 +39,12 @@ runs the gate against the integrated tree.
 
 - The **root helper signs, and does nothing else.** No command execution, no Homebrew mutation. Adding
   either is not a shortcut, it is a new privilege path.
+- **Never attempt Secure Enclave. No fallback path, no OS-version branch.** This is a correction, not
+  an original choice, which is why it is absolute: device identity originally shipped
+  SE-preferred *with* a Keychain fallback, reviewed and green, and enrolment was blocked on macOS 27
+  because the service account has no unlockable keybag under a non-login session, so key creation is
+  denied before persistence. The fallback is what made it look survivable, so the branch is banned
+  too. A migrated `Done` task still describes the old design; it is history.
 - Four variant-derived launchd labels under the compiled product identifier prefix:
   `<prefix>.daemon` (UserName=brewmdm, **non-root**), `<prefix>.apply` (root),
   `<prefix>.containment`, `<prefix>.root-helper`. Test uses `uk.brewmdm`; production uses
