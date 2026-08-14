@@ -261,8 +261,12 @@ test "$(grep -Fc -- '--scripts "$package_scripts"' "$packager")" -eq 1 || fail
 test "$(grep -Fc 's/__BREWMDM_BUILD_VARIANT__/$BREWMDM_BUILD_VARIANT/g' "$packager")" -eq 1 || fail
 test "$(grep -Fxc '    test) other_package_identifier="app.brewmdm.agent.production" ;;' "$preinstall")" -eq 1 || fail
 test "$(grep -Fxc "    production) other_package_identifier=\"uk\"'.brewmdm.agent.test' ;;" "$preinstall")" -eq 1 || fail
-test "$(grep -Fxc 'if /usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1; then' "$preinstall")" -eq 1 || fail
-test "$(grep -Fxc "    /usr/bin/logger -s -t \"\$identifier_prefix.installer\" 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc '/usr/sbin/pkgutil --pkg-info "$other_package_identifier" >/dev/null 2>&1' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc 'receipt_status=$?' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc 'case "$receipt_status" in' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc '    1) ;;' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "        /usr/bin/logger -s -t \"\$identifier_prefix.installer\" 'preinstall: refusing cross-variant install while the other BrewMDM package receipt exists; uninstall and re-enrol first.'" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "        /usr/bin/logger -s -t \"\$identifier_prefix.installer\" 'preinstall: unable to inspect existing package receipts; refusing install.'" "$preinstall")" -eq 1 || fail
 if grep -Fq -- '--scripts "$repo_root/Installer"' "$packager"; then
     fail
 fi
