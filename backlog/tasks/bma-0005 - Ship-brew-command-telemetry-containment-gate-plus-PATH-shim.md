@@ -1,0 +1,55 @@
+---
+id: BMA-0005
+title: 'Ship brew command telemetry: containment gate plus PATH shim'
+status: To Do
+assignee: []
+created_date: '2026-08-14 15:44'
+labels:
+  - telemetry
+  - path-shim
+dependencies: []
+references:
+  - docs/history/issues/0052.md
+ordinal: 5000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+## What this is
+
+Record which `brew` subcommands run on an endpoint, aggregate them within bounds, and report them to the control plane — the highest-volume signal on the endpoint, so it must be counters-per-window, never an event log.
+
+## Correction: the founding premise was wrong
+
+The issue originally assumed one existing gate observes every `brew` invocation. **That's false, verified 2026-08-11**: `HomebrewContainmentInvocationGate` is only a lease/mutex, and `HomebrewContainmentLocalInvocation` maps only `install`/`uninstall`. **There is no general brew wrapper on the endpoint.** Observing BrewMDM's own containment mutation path and its remote read-only worker is valid (both are real code paths BrewMDM itself executes), but capturing what a *person* types requires a PATH shim in front of `brew` — a change to how a developer's own terminal behaves, with a failure mode where a BrewMDM defect could break `brew` for them. That's a product decision, not an implementation detail, and it split this issue in two.
+
+## Half 1 — BrewMDM's own commands (no shim, no protocol work needed)
+
+Unblocked from the start; the protocol contract has been live since `6066b031f5e8f4f8072f3e3ecf1dd66d5ed4ae76` (closed 35-term subcommand + 5-term argument-shape vocabularies, bounded aggregate counters, explicit truncation, no argument text). Wave 31 (`86b174c`) landed the bounded recorder/journal (restart-safe, unknown commands map to `other` with no text retained, truncation preserved) and the authenticated `POST /agent/v1/command-analytics` transport. Wave 33 (`a7adf4c2e4848499e0b89c07674cb36d671eb853`) composed the recorder/reporter into the daemon and wired the remote read-only command worker — reporting is detached from invocation disposition (a regression test proves a held telemetry outage still returns `operationProcessed`), and only closed subcommand/argument-shape is retained. **Despite this progress, no acceptance box has been ticked** by any wave report — the composing reports are explicit that this is a partial increment, not proof of every acceptance item (e.g. the specific "proven by test" requirements for no-argument-text, truncation-marker, bounded-across-outage, and restart-survival are not individually confirmed complete).
+
+## Half 2 — user-initiated commands (needs the PATH shim)
+
+Rob approved the PATH shim 2026-08-13 (full decision on control-plane#66). Binding constraints: never setuid/privileged, runs as the invoking user; **failure-open structurally** — no code path between invocation and exec may be able to fail the exec; an absent/skipped/non-functional shim reports the stream **unavailable**, never zero; if the external manager this product already detects (`workbrew`) is present, the shim is not installed and the stream reports unavailable with that reason; uninstall must remove binary, prefix and the `/etc/paths.d` entry together (macos-agent#15's uninstaller is already broken, so this can't be left to the existing uninstall path as-is).
+
+**Design landed** (`docs/brew-command-path-shim.md`, `e387515`) but found a real conflict: macOS's system Bash 3.2 caches a resolved binary path and does not re-search `PATH` after that entry disappears, so a clean uninstall would return `127` for any already-open bash session — directly violating the failure-open constraint. zsh 5.9 doesn't have this problem; only bash does.
+
+**Decision (Rob, 2026-08-14): the inert forwarding tombstone.** On uninstall, `/etc/paths.d/<NN>-brewmdm` is removed (so no *new* shell resolves the shim) but a minimal `exec`-forwarder to native `brew` is left at the wrapper path (so an already-open bash session keeps working); the forwarder records and reports nothing and holds no state. Accepted cost: uninstall no longer removes every file it installed, and #15's uninstaller fix must treat the tombstone as deliberate, not residue. A self-removing variant was rejected — it would need a launchd job that outlives the uninstall to delete itself, and uninstall is already the most defect-prone part of this product.
+
+**Shim implementation is partial.** Wave 32 (`b473ac1`) landed the package-owned launcher template and the frozen tombstone, with static/Bash-3.2 coverage proving observer-absent parity and that an open session survives replacement. Wave 33 added an unprivileged `brewmdm-command-observer` executable and packaging/signing inputs, but it currently discards stdin and returns — **no IPC or reporting seam exists yet**, deliberately, because its receiver contract isn't designed. Still open: receiver/handoff, install/upgrade/uninstall lifecycle composition, collision handling, external-manager skip, unavailable/reason reporting, and signed-package/live-install proof (the last is Rob-owned per this repo's standing constraints).
+
+Migrated from GitHub issue #52; full original at docs/history/issues/0052.md.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Invocations recorded at the containment gate and aggregated into bounded local storage.
+- [ ] #2 Reported over the existing transport with existing retry semantics.
+- [ ] #3 Unrecognised subcommands counted as `other` with no text retained or transmitted; proven by test.
+- [ ] #4 Truncation marker emitted on overflow; never silent.
+- [ ] #5 No argument text, path, username, environment value or output is recorded; proven by test.
+- [ ] #6 Telemetry failure never blocks, delays or alters a brew invocation; proven by test.
+- [ ] #7 Local storage bounded across a long control-plane outage; proven by test.
+- [ ] #8 Current window survives an agent restart.
+- [ ] #9 Focused tests plus the complete repository gate pass; completing commit lands on `main` with exact-SHA CI green.
+<!-- AC:END -->
