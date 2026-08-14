@@ -1,0 +1,5 @@
+#!/bin/sh
+(
+    printf '%s\000' "$@" | "/Library/Application Support/BrewMDM/brewmdm-command-observer" >/dev/null 2>&1
+) >/dev/null 2>&1 &
+exec /opt/homebrew/bin/brew "$@"
