@@ -127,10 +127,37 @@ struct DaemonStatusXPCTests {
         #expect(reply.snapshot.buildVariant == BrewMDMAgentBuild.variant)
     }
 
+    @Test("status XPC carries the bounded administrator contact projection")
+    func administratorContactRoundTrips() throws {
+        let contact = BrewMDMDaemonAdministratorContact(email: "it-support@example.com")
+        let snapshot = try BrewMDMDaemonStatusSnapshot.status(
+            state: .enrolled,
+            lastCheckInAt: nil,
+            compliance: .notEvaluated,
+            activeOperation: nil,
+            recentOperation: nil,
+            administratorContact: contact
+        )
+        let data = try NSKeyedArchiver.archivedData(
+            withRootObject: BrewMDMDaemonStatusXPCReply(
+                requestIdentifier: UUID(),
+                snapshot: snapshot
+            ),
+            requiringSecureCoding: true
+        )
+
+        let archivedReply = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonStatusXPCReply.self,
+            from: data
+        )
+        let decoded = try #require(archivedReply)
+        #expect(decoded.snapshot.administratorContact == contact)
+    }
+
     @Test("status details carry bounded read-only compliance and operation projections")
     func validatesStatusDetails() throws {
         let active = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000001")!,
+            presentationID: UUID(uuidString: "10000000-0000-4000-8000-000000000001")!,
             operation: .install,
             targetKind: .formula,
             targetIdentity: "example/tools/utility",
@@ -138,24 +165,33 @@ struct DaemonStatusXPCTests {
             finishedAt: nil
         )
         let recent = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(uuidString: "20000000-0000-4000-8000-000000000002")!,
+            presentationID: UUID(uuidString: "20000000-0000-4000-8000-000000000002")!,
             operation: .uninstall,
             targetKind: .cask,
             targetIdentity: "example-suite",
             state: .succeeded,
             finishedAt: 1_785_751_900
         )
+        let installed = try BrewMDMDaemonInstalledVersion(
+            kind: .formula,
+            identity: "homebrew/core/example",
+            version: "1.2.3"
+        )
         let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
             lastCheckInAt: 1_785_751_800,
             compliance: .compliant,
             activeOperation: active,
-            recentOperation: recent
+            recentOperation: recent,
+            operationHistory: [recent],
+            installedVersions: [installed]
         )
 
         #expect(snapshot.lastCheckInAt == 1_785_751_800)
         #expect(snapshot.compliance == .compliant)
         #expect(snapshot.activeOperation == active)
         #expect(snapshot.recentOperation == recent)
+        #expect(snapshot.operationHistory == [recent])
+        #expect(snapshot.installedVersions == [installed])
         #expect(snapshot.hasNoAuthorityMaterial)
 
         let replyData = try NSKeyedArchiver.archivedData(
@@ -172,6 +208,42 @@ struct DaemonStatusXPCTests {
         #expect(decodedReply?.snapshot == snapshot)
     }
 
+    @Test("installed version projections enforce generated cardinality and UTF-8 limits")
+    func validatesInstalledVersionLimits() throws {
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonInstalledVersion(
+                kind: .formula,
+                identity: "homebrew/core/example",
+                version: String(repeating: "é", count: Int(CompanionAppRuntimeLimitsV1.installedVersionStringBytes))
+            )
+        }
+        let entry = try BrewMDMDaemonInstalledVersion(
+            kind: .formula, identity: "homebrew/core/example", version: "1"
+        )
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonStatusSnapshot.enrolled(
+                lastCheckInAt: nil, compliance: .notEvaluated, activeOperation: nil,
+                recentOperation: nil,
+                installedVersions: Array(repeating: entry, count: Int(CompanionAppRuntimeLimitsV1.installedVersionEntryCount + 1))
+            )
+        }
+    }
+
+    @Test("rejects operation history beyond the generated retention bound")
+    func rejectsUnboundedOperationHistory() throws {
+        let terminal = try BrewMDMDaemonOperationSummary(
+            presentationID: UUID(), operation: .install, targetKind: .formula,
+            targetIdentity: "example", state: .succeeded, finishedAt: 1
+        )
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonStatusSnapshot.enrolled(
+                lastCheckInAt: nil, compliance: .notEvaluated, activeOperation: nil,
+                recentOperation: terminal,
+                operationHistory: Array(repeating: terminal, count: Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount + 1))
+            )
+        }
+    }
+
     @Test("rejects operation summaries with unbounded targets or inconsistent termination")
     func rejectsInvalidOperationSummary() {
         let oversized = String(
@@ -180,7 +252,7 @@ struct DaemonStatusXPCTests {
         )
         #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
             try BrewMDMDaemonOperationSummary(
-                operationID: UUID(),
+                presentationID: UUID(),
                 operation: .install,
                 targetKind: .formula,
                 targetIdentity: oversized,
@@ -190,7 +262,7 @@ struct DaemonStatusXPCTests {
         }
         #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
             try BrewMDMDaemonOperationSummary(
-                operationID: UUID(),
+                presentationID: UUID(),
                 operation: .install,
                 targetKind: .formula,
                 targetIdentity: "example",
@@ -200,7 +272,7 @@ struct DaemonStatusXPCTests {
         }
         #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
             try BrewMDMDaemonOperationSummary(
-                operationID: UUID(),
+                presentationID: UUID(),
                 operation: .install,
                 targetKind: .formula,
                 targetIdentity: "example",
@@ -213,7 +285,7 @@ struct DaemonStatusXPCTests {
     @Test("rejects active and recent operation slots with the wrong lifecycle phase")
     func rejectsMismatchedOperationSlots() throws {
         let terminal = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(),
+            presentationID: UUID(),
             operation: .upgrade,
             targetKind: .formula,
             targetIdentity: "example",

@@ -162,9 +162,13 @@ Task {
     }
     try statusStore.recordCheckIn(at: currentUnixSeconds())
     await custodian.releaseEstablishedSession()
-    let enforcementContext = try await PolicyTrustManager(
-      store: policyStore
-    ).enforcementContext(authority: authority)
+    let policyTrustManager = PolicyTrustManager(store: policyStore)
+    let enforcementContext = try await policyTrustManager.enforcementContext(authority: authority)
+    try statusStore.recordAdministratorContact(
+      try await VerifiedPolicyAdministratorContactPresentationProvider(
+        store: policyStore
+      ).administratorContact(enforcementContext: enforcementContext)
+    )
     endpointLogger.record(.init(
       component: .daemon,
       event: .policyTrustRoots,
@@ -198,6 +202,9 @@ Task {
             catalogueFormulaIdentities: enforcementContext.catalogueFormulaIdentities
           )
         }
+        try statusStore.recordInstalledVersions(
+          brewMDMDaemonInstalledVersionProjection(snapshot.content.installed) ?? []
+        )
         await reportedSignatureLatch.record(snapshot)
         await dependencyEdgeBuffer.record(snapshot)
         return snapshot

@@ -98,7 +98,7 @@ enum BrewMDMOperationAccessibility {
     var values: [String] = []
 
     if let recent = current.recentOperation,
-      previous.recentOperation?.operationID != recent.operationID
+      previous.recentOperation?.presentationID != recent.presentationID
         || previous.recentOperation?.state != recent.state
     {
       values.append(
@@ -108,7 +108,7 @@ enum BrewMDMOperationAccessibility {
 
     if let active = current.activeOperation,
       active.state == .running,
-      previous.activeOperation?.operationID != active.operationID
+      previous.activeOperation?.presentationID != active.presentationID
         || previous.activeOperation?.state != active.state
     {
       values.append(BrewMDMNativePresentation.operationTitle(active))
@@ -140,6 +140,28 @@ enum BrewMDMCataloguePresentation: Equatable, Sendable {
     justificationUTF8BytesMaximum: UInt64
   )
   case unavailable(reason: String)
+}
+
+/// Counts deliberately distinguish an unavailable installed inventory from zero:
+/// the catalogue response does not carry installed state.
+struct BrewMDMCatalogueCountsPresentation: Equatable, Sendable {
+  let available: Int
+  let installed: Int?
+  let isStale: Bool
+}
+
+/// Kept only for this running companion process; it is intentionally absent from XPC.
+struct BrewMDMStatusTransition: Equatable, Sendable {
+  let id: UUID
+  let text: String
+
+  init?(_ text: String, id: UUID = UUID()) {
+    guard text.utf8.count <= CompanionAppRuntimeLimitsV1.statusTransitionTextBytes else {
+      return nil
+    }
+    self.id = id
+    self.text = text
+  }
 }
 
 enum BrewMDMCatalogueAction: Equatable, Sendable {
@@ -181,12 +203,15 @@ final class BrewMDMStatusViewModel: ObservableObject {
     .unavailable(reason: "The daemon did not provide a policy-derived catalogue.")
   @Published private(set) var catalogueActionMessage: BrewMDMCatalogueActionPresentation?
   @Published private(set) var isCatalogueActionRunning = false
+  @Published private(set) var catalogueCounts: BrewMDMCatalogueCountsPresentation?
+  @Published private(set) var statusTransitions: [BrewMDMStatusTransition] = []
 
   private let client: any BrewMDMDaemonStatusRequesting
   private let catalogueClient: (any BrewMDMDaemonCatalogueRequesting)?
   private let selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
   private let sleep: @Sendable (UInt64) async throws -> Void
+  private let now: @Sendable () -> Date
   private var refreshGeneration = 0
   private var lastObservedSnapshot: BrewMDMDaemonStatusSnapshot?
   private var lastObservedRequests: [String: CatalogueRequestV1] = [:]
@@ -196,6 +221,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       remaining: UInt64,
       announced: Set<String>
     )?
+  private var catalogueSnapshotCache: (snapshot: BrewMDMDaemonCatalogueSnapshot, fetchedAt: Date)?
 
   static let statusRefreshIntervalSeconds = UInt64(
     CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds
@@ -206,6 +232,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
     catalogueClient: (any BrewMDMDaemonCatalogueRequesting)? = nil,
     selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)? = nil,
     notifications: any BrewMDMNotificationDelivering = BrewMDMNoopNotificationDelivery(),
+    now: @escaping @Sendable () -> Date = Date.init,
     sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
       try await Task.sleep(for: .seconds(Int64(seconds)))
     }
@@ -218,6 +245,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       selfInstallClient
       ?? (client as? any BrewMDMDaemonSelfInstallRequesting)
     self.notifications = notifications
+    self.now = now
     self.sleep = sleep
   }
 
@@ -229,11 +257,25 @@ final class BrewMDMStatusViewModel: ObservableObject {
 
   var activeOperation: BrewMDMDaemonOperationSummary? { snapshot?.activeOperation }
 
-  // The frozen status seam currently supplies one terminal operation. The
-  // UI keeps this as history so it can render a bounded list when the seam
-  // later supplies more entries without treating an active operation as one.
+  var administratorContact: BrewMDMDaemonAdministratorContact? {
+    snapshot?.administratorContact
+  }
+
+  var administratorContactActionURL: URL? {
+    administratorContact.flatMap { URL(string: "mailto:\($0.email)") }
+  }
+
   var completedOperations: [BrewMDMDaemonOperationSummary] {
-    snapshot?.recentOperation.map { [$0] } ?? []
+    snapshot?.operationHistory ?? []
+  }
+
+  func installedVersionPresentation(for entry: CatalogueEntryV1) -> String? {
+    let values = snapshot?.installedVersions.compactMap { installed -> String? in
+      installed.kind.rawValue == entry.kind.rawValue && installed.identity == entry.identity
+        ? installed.version : nil
+    } ?? []
+    guard !values.isEmpty else { return nil }
+    return Array(Set(values)).sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }.joined(separator: ", ")
   }
 
   var compliancePresentation: BrewMDMCompliancePresentation {
@@ -323,10 +365,16 @@ final class BrewMDMStatusViewModel: ObservableObject {
       let refreshedSnapshot = try await client.status()
       guard generation == refreshGeneration else { return }
       let previousSnapshot = lastObservedSnapshot
+      let wasDisconnected = isSnapshotStale
       lastObservedSnapshot = refreshedSnapshot
       snapshot = refreshedSnapshot
       isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
+      recordTransitions(
+        previous: previousSnapshot,
+        current: refreshedSnapshot,
+        wasDisconnected: wasDisconnected
+      )
       for announcement in BrewMDMOperationAccessibility.announcements(
         previous: previousSnapshot,
         current: refreshedSnapshot
@@ -351,12 +399,58 @@ final class BrewMDMStatusViewModel: ObservableObject {
       guard generation == refreshGeneration else { return }
       isSnapshotStale = snapshot != nil
       status = .unavailable
+      if snapshot != nil { appendTransition("Daemon disconnected") }
       cataloguePresentation = .unavailable(
         reason: "The local daemon is unavailable."
       )
     }
     guard generation == refreshGeneration else { return }
     isRefreshing = false
+  }
+
+  private func recordTransitions(
+    previous: BrewMDMDaemonStatusSnapshot?,
+    current: BrewMDMDaemonStatusSnapshot,
+    wasDisconnected: Bool
+  ) {
+    guard let previous else { return }
+    if wasDisconnected { appendTransition("Daemon reconnected") }
+    if previous.state != current.state { appendTransition("Status: \(statusLabel)") }
+    if previous.compliance != current.compliance {
+      appendTransition("Compliance: \(compliancePresentationText(current.compliance))")
+    }
+    if previous.activeOperation?.presentationID != current.activeOperation?.presentationID
+      || previous.activeOperation?.state != current.activeOperation?.state
+    {
+      if let operation = current.activeOperation {
+        appendTransition("Operation: \(BrewMDMNativePresentation.operationTitle(operation))")
+      }
+    }
+    if previous.recentOperation?.presentationID != current.recentOperation?.presentationID
+      || previous.recentOperation?.state != current.recentOperation?.state
+    {
+      if let operation = current.recentOperation {
+        appendTransition("Operation: \(BrewMDMNativePresentation.operationTitle(operation))")
+      }
+    }
+  }
+
+  private func compliancePresentationText(_ compliance: BrewMDMDaemonComplianceState) -> String {
+    switch compliance {
+    case .notEvaluated: "Not evaluated"
+    case .compliant: "Compliant"
+    case .nonCompliant: "Needs attention"
+    }
+  }
+
+  private func appendTransition(_ text: String) {
+    guard let transition = BrewMDMStatusTransition(text), statusTransitions.first?.text != text else {
+      return
+    }
+    statusTransitions.insert(transition, at: 0)
+    if statusTransitions.count > Int(CompanionAppRuntimeLimitsV1.statusTransitionEntryCount) {
+      statusTransitions.removeLast(statusTransitions.count - Int(CompanionAppRuntimeLimitsV1.statusTransitionEntryCount))
+    }
   }
 
   func install(_ entry: CatalogueEntryV1) async {
@@ -389,14 +483,14 @@ final class BrewMDMStatusViewModel: ObservableObject {
     isCatalogueActionRunning = true
     defer { isCatalogueActionRunning = false }
     do {
-      let operationID = try await selfInstallClient.selfInstall(
+      _ = try await selfInstallClient.selfInstall(
         packageKind: packageKind,
         packageIdentity: entry.identity
       )
       catalogueActionMessage = BrewMDMCatalogueActionPresentation(
         action: .selfInstall,
         outcome: .success,
-        message: "Install requested as operation \(operationID.uuidString.lowercased())."
+        message: "Install requested."
       )
       await refresh()
     } catch let error as BrewMDMDaemonSelfInstallClientError {
@@ -482,6 +576,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
     do {
       let catalogue = try await catalogueClient.catalogue()
       guard generation == refreshGeneration else { return }
+      // `catalogue()` returns only a secure-decoded, constructor-validated
+      // snapshot. Invalid XPC payloads therefore cannot enter this cache.
+      catalogueSnapshotCache = (catalogue, now())
       await deliverRequestNotifications(catalogue.requests)
       guard generation == refreshGeneration else { return }
       cataloguePresentation = .available(
@@ -489,17 +586,61 @@ final class BrewMDMStatusViewModel: ObservableObject {
         requests: catalogue.requests,
         justificationUTF8BytesMaximum: catalogue.justificationUTF8BytesMaximum
       )
+      catalogueCounts = Self.catalogueCounts(for: catalogue, isStale: false)
     } catch let error as BrewMDMDaemonCatalogueClientError {
       guard generation == refreshGeneration else { return }
+      if let cached = validCachedCatalogue() {
+        cataloguePresentation = .available(
+          entries: cached.entries,
+          requests: cached.requests,
+          justificationUTF8BytesMaximum: cached.justificationUTF8BytesMaximum
+        )
+        catalogueCounts = Self.catalogueCounts(for: cached, isStale: true)
+        return
+      }
+      catalogueCounts = nil
       cataloguePresentation = .unavailable(
         reason: Self.catalogueFailurePresentation(error)
       )
     } catch {
       guard generation == refreshGeneration else { return }
+      if let cached = validCachedCatalogue() {
+        cataloguePresentation = .available(
+          entries: cached.entries,
+          requests: cached.requests,
+          justificationUTF8BytesMaximum: cached.justificationUTF8BytesMaximum
+        )
+        catalogueCounts = Self.catalogueCounts(for: cached, isStale: true)
+        return
+      }
+      catalogueCounts = nil
       cataloguePresentation = .unavailable(
         reason: "The authorised catalogue could not be loaded."
       )
     }
+  }
+
+  private func validCachedCatalogue() -> BrewMDMDaemonCatalogueSnapshot? {
+    guard let cached = catalogueSnapshotCache else { return nil }
+    let age = now().timeIntervalSince(cached.fetchedAt)
+    guard age >= 0,
+      age <= TimeInterval(CompanionAppRuntimeLimitsV1.catalogueSnapshotCacheMaxAgeSeconds)
+    else {
+      catalogueSnapshotCache = nil
+      return nil
+    }
+    return cached.snapshot
+  }
+
+  private static func catalogueCounts(
+    for snapshot: BrewMDMDaemonCatalogueSnapshot,
+    isStale: Bool
+  ) -> BrewMDMCatalogueCountsPresentation {
+    BrewMDMCatalogueCountsPresentation(
+      available: snapshot.entries.filter { !$0.required }.count,
+      installed: nil,
+      isStale: isStale
+    )
   }
 
   private static func catalogueFailurePresentation(

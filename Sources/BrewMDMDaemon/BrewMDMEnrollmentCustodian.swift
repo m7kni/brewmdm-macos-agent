@@ -2,6 +2,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
 import BrewMDMLogging
 import BrewMDMMacOSProcess
+import BrewMDMPolicy
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -115,7 +116,10 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                     lastCheckInAt: self.snapshot.lastCheckInAt,
                     compliance: self.snapshot.compliance,
                     activeOperation: self.snapshot.activeOperation,
-                    recentOperation: self.snapshot.recentOperation
+                    recentOperation: self.snapshot.recentOperation,
+                    operationHistory: self.snapshot.operationHistory,
+                    installedVersions: self.snapshot.installedVersions,
+                    administratorContact: self.snapshot.administratorContact
                   )
             else {
                 self.snapshot = snapshot
@@ -133,7 +137,10 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 lastCheckInAt: timestamp,
                 compliance: snapshot.compliance,
                 activeOperation: snapshot.activeOperation,
-                recentOperation: snapshot.recentOperation
+                recentOperation: snapshot.recentOperation,
+                operationHistory: snapshot.operationHistory,
+                installedVersions: snapshot.installedVersions,
+                administratorContact: snapshot.administratorContact
             )
         }
     }
@@ -146,7 +153,10 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 lastCheckInAt: snapshot.lastCheckInAt,
                 compliance: compliance,
                 activeOperation: snapshot.activeOperation,
-                recentOperation: snapshot.recentOperation
+                recentOperation: snapshot.recentOperation,
+                operationHistory: snapshot.operationHistory,
+                installedVersions: snapshot.installedVersions,
+                administratorContact: snapshot.administratorContact
             )
         }
     }
@@ -162,7 +172,46 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 lastCheckInAt: snapshot.lastCheckInAt,
                 compliance: snapshot.compliance,
                 activeOperation: active,
-                recentOperation: recent
+                recentOperation: recent,
+                operationHistory: snapshot.operationHistory,
+                installedVersions: snapshot.installedVersions,
+                administratorContact: snapshot.administratorContact
+            )
+        }
+    }
+
+    package func recordInstalledVersions(_ versions: [BrewMDMDaemonInstalledVersion]) throws {
+        try replace { snapshot in
+            try BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
+                lastCheckInAt: snapshot.lastCheckInAt,
+                compliance: snapshot.compliance,
+                activeOperation: snapshot.activeOperation,
+                recentOperation: snapshot.recentOperation,
+                operationHistory: snapshot.operationHistory,
+                installedVersions: versions,
+                administratorContact: snapshot.administratorContact
+            )
+        }
+    }
+
+    package func recordAdministratorContact(
+        _ contact: VerifiedPolicyAdministratorContactPresentation?
+    ) throws {
+        try replace { snapshot in
+            try BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
+                lastCheckInAt: snapshot.lastCheckInAt,
+                compliance: snapshot.compliance,
+                activeOperation: snapshot.activeOperation,
+                recentOperation: snapshot.recentOperation,
+                operationHistory: snapshot.operationHistory,
+                installedVersions: snapshot.installedVersions,
+                administratorContact: contact.map {
+                    BrewMDMDaemonAdministratorContact(email: $0.email)
+                }
             )
         }
     }
@@ -179,7 +228,10 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                     .max(),
                 compliance: stored.compliance,
                 activeOperation: operations.active,
-                recentOperation: operations.recent
+                recentOperation: operations.recent,
+                operationHistory: operations.history.filter(\.state.isTerminal),
+                installedVersions: stored.installedVersions,
+                administratorContact: stored.administratorContact
               )
         else {
             return stored
@@ -203,29 +255,43 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
 package struct BrewMDMDaemonOperationProjection: Sendable {
     package let active: BrewMDMDaemonOperationSummary?
     package let recent: BrewMDMDaemonOperationSummary?
+    package let history: [BrewMDMDaemonOperationSummary]
     package let lastCheckInAt: UInt64?
 
     package init(
         active: BrewMDMDaemonOperationSummary?,
         recent: BrewMDMDaemonOperationSummary?,
+        history: [BrewMDMDaemonOperationSummary] = [],
         lastCheckInAt: UInt64? = nil
     ) {
         self.active = active
         self.recent = recent
+        self.history = history
         self.lastCheckInAt = lastCheckInAt
     }
 
     package static func readFromJournal() -> Self? {
-        guard let envelope = try? DarwinHomebrewRemoteOperationJournal().read(),
+        let journal = DarwinHomebrewRemoteOperationJournal()
+        guard let envelope = try? journal.read(),
               let record = try? decodeOperationJournalRecordV1(envelope.record),
               let offer = try? decodeOperationOfferV1(envelope.offer),
-              let identifier = UUID(uuidString: record.operationId),
-              identifier.uuidString.lowercased() == record.operationId
+              let entries = try? journal.presentationHistory()
         else {
             return nil
         }
+        let history = entries.reversed()
+            .filter { $0.finishedAt != nil }
+            .compactMap(summary)
+            .prefix(Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount))
+        let current = entries.last { $0.finishedAt == nil }
+        let terminalEntry = entries.last {
+            $0.finishedAt != nil
+                && $0.operation == offer.operation.rawValue
+                && $0.targetKind == offer.target.kind.rawValue
+                && $0.targetIdentity == offer.target.identity
+        }
         if let terminal = try? terminalSummary(
-            identifier: identifier,
+            presentationID: terminalEntry?.presentationID,
             record: record,
             offer: offer,
             envelope: envelope
@@ -233,6 +299,7 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
             return Self(
                 active: nil,
                 recent: terminal,
+                history: Array(history),
                 lastCheckInAt: record.updatedAt
             )
         }
@@ -246,7 +313,7 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
             return nil
         }
         guard let active = try? BrewMDMDaemonOperationSummary(
-            operationID: identifier,
+            presentationID: current?.presentationID ?? UUID(),
             operation: offer.operation,
             targetKind: offer.target.kind,
             targetIdentity: offer.target.identity,
@@ -255,11 +322,11 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
         ) else {
             return nil
         }
-        return Self(active: active, recent: nil, lastCheckInAt: record.updatedAt)
+        return Self(active: active, recent: nil, history: Array(history), lastCheckInAt: record.updatedAt)
     }
 
     private static func terminalSummary(
-        identifier: UUID,
+        presentationID: UUID?,
         record: OperationJournalRecordV1,
         offer: OperationOfferV1,
         envelope: JournalEnvelopeV1
@@ -293,13 +360,21 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
             return nil
         }
         return try BrewMDMDaemonOperationSummary(
-            operationID: identifier,
+            presentationID: presentationID ?? UUID(),
             operation: offer.operation,
             targetKind: offer.target.kind,
             targetIdentity: offer.target.identity,
             state: state,
             finishedAt: finishedAt
         )
+    }
+
+    private static func summary(_ entry: OperationPresentationEntry) -> BrewMDMDaemonOperationSummary? {
+        guard let operation = HomebrewPolicyOperationV1(rawValue: entry.operation),
+              let targetKind = HomebrewPackageKindV1(rawValue: entry.targetKind),
+              let state = BrewMDMDaemonOperationState(rawValue: entry.state)
+        else { return nil }
+        return try? BrewMDMDaemonOperationSummary(presentationID: entry.presentationID, operation: operation, targetKind: targetKind, targetIdentity: entry.targetIdentity, state: state, finishedAt: entry.finishedAt)
     }
 
     private static func operationState(

@@ -11,7 +11,7 @@ struct BrewMDMDaemonStatusStoreTests {
     func recordsDetails() throws {
         let store = BrewMDMDaemonStatusStore()
         let active = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(),
+            presentationID: UUID(),
             operation: .install,
             targetKind: .formula,
             targetIdentity: "example/tools/utility",
@@ -57,7 +57,7 @@ struct BrewMDMDaemonStatusStoreTests {
     @Test("projects the retained daemon operation through the existing status provider")
     func projectsJournalOperation() throws {
         let active = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(),
+            presentationID: UUID(),
             operation: .upgrade,
             targetKind: .formula,
             targetIdentity: "example/tools/utility",
@@ -76,5 +76,30 @@ struct BrewMDMDaemonStatusStoreTests {
         #expect(store.daemonStatus().activeOperation == active)
         #expect(store.daemonStatus().recentOperation == nil)
         #expect(store.daemonStatus().lastCheckInAt == 1_785_751_800)
+    }
+
+    @Test("keeps the active operation out of completed history")
+    func excludesActiveOperationFromHistory() throws {
+        let active = try BrewMDMDaemonOperationSummary(
+            presentationID: UUID(),
+            operation: .upgrade,
+            targetKind: .formula,
+            targetIdentity: "example/tools/utility",
+            state: .running,
+            finishedAt: nil
+        )
+        let store = BrewMDMDaemonStatusStore(operationProjection: {
+            BrewMDMDaemonOperationProjection(
+                active: active,
+                recent: nil,
+                history: [active],
+                lastCheckInAt: 1_785_751_800
+            )
+        })
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+
+        let snapshot = store.daemonStatus()
+        #expect(snapshot.activeOperation == active)
+        #expect(snapshot.operationHistory.isEmpty)
     }
 }

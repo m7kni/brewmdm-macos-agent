@@ -9,6 +9,12 @@ package enum HomebrewRemoteOperationJournalError: Error, Equatable, Sendable {
     case conflict
 }
 
+package enum OperationPresentationTransactionBoundary: Sendable {
+    case beforeJournalReplace
+    case afterJournalReplace
+    case afterHistoryApply
+}
+
 // This is the only on-disk representation. Its typed record remains replay
 // evidence: nothing in this type starts a Homebrew process.
 package struct JournalEnvelopeV1: Codable, Sendable {
@@ -691,15 +697,23 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
     private let directory: URL
     private let ownerUID: uid_t
     private let lock = NSLock()
+    private let presentationFault: @Sendable (OperationPresentationTransactionBoundary) throws -> Void
+    private let presentationHistoryName = "operation-presentation-history.v1"
+    private let presentationMarkerName = ".operation-presentation-history.pending.v1"
     package init() {
         directory = URL(filePath: "/private/var/db/brewmdm", directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-remote-operation.v1")
         ownerUID = getuid()
+        presentationFault = { _ in }
     }
-    package init(testDirectory: String) {
+    package init(
+        testDirectory: String,
+        presentationFault: @escaping @Sendable (OperationPresentationTransactionBoundary) throws -> Void = { _ in }
+    ) {
         directory = URL(filePath: testDirectory, directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-remote-operation.v1")
         ownerUID = getuid()
+        self.presentationFault = presentationFault
         // The test seam receives a freshly-created scratch directory. Make its
         // intended security contract explicit before exercising store behavior.
         _ = chmod(directory.path, S_IRWXU)
@@ -709,6 +723,7 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
         try lock.withLock {
             do {
                 try verifyDirectory()
+                try recoverPresentationHistory()
                 guard let bytes = try readFileIfPresent() else { return nil }
                 try JournalEnvelopeV1.validateOuterJSON(bytes)
                 let envelope = try JSONDecoder().decode(JournalEnvelopeV1.self, from: bytes)
@@ -727,6 +742,7 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
             do {
                 try envelope.validate()
                 try ensureDirectory()
+                try recoverPresentationHistory()
                 _ = try verifyFileIfPresent()
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -734,13 +750,103 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
                 guard UInt64(bytes.count) <= JournalEnvelopeV1.maximumEncodedBytes else {
                     throw HomebrewRemoteOperationJournalError.unavailable
                 }
+                let presentation = try presentationEntry(for: envelope)
+                try writePresentationMarker(.init(
+                    journalDigest: Data(SHA256.hash(data: bytes)),
+                    entry: presentation
+                ))
+                try presentationFault(.beforeJournalReplace)
                 try atomicReplace(bytes)
+                try presentationFault(.afterJournalReplace)
+                try applyPresentationEntry(presentation)
+                try presentationFault(.afterHistoryApply)
+                try removePresentationMarker()
             } catch let error as HomebrewRemoteOperationJournalError {
                 throw error
             } catch {
                 throw HomebrewRemoteOperationJournalError.unavailable
             }
         }
+    }
+
+    package func presentationHistory() throws -> [OperationPresentationEntry] {
+        try lock.withLock { try verifyDirectory(); try recoverPresentationHistory(); return try readPresentationHistory() }
+    }
+
+    private func presentationEntry(for envelope: JournalEnvelopeV1) throws -> OperationPresentationEntry {
+        let record = try decodeOperationJournalRecordV1(envelope.record)
+        let offer = try decodeOperationOfferV1(envelope.offer)
+        let terminal = record.phase == "terminal"
+        let state = terminal ? (record.terminalDisposition == "completed" ? "succeeded" : "failed") : (record.phase == "received" || record.phase == "preflight-accepted" ? "offered" : "running")
+        let existing = try readPresentationHistory().last { $0.finishedAt == nil && $0.operation == offer.operation.rawValue && $0.targetKind == offer.target.kind.rawValue && $0.targetIdentity == offer.target.identity }
+        return .init(presentationID: existing?.presentationID ?? UUID(), operation: offer.operation.rawValue, targetKind: offer.target.kind.rawValue, targetIdentity: offer.target.identity, state: state, finishedAt: terminal ? record.updatedAt : nil)
+    }
+
+    private func recoverPresentationHistory() throws {
+        guard let marker = try readPresentationMarker() else { return }
+        guard let canonical = try readFileIfPresent() else { try removePresentationMarker(); return }
+        if Data(SHA256.hash(data: canonical)) == marker.journalDigest {
+            try applyPresentationEntry(marker.entry)
+        }
+        try removePresentationMarker()
+    }
+
+    private func applyPresentationEntry(_ entry: OperationPresentationEntry) throws {
+        var entries = try readPresentationHistory()
+        entries.removeAll { $0.presentationID == entry.presentationID }
+        entries.append(entry)
+        try writePrivateJSON(Array(entries.suffix(Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount))), named: presentationHistoryName)
+    }
+    private func readPresentationHistory() throws -> [OperationPresentationEntry] {
+        guard let data = try readPrivateFile(named: presentationHistoryName) else { return [] }
+        return try JSONDecoder().decode([OperationPresentationEntry].self, from: data)
+    }
+    private func readPresentationMarker() throws -> OperationPresentationMarker? {
+        guard let data = try readPrivateFile(named: presentationMarkerName) else { return nil }
+        return try JSONDecoder().decode(OperationPresentationMarker.self, from: data)
+    }
+    private func writePresentationMarker(_ marker: OperationPresentationMarker) throws { try writePrivateJSON(marker, named: presentationMarkerName) }
+    private func removePresentationMarker() throws {
+        let path = directory.appending(path: presentationMarkerName).path
+        var status = stat()
+        if lstat(path, &status) == 0 {
+            guard (status.st_mode & S_IFMT) == S_IFREG, status.st_uid == ownerUID,
+                  status.st_nlink == 1, (status.st_mode & 0o7777) == (S_IRUSR | S_IWUSR),
+                  unlink(path) == 0
+            else { throw HomebrewRemoteOperationJournalError.unavailable }
+        } else if errno != ENOENT { throw HomebrewRemoteOperationJournalError.unavailable }
+        let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard descriptor >= 0 else { throw HomebrewRemoteOperationJournalError.unavailable }
+        defer { _ = close(descriptor) }
+        guard fsync(descriptor) == 0 else { throw HomebrewRemoteOperationJournalError.unavailable }
+    }
+    private func readPrivateFile(named name: String) throws -> Data? {
+        let path = directory.appending(path: name).path
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        if descriptor < 0 { guard errno == ENOENT else { throw HomebrewRemoteOperationJournalError.unavailable }; return nil }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == ownerUID, status.st_nlink == 1,
+              (status.st_mode & 0o7777) == (S_IRUSR | S_IWUSR), status.st_size >= 0,
+              UInt64(status.st_size) <= JournalEnvelopeV1.maximumEncodedBytes
+        else { throw HomebrewRemoteOperationJournalError.unavailable }
+        var data = Data(count: Int(status.st_size))
+        var offset = 0
+        try data.withUnsafeMutableBytes { buffer in
+            while offset < buffer.count {
+                let count = Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw HomebrewRemoteOperationJournalError.unavailable }
+                offset += count
+            }
+        }
+        return data
+    }
+    private func writePrivateJSON<T: Encodable>(_ value: T, named name: String) throws {
+        let bytes = try JSONEncoder().encode(value)
+        guard UInt64(bytes.count) <= JournalEnvelopeV1.maximumEncodedBytes else { throw HomebrewRemoteOperationJournalError.unavailable }
+        try atomicReplace(bytes, named: name)
     }
 
     private func ensureDirectory() throws {
@@ -826,8 +932,9 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
         return bytes
     }
 
-    private func atomicReplace(_ bytes: Data) throws {
-        let temporary = directory.appending(path: ".homebrew-remote-operation.\(UUID().uuidString).tmp")
+    private func atomicReplace(_ bytes: Data, named name: String = "homebrew-remote-operation.v1") throws {
+        let destination = directory.appending(path: name)
+        let temporary = directory.appending(path: ".\(name).\(UUID().uuidString).tmp")
         let fileDescriptor = open(
             temporary.path,
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
@@ -852,7 +959,7 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
         guard closeResult == 0 else {
             throw HomebrewRemoteOperationJournalError.unavailable
         }
-        guard rename(temporary.path, url.path) == 0 else {
+        guard rename(temporary.path, destination.path) == 0 else {
             throw HomebrewRemoteOperationJournalError.unavailable
         }
         renamed = true
@@ -877,6 +984,20 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
             }
         }
     }
+}
+
+package struct OperationPresentationEntry: Codable, Equatable, Sendable {
+    package let presentationID: UUID
+    package let operation: String
+    package let targetKind: String
+    package let targetIdentity: String
+    package let state: String
+    package let finishedAt: UInt64?
+}
+
+private struct OperationPresentationMarker: Codable {
+    let journalDigest: Data
+    let entry: OperationPresentationEntry
 }
 
 package final class HomebrewRemoteOperationJournalCommitter:

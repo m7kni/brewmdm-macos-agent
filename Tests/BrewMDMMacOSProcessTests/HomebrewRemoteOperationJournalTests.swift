@@ -36,6 +36,56 @@ struct HomebrewRemoteOperationJournalTests {
         #expect(try fixture.journal.read() != nil)
     }
 
+    @Test("presentation transaction recovery has no phantom before canonical replacement")
+    func presentationRecoveryBeforeJournalReplace() async throws {
+        let fixture = try JournalFixture()
+        let interrupted = DarwinHomebrewRemoteOperationJournal(testDirectory: fixture.directory.path) { boundary in
+            if boundary == .beforeJournalReplace { throw HomebrewRemoteOperationJournalError.unavailable }
+        }
+        #expect(throws: HomebrewRemoteOperationJournalError.unavailable) {
+            try interrupted.write(try fixture.reportPendingEnvelope())
+        }
+        let recovered = DarwinHomebrewRemoteOperationJournal(testDirectory: fixture.directory.path)
+        #expect(try recovered.read() == nil)
+        #expect(try recovered.presentationHistory().isEmpty)
+    }
+
+    @Test("presentation transaction replays exactly once after canonical replacement")
+    func presentationRecoveryAfterJournalReplace() async throws {
+        let fixture = try JournalFixture()
+        let interrupted = DarwinHomebrewRemoteOperationJournal(testDirectory: fixture.directory.path) { boundary in
+            if boundary == .afterJournalReplace { throw HomebrewRemoteOperationJournalError.unavailable }
+        }
+        #expect(throws: HomebrewRemoteOperationJournalError.unavailable) {
+            try interrupted.write(try fixture.reportPendingEnvelope())
+        }
+        let recovered = DarwinHomebrewRemoteOperationJournal(testDirectory: fixture.directory.path)
+        #expect(try recovered.read() != nil)
+        let history = try recovered.presentationHistory()
+        #expect(history.count == 1)
+        #expect(try recovered.presentationHistory() == history)
+    }
+
+    @Test("presentation transaction recovery is idempotent after history application")
+    func presentationRecoveryAfterHistoryApply() async throws {
+        let fixture = try JournalFixture()
+        let interrupted = DarwinHomebrewRemoteOperationJournal(testDirectory: fixture.directory.path) { boundary in
+            if boundary == .afterHistoryApply { throw HomebrewRemoteOperationJournalError.unavailable }
+        }
+        #expect(throws: HomebrewRemoteOperationJournalError.unavailable) {
+            try interrupted.write(try fixture.reportPendingEnvelope())
+        }
+        let recovered = DarwinHomebrewRemoteOperationJournal(testDirectory: fixture.directory.path)
+        let history = try recovered.presentationHistory()
+        #expect(history.count == 1)
+        #expect(try recovered.read() != nil)
+        #expect(try recovered.presentationHistory() == history)
+        let bytes = try Data(contentsOf: fixture.directory.appending(path: "operation-presentation-history.v1"))
+        let text = try #require(String(data: bytes, encoding: .utf8))
+        #expect(!text.contains("operationId"))
+        #expect(!text.contains(fixture.offer.operationId))
+    }
+
     @Test("a received offer is durable before it becomes recovered execution input")
     func receivedOfferRoundTripsIntoStrictRemoteOperation() throws {
         let fixture = try JournalFixture()
@@ -714,6 +764,27 @@ struct HomebrewRemoteOperationJournalTests {
         let stored = try #require(try fixture.journal.read())
         #expect(try decodeHomebrewContainmentReportV1(try #require(stored.report)) == fixture.report)
     }
+
+    @Test("presentation history retains exactly the generated bound on disk")
+    func presentationHistoryPhysicallyRetainsNewestBound() throws {
+        let root = try JournalFixture()
+        var expectedTargets: [String] = []
+        for ordinal in 0...Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount) {
+            let fixture = try JournalFixture(sharedDirectory: root.directory, ordinal: ordinal)
+            try fixture.journal.write(try fixture.reportPendingEnvelope())
+            expectedTargets.append(String(format: "homebrew/core/pkg%03d", ordinal))
+        }
+
+        let reloaded = DarwinHomebrewRemoteOperationJournal(testDirectory: root.directory.path)
+        let history = try reloaded.presentationHistory()
+        #expect(history.count == Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount))
+        #expect(history.map(\.targetIdentity) == Array(expectedTargets.dropFirst()))
+        let bytes = try Data(contentsOf: root.directory.appending(path: "operation-presentation-history.v1"))
+        let text = try #require(String(data: bytes, encoding: .utf8))
+        #expect(!text.contains("operationId"))
+        #expect(!text.contains("deliveryAttemptId"))
+        #expect(!text.contains("journal"))
+    }
 }
 
 private final class JournalFixture {
@@ -724,19 +795,23 @@ private final class JournalFixture {
     let report: HomebrewContainmentReportV1
     let reportDigest: Data
     let reportDigestText: String
+    private let ownsDirectory: Bool
 
-    init(unexpectedChanges: [HomebrewContainmentChangeV1] = []) throws {
-        directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
-            .appending(path: "brewmdm-journal-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: false
-        )
-        do {
-            try Self.secureFixtureDirectory(directory)
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
+    init(
+        unexpectedChanges: [HomebrewContainmentChangeV1] = [],
+        sharedDirectory: URL? = nil,
+        ordinal: Int = 0
+    ) throws {
+        if let sharedDirectory {
+            directory = sharedDirectory
+            ownsDirectory = false
+        } else {
+            directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "brewmdm-journal-\(UUID().uuidString)")
+            ownsDirectory = true
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            do { try Self.secureFixtureDirectory(directory) }
+            catch { try? FileManager.default.removeItem(at: directory); throw error }
         }
         journal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
         let client = HomebrewRemoteOperationClient(
@@ -755,8 +830,8 @@ private final class JournalFixture {
             now: { 100 }
         )
         offer = try buildOperationOfferV1(OperationOfferDraftV1(
-            operationId: "10000000-0000-4000-8000-000000000001",
-            deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+            operationId: String(format: "10000000-0000-4000-8000-%012d", ordinal + 1),
+            deliveryAttemptId: String(format: "20000000-0000-4000-8000-%012d", ordinal + 1),
             requestDigest: Self.digestText(0x10),
             targetBinding: TargetBindingV1(
                 endpointId: "30000000-0000-4000-8000-000000000001",
@@ -767,7 +842,7 @@ private final class JournalFixture {
             operation: .install,
             target: HomebrewPackageReferenceV1(
                 kind: .formula,
-                identity: "homebrew/core/git"
+                identity: String(format: "homebrew/core/pkg%03d", ordinal)
             ),
             policyIdentity: PolicyIdentityV1(
                 effectiveRevision: 7,
@@ -795,7 +870,7 @@ private final class JournalFixture {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: directory)
+        if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
     }
 
     func persistReportPending() async throws {
@@ -1109,7 +1184,7 @@ private final class JournalFixture {
         ))
     }
 
-    private func reportPendingEnvelope() throws -> JournalEnvelopeV1 {
+    func reportPendingEnvelope() throws -> JournalEnvelopeV1 {
         let preflight = try preflightRecord()
         let journalDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
             try hashOperationV1(.journalRecord(

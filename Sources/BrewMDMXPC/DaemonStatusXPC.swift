@@ -1,6 +1,5 @@
 import BrewMDMProtocol
 import BrewMDMBuild
-import BrewMDMBuild
 import Foundation
 
 public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
@@ -48,7 +47,8 @@ public enum BrewMDMDaemonOperationState: String, Equatable, Sendable {
 }
 
 public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
-  public let operationID: UUID
+  /// Daemon-local opaque identity. It is never a remote operation or journal ID.
+  public let presentationID: UUID
   public let operation: HomebrewPolicyOperationV1
   public let targetKind: HomebrewPackageKindV1
   public let targetIdentity: String
@@ -56,7 +56,7 @@ public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
   public let finishedAt: UInt64?
 
   public init(
-    operationID: UUID,
+    presentationID: UUID,
     operation: HomebrewPolicyOperationV1,
     targetKind: HomebrewPackageKindV1,
     targetIdentity: String,
@@ -72,12 +72,30 @@ public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
     else {
       throw BrewMDMDaemonStatusError.invalidSnapshot
     }
-    self.operationID = operationID
+    self.presentationID = presentationID
     self.operation = operation
     self.targetKind = targetKind
     self.targetIdentity = targetIdentity
     self.state = state
     self.finishedAt = finishedAt
+  }
+}
+
+/// A daemon-local Homebrew inventory version projected to the read-only companion.
+public struct BrewMDMDaemonInstalledVersion: Equatable, Sendable {
+  public let kind: HomebrewPackageKindV1
+  public let identity: String
+  public let version: String
+
+  public init(kind: HomebrewPackageKindV1, identity: String, version: String) throws {
+    guard version.utf8.count <= CompanionAppRuntimeLimitsV1.installedVersionStringBytes,
+      (try? canonicalizeHomebrewPackageReferencesV1([
+        HomebrewPackageReferenceV1(kind: kind, identity: identity)
+      ])) == [HomebrewPackageReferenceV1(kind: kind, identity: identity)]
+    else { throw BrewMDMDaemonStatusError.invalidSnapshot }
+    self.kind = kind
+    self.identity = identity
+    self.version = version
   }
 }
 
@@ -93,6 +111,9 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let compliance: BrewMDMDaemonComplianceState
   public let activeOperation: BrewMDMDaemonOperationSummary?
   public let recentOperation: BrewMDMDaemonOperationSummary?
+  public let operationHistory: [BrewMDMDaemonOperationSummary]
+  public let installedVersions: [BrewMDMDaemonInstalledVersion]
+  public let administratorContact: BrewMDMDaemonAdministratorContact?
 
   public init(state: BrewMDMDaemonStatusState) {
     precondition(state != .awaitingApproval && state != .enrolledNotConverging)
@@ -107,20 +128,29 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     compliance = .notEvaluated
     activeOperation = nil
     recentOperation = nil
+    operationHistory = []
+    installedVersions = []
+    administratorContact = nil
   }
 
   public static func enrolled(
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
     activeOperation: BrewMDMDaemonOperationSummary?,
-    recentOperation: BrewMDMDaemonOperationSummary?
+    recentOperation: BrewMDMDaemonOperationSummary?,
+    operationHistory: [BrewMDMDaemonOperationSummary] = [],
+    installedVersions: [BrewMDMDaemonInstalledVersion] = [],
+    administratorContact: BrewMDMDaemonAdministratorContact? = nil
   ) throws -> Self {
     try status(
       state: .enrolled,
       lastCheckInAt: lastCheckInAt,
       compliance: compliance,
       activeOperation: activeOperation,
-      recentOperation: recentOperation
+      recentOperation: recentOperation,
+      operationHistory: operationHistory,
+      installedVersions: installedVersions,
+      administratorContact: administratorContact
     )
   }
 
@@ -133,7 +163,9 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       lastCheckInAt: nil,
       compliance: .notEvaluated,
       activeOperation: nil,
-      recentOperation: nil
+      recentOperation: nil,
+      operationHistory: [],
+      installedVersions: []
     )
   }
 
@@ -143,7 +175,10 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
     activeOperation: BrewMDMDaemonOperationSummary?,
-    recentOperation: BrewMDMDaemonOperationSummary?
+    recentOperation: BrewMDMDaemonOperationSummary?,
+    operationHistory: [BrewMDMDaemonOperationSummary] = [],
+    installedVersions: [BrewMDMDaemonInstalledVersion] = [],
+    administratorContact: BrewMDMDaemonAdministratorContact? = nil
   ) throws -> Self {
     guard state != .awaitingApproval,
       (state == .enrolledNotConverging) == (blockingReason != nil),
@@ -152,7 +187,14 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       activeOperation?.state.isTerminal != true,
       recentOperation?.state.isTerminal != false,
       activeOperation == nil || recentOperation == nil
-        || activeOperation?.operationID != recentOperation?.operationID
+        || activeOperation?.presentationID != recentOperation?.presentationID,
+      operationHistory.count <= Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount),
+      operationHistory.allSatisfy(\.state.isTerminal),
+      Set(operationHistory.map(\.presentationID)).count == operationHistory.count,
+      installedVersions.count <= Int(CompanionAppRuntimeLimitsV1.installedVersionEntryCount),
+      (administratorContact.map {
+        $0.email.utf8.count <= EffectivePolicyV2Generated.administratorContactEmailUTF8Bytes
+      } ?? true)
     else {
       throw BrewMDMDaemonStatusError.invalidSnapshot
     }
@@ -162,7 +204,10 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       lastCheckInAt: lastCheckInAt,
       compliance: compliance,
       activeOperation: activeOperation,
-      recentOperation: recentOperation
+      recentOperation: recentOperation,
+      operationHistory: operationHistory,
+      installedVersions: installedVersions,
+      administratorContact: administratorContact
     )
   }
 
@@ -221,6 +266,9 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     compliance = .notEvaluated
     activeOperation = nil
     recentOperation = nil
+    operationHistory = []
+    installedVersions = []
+    administratorContact = nil
   }
 
   private init(
@@ -229,7 +277,10 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
     activeOperation: BrewMDMDaemonOperationSummary?,
-    recentOperation: BrewMDMDaemonOperationSummary?
+    recentOperation: BrewMDMDaemonOperationSummary?,
+    operationHistory: [BrewMDMDaemonOperationSummary],
+    installedVersions: [BrewMDMDaemonInstalledVersion],
+    administratorContact: BrewMDMDaemonAdministratorContact?
   ) {
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -242,6 +293,17 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     self.compliance = compliance
     self.activeOperation = activeOperation
     self.recentOperation = recentOperation
+    self.operationHistory = operationHistory
+    self.installedVersions = installedVersions
+    self.administratorContact = administratorContact
+  }
+}
+
+public struct BrewMDMDaemonAdministratorContact: Equatable, Sendable {
+  public let email: String
+
+  public init(email: String) {
+    self.email = email
   }
 }
 
@@ -570,10 +632,13 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       ) as String?,
       let compliance = BrewMDMDaemonComplianceState(rawValue: rawCompliance),
       let activeOperation = Self.decodeOperation(coder, prefix: "activeOperation"),
-      let recentOperation = Self.decodeOperation(coder, prefix: "recentOperation")
+      let recentOperation = Self.decodeOperation(coder, prefix: "recentOperation"),
+      let operationHistory = Self.decodeOperationHistory(coder),
+      let installedVersions = Self.decodeInstalledVersions(coder)
     else {
       return nil
     }
+    let administratorContact = Self.decodeAdministratorContact(coder)
     let lastCheckInAt = coder.decodeObject(
       of: NSNumber.self,
       forKey: "lastCheckInAt"
@@ -600,7 +665,9 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         blockingReason == nil,
         compliance == .notEvaluated,
         activeOperation == nil,
-        recentOperation == nil
+        recentOperation == nil,
+        operationHistory.isEmpty,
+        administratorContact == nil
       else {
         return nil
       }
@@ -626,7 +693,10 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           lastCheckInAt: lastCheckInAt,
           compliance: compliance,
           activeOperation: activeOperation,
-          recentOperation: recentOperation
+          recentOperation: recentOperation,
+          operationHistory: operationHistory,
+          installedVersions: installedVersions,
+          administratorContact: administratorContact
         )
       else {
         return nil
@@ -646,6 +716,9 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     coder.encode(snapshot.lastCheckInAt.map(NSNumber.init(value:)), forKey: "lastCheckInAt")
     Self.encodeOperation(snapshot.activeOperation, coder: coder, prefix: "activeOperation")
     Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")
+    Self.encodeOperationHistory(snapshot.operationHistory, coder: coder)
+    Self.encodeInstalledVersions(snapshot.installedVersions, coder: coder)
+    coder.encode(snapshot.administratorContact?.email as NSString?, forKey: "administratorContact.email")
     if snapshot.state == .awaitingApproval {
       coder.encode(snapshot.verificationURI as NSString?, forKey: "verificationURI")
       coder.encode(snapshot.locatorCode as NSString?, forKey: "locatorCode")
@@ -706,7 +779,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     )?.uint64Value
     guard
       let summary = try? BrewMDMDaemonOperationSummary(
-        operationID: identifier,
+        presentationID: identifier,
         operation: operation,
         targetKind: targetKind,
         targetIdentity: targetIdentity,
@@ -725,12 +798,85 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     prefix: String
   ) {
     guard let operation else { return }
-    coder.encode(operation.operationID as NSUUID, forKey: "\(prefix).identifier")
+    coder.encode(operation.presentationID as NSUUID, forKey: "\(prefix).identifier")
     coder.encode(operation.operation.rawValue as NSString, forKey: "\(prefix).operation")
     coder.encode(operation.targetKind.rawValue as NSString, forKey: "\(prefix).targetKind")
     coder.encode(operation.targetIdentity as NSString, forKey: "\(prefix).targetIdentity")
     coder.encode(operation.state.rawValue as NSString, forKey: "\(prefix).state")
     coder.encode(operation.finishedAt.map(NSNumber.init(value:)), forKey: "\(prefix).finishedAt")
+  }
+
+  private static func decodeOperationHistory(
+    _ coder: NSCoder
+  ) -> [BrewMDMDaemonOperationSummary]? {
+    let count = coder.decodeInteger(forKey: "operationHistory.count")
+    guard count >= 0, count <= Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount) else {
+      return nil
+    }
+    var values: [BrewMDMDaemonOperationSummary] = []
+    for index in 0..<count {
+      guard let value = decodeOperation(coder, prefix: "operationHistory.\(index)") else { return nil }
+      guard let value else { return nil }
+      values.append(value)
+    }
+    return values
+  }
+
+  private static func encodeOperationHistory(
+    _ history: [BrewMDMDaemonOperationSummary], coder: NSCoder
+  ) {
+    coder.encode(history.count, forKey: "operationHistory.count")
+    for (index, operation) in history.enumerated() {
+      encodeOperation(operation, coder: coder, prefix: "operationHistory.\(index)")
+    }
+  }
+
+  private static func decodeInstalledVersions(
+    _ coder: NSCoder
+  ) -> [BrewMDMDaemonInstalledVersion]? {
+    let count = coder.decodeInteger(forKey: "installedVersions.count")
+    guard count >= 0, count <= Int(CompanionAppRuntimeLimitsV1.installedVersionEntryCount) else {
+      return nil
+    }
+    var values: [BrewMDMDaemonInstalledVersion] = []
+    for index in 0..<count {
+      guard let rawKind = coder.decodeObject(of: NSString.self, forKey: "installedVersions.\(index).kind") as String?,
+        let kind = HomebrewPackageKindV1(rawValue: rawKind),
+        let identity = coder.decodeObject(of: NSString.self, forKey: "installedVersions.\(index).identity") as String?,
+        let version = coder.decodeObject(of: NSString.self, forKey: "installedVersions.\(index).version") as String?
+      else { return nil }
+      guard let value = try? BrewMDMDaemonInstalledVersion(kind: kind, identity: identity, version: version) else {
+        return nil
+      }
+      values.append(value)
+    }
+    return values
+  }
+
+  private static func encodeInstalledVersions(
+    _ values: [BrewMDMDaemonInstalledVersion], coder: NSCoder
+  ) {
+    coder.encode(values.count, forKey: "installedVersions.count")
+    for (index, value) in values.enumerated() {
+      coder.encode(value.kind.rawValue as NSString, forKey: "installedVersions.\(index).kind")
+      coder.encode(value.identity as NSString, forKey: "installedVersions.\(index).identity")
+      coder.encode(value.version as NSString, forKey: "installedVersions.\(index).version")
+    }
+  }
+
+  private static func decodeAdministratorContact(
+    _ coder: NSCoder
+  ) -> BrewMDMDaemonAdministratorContact? {
+    guard coder.containsValue(forKey: "administratorContact.email") else { return nil }
+    guard let email = coder.decodeObject(
+      of: NSString.self,
+      forKey: "administratorContact.email"
+    ) as String?,
+      email.utf8.count <= EffectivePolicyV2Generated.administratorContactEmailUTF8Bytes
+    else {
+      return nil
+    }
+    return BrewMDMDaemonAdministratorContact(email: email)
   }
 
   public var reply: BrewMDMDaemonStatusReply {

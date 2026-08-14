@@ -147,7 +147,20 @@ struct BrewMDMMainView: View {
         if let checkIn = viewModel.snapshot?.lastCheckInAt {
           HStack(spacing: 30) {
             BrewMDMFigure(value: shortTime(checkIn), label: "Last check-in")
+            if let counts = viewModel.catalogueCounts {
+              BrewMDMFigure(value: "\(counts.available)", label: "Available software")
+              BrewMDMFigure(
+                value: counts.installed.map(String.init) ?? "—",
+                label: "Installed software"
+              )
+            }
           }
+        }
+        if viewModel.catalogueCounts?.isStale == true {
+          Text("Software counts are from a cached catalogue and may be out of date.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("brewmdm-catalogue-counts-stale")
         }
       }
       .accessibilityElement(children: .contain)
@@ -159,6 +172,12 @@ struct BrewMDMMainView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("brewmdm-current-blocking-reason")
         }
+      }
+
+      if let emailURL = viewModel.administratorContactActionURL
+      {
+        Link("Contact administrator", destination: emailURL)
+          .accessibilityIdentifier("brewmdm-administrator-contact")
       }
 
       if case .enrolled = viewModel.status {
@@ -420,22 +439,18 @@ struct BrewMDMMainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      GroupBox("History · latest completed operation") {
+      GroupBox("History") {
         VStack(alignment: .leading, spacing: 12) {
           if viewModel.daemonConnection == .disconnected {
             Text("Operation history is unavailable while the daemon is disconnected.")
               .foregroundStyle(.secondary)
           } else {
-            Text("The status connection currently carries one terminal operation.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
             if viewModel.completedOperations.isEmpty {
               Text("Operations appear here once BrewMDM has done something on this Mac.")
                 .foregroundStyle(.secondary)
             } else {
-              ForEach(viewModel.completedOperations, id: \.operationID) { operation in
-                operationView(operation, heading: "Latest completed")
+              ForEach(viewModel.completedOperations, id: \.presentationID) { operation in
+                operationView(operation, heading: "Completed")
               }
             }
           }
@@ -563,6 +578,18 @@ struct BrewMDMMainView: View {
           )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      GroupBox("Recent status changes") {
+        if viewModel.statusTransitions.isEmpty {
+          Text("Status changes appear after this app observes a refresh transition.")
+            .foregroundStyle(.secondary)
+        } else {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(viewModel.statusTransitions, id: \.id) { transition in
+              Text(transition.text)
+            }
+          }
+        }
       }
       GroupBox("Build") {
         VStack(alignment: .leading, spacing: 8) {
@@ -824,7 +851,8 @@ struct BrewMDMMainView: View {
   ) -> BrewMDMCatalogueDisposition {
     BrewMDMCatalogueDisposition(
       entry: entry,
-      activeOperation: viewModel.activeOperation
+      activeOperation: viewModel.activeOperation,
+      installedVersion: viewModel.installedVersionPresentation(for: entry)
     )
   }
 

@@ -7,6 +7,33 @@ import Testing
 
 @Suite("BrewMDM native status companion")
 struct BrewMDMStatusViewModelTests {
+    @Test("administrator contact action appears only when daemon status carries the verified projection")
+    @MainActor
+    func presentsAdministratorContactAction() async throws {
+        let contact = BrewMDMDaemonAdministratorContact(email: "it-support@example.com")
+        let snapshot = try BrewMDMDaemonStatusSnapshot.status(
+            state: .enrolled,
+            lastCheckInAt: nil,
+            compliance: .notEvaluated,
+            activeOperation: nil,
+            recentOperation: nil,
+            administratorContact: contact
+        )
+        let model = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: snapshot))
+
+        await model.refresh()
+
+        #expect(model.administratorContact == contact)
+        #expect(model.administratorContactActionURL == URL(string: "mailto:it-support@example.com"))
+
+        let absent = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        )
+        await absent.refresh()
+        #expect(absent.administratorContact == nil)
+        #expect(absent.administratorContactActionURL == nil)
+    }
+
     @Test("renders every closed daemon status from a status fixture")
     @MainActor
     func rendersClosedStatuses() async {
@@ -175,7 +202,7 @@ struct BrewMDMStatusViewModelTests {
     @MainActor
     func rendersCompanionDetails() async throws {
         let operation = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000001")!,
+            presentationID: UUID(uuidString: "10000000-0000-4000-8000-000000000001")!,
             operation: .install,
             targetKind: .formula,
             targetIdentity: "example/tools/utility",
@@ -203,7 +230,7 @@ struct BrewMDMStatusViewModelTests {
     @MainActor
     func presentsHistoryAndComplianceWithoutGuessing() async throws {
         let completed = try BrewMDMDaemonOperationSummary(
-            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000002")!,
+            presentationID: UUID(uuidString: "10000000-0000-4000-8000-000000000002")!,
             operation: .install,
             targetKind: .formula,
             targetIdentity: "homebrew/core/git",
@@ -214,7 +241,8 @@ struct BrewMDMStatusViewModelTests {
             lastCheckInAt: 1_785_751_810,
             compliance: .nonCompliant,
             activeOperation: nil,
-            recentOperation: completed
+            recentOperation: completed,
+            operationHistory: [completed]
         )
         let model = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: snapshot))
 
@@ -225,6 +253,64 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.cataloguePresentation == .unavailable(
             reason: "The daemon did not provide a policy-derived catalogue."
         ))
+    }
+
+    @Test("projects installed versions and retains app-local refresh transitions")
+    @MainActor
+    func projectsVersionsAndRetainsTransitions() async throws {
+        let installed = try BrewMDMDaemonInstalledVersion(
+            kind: .formula, identity: "homebrew/core/git", version: "2.47.0"
+        )
+        let enrolled = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: nil, compliance: .notEvaluated, activeOperation: nil,
+            recentOperation: nil, installedVersions: [installed]
+        )
+        let compliant = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: nil, compliance: .compliant, activeOperation: nil,
+            recentOperation: nil, installedVersions: [installed]
+        )
+        let model = BrewMDMStatusViewModel(client: SequencedStatusClient(responses: [
+            .snapshot(enrolled), .snapshot(compliant), .unavailable, .snapshot(compliant),
+        ]))
+
+        await model.refresh()
+        await model.refresh()
+        await model.refresh()
+        await model.refresh()
+
+        #expect(model.installedVersionPresentation(for: CatalogueEntryV1(
+            identity: "homebrew/core/git", kind: .formula, displayName: "Git", description: nil,
+            homepage: nil, availableVersion: nil, required: false, selfInstallable: true,
+            selfInstallUnavailableReason: nil
+        )) == "2.47.0")
+        #expect(model.statusTransitions.map(\.text) == [
+            "Daemon reconnected", "Daemon disconnected", "Compliance: Compliant",
+        ])
+    }
+
+    @Test("bounds app-local transition retention and UTF-8 text")
+    @MainActor
+    func boundsStatusTransitions() async throws {
+        let baseline = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: nil, compliance: .notEvaluated, activeOperation: nil, recentOperation: nil
+        )
+        let responses: [SequencedStatusClient.Response] = [.snapshot(baseline)]
+            + (try (1...Int(CompanionAppRuntimeLimitsV1.statusTransitionEntryCount + 1)).map { index in
+                .snapshot(try BrewMDMDaemonStatusSnapshot.enrolled(
+                    lastCheckInAt: nil,
+                    compliance: index.isMultiple(of: 2) ? .notEvaluated : .compliant,
+                    activeOperation: nil,
+                    recentOperation: nil
+                ))
+            })
+        let model = BrewMDMStatusViewModel(client: SequencedStatusClient(responses: responses))
+        for _ in responses { await model.refresh() }
+
+        #expect(model.statusTransitions.count == Int(CompanionAppRuntimeLimitsV1.statusTransitionEntryCount))
+        #expect(Set(model.statusTransitions.map(\.id)).count == model.statusTransitions.count)
+        #expect(BrewMDMStatusTransition(String(
+            repeating: "é", count: Int(CompanionAppRuntimeLimitsV1.statusTransitionTextBytes)
+        )) == nil)
     }
 
     @Test("presents the bounded awaiting approval fixture")
@@ -687,7 +773,7 @@ struct BrewMDMStatusViewModelTests {
                 == BrewMDMCatalogueActionPresentation(
                     action: .selfInstall,
                     outcome: .success,
-                    message: "Install requested as operation \(operationID.uuidString.lowercased())."
+                    message: "Install requested."
                 )
         )
         #expect(!model.isCatalogueActionRunning)
@@ -746,6 +832,74 @@ struct BrewMDMStatusViewModelTests {
 
         #expect(model.cataloguePresentation == .unavailable(
             reason: "The authorised catalogue could not be loaded: the server returned HTTP status 503."
+        ))
+    }
+
+    @Test("reuses only a fresh validated catalogue response and labels its counts stale")
+    @MainActor
+    func cachesCatalogueCountsUntilExpiry() async throws {
+        let clock = TestDateClock(Date(timeIntervalSince1970: 1_000))
+        let entry = Self.catalogueEntry()
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [entry],
+                requests: [],
+                justificationUTF8BytesMaximum: UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(requestID: "request", state: .pending)
+        )
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)),
+            catalogueClient: catalogue,
+            now: { clock.value() }
+        )
+
+        await model.refresh()
+        #expect(model.catalogueCounts == BrewMDMCatalogueCountsPresentation(
+            available: 1, installed: nil, isStale: false
+        ))
+
+        await catalogue.setCatalogueError(.unavailable(.transportFailure))
+        clock.advance(by: CompanionAppRuntimeLimitsV1.catalogueSnapshotCacheMaxAgeSeconds)
+        await model.refresh()
+        #expect(model.catalogueCounts == BrewMDMCatalogueCountsPresentation(
+            available: 1, installed: nil, isStale: true
+        ))
+
+        clock.advance(by: 1)
+        await model.refresh()
+        #expect(model.catalogueCounts == nil)
+        #expect(model.cataloguePresentation == BrewMDMCataloguePresentation.unavailable(
+            reason: "The authorised catalogue could not be loaded: the daemon could not reach the server."
+        ))
+    }
+
+    @Test("invalidates a cached catalogue when the wall clock moves backwards")
+    @MainActor
+    func invalidatesCatalogueCacheAfterClockRollback() async throws {
+        let clock = TestDateClock(Date(timeIntervalSince1970: 1_000))
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [Self.catalogueEntry()],
+                requests: [],
+                justificationUTF8BytesMaximum: UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(requestID: "request", state: .pending)
+        )
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)),
+            catalogueClient: catalogue,
+            now: { clock.value() }
+        )
+
+        await model.refresh()
+        await catalogue.setCatalogueError(.unavailable(.transportFailure))
+        clock.advance(by: -1)
+        await model.refresh()
+
+        #expect(model.catalogueCounts == nil)
+        #expect(model.cataloguePresentation == BrewMDMCataloguePresentation.unavailable(
+            reason: "The authorised catalogue could not be loaded: the daemon could not reach the server."
         ))
     }
 
@@ -1047,7 +1201,7 @@ private struct GatedStatusClient: BrewMDMDaemonStatusRequesting {
 private actor CatalogueClientFixture: BrewMDMDaemonCatalogueRequesting {
     private var snapshot: BrewMDMDaemonCatalogueSnapshot
     private let createdRequest: CatalogueRequestV1
-    private let catalogueError: BrewMDMDaemonCatalogueClientError?
+    private var catalogueError: BrewMDMDaemonCatalogueClientError?
     private let requestError: BrewMDMDaemonCatalogueClientError?
     private var intents: [CatalogueRequestIntent] = []
 
@@ -1086,7 +1240,24 @@ private actor CatalogueClientFixture: BrewMDMDaemonCatalogueRequesting {
         snapshot = value
     }
 
+    func setCatalogueError(_ value: BrewMDMDaemonCatalogueClientError?) {
+        catalogueError = value
+    }
+
     func requestIntents() -> [CatalogueRequestIntent] { intents }
+}
+
+private final class TestDateClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date: Date
+
+    init(_ date: Date) { self.date = date }
+
+    func value() -> Date { lock.withLock { date } }
+
+    func advance(by seconds: Int) {
+        lock.withLock { date = date.addingTimeInterval(TimeInterval(seconds)) }
+    }
 }
 
 private struct CatalogueRequestIntent: Equatable, Sendable {

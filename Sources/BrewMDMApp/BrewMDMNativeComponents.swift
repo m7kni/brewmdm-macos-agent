@@ -268,7 +268,8 @@ enum BrewMDMCatalogueDisposition: Equatable {
 
   init(
     entry: CatalogueEntryV1,
-    activeOperation: BrewMDMDaemonOperationSummary?
+    activeOperation: BrewMDMDaemonOperationSummary?,
+    installedVersion: String? = nil
   ) {
     if activeOperation?.state == .running,
       activeOperation?.operation == .install,
@@ -276,6 +277,8 @@ enum BrewMDMCatalogueDisposition: Equatable {
       activeOperation?.targetKind.rawValue == entry.kind.rawValue
     {
       self = .installing
+    } else if let installedVersion {
+      self = .installed(version: installedVersion)
     } else if entry.kind == .formula, entry.selfInstallable {
       self = .installable
     } else if entry.kind == .cask {

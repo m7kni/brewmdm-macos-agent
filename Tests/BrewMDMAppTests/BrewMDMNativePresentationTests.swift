@@ -120,7 +120,7 @@ struct BrewMDMNativePresentationTests {
   func scopesOperationActionVerbsToRunningState() throws {
     let operationID = UUID()
     let offered = try BrewMDMDaemonOperationSummary(
-      operationID: operationID,
+      presentationID: operationID,
       operation: .install,
       targetKind: .formula,
       targetIdentity: "homebrew/core/example",
@@ -128,7 +128,7 @@ struct BrewMDMNativePresentationTests {
       finishedAt: nil
     )
     let running = try BrewMDMDaemonOperationSummary(
-      operationID: operationID,
+      presentationID: operationID,
       operation: .upgrade,
       targetKind: .formula,
       targetIdentity: "homebrew/core/example",
@@ -136,7 +136,7 @@ struct BrewMDMNativePresentationTests {
       finishedAt: nil
     )
     let terminal = try BrewMDMDaemonOperationSummary(
-      operationID: operationID,
+      presentationID: operationID,
       operation: .uninstall,
       targetKind: .formula,
       targetIdentity: "homebrew/core/example",
@@ -470,7 +470,7 @@ struct BrewMDMNativePresentationTests {
       lastCheckInAt: 1_785_751_800,
       compliance: .compliant,
       activeOperation: try BrewMDMDaemonOperationSummary(
-        operationID: operationIDSentinel,
+        presentationID: operationIDSentinel,
         operation: .install,
         targetKind: .formula,
         targetIdentity: "homebrew/core/diagnostic-target",
@@ -513,7 +513,7 @@ struct BrewMDMNativePresentationTests {
   func diagnosticsIncludeTerminalFinishedAt() throws {
     let finishedAt: UInt64 = 1_785_751_800
     let terminal = try BrewMDMDaemonOperationSummary(
-      operationID: UUID(),
+      presentationID: UUID(),
       operation: .install,
       targetKind: .formula,
       targetIdentity: "homebrew/core/example",
@@ -620,7 +620,7 @@ struct BrewMDMNativePresentationTests {
     target: String = "homebrew/core/example"
   ) throws -> BrewMDMDaemonOperationSummary {
     try BrewMDMDaemonOperationSummary(
-      operationID: UUID(),
+      presentationID: UUID(),
       operation: operation,
       targetKind: operation == .uninstall ? .cask : .formula,
       targetIdentity: target,
@@ -635,7 +635,7 @@ struct BrewMDMNativePresentationTests {
     state: BrewMDMDaemonOperationState
   ) throws -> BrewMDMDaemonOperationSummary {
     try BrewMDMDaemonOperationSummary(
-      operationID: id,
+      presentationID: id,
       operation: operation,
       targetKind: .formula,
       targetIdentity: "homebrew/core/example",
