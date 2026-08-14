@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import BrewMDMMacOSProcess
 
@@ -27,6 +28,50 @@ func runnerRejectsInvalidFormulaMetadataIdentities() async throws {
 
     let arguments = await executor.arguments
     #expect(arguments.isEmpty)
+}
+
+@Test("tap HOME rejects a pathname swap before spawn")
+func tapHomeRejectsPathSwapBeforeSpawn() throws {
+    // Catches a check-then-use implementation that validates an empty home
+    // by path, then permits a symlink or replacement at process spawn.
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let home = try TapExecutionHome(parentPath: parent.path)
+    #expect(rmdir(home.path) == 0)
+    #expect(symlink(parent.path, home.path) == 0)
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        try home.validateImmediatelyBeforeSpawn()
+    }
+}
+
+@Test("tap HOME is initially empty and owner-only")
+func tapHomeIsInitiallyEmptyAndOwnerOnly() throws {
+    // Catches accepting a pre-populated home, which could carry configuration
+    // or ambient credential state into a public tap process.
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let home = try TapExecutionHome(parentPath: parent.path)
+    try home.validateImmediatelyBeforeSpawn()
+    var status = stat()
+    #expect(lstat(home.path, &status) == 0)
+    #expect((status.st_mode & 0o7777) == S_IRWXU)
+}
+
+@Test("tap HOME refuses an untrusted parent")
+func tapHomeRejectsUntrustedParent() throws {
+    // Catches accepting a world-searchable parent that permits a competing
+    // filesystem actor to substitute an otherwise valid child directory.
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o755])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        _ = try TapExecutionHome(parentPath: parent.path)
+    }
 }
 
 @Test(

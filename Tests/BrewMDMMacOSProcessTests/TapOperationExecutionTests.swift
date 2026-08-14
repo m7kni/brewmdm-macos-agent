@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 import Testing
 
@@ -53,6 +54,53 @@ struct TapOperationExecutionTests {
             "tap", "acme/tools", "https://github.com/acme/homebrew-tools",
         ])
     }
+
+    @Test("a pre-existing tap repository config is refused before the tap process launches")
+    func repositoryLocalGitConfigIsRefusedBeforeLaunch() async throws {
+        let root = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+        let repository = root.appending(path: "acme/homebrew-tools/.git")
+        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let homes = root.appending(path: "homes")
+        try FileManager.default.createDirectory(
+            at: homes, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try "[http]\n\textraHeader = Authorization: Basic should-not-reach-git\n\tproxy = http://127.0.0.1:8080\n"
+            .write(to: repository.appending(path: "config"), atomically: true, encoding: .utf8)
+
+        let process = RecordingTapProcessExecutor()
+        let runner = MacOSHomebrewProcessRunner(
+            executor: process,
+            tapRepositoryConfiguration: TapRepositoryConfiguration(tapsRoot: root.path),
+            makeTapExecutionHome: { try TapExecutionHome(parentPath: homes.path) }
+        )
+        let executor = TapOperationExecutor(launcher: MacOSTapOperationLauncher(runner: runner))
+
+        await #expect(throws: TapOperationExecutionError.launchFailed) {
+            try await executor.execute(name: "acme/tools", remote: "https://github.com/acme/homebrew-tools")
+        }
+        #expect(await process.arguments.isEmpty)
+    }
+
+    @Test("the frozen K2 public-remote corpus retains its digest and endpoint verdicts")
+    func frozenPublicRemoteCorpusMatchesEndpointValidator() throws {
+        let url = URL(filePath: #filePath).deletingLastPathComponent()
+            .appending(path: "Fixtures/tap-public-remotes.v1.json")
+        let bytes = try Data(contentsOf: url)
+        #expect(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            == "787ca3547e829c54ee3e121e8b1f8c97958be42cf145f876ed03ba66463302be")
+
+        for vector in try JSONDecoder().decode([PublicRemoteVector].self, from: bytes) {
+            #expect(TapOperationExecutor.isCanonicalPublicRemote(vector.remote)
+                == (vector.expected == "accept"), "unexpected endpoint verdict for \(vector.remote)")
+        }
+    }
+}
+
+private struct PublicRemoteVector: Decodable {
+    let remote: String
+    let expected: String
 }
 
 private actor RecordingTapLauncher: TapOperationLaunching {
@@ -70,5 +118,17 @@ private actor RecordingTapLauncher: TapOperationLaunching {
         #expect(environment["GIT_CONFIG_GLOBAL"] == "/dev/null")
         #expect(environment["GIT_CONFIG_NOSYSTEM"] == "1")
         if result == .authenticationRequired { throw TapOperationExecutionError.authenticationRequired }
+    }
+}
+
+private actor RecordingTapProcessExecutor: HomebrewProcessExecuting {
+    private(set) var arguments: [[String]] = []
+
+    func execute(
+        specification: HomebrewProcessSpecification,
+        environment _: [String: String]
+    ) async throws -> Data {
+        arguments.append(specification.arguments)
+        return Data()
     }
 }

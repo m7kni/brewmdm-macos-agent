@@ -278,6 +278,114 @@ enum HomebrewProcessEnvironment {
     }
 }
 
+// A tap never inherits the service account's Home. Both descriptors remain
+// open through spawn so a pathname swap cannot turn this into ambient config.
+package final class TapExecutionHome: @unchecked Sendable {
+    private let parentFD: Int32
+    private let childFD: Int32
+    private let childName: String
+    private let childDevice: dev_t
+    private let childInode: ino_t
+    let path: String
+
+    package init(parentPath: String = "/private/var/db/brewmdm/tap-homes", ownerUID: uid_t = geteuid()) throws {
+        var openedParent = open(parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        if openedParent < 0, errno == ENOENT {
+            guard mkdir(parentPath, S_IRWXU) == 0 || errno == EEXIST else {
+                throw MacOSHomebrewProcessError.launchFailed
+            }
+            openedParent = open(parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        }
+        parentFD = openedParent
+        guard parentFD >= 0 else { throw MacOSHomebrewProcessError.launchFailed }
+        var parent = stat()
+        guard fstat(parentFD, &parent) == 0, (parent.st_mode & S_IFMT) == S_IFDIR,
+              parent.st_uid == ownerUID, (parent.st_mode & 0o7777) == S_IRWXU
+        else { close(parentFD); throw MacOSHomebrewProcessError.launchFailed }
+        childName = UUID().uuidString.lowercased()
+        guard mkdirat(parentFD, childName, S_IRWXU) == 0 else {
+            close(parentFD); throw MacOSHomebrewProcessError.launchFailed
+        }
+        childFD = openat(parentFD, childName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard childFD >= 0 else {
+            _ = unlinkat(parentFD, childName, AT_REMOVEDIR); close(parentFD)
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        var child = stat()
+        guard fstat(childFD, &child) == 0, (child.st_mode & S_IFMT) == S_IFDIR,
+              child.st_uid == ownerUID, (child.st_mode & 0o7777) == S_IRWXU,
+              try Self.isEmpty(childFD)
+        else {
+            close(childFD); _ = unlinkat(parentFD, childName, AT_REMOVEDIR); close(parentFD)
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        childDevice = child.st_dev
+        childInode = child.st_ino
+        path = parentPath + "/" + childName
+    }
+
+    package func validateImmediatelyBeforeSpawn(ownerUID: uid_t = geteuid()) throws {
+        var current = stat()
+        guard fstat(childFD, &current) == 0, current.st_dev == childDevice,
+              current.st_ino == childInode, current.st_uid == ownerUID,
+              (current.st_mode & 0o7777) == S_IRWXU,
+              fstatat(parentFD, childName, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == childDevice, current.st_ino == childInode,
+              try Self.isEmpty(childFD)
+        else { throw MacOSHomebrewProcessError.launchFailed }
+    }
+
+    deinit {
+        _ = unlinkat(parentFD, childName, AT_REMOVEDIR)
+        _ = close(childFD)
+        _ = close(parentFD)
+    }
+
+    private static func isEmpty(_ fd: Int32) throws -> Bool {
+        let duplicate = dup(fd)
+        guard duplicate >= 0, let directory = fdopendir(duplicate) else {
+            if duplicate >= 0 { _ = close(duplicate) }
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        defer { _ = closedir(directory) }
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN)) { String(cString: $0) }
+            }
+            if name != "." && name != ".." { return false }
+        }
+        return true
+    }
+}
+
+// `brew tap` may reuse a repository under the fixed Homebrew prefix. Git then
+// reads that repository's local config, which is outside the isolated HOME and
+// can alter HTTP headers, credential helpers, or proxy routing. Reuse is not a
+// required capability for a remotely authorised tap, so fail closed before
+// Homebrew can invoke Git when such a repository is present.
+package struct TapRepositoryConfiguration: Sendable {
+    private let tapsRoot: String
+
+    package init(tapsRoot: String = "/opt/homebrew/Library/Taps") {
+        self.tapsRoot = tapsRoot
+    }
+
+    package func validate(tapName: String) throws {
+        let components = tapName.split(separator: "/", omittingEmptySubsequences: false)
+        guard components.count == 2,
+              !components[0].isEmpty,
+              !components[1].isEmpty
+        else { throw MacOSHomebrewProcessError.launchFailed }
+        let gitDirectory = URL(filePath: tapsRoot)
+            .appending(path: String(components[0]))
+            .appending(path: "homebrew-\(components[1])")
+            .appending(path: ".git")
+        guard !FileManager.default.fileExists(atPath: gitDirectory.path) else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+    }
+}
+
 enum HomebrewOutputStream {
     case stdout
     case stderr
@@ -663,13 +771,25 @@ private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
 
 public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDependencyCommandRunning, Sendable {
     private let executor: any HomebrewProcessExecuting
+    private let tapRepositoryConfiguration: TapRepositoryConfiguration
+    private let makeTapExecutionHome: @Sendable () throws -> TapExecutionHome
 
     public init() {
         executor = POSIXHomebrewProcessExecutor()
+        tapRepositoryConfiguration = TapRepositoryConfiguration()
+        makeTapExecutionHome = { try TapExecutionHome() }
     }
 
-    init(executor: any HomebrewProcessExecuting) {
+    init(
+        executor: any HomebrewProcessExecuting,
+        tapRepositoryConfiguration: TapRepositoryConfiguration = TapRepositoryConfiguration(),
+        makeTapExecutionHome: @escaping @Sendable () throws -> TapExecutionHome = {
+            try TapExecutionHome()
+        }
+    ) {
         self.executor = executor
+        self.tapRepositoryConfiguration = tapRepositoryConfiguration
+        self.makeTapExecutionHome = makeTapExecutionHome
     }
 
     public func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
@@ -718,23 +838,27 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     }
 
     func runTap(name: String, remote: String, gitEnvironment: [String: String]) async throws -> Data {
+        let specification = try HomebrewProcessSpecification(tapName: name, remote: remote)
+        try tapRepositoryConfiguration.validate(tapName: name)
         let context = try CurrentMacOSHost.context()
         try MacOSHostSupport.validate(
             effectiveUserID: context.effectiveUserID,
             architecture: context.architecture,
             operatingSystemMajor: context.operatingSystemMajor
         )
+        let tapHome = try makeTapExecutionHome()
         var environment = HomebrewProcessEnvironment.make(
             accountName: context.accountName,
-            homeDirectory: context.homeDirectory,
+            homeDirectory: tapHome.path,
             temporaryDirectory: context.temporaryDirectory
         )
         // This is an allowlist overlay, never a merge from ProcessInfo.  In
         // particular, inherited credential, askpass, keychain and SSH agent
         // variables have no route into the public transport process.
         environment.merge(gitEnvironment) { _, configured in configured }
+        try tapHome.validateImmediatelyBeforeSpawn()
         return try await executor.execute(
-            specification: try HomebrewProcessSpecification(tapName: name, remote: remote),
+            specification: specification,
             environment: environment
         )
     }

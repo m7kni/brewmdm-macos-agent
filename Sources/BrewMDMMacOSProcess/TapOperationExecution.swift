@@ -23,6 +23,10 @@ package struct MacOSTapOperationLauncher: TapOperationLaunching, Sendable {
         runner = MacOSHomebrewProcessRunner(executor: processExecutor)
     }
 
+    init(runner: MacOSHomebrewProcessRunner) {
+        self.runner = runner
+    }
+
     package func launch(arguments: [String], environment: [String: String]) async throws {
         guard arguments.count == 3, arguments[0] == "tap" else {
             throw TapOperationExecutionError.launchFailed
@@ -83,19 +87,24 @@ package struct TapOperationExecutor: Sendable {
               !authority.contains(":"),
               let components = URLComponents(string: value),
               components.scheme == "https",
-              let host = components.host,
-              host == host.lowercased(),
-              !host.hasSuffix("."),
-              host != "localhost",
-              !host.hasSuffix(".local"),
-              host.split(separator: ".").count >= 2,
-              host.range(of: "^[0-9]+(?:\\.[0-9]+){3}$", options: .regularExpression) == nil,
+              components.host != nil,
               components.user == nil,
               components.password == nil,
               components.port == nil,
               components.query == nil,
               components.fragment == nil,
               components.string == value
+        else { return false }
+        // URLComponents normalizes an IDNA A-label to Unicode. Validate the
+        // already parsed raw authority instead so canonical ASCII punycode
+        // remains admissible without admitting Unicode host spellings.
+        let host = String(authority)
+        guard host == host.lowercased(),
+              !host.hasSuffix("."),
+              host != "localhost",
+              !host.hasSuffix(".local"),
+              host.split(separator: ".").count >= 2,
+              host.range(of: "^[0-9]+(?:\\.[0-9]+){3}$", options: .regularExpression) == nil
         else { return false }
         for label in host.split(separator: ".") where String(label).range(
             of: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
