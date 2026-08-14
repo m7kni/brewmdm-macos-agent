@@ -6,6 +6,7 @@ import Darwin
 import Foundation
 import Testing
 
+@testable import BrewMDMDaemon
 @testable import BrewMDMMacOSProcess
 
 @Suite("Homebrew containment coordinator")
@@ -21,6 +22,170 @@ struct HomebrewContainmentCoordinatorTests {
         ])
 
         #expect(current.digest != outdated.digest)
+    }
+
+    @Test("tap launch boundary refuses a changed accepted start pre-state")
+    func tapLaunchBoundaryRefusesChangedAcceptedStartPreState() async throws {
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open),
+            allowedTaps: ["acme/tools"]
+        )
+        let accepted = try authoritativeState([])
+        let changed = try authoritativeState([
+            stateEntry(reference(.formula, "homebrew/core/git"), marker: 0x42)
+        ])
+        let launcher = TapLaunchCounter()
+        let latchDirectory = try ContainmentReportLatchDirectoryFixture()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(failing: true),
+            stateCollector: StateCollector(states: [accepted, accepted, changed, changed]),
+            executor: FixedExecutor(),
+            tapExecutor: TapOperationExecutor(launcher: launcher),
+            reportSink: ReportSink(), reportLatch: latchDirectory.latch()
+        )
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x11, count: 32)
+        )
+        let offer = try buildTapOperationOfferV1(.init(
+            operationId: "10000000-0000-4000-8000-000000000001",
+            deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+            requestDigest: digest,
+            targetBinding: .init(
+                endpointId: "30000000-0000-4000-8000-000000000001",
+                deviceKeyId: "40000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: digest, authorityVersion: 1
+            ),
+            tap: .init(name: "acme/tools", gitRemoteURL: "https://github.com/acme/homebrew-tools"),
+            policyIdentity: .init(
+                effectiveRevision: policy.effectiveRevision,
+                authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest
+            ), offeredAt: 1, leaseExpiresAt: 100
+        ))
+
+        let acceptedDigest = try await coordinator.prepareTapOperation(offer)
+        let bytes = try await coordinator.executeTapOperation(
+            offer, acceptedStartPreState: acceptedDigest,
+            fixedPlanBytes: try buildHomebrewDependencyPlanBytesV3(
+                operation: .tapAdd, target: .init(kind: .tap, identity: offer.tap.name), references: []
+            )
+        )
+        let report = try decodeHomebrewContainmentReportV1(bytes)
+
+        #expect(report.outcome == .preStateChanged)
+        #expect(report.preStateDigest == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(acceptedDigest))
+        #expect(await launcher.count == 0)
+        #expect(try latchDirectory.latch().pendingReport() == report)
+    }
+
+    @Test("production tap composition recovers every durable boundary without relaunch")
+    func productionTapCompositionRecoversEveryDurableBoundary() async throws {
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open),
+            allowedTaps: ["acme/tools"]
+        )
+        let state = try authoritativeState([])
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x11, count: 32)
+        )
+        let offer = try buildTapOperationOfferV1(.init(
+            operationId: "10000000-0000-4000-8000-000000000001",
+            deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+            requestDigest: digest,
+            targetBinding: .init(
+                endpointId: "30000000-0000-4000-8000-000000000001",
+                deviceKeyId: "40000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: digest, authorityVersion: 1
+            ),
+            tap: .init(name: "acme/tools", gitRemoteURL: "https://github.com/acme/homebrew-tools"),
+            policyIdentity: .init(
+                effectiveRevision: policy.effectiveRevision,
+                authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest
+            ), offeredAt: 1, leaseExpiresAt: 100
+        ))
+        let offerBytes = try JSONEncoder().encode(offer)
+
+        let baseline = try ProductionTapCompositionFixture(
+            policy: policy, state: state, offer: offer, crashAt: nil
+        )
+        do {
+            #expect(try await baseline.makeWorker().runThrowing(offer, exactOfferBytes: offerBytes))
+        } catch {
+            Issue.record("production tap baseline error: \(error); events: \(baseline.recorder.events)")
+            return
+        }
+        let events = baseline.recorder.events
+        for required in [
+            TapAttemptBoundary.journalDirectoryFsync, .latchRetain, .latchReplace,
+            .mutationLaunch, .containmentDelivery, .latchClear,
+        ] {
+            #expect(events.contains { $0.boundary == required && $0.phase == .will })
+            #expect(events.contains { $0.boundary == required && $0.phase == .did })
+        }
+        func assertPrecedes(
+            _ predecessor: TapAttemptBoundary, _ successor: TapAttemptBoundary
+        ) {
+            let successorIndex = events.firstIndex {
+                $0.boundary == successor && $0.phase == .will
+            }
+            #expect(successorIndex != nil, "missing \(successor.rawValue).will")
+            if let successorIndex {
+                #expect(events[..<successorIndex].contains {
+                    $0.boundary == predecessor && $0.phase == .did
+                }, "\(successor.rawValue) preceded \(predecessor.rawValue) durability")
+            }
+        }
+        for networkBoundary in [
+            TapAttemptBoundary.networkAck, .networkStart, .networkResult,
+        ] {
+            assertPrecedes(.journalDirectoryFsync, networkBoundary)
+        }
+        assertPrecedes(.journalDirectoryFsync, .mutationLaunch)
+        assertPrecedes(.latchRetain, .mutationLaunch)
+        assertPrecedes(.journalDirectoryFsync, .containmentDelivery)
+        let deliveryStart = events.firstIndex {
+            $0.boundary == .containmentDelivery && $0.phase == .will
+        }
+        let latchClearStart = events.firstIndex {
+            $0.boundary == .latchClear && $0.phase == .will
+        }
+        #expect(deliveryStart != nil && latchClearStart != nil)
+        if let deliveryStart, let latchClearStart {
+            #expect(deliveryStart < latchClearStart, "latch clearance preceded report delivery")
+        }
+        #expect(await baseline.launcher.count == 1)
+        #expect(try baseline.latch.pendingReport() == nil)
+
+        var seen = Set<String>()
+        let crashPoints = events.compactMap { event -> (TapAttemptBoundary, TapAttemptBoundaryPhase)? in
+            let key = "\(event.boundary.rawValue).\(event.phase.rawValue)"
+            return seen.insert(key).inserted ? (event.boundary, event.phase) : nil
+        }
+        for crashPoint in crashPoints {
+            let fixture = try ProductionTapCompositionFixture(
+                policy: policy, state: state, offer: offer, crashAt: crashPoint
+            )
+            do {
+                _ = try await fixture.makeWorker().runThrowing(
+                    offer, exactOfferBytes: offerBytes
+                )
+            } catch {
+                // The injected crash is the boundary under test.
+            }
+            do {
+                #expect(try await fixture.makeWorker().drainThrowing(), "\(crashPoint.0.rawValue).\(crashPoint.1.rawValue)")
+            } catch {
+                Issue.record("\(crashPoint.0.rawValue).\(crashPoint.1.rawValue) recovery error: \(error); events: \(fixture.recorder.events)")
+                continue
+            }
+            #expect(await fixture.launcher.count <= 1, "\(crashPoint.0.rawValue).\(crashPoint.1.rawValue)")
+            if let pending = try fixture.latch.pendingReport() {
+                let summary = fixture.recorder.events.map {
+                    "\($0.boundary.rawValue).\($0.phase.rawValue)"
+                }.joined(separator: ",")
+                Issue.record("\(crashPoint.0.rawValue).\(crashPoint.1.rawValue) left \(pending.outcome.rawValue); events: \(summary)")
+            }
+        }
     }
 
     @Test("remote initial policy failure persists prelaunch evidence")
@@ -2070,6 +2235,176 @@ struct HomebrewContainmentCoordinatorTests {
     }
 }
 
+private final class ProductionTapCompositionFixture: @unchecked Sendable {
+    let recorder: CompositionTapEventRecorder
+    let launcher = TapLaunchCounter()
+    private let directory: ContainmentReportLatchDirectoryFixture
+    private let policyProvider: PolicyProvider
+    private let stateCollector: StateCollector
+    private let reportSink = ReportSink()
+    private let transport = CompositionTapTransport()
+    private let bindingProvider: CompositionTapBindingProvider
+
+    init(
+        policy: PolicyEnforcementContext,
+        state: HomebrewAuthoritativePackageState,
+        offer: TapOperationOfferV1,
+        crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)?
+    ) throws {
+        directory = try ContainmentReportLatchDirectoryFixture()
+        recorder = CompositionTapEventRecorder(crashAt: crashAt)
+        policyProvider = PolicyProvider(contexts: [policy])
+        stateCollector = StateCollector(states: Array(repeating: state, count: 512))
+        bindingProvider = CompositionTapBindingProvider(binding: .init(
+            endpointID: offer.targetBinding.endpointId,
+            deviceKeyID: offer.targetBinding.deviceKeyId,
+            deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
+            authorityVersion: offer.targetBinding.authorityVersion
+        ))
+    }
+
+    var latch: DarwinHomebrewContainmentReportLatch { directory.latch() }
+
+    func makeWorker() -> TapOperationJournalWorker {
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: policyProvider,
+            predictor: PlanPredictor(failing: true),
+            stateCollector: stateCollector,
+            executor: FixedExecutor(),
+            tapExecutor: TapOperationExecutor(launcher: launcher),
+            reportSink: reportSink,
+            reportLatch: latch
+        )
+        return HomebrewRemoteOperationComposition.makeTapWorker(
+            journalStore: DarwinTapOperationJournal(testDirectory: directory.path),
+            client: HomebrewRemoteOperationClient(
+                ports: transport.ports(), now: { 2 }, wait: { _ in }
+            ),
+            targetBindingProvider: bindingProvider,
+            coordinator: coordinator,
+            now: { 2 },
+            recorder: recorder
+        )
+    }
+}
+
+private struct CompositionTapBindingProvider:
+    HomebrewContainmentRemoteTargetBindingProviding
+{
+    let binding: HomebrewContainmentRemoteTargetBinding
+
+    func currentTargetBinding() -> HomebrewContainmentRemoteTargetBinding { binding }
+}
+
+private final class CompositionTapEventRecorder:
+    TapAttemptEventRecording, @unchecked Sendable
+{
+    private let lock = NSLock()
+    private let crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)?
+    private var crashed = false
+    private var next: UInt64 = 0
+    private var stored: [TapAttemptBoundaryEvent] = []
+
+    init(crashAt: (TapAttemptBoundary, TapAttemptBoundaryPhase)?) {
+        self.crashAt = crashAt
+    }
+
+    func record(
+        operationID: String, deliveryAttemptID: String,
+        boundary: TapAttemptBoundary, phase: TapAttemptBoundaryPhase
+    ) throws {
+        try lock.withLock {
+            next += 1
+            stored.append(.init(
+                operationID: operationID, deliveryAttemptID: deliveryAttemptID,
+                sequence: next, boundary: boundary, phase: phase
+            ))
+            if !crashed, crashAt?.0 == boundary, crashAt?.1 == phase {
+                crashed = true
+                throw TapAttemptBoundaryInterruption.injected
+            }
+        }
+    }
+
+    var events: [TapAttemptBoundaryEvent] { lock.withLock { stored } }
+}
+
+private final class CompositionTapTransport: @unchecked Sendable {
+    func ports() -> HomebrewRemoteOperationHTTPPorts {
+        HomebrewRemoteOperationHTTPPorts(
+            receiveOffer: { nil },
+            acknowledge: { requestBytes in
+                let request = try decodeOperationAcknowledgementRequestV1(requestBytes)
+                return try compositionTapJSON([
+                    "schemaId": "urn:brewmdm:protocol:operation-acknowledgement-receipt:v1",
+                    "protocolVersion": 1,
+                    "operationId": request.operationId,
+                    "deliveryAttemptId": request.deliveryAttemptId,
+                    "offerDigest": request.offerDigest,
+                    "journalDigest": request.journalDigest,
+                    "state": "acknowledged",
+                    "acceptedAt": 2,
+                ])
+            },
+            start: { requestBytes in
+                let request = try decodeOperationStartRequestV1(requestBytes)
+                return try compositionTapJSON([
+                    "schemaId": "urn:brewmdm:protocol:operation-start-receipt:v1",
+                    "protocolVersion": 1,
+                    "operationId": request.operationId,
+                    "deliveryAttemptId": request.deliveryAttemptId,
+                    "offerDigest": request.offerDigest,
+                    "state": "running",
+                    "policyIdentity": [
+                        "effectiveRevision": request.policyIdentity.effectiveRevision,
+                        "authenticatedEnvelopeDigest": request.policyIdentity.authenticatedEnvelopeDigest,
+                    ],
+                    "acceptedAt": 2,
+                ])
+            },
+            outputChunk: { _ in Data() },
+            result: { requestBytes in
+                let request = try decodeOperationResultV1(requestBytes)
+                let manifestDigest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                    try hashOperationV1(.outputManifest(request.outputManifest))
+                )
+                return try compositionTapJSON([
+                    "schemaId": "urn:brewmdm:protocol:operation-result-receipt:v1",
+                    "protocolVersion": 1,
+                    "operationId": request.operationId,
+                    "deliveryAttemptId": request.deliveryAttemptId,
+                    "offerDigest": request.offerDigest,
+                    "containmentReportDigest": request.containmentReportDigest,
+                    "outputManifestDigest": manifestDigest,
+                    "targetState": "succeeded",
+                    "acceptedAt": 2,
+                ])
+            },
+            failure: { requestBytes in
+                let request = try decodeOperationFailureRequestV1(requestBytes)
+                return try compositionTapJSON([
+                    "schemaId": "urn:brewmdm:protocol:operation-failure-receipt:v1",
+                    "protocolVersion": 1,
+                    "operationId": request.operationId,
+                    "deliveryAttemptId": request.deliveryAttemptId,
+                    "offerDigest": request.offerDigest,
+                    "journalDigest": request.journalDigest,
+                    "stage": request.stage,
+                    "failureReason": request.failureReason,
+                    "targetState": "failed",
+                    "acceptedAt": 2,
+                ])
+            }
+        )
+    }
+}
+
+private func compositionTapJSON(_ object: [String: Any]) throws -> Data {
+    try JSONSerialization.data(
+        withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]
+    )
+}
+
 private actor PlanPredictor: HomebrewDependencyPlanPredicting {
     private let plan: HomebrewDependencyPlanV2?
     private(set) var predictionCount = 0
@@ -2186,6 +2521,14 @@ private actor FixedExecutor: HomebrewFixedOperationExecuting {
         if failing {
             throw TestBoundaryError.unavailable
         }
+    }
+}
+
+private actor TapLaunchCounter: TapOperationLaunching {
+    private(set) var count = 0
+
+    func launch(arguments _: [String], environment _: [String: String]) throws {
+        count += 1
     }
 }
 

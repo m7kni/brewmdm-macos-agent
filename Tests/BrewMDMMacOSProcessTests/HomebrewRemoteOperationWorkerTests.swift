@@ -59,6 +59,57 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(await fixture.events.values == ["policy-refresh", "receive"])
     }
 
+    @Test("a permanently refusing tap still gives policy convergence one opportunity per cycle")
+    func refusingTapCannotStarvePolicyConvergence() async throws {
+        // Catches drain-first ordering where a stuck tap prevents every later
+        // policy refresh opportunity in the shared worker.
+        let fixture = try WorkerFixture(poll: { nil })
+        let refresher = CountingWorkerPolicyConvergenceRefresher()
+        let worker = HomebrewRemoteOperationWorker(
+            client: fixture.client, committer: fixture.committer,
+            runner: WorkerRunner(journal: nil, events: fixture.events, disposition: .terminalReplay),
+            tapWorker: RefusingTapWorker(), policyConvergenceRefresher: refresher
+        )
+        for _ in 0 ..< 3 {
+            #expect(await worker.runCycle() == .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds))
+        }
+        #expect(await refresher.count == 3)
+    }
+
+    @Test("a suspended real tap transition still gives policy convergence one opportunity per cycle")
+    func suspendedRealTapTransitionCannotStarvePolicyConvergence() async throws {
+        let fixture = try WorkerFixture(poll: { Issue.record("must not poll while tap is suspended"); return nil })
+        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-tap-suspended-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let containment = SuspendedTapContainment()
+        let tapWorker = TapOperationJournalWorker(
+            journal: TapOperationJournal(store: DarwinTapOperationJournal(testDirectory: directory.path)),
+            client: HomebrewRemoteOperationClient(ports: .init(
+                receiveOffer: { nil }, acknowledge: { _ in Data() }, start: { _ in Data() },
+                outputChunk: { _ in Data() }, result: { _ in Data() }
+            ), now: { 2 }, wait: { _ in }),
+            containment: containment, now: { 2 }
+        )
+        let offer = try suspendedTapOffer()
+        let offerBytes = try JSONEncoder().encode(offer)
+        #expect(await tapWorker.run(offer, exactOfferBytes: offerBytes))
+        await containment.waitUntilPrepareBegins()
+
+        let refresher = CountingWorkerPolicyConvergenceRefresher()
+        let worker = HomebrewRemoteOperationWorker(
+            client: fixture.client, committer: fixture.committer,
+            runner: WorkerRunner(journal: nil, events: fixture.events, disposition: .terminalReplay),
+            tapWorker: tapWorker, policyConvergenceRefresher: refresher
+        )
+        for _ in 0 ..< 3 {
+            #expect(await worker.runCycle() == .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds))
+        }
+        #expect(await refresher.count == 3)
+        #expect(await containment.prepareCount == 1)
+    }
+
     @Test("a received offer is durable before the adapter receives it")
     func offerIsPersistedBeforeAdapterRun() async throws {
         let fixture = try WorkerFixture(poll: { try fixtureOffer() })
@@ -176,6 +227,49 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(await bodies.values == [durableRequest])
         #expect(try #require(try fixture.journal.read()).failureReceipt != nil)
     }
+}
+
+private struct RefusingTapWorker: HomebrewRemoteTapWorkerRunning {
+    func drain() async -> Bool { false }
+    func run(_: TapOperationOfferV1, exactOfferBytes _: Data) async -> Bool { false }
+    func policyConvergenceOpportunity(_ action: @escaping @Sendable () async -> Void) async throws { await action() }
+}
+
+private actor CountingWorkerPolicyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefreshing {
+    private(set) var count = 0
+    func refresh() async { count += 1 }
+}
+
+private actor SuspendedTapContainment: TapOperationContainmentCoordinating {
+    private let entered = AsyncStream<Void>.makeStream()
+    private let neverReleased = AsyncStream<Void>.makeStream()
+    private(set) var prepareCount = 0
+
+    func prepare(_: TapOperationOfferV1) async throws -> Data {
+        prepareCount += 1
+        entered.continuation.yield()
+        for await _ in neverReleased.stream { break }
+        return Data(repeating: 0x66, count: 32)
+    }
+    func waitUntilPrepareBegins() async { for await _ in entered.stream { break } }
+    func reserveUnknownReport(for _: TapOperationOfferV1) async throws -> Data { throw WorkerFixtureError.unavailable }
+    func preStateChangedReport(for _: TapOperationOfferV1, savedPreState _: Data, fixedPlanBytes _: Data) async throws -> Data { throw WorkerFixtureError.unavailable }
+    func launch(_: TapOperationOfferV1, acceptedStartPreState _: Data, fixedPlanBytes _: Data) async throws -> Data { throw WorkerFixtureError.unavailable }
+    func recover(_: TapOperationOfferV1, reservedUnknownReport _: Data) async throws -> Data { throw WorkerFixtureError.unavailable }
+    func deliver(_: Data, offer _: TapOperationOfferV1) async throws { throw WorkerFixtureError.unavailable }
+}
+
+private func suspendedTapOffer() throws -> TapOperationOfferV1 {
+    let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x11, count: 32))
+    return try buildTapOperationOfferV1(.init(
+        operationId: "10000000-0000-4000-8000-000000000001",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+        requestDigest: digest,
+        targetBinding: .init(endpointId: "30000000-0000-4000-8000-000000000001", deviceKeyId: "40000000-0000-4000-8000-000000000001", deviceKeyFingerprint: digest, authorityVersion: 1),
+        tap: .init(name: "acme/tools", gitRemoteURL: "https://github.com/acme/homebrew-tools"),
+        policyIdentity: .init(effectiveRevision: 1, authenticatedEnvelopeDigest: digest),
+        offeredAt: 1, leaseExpiresAt: 100
+    ))
 }
 
 private final class WorkerFixture: @unchecked Sendable {

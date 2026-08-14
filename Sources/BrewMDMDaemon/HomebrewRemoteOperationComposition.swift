@@ -321,6 +321,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             predictor: MacOSHomebrewDependencyPlanPredictor(),
             stateCollector: stateCollector,
             executor: MacOSHomebrewFixedOperationExecutor(),
+            tapExecutor: TapOperationExecutor(launcher: MacOSTapOperationLauncher()),
             reportSink: HomebrewContainmentReportSink { report in
                 try await authenticatedTransport.submitContainmentReport(report)
             },
@@ -347,15 +348,46 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             runner: coordinator,
             committer: committer
         )
+        let tapRecorder = NoTapAttemptEventRecorder()
+        let tapWorker = Self.makeTapWorker(
+            journalStore: DarwinTapOperationJournal(), client: client,
+            targetBindingProvider: targetBindingProvider, coordinator: coordinator,
+            now: Self.unixSeconds, recorder: tapRecorder
+        )
         worker = HomebrewRemoteOperationWorker(
             client: client,
             committer: committer,
             adapter: adapter,
             commandWorker: commandWorker,
+            tapWorker: tapWorker,
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 policyRefresher: policyRefresher,
                 logger: logger
             )
+        )
+    }
+
+    // Production and fidelity tests share this assembly point so a test cannot
+    // silently replace the durable journal or containment adapter with a more
+    // permissive double.
+    package static func makeTapWorker(
+        journalStore: any TapOperationJournalPersisting,
+        client: HomebrewRemoteOperationClient,
+        targetBindingProvider: any HomebrewContainmentRemoteTargetBindingProviding,
+        coordinator: HomebrewContainmentCoordinator,
+        now: @escaping @Sendable () -> UInt64,
+        recorder: any TapAttemptEventRecording
+    ) -> TapOperationJournalWorker {
+        TapOperationJournalWorker(
+            journal: TapOperationJournal(store: journalStore, recorder: recorder),
+            client: client,
+            containment: TapOperationContainmentAdapter(
+                targetBindingProvider: targetBindingProvider,
+                coordinator: coordinator,
+                recorder: recorder
+            ),
+            now: now,
+            recorder: recorder
         )
     }
 

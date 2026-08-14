@@ -53,6 +53,10 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
 package enum HomebrewRemoteOffer: Equatable, Sendable {
     case command(CommandOfferV1)
     case operation(OperationOfferV1)
+    // Keep the transport bytes alongside the decoded offer.  A tap journal's
+    // acknowledgement is custody of this authenticated body, not an encoding
+    // chosen later by the endpoint.
+    case tap(TapOperationOfferV1, exactOfferBytes: Data)
 }
 
 package enum HomebrewRemoteOperationClientError: Error, Equatable, Sendable {
@@ -115,7 +119,22 @@ package struct HomebrewRemoteOperationClient: Sendable {
                 throw HomebrewRemoteOperationClientError.invalidOffer
             }
         }
-        return try await receiveOffer().map(HomebrewRemoteOffer.operation)
+        guard let bytes = try await retry(ports.receiveOffer) else { return nil }
+        if let offer = try? decodeOperationOfferV1(bytes) {
+            guard offer.leaseExpiresAt > now() else {
+                throw HomebrewRemoteOperationClientError.invalidOffer
+            }
+            return .operation(offer)
+        }
+        do {
+            let offer = try decodeTapOperationOfferV1(bytes)
+            guard offer.leaseExpiresAt > now() else {
+                throw HomebrewRemoteOperationClientError.invalidOffer
+            }
+            return .tap(offer, exactOfferBytes: bytes)
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidOffer
+        }
     }
 
     package func acknowledge(
@@ -128,6 +147,14 @@ package struct HomebrewRemoteOperationClient: Sendable {
     package func acknowledge(
         requestBytes: Data
     ) async throws -> OperationAcknowledgementReceiptV1 {
+        try await acknowledgeExact(requestBytes: requestBytes).receipt
+    }
+
+    // Tap custody needs the transport response itself, not a re-encoding of a
+    // decoded receipt.  Retain it only after validating its binding.
+    package func acknowledgeExact(
+        requestBytes: Data
+    ) async throws -> (receipt: OperationAcknowledgementReceiptV1, bytes: Data) {
         let request: OperationAcknowledgementRequestV1
     do { request = try decodeOperationAcknowledgementRequestV1(requestBytes) } catch {
       throw HomebrewRemoteOperationClientError.deliveryFailed
@@ -140,7 +167,7 @@ package struct HomebrewRemoteOperationClient: Sendable {
                   receipt.offerDigest == request.offerDigest,
                   receipt.journalDigest == request.journalDigest
             else { throw HomebrewRemoteOperationClientError.invalidReceipt }
-            return receipt
+            return (receipt, response)
         } catch {
             throw HomebrewRemoteOperationClientError.invalidReceipt
         }
@@ -152,6 +179,12 @@ package struct HomebrewRemoteOperationClient: Sendable {
     }
 
     package func start(requestBytes: Data) async throws -> OperationStartReceiptV1 {
+        try await startExact(requestBytes: requestBytes).receipt
+    }
+
+    package func startExact(
+        requestBytes: Data
+    ) async throws -> (receipt: OperationStartReceiptV1, bytes: Data) {
         let request: OperationStartRequestV1
     do { request = try decodeOperationStartRequestV1(requestBytes) } catch {
       throw HomebrewRemoteOperationClientError.deliveryFailed
@@ -164,7 +197,7 @@ package struct HomebrewRemoteOperationClient: Sendable {
                   receipt.offerDigest == request.offerDigest,
                   receipt.policyIdentity == request.policyIdentity
             else { throw HomebrewRemoteOperationClientError.invalidReceipt }
-            return receipt
+            return (receipt, response)
         } catch {
             throw HomebrewRemoteOperationClientError.invalidReceipt
         }
@@ -252,6 +285,12 @@ package struct HomebrewRemoteOperationClient: Sendable {
     }
 
     package func sendResult(resultBytes: Data) async throws -> OperationResultReceiptV1 {
+        try await sendResultExact(resultBytes: resultBytes).receipt
+    }
+
+    package func sendResultExact(
+        resultBytes: Data
+    ) async throws -> (receipt: OperationResultReceiptV1, bytes: Data) {
         let result: OperationResultV1
     do { result = try decodeOperationResultV1(resultBytes) } catch {
       throw HomebrewRemoteOperationClientError.deliveryFailed
@@ -266,13 +305,19 @@ package struct HomebrewRemoteOperationClient: Sendable {
                   receipt.containmentReportDigest == result.containmentReportDigest,
                   receipt.outputManifestDigest == manifestDigest
             else { throw HomebrewRemoteOperationClientError.invalidReceipt }
-            return receipt
+            return (receipt, response)
         } catch {
             throw HomebrewRemoteOperationClientError.invalidReceipt
         }
     }
 
     package func sendFailure(requestBytes: Data) async throws -> OperationFailureReceiptV1 {
+        try await sendFailureExact(requestBytes: requestBytes).receipt
+    }
+
+    package func sendFailureExact(
+        requestBytes: Data
+    ) async throws -> (receipt: OperationFailureReceiptV1, bytes: Data) {
         let request: OperationFailureRequestV1
     do { request = try decodeOperationFailureRequestV1(requestBytes) } catch {
       throw HomebrewRemoteOperationClientError.deliveryFailed
@@ -288,7 +333,7 @@ package struct HomebrewRemoteOperationClient: Sendable {
                   receipt.stage == request.stage,
                   receipt.failureReason == request.failureReason
             else { throw HomebrewRemoteOperationClientError.invalidReceipt }
-            return receipt
+            return (receipt, response)
         } catch {
             throw HomebrewRemoteOperationClientError.invalidReceipt
         }

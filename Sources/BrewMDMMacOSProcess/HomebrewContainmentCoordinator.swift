@@ -417,6 +417,7 @@ package actor HomebrewContainmentCoordinator:
     private let predictor: any HomebrewDependencyPlanPredicting
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
     private let executor: any HomebrewFixedOperationExecuting
+    private let tapExecutor: TapOperationExecutor?
     private let reportSink: any HomebrewContainmentReportSinking
     private let reportLatch: any HomebrewContainmentReportLatching
     private let endpointSecrets: any HomebrewEndpointSecretProviding
@@ -428,6 +429,7 @@ package actor HomebrewContainmentCoordinator:
         predictor: any HomebrewDependencyPlanPredicting,
         stateCollector: any HomebrewAuthoritativeStateCollecting,
         executor: any HomebrewFixedOperationExecuting,
+        tapExecutor: TapOperationExecutor? = nil,
         reportSink: any HomebrewContainmentReportSinking,
         endpointSecrets: any HomebrewEndpointSecretProviding = NoHomebrewEndpointSecrets(),
         licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector? = nil,
@@ -440,11 +442,228 @@ package actor HomebrewContainmentCoordinator:
         self.predictor = predictor
         self.stateCollector = stateCollector
         self.executor = executor
+        self.tapExecutor = tapExecutor
         self.reportSink = reportSink
         self.endpointSecrets = endpointSecrets
         self.licenceEvidenceCollector = licenceEvidenceCollector
         self.licenceEvidenceReporter = licenceEvidenceReporter
         self.reportLatch = reportLatch
+    }
+
+    // The tap branch is local to the agent but deliberately lives in this
+    // coordinator: it shares the same sole-operation gate, current-policy
+    // recheck, authoritative-state collection and report latch as package
+    // mutations.  No caller receives a direct Homebrew launch capability.
+    package func prepareTapOperation(_ offer: TapOperationOfferV1) async throws -> Data {
+        guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
+        let policy = try await policyProvider.enforcementContext()
+        guard policy.effectiveRevision == offer.policyIdentity.effectiveRevision,
+              policy.authenticatedEnvelopeDigest == offer.policyIdentity.authenticatedEnvelopeDigest,
+              policy.evaluator.allowsTap(offer.tap.name)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        return try await stateCollector.collect().digest
+    }
+
+    package func reserveTapUnknownReport(
+        for offer: TapOperationOfferV1,
+        recorder: any TapAttemptEventRecording = NoTapAttemptEventRecorder()
+    ) async throws -> Data {
+        _ = try await prepareTapOperation(offer)
+        let policy = try await policyProvider.enforcementContext()
+        let preState = try await stateCollector.collect()
+        let report = try makeTapReport(
+            offer: offer, policy: policy, preState: preState, postState: nil,
+            outcome: .containmentUnknown
+        )
+        try reconcileTapReport(report, offer: offer, recorder: recorder)
+        return try canonicalTapReportBytes(report)
+    }
+
+    package func reserveTapPreStateChangedReport(
+        for offer: TapOperationOfferV1, savedPreState: Data, fixedPlanBytes: Data,
+        recorder: any TapAttemptEventRecording = NoTapAttemptEventRecorder()
+    ) async throws -> Data {
+        guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
+        let policy = try await policyProvider.enforcementContext()
+        guard policy.effectiveRevision == offer.policyIdentity.effectiveRevision,
+              policy.authenticatedEnvelopeDigest == offer.policyIdentity.authenticatedEnvelopeDigest
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        let report = HomebrewContainmentReportV1(
+            executionId: offer.operationId, containmentOperation: .tapAdd,
+            containmentTarget: .init(kind: .tap, identity: offer.tap.name),
+            effectiveRevision: policy.effectiveRevision,
+            authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest,
+            planDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: fixedPlanBytes))),
+            preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(savedPreState),
+            postStateDigest: nil, outcome: .preStateChanged, unexpectedChanges: []
+        )
+        try reconcileTapReport(report, offer: offer, recorder: recorder)
+        return try canonicalTapReportBytes(report)
+    }
+
+    package func executeTapOperation(
+        _ offer: TapOperationOfferV1, acceptedStartPreState: Data, fixedPlanBytes: Data,
+        recorder: any TapAttemptEventRecording = NoTapAttemptEventRecorder()
+    ) async throws -> Data {
+        guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
+        guard let tapExecutor else { throw HomebrewContainmentCoordinatorError.invalidState }
+        isOperationInProgress = true
+        defer { isOperationInProgress = false }
+        try await prepareTapOperationWhileHeld(offer)
+        let policy = try await policyProvider.enforcementContext()
+        let preState = try await stateCollector.collect()
+        guard preState.digest == acceptedStartPreState else {
+            let report = try makeTapPreStateChangedReport(
+                offer: offer, policy: policy, acceptedStartPreState: acceptedStartPreState,
+                fixedPlanBytes: fixedPlanBytes
+            )
+            try reconcileTapReport(report, offer: offer, recorder: recorder)
+            return try canonicalTapReportBytes(report)
+        }
+        let succeeded: Bool
+        do {
+            try await tapExecutor.execute(name: offer.tap.name, remote: offer.tap.gitRemoteURL)
+            succeeded = true
+        } catch {
+            succeeded = false
+        }
+        let postState = try? await stateCollector.collect()
+        let report = try makeTapReport(
+            offer: offer, policy: policy, preState: preState, postState: postState,
+            outcome: succeeded ? .executedContained : .executionFailedContained
+        )
+        try reconcileTapReport(report, offer: offer, recorder: recorder)
+        return try canonicalTapReportBytes(report)
+    }
+
+    package func recoverTapOperation(
+        _ offer: TapOperationOfferV1, reservedUnknownReport: Data
+    ) async throws -> Data {
+        guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
+        // The state collection is intentional: recovery must observe current
+        // authority/state, yet it never converts that observation into retry.
+        _ = try await prepareTapOperation(offer)
+        _ = try await stateCollector.collect()
+        let reserved = try decodeHomebrewContainmentReportV1(reservedUnknownReport)
+        guard reserved.outcome == .containmentUnknown else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        guard let pending = try reportLatch.pendingReport() else {
+            return reservedUnknownReport
+        }
+        guard pending.executionId == reserved.executionId,
+              pending.operation == reserved.operation,
+              pending.target == reserved.target,
+              pending.effectiveRevision == reserved.effectiveRevision,
+              pending.authenticatedEnvelopeDigest == reserved.authenticatedEnvelopeDigest,
+              pending.planDigest == reserved.planDigest,
+              pending.preStateDigest == reserved.preStateDigest
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        return try canonicalTapReportBytes(pending)
+    }
+
+    package func deliverTapReport(
+        _ bytes: Data, offer: TapOperationOfferV1, recorder: any TapAttemptEventRecording
+    ) async throws {
+        let report = try decodeHomebrewContainmentReportV1(bytes)
+        try await reportSink.submit(report)
+        if let pending = try reportLatch.pendingReport() {
+            guard pending == report else { throw HomebrewContainmentCoordinatorError.invalidState }
+            try recorder.record(operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
+                                boundary: .latchClear, phase: .will)
+            try reportLatch.clear(report)
+            try recorder.record(operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
+                                boundary: .latchClear, phase: .did)
+        }
+    }
+
+    private func retainTapReport(
+        _ report: HomebrewContainmentReportV1, offer: TapOperationOfferV1,
+        recorder: any TapAttemptEventRecording
+    ) throws {
+        try recorder.record(
+            operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
+            boundary: .latchRetain, phase: .will
+        )
+        try reportLatch.retain(report)
+        try recorder.record(
+            operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
+            boundary: .latchRetain, phase: .did
+        )
+    }
+
+    private func reconcileTapReport(
+        _ report: HomebrewContainmentReportV1, offer: TapOperationOfferV1,
+        recorder: any TapAttemptEventRecording
+    ) throws {
+        if let pending = try reportLatch.pendingReport(), pending != report {
+            try recorder.record(
+                operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
+                boundary: .latchReplace, phase: .will
+            )
+            try reportLatch.replace(pending, with: report)
+            try recorder.record(
+                operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
+                boundary: .latchReplace, phase: .did
+            )
+        } else if try reportLatch.pendingReport() == nil {
+            try retainTapReport(report, offer: offer, recorder: recorder)
+        }
+    }
+
+    private func prepareTapOperationWhileHeld(_ offer: TapOperationOfferV1) async throws {
+        let policy = try await policyProvider.enforcementContext()
+        guard policy.effectiveRevision == offer.policyIdentity.effectiveRevision,
+              policy.authenticatedEnvelopeDigest == offer.policyIdentity.authenticatedEnvelopeDigest,
+              policy.evaluator.allowsTap(offer.tap.name)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        _ = try await stateCollector.collect()
+    }
+
+    private func makeTapReport(
+        offer: TapOperationOfferV1, policy: PolicyEnforcementContext,
+        preState: HomebrewAuthoritativePackageState,
+        postState: HomebrewAuthoritativePackageState?, outcome: HomebrewContainmentOutcomeV1
+    ) throws -> HomebrewContainmentReportV1 {
+        let planDigest = try hashHomebrewDependencyPlanV3(
+            operation: .tapAdd, target: .init(kind: .tap, identity: offer.tap.name), references: []
+        )
+        let report = HomebrewContainmentReportV1(
+            executionId: offer.operationId, containmentOperation: .tapAdd,
+            containmentTarget: .init(kind: .tap, identity: offer.tap.name),
+            effectiveRevision: policy.effectiveRevision,
+            authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest,
+            planDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(planDigest),
+            preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(preState.digest),
+            postStateDigest: outcome == .containmentUnknown ? nil : postState.map {
+                DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL($0.digest)
+            }, outcome: outcome, unexpectedChanges: []
+        )
+        _ = try buildHomebrewContainmentReportBytesV1(report)
+        return report
+    }
+
+    private func makeTapPreStateChangedReport(
+        offer: TapOperationOfferV1, policy: PolicyEnforcementContext,
+        acceptedStartPreState: Data, fixedPlanBytes: Data
+    ) throws -> HomebrewContainmentReportV1 {
+        let report = HomebrewContainmentReportV1(
+            executionId: offer.operationId, containmentOperation: .tapAdd,
+            containmentTarget: .init(kind: .tap, identity: offer.tap.name),
+            effectiveRevision: policy.effectiveRevision,
+            authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest,
+            planDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                Data(SHA256.hash(data: fixedPlanBytes))
+            ),
+            preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(acceptedStartPreState),
+            postStateDigest: nil, outcome: .preStateChanged, unexpectedChanges: []
+        )
+        _ = try buildHomebrewContainmentReportBytesV1(report)
+        return report
+    }
+
+    private func canonicalTapReportBytes(_ report: HomebrewContainmentReportV1) throws -> Data {
+        try encodeHomebrewContainmentReportTransportV1(report)
     }
 
     package func execute(

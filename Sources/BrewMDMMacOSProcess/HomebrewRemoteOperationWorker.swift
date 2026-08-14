@@ -18,6 +18,15 @@ package protocol HomebrewRemoteCommandWorkerRunning: Sendable {
     func run(_ offer: CommandOfferV1) async -> Bool
 }
 
+// Tap offers remain a distinct journal authority.  In particular, they cannot
+// be handed to the package committer merely because their delivery route is
+// shared with ordinary operations.
+package protocol HomebrewRemoteTapWorkerRunning: Sendable {
+    func drain() async -> Bool
+    func run(_ offer: TapOperationOfferV1, exactOfferBytes: Data) async -> Bool
+    func policyConvergenceOpportunity(_ action: @escaping @Sendable () async -> Void) async throws
+}
+
 /// Refreshes policy independently of remote-operation delivery, so an
 /// already-running daemon can converge when no operation is offered.
 package protocol HomebrewRemotePolicyConvergenceRefreshing: Sendable {
@@ -27,6 +36,12 @@ package protocol HomebrewRemotePolicyConvergenceRefreshing: Sendable {
 private struct NoCommandWorker: HomebrewRemoteCommandWorkerRunning {
     func drain() async -> Bool { true }
     func run(_: CommandOfferV1) async -> Bool { false }
+}
+
+private struct NoTapWorker: HomebrewRemoteTapWorkerRunning {
+    func drain() async -> Bool { true }
+    func run(_: TapOperationOfferV1, exactOfferBytes _: Data) async -> Bool { false }
+    func policyConvergenceOpportunity(_ action: @escaping @Sendable () async -> Void) async throws { await action() }
 }
 
 private struct NoPolicyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefreshing {
@@ -49,6 +64,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let committer: HomebrewRemoteOperationJournalCommitter
     private let runner: any HomebrewRemoteOperationWorkerRunning
     private let commandWorker: any HomebrewRemoteCommandWorkerRunning
+    private let tapWorker: any HomebrewRemoteTapWorkerRunning
     private let policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
 
     package init(
@@ -56,12 +72,13 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         committer: HomebrewRemoteOperationJournalCommitter,
         adapter: HomebrewContainmentRemoteOperationAdapter,
         commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker(),
+        tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
             NoPolicyConvergenceRefresher()
     ) {
         self.init(
             client: client, committer: committer, runner: adapter,
-            commandWorker: commandWorker,
+            commandWorker: commandWorker, tapWorker: tapWorker,
             policyConvergenceRefresher: policyConvergenceRefresher
         )
     }
@@ -71,6 +88,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         committer: HomebrewRemoteOperationJournalCommitter,
         runner: any HomebrewRemoteOperationWorkerRunning,
         commandWorker: any HomebrewRemoteCommandWorkerRunning = NoCommandWorker(),
+        tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
             NoPolicyConvergenceRefresher()
     ) {
@@ -78,15 +96,32 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         self.committer = committer
         self.runner = runner
         self.commandWorker = commandWorker
+        self.tapWorker = tapWorker
         self.policyConvergenceRefresher = policyConvergenceRefresher
     }
 
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
         guard !Task.isCancelled else { return .cancelled }
 
+        // Start no more than one tap transition before this cycle's policy
+        // opportunity. An in-flight transition blocks successors, not policy.
+        let tapReady = await tapWorker.drain()
+        do {
+            try await tapWorker.policyConvergenceOpportunity {
+                await policyConvergenceRefresher.refresh()
+            }
+        } catch { return recoveryRetry }
+        guard !Task.isCancelled else { return .cancelled }
+
         // Command output/result/failure receipts are durable predecessors of
         // every successor offer, just like mutation receipts.
         guard await commandWorker.drain(), !Task.isCancelled else {
+            return Task.isCancelled ? .cancelled : recoveryRetry
+        }
+
+        // A prior tap receipt is just as terminal as a package or command
+        // receipt.  It must drain before polling any successor.
+        guard tapReady, !Task.isCancelled else {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
@@ -139,12 +174,6 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
-        // Policy delivery is independent of mutation offers. This must run in
-        // an otherwise-idle cycle so the daemon does not require a restart to
-        // acknowledge the revision it has converged to.
-        await policyConvergenceRefresher.refresh()
-        guard !Task.isCancelled else { return .cancelled }
-
         let offer: HomebrewRemoteOffer?
         do {
             offer = try await client.receiveNextOffer()
@@ -166,6 +195,9 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             } catch {
                 return Task.isCancelled ? .cancelled : recoveryRetry
             }
+        case .tap(let tap, let exactOfferBytes):
+            return await tapWorker.run(tap, exactOfferBytes: exactOfferBytes)
+                ? .operationProcessed : recoveryRetry
         }
     }
 

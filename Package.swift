@@ -298,6 +298,7 @@ let package = Package(
         .testTarget(
             name: "BrewMDMMacOSProcessTests",
             dependencies: [
+                "BrewMDMDaemon",
                 "BrewMDMMacOSProcess",
                 "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
