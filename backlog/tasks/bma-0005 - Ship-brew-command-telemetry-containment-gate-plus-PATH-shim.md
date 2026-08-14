@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 23:44'
+updated_date: '2026-08-14 23:49'
 labels:
   - telemetry
   - path-shim
@@ -93,6 +93,10 @@ Its control-plane counterpart BMC-0006 has migration `141` allocated by the wave
 This is the one tier-2 lane containing genuine unknown-cause debugging, so it is also the most likely to park again. Parking it a second time with a sharper boundary is a legitimate outcome; inventing a workaround that hides the exclusivity failure is not.
 
 Emergency pause 2026-08-15: preserved a targeted-green receiver partial. BrewCommandObservationReceiver now compiles without the prior UnsafeMutableRawBufferPointer exclusivity error by capturing the expected count before withUnsafeMutableBytes and passing the full fixed three-byte buffer; its focused serial test passed. Package.swift still reports the new receiver as unhandled for an additional target routing path. No protocol, pin, signing, verification, host, or tracker-external mutation occurred.
+
+Wave 36 resumed after the emergency checkpoint. Continue from 15730ff: first resolve Package.swift target routing for the tested receiver, then complete socket lifecycle, detached reporting/status heartbeat, lifecycle/collision/external-manager handling, Owner-control convergence, launcher parity, gates, and CI.
+
+Emergency stop 2026-08-15 (second checkpoint): preserve the Package.swift routing correction and authenticated user-origin telemetry/status transport methods as WIP. Focused BrewCommandObservationReceiverTests passed and git diff --check passed; direct URL-session request-shape tests and all aggregate gates are unproven. Resume by adding those transport tests, then implement fixed-socket bind/drain, detached 300-second status/telemetry reporting, collision and external-manager handling, Owner-disable convergence, launcher failure parity, serial full tests, Scripts/check.sh, and exact-SHA CI.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

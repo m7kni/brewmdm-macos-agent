@@ -232,6 +232,7 @@ let package = Package(
                 "BrewMDMInstalledVersionProjection.swift",
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
+                "BrewCommandObservationReceiver.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]

@@ -46,6 +46,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let deviceFactsPath = "/agent/v1/device-facts"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let commandAnalyticsPath = "/agent/v1/command-analytics"
+  private static let userOriginCommandAnalyticsPath = "/agent/v1/command-analytics/user-origin"
+  private static let userOriginCommandAnalyticsStatusPath = "/agent/v1/command-analytics/user-origin/status"
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
   private static let cataloguePath = "/agent/v1/catalogue/query"
   private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
@@ -221,6 +223,14 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       idempotencyKey: nil,
       credential: credential
     )
+  }
+
+  public func userOriginCommandAnalytics(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await send(body: body, bodyLimit: Self.commandAnalyticsBodyLimit, responseBodyLimit: 0, path: Self.userOriginCommandAnalyticsPath, idempotencyKey: nil, credential: credential)
+  }
+
+  public func userOriginCommandAnalyticsStatus(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await send(method: "PUT", body: body, bodyLimit: 64, responseBodyLimit: 0, path: Self.userOriginCommandAnalyticsStatusPath, idempotencyKey: nil, credential: credential)
   }
 
   public func catalogueSelfInstall(
