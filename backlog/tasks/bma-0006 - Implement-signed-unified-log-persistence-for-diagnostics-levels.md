@@ -4,6 +4,7 @@ title: Implement signed unified-log persistence for diagnostics levels
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-14 18:43'
 labels:
   - design-approved
   - diagnostics
@@ -53,3 +54,21 @@ Migrated from GitHub issue #55; full original at docs/history/issues/0055.md.
 - [ ] #4 Failure and current-effective-mode are observable through the closed-vocabulary contract, with no free-text logging and no new authority channel.
 - [ ] #5 On-device proof shows records are actually persisted and retrievable in the unified log, not merely forwarded to Logger.debug/Logger.info.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+## Decision 2026-08-14 (Rob): IMPLEMENT, in a dedicated security-reviewed wave
+
+Offered `implement` the approved fixed-purpose root LaunchDaemon now that the signed directive contract is cut, versus `park` after contract completion. **Rob chose implement.**
+
+**Deliberately NOT scheduled into wave 34.** The decision was for a dedicated wave with independent security review and signed on-device proof owned by Rob, and folding it into a general wave would lose exactly that. Wave 34 is tap repair, the brew telemetry shim, startup diagnostics and the console capability guard; this is the wave after the enrichment work, at the earliest.
+
+Why it needs its own review rather than a normal lane: it adds a **privileged component**, a fixed-purpose root LaunchDaemon. That does not violate the root-helper-signs-only constraint — it is a separate component, not a new root-helper capability — but it is a new privileged path and must be reviewed as one rather than as an implementation detail of a contract that already exists.
+
+Carry these into that wave:
+
+- The launchd identifier must be **variant-derived**, never the literal `uk.brewmdm`, because production uses `app.brewmdm` and a hard-coded literal becomes a per-endpoint migration later.
+- The contract is at protocol `f4fe5cdc34e95776251a5255013d8d83cedc80ba` and both consumers have since been repinned forward to `a7e05730ce22121150627131c719d79f885b381d`, which carries it unchanged. **Neither consumer reads the directive yet.**
+- The existing unsigned `agent-diagnostics-configuration:v1` document remains explicitly unusable as authority for this privileged path.
+<!-- SECTION:NOTES:END -->

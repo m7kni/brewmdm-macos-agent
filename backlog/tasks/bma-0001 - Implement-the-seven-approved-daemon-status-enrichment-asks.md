@@ -4,11 +4,11 @@ title: Implement the seven approved daemon status enrichment asks
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 18:15'
+updated_date: '2026-08-14 18:42'
 labels:
   - companion-app
   - status-seam
-milestone: m-0
+milestone: m-1
 dependencies: []
 references:
   - docs/history/issues/0022.md

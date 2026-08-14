@@ -4,9 +4,11 @@ title: 'Ship brew command telemetry: containment gate plus PATH shim'
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-14 18:43'
 labels:
   - telemetry
   - path-shim
+milestone: m-0
 dependencies: []
 references:
   - docs/history/issues/0052.md
@@ -53,3 +55,17 @@ Migrated from GitHub issue #52; full original at docs/history/issues/0052.md.
 - [ ] #8 Current window survives an agent restart.
 - [ ] #9 Focused tests plus the complete repository gate pass; completing commit lands on `main` with exact-SHA CI green.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+## Decision 2026-08-14 (Rob): CONTINUE, not park
+
+Offered `continue` versus `park` the shim partial. **Rob chose continue.** Scheduled as **wave34**; the server half is BMC-0006 on the control-plane board.
+
+Freeze the receiver and handoff boundary first — that is the thing whose absence correctly kept wave 33's observer inert — then complete lifecycle, external-manager skip, collision handling and unavailable/reason reporting.
+
+Do this **before** any signed test build. A signed build carrying an inert shim proves nothing and spends a real notarisation with Apple.
+
+Telemetry stays detached from the invocation disposition, as wave 33 established: a reporting outage must not alter or delay brew behaviour.
+<!-- SECTION:NOTES:END -->

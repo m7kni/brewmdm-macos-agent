@@ -4,6 +4,7 @@ title: Freeze custom-attribute script execution design; await its own protocol c
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-14 18:43'
 labels:
   - design
   - script-execution
@@ -41,3 +42,17 @@ Migrated from GitHub issue #56; full original at docs/history/issues/0056.md.
 - [ ] #2 Protocol value-channel semantics remain unchanged.
 - [ ] #3 Approved resume boundary recorded before implementation starts.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+## Decision 2026-08-14 (Rob): SCHEDULE its own reviewed cut. Confirmed, not reversed.
+
+Offered three ways: `schedule` its own later protocol revision after independent review, `park` indefinitely, or `fold it into the next revision now`. **Rob chose schedule**, which confirms the exclusion rather than reversing it.
+
+This matters because of what happened immediately before. Asked to put "all pending protocol changes that need a cut" into the 2026-08-14 revision, the assistant **deliberately excluded this one and flagged the exclusion** rather than acting on the literal wording — on the grounds that Rob's own recorded decision that same day kept script authority in its own cut, and that acceptance criterion #1 requires his explicit sign-off before any code lands. Rob then confirmed the exclusion when it was put to him directly. **A future session should read the broad instruction and this confirmation together: 'all pending cuts' did not include this one.**
+
+What the cut still waits on, unchanged: an independent review of the **authority, replay and revocation model**, then Rob's explicit sign-off recorded against acceptance criterion #1. The design itself is frozen at `docs/custom-attribute-script-execution-design.md` (wave 31, `2bdb94b`) and is not the blocker.
+
+**Never fold this into a convenience repin.** It is signed remote script execution on managed endpoints — signer lineage, key epoch, revocation semantics, replay and conflict rules, and a full limits file, six frozen items. That is the reason it is separate, and it has now survived being questioned twice.
+<!-- SECTION:NOTES:END -->
