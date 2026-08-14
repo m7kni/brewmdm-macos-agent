@@ -2,6 +2,7 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+protocol_root=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}
 temporary_directory=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/brewmdm-product-identifiers.XXXXXX")
 trap 'status=$?; /bin/rm -rf -- "$temporary_directory"; exit "$status"' EXIT HUP INT TERM
 
@@ -26,8 +27,8 @@ BREWMDM_PACKAGE_ROOT="$package_root" \
 BREWMDM_VERSION=1.2.3 \
 BREWMDM_BUILD_VARIANT=production \
 BREWMDM_PRODUCT_IDENTIFIER_PREFIX=app.brewmdm \
-BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$repo_root/../protocol/schema/homebrew-containment-runtime-limits.v1.json" \
-BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$repo_root/../protocol/schema/endpoint-update-apply-limits.v1.json" \
+BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$protocol_root/schema/homebrew-containment-runtime-limits.v1.json" \
+BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$protocol_root/schema/endpoint-update-apply-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
 
 for suffix in daemon apply containment root-helper

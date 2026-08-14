@@ -1,11 +1,14 @@
 import BrewMDMLogging
+import Foundation
 import Testing
 
 @Suite("closed endpoint logging")
 struct BrewMDMEndpointLogTests {
     @Test("uses the compiled variant product namespace as the subsystem")
     func variantSubsystem() {
-        #expect(BrewMDMSystemEndpointLogger.subsystem == "app.brewmdm")
+        let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
+        let expectedSubsystem = buildVariant == "test" ? ["uk", "brewmdm"].joined(separator: ".") : "app.brewmdm"
+        #expect(BrewMDMSystemEndpointLogger.subsystem == expectedSubsystem)
     }
 
     @Test("records render only closed public vocabulary")
