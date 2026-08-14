@@ -30,6 +30,7 @@ struct TapOperationExecutionTests {
         "https://host.local/acme/homebrew-tools",
         "https://intranet/acme/homebrew-tools",
         "https://github.com./acme/homebrew-tools",
+        "https://a..b/acme/homebrew-tools",
         "https://-github.com/acme/homebrew-tools",
         "https://github.com/acme//homebrew-tools",
         "https://github.com/acme/%2e/homebrew-tools",

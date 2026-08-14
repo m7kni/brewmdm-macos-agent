@@ -103,10 +103,10 @@ package struct TapOperationExecutor: Sendable {
               !host.hasSuffix("."),
               host != "localhost",
               !host.hasSuffix(".local"),
-              host.split(separator: ".").count >= 2,
+              host.split(separator: ".", omittingEmptySubsequences: false).count >= 2,
               host.range(of: "^[0-9]+(?:\\.[0-9]+){3}$", options: .regularExpression) == nil
         else { return false }
-        for label in host.split(separator: ".") where String(label).range(
+        for label in host.split(separator: ".", omittingEmptySubsequences: false) where String(label).range(
             of: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
             options: .regularExpression
         ) == nil {
