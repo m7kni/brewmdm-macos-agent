@@ -1,10 +1,11 @@
 ---
 id: BMA-0001
 title: Implement the seven approved daemon status enrichment asks
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 18:42'
+updated_date: '2026-08-14 21:47'
 labels:
   - companion-app
   - status-seam
@@ -53,14 +54,20 @@ Migrated from GitHub issue #22; full original at docs/history/issues/0022.md.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ask 1 — operation journal on the seam, bound in companion-app-runtime-limits.v1.json, with the operationID / journal-exposure question resolved explicitly against macos-agent#9.
-- [ ] #2 Ask 2 — progress on the operation summary, able to express "unknown", with no synthesised value.
-- [ ] #3 Ask 3 — catalogue counts on the snapshot.
+- [x] #1 Ask 1 — operation journal on the seam, bound in companion-app-runtime-limits.v1.json, with the operationID / journal-exposure question resolved explicitly against macos-agent#9.
+- [x] #2 Ask 2 — progress on the operation summary, able to express "unknown", with no synthesised value.
+- [x] #3 Ask 3 — catalogue counts on the snapshot.
 - [ ] #4 Ask 4 — compliance reason where one can be honestly inferred; degraded string otherwise.
-- [ ] #5 Ask 5 — administrator contact in policy.
-- [ ] #6 Ask 6 — installed version strings reaching the app.
-- [ ] #7 Ask 7 — status transition log.
+- [x] #5 Ask 5 — administrator contact in policy.
+- [x] #6 Ask 6 — installed version strings reaching the app.
+- [x] #7 Ask 7 — status transition log.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 35: implement asks 1 and 3 on the daemon status seam, asks 6 and 7 for installed versions and app-local transitions, assess ask 2 without synthesising progress, then implement ask 5 only after the control-plane backend commits; serialize SwiftPM validation, run Scripts/check.sh and swift test --no-parallel, commit and push to main, and verify exact-SHA CI.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -84,4 +91,20 @@ Shape frozen as `{ "email": ... }` — a closed object, one required member, 254
 ### Still open on this task
 
 Ask 2 (progress) needs an assessment of whether Homebrew's categorical output distinguishes phases before any enum can be cut; if it does not, it closes as not-implementable. Ask 4 is a control-plane HTTP receipt contract, not a `brewmdm/protocol` change, and was excluded on that basis.
+
+## Wave 35 ask 2 assessment
+Verdict: **not implementable; the existing indeterminate `ProgressView` is the final answer.** Mutation commands invoke plain `brew install`, `upgrade`, or `uninstall` without a structured event mode. The seven apparent progress categories are case-insensitive substring matches against human stdout/stderr, are deduplicated and sorted after exit, retain neither order nor current phase, and do not reach the daemon status seam while the command is running. Journal phases describe BrewMDM lifecycle, not Homebrew progress. A closed enum would scrape unstable prose and present retrospective categories as live state. No fraction, ETA, protocol cut, or repin is warranted. Assessment was source-backed; no real-device run was performed, and one would not establish a stable supported contract.
+
+## Wave 35 ask 1 persistence decision
+The daemon presentation-history store uses a private two-file recovery transaction rather than journal-first loss or history-first phantom semantics. A pending marker carries the exact pending journal envelope and daemon-minted opaque presentation entry; the canonical journal is replaced; history is applied idempotently; then the marker is cleared. Recovery applies history only when the canonical journal proves the journal commit landed, otherwise discards the marker. The final bounded history retains no remote/journal identifier or reversible mapping. This preserves committed operations across crashes without inventing phantom entries and does not change protocol, XPC authority, privilege, or Mach-service boundaries.
+
+## Wave 35 landed validation
+
+Source commit `4fdde49aa7fe204e3b92854b92e0345924fd5b9f` passed exact-SHA CI run `31843671700` with all seven jobs green. Local proof included `swift test --no-parallel`, the complete `Scripts/check.sh` gate, 38 journal tests including three crash boundaries and direct 101-write retention, verified-policy contact tests, secure status-XPC tests, daemon projection tests, and app view-model tests. The operation presentation marker stores the SHA-256 digest of the pending canonical journal envelope rather than duplicating the envelope bytes; recovery applies history only when the committed journal digest matches. Installed-version projections that exceed the generated count/string bounds degrade atomically to unavailable for the companion and do not fail primary inventory publication or expose partial results. The administrator contact is decoded only from verified canonical policy bytes matching the already-authorised enforcement context digest and revision. `effectivePolicySignedFrames` remains 10; signing, verification, protocol pins, and the protocol checkout were unchanged. No deployment, stage/host access, signed/notarised production build, or live/on-device UI proof was performed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 35 landed asks 1, 3, 5, 6 and 7 at `4fdde49aa7fe204e3b92854b92e0345924fd5b9f` (exact-SHA CI `31843671700` green) and closed ask 2 as not implementable, retaining the indeterminate progress UI. Ask 4 remains deliberately unchecked for its own control-plane receipt-contract wave, so BMA-0001 remains In Progress.
+<!-- SECTION:FINAL_SUMMARY:END -->
