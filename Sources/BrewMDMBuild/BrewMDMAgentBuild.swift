@@ -41,8 +41,8 @@ public enum BrewMDMAgentBuild {
 #error("A BrewMDM build variant must be selected by Package.swift")
 #endif
 
-#if BREWMDM_PROTOCOL_REVISION_f4fe5cdc34e95776251a5255013d8d83cedc80ba
-    public static let compiledProtocolRevision = "f4fe5cdc34e95776251a5255013d8d83cedc80ba"
+#if BREWMDM_PROTOCOL_REVISION_a7e05730ce22121150627131c719d79f885b381d
+    public static let compiledProtocolRevision = "a7e05730ce22121150627131c719d79f885b381d"
 #else
 #error("A compiled BrewMDM protocol revision must be selected by Package.swift")
 #endif

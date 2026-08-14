@@ -3,14 +3,14 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "f4fe5cdc34e95776251a5255013d8d83cedc80ba"
+let protocolRevision = "a7e05730ce22121150627131c719d79f885b381d"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
 }
 let variantSwiftSettings: [SwiftSetting] = [
     .define(buildVariant == "test" ? "BREWMDM_BUILD_VARIANT_TEST" : "BREWMDM_BUILD_VARIANT_PRODUCTION"),
-    .define("BREWMDM_PROTOCOL_REVISION_f4fe5cdc34e95776251a5255013d8d83cedc80ba"),
+    .define("BREWMDM_PROTOCOL_REVISION_a7e05730ce22121150627131c719d79f885b381d"),
 ]
 let endpointUpdateDependencies: [Target.Dependency] = [
     .product(name: "BrewMDMProtocol", package: "protocol"),
