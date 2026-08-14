@@ -1,10 +1,11 @@
 ---
 id: BMA-0005
 title: 'Ship brew command telemetry: containment gate plus PATH shim'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 18:43'
+updated_date: '2026-08-14 19:35'
 labels:
   - telemetry
   - path-shim
@@ -56,6 +57,14 @@ Migrated from GitHub issue #52; full original at docs/history/issues/0052.md.
 - [ ] #9 Focused tests plus the complete repository gate pass; completing commit lands on `main` with exact-SHA CI green.
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 34: freeze the unprivileged shim receiver and handoff boundary first; reclassify the remaining lifecycle, collision, external-manager skip, and unavailable/reason work to execution; keep reporting detached from invocation disposition; no signed build or host mutation; run focused serial Swift checks before the integrated gate.
+
+Execution after seam freeze: implement the exact 3-byte observer/receiver contract and separate recorder; compose fixed-socket lifecycle and detached reporting; then implement activation-last install/upgrade, inert-tombstone uninstall, external-manager collision skip, closed availability reasons, and default-enabled Owner control convergence. Tests must prove malformed or flood input is bounded and every observer failure leaves native brew argv, stdio, and exit behavior unchanged.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -68,4 +77,6 @@ Freeze the receiver and handoff boundary first — that is the thing whose absen
 Do this **before** any signed test build. A signed build carrying an inert shim proves nothing and spends a real notarisation with Apple.
 
 Telemetry stays detached from the invocation disposition, as wave 33 established: a reporting outage must not alter or delay brew behaviour.
+
+Wave 34 frozen receiver/handoff seam. The unprivileged observer sends one exact 3-byte Unix datagram to /private/var/run/brewmdm/command-observation.v1.sock: byte 0 is record version 1; byte 1 is the zero-based index in the pinned generated BrewMDMBrewSubcommand.allCases declaration order; byte 2 is the zero-based index in BrewMDMBrewArgumentShape.allCases. Any other length, version, or index is dropped without logging source bytes. The observer reads the launcher's NUL-delimited stdin only after it can open the fixed socket, maps command text immediately to the closed generated enum (unknown to other), maps only argument shape, sends once, and retains no source text. The daemon owns a non-blocking datagram receiver, timestamps receipt, and writes accepted values to a separate user-origin BrewCommandTelemetryRecorder file so BrewMDM-owned activity cannot prove shim availability. The user-origin reporter uses a distinct consumer route with the unchanged BrewCommandTelemetryV1 body. No protocol revision, Mach service, privilege path, disposition dependency, signed build, or host mutation is authorised. Remaining lifecycle, collision, receiver composition, and reporting are reclassified to EXECUTION.
 <!-- SECTION:NOTES:END -->

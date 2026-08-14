@@ -1,9 +1,11 @@
 ---
 id: BMA-0025
 title: Repair the endpoint half of tap execution against the wave 33 review findings
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-14 18:42'
+updated_date: '2026-08-14 19:38'
 labels:
   - tap
   - containment
@@ -57,3 +59,21 @@ The wave 29 and wave 30 endpoint attempts were stashed and are now git tags rath
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 34 sixth repair: close the four endpoint findings at the real failure moments with red-first tests, including authority through posix_spawn, real terminal rules, production worker restart reconstruction, and the full host corpus at the final boundary; state double-vs-production gaps; keep tap routing unset; await mandatory integrated security review.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 34 L6 mandatory adversarial security review — VERDICT: BLOCK (sixth consecutive block). Commit 04507ce repairs the final validator's empty-label handling and adds a direct a..b regression, but does not close the integrated contract. (1) Final policy and target checks still precede multiple suspension and detached-task boundaries before real posix_spawn, with no authority permit reaching the spawner. (2) The production-composition server double still returns targetState=succeeded for policy and target refusals that the real store terminalises as failed. (3) Crash matrices still call runThrowing and drainThrowing, reconstruct only the tap worker, and reuse coordinator, policy, binding, transport, and latch state rather than driving production worker cycles and full restart reconstruction. (4) The authoritative shared remote corpus remains unchanged and omits the empty-label vector, so the named fixture half remains open. Server dispatch routing remains unset. Resume in a later wave at these four exact boundaries; do not make a seventh repair attempt in Wave 34.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked after the mandatory sixth adversarial review blocked. Commit 04507ce is retained as a proven empty-host-label hardening increment; zero of the four endpoint review findings is fully closed. Resume in a later wave at the four exact recorded boundaries and run a fresh integrated review.
+<!-- SECTION:FINAL_SUMMARY:END -->
