@@ -1,11 +1,11 @@
 ---
 id: BMA-0005
 title: 'Ship brew command telemetry: containment gate plus PATH shim'
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 22:18'
+updated_date: '2026-08-14 23:44'
 labels:
   - telemetry
   - path-shim
@@ -63,6 +63,8 @@ Migrated from GitHub issue #52; full original at docs/history/issues/0052.md.
 Wave 34: freeze the unprivileged shim receiver and handoff boundary first; reclassify the remaining lifecycle, collision, external-manager skip, and unavailable/reason work to execution; keep reporting detached from invocation disposition; no signed build or host mutation; run focused serial Swift checks before the integrated gate.
 
 Execution after seam freeze: implement the exact 3-byte observer/receiver contract and separate recorder; compose fixed-socket lifecycle and detached reporting; then implement activation-last install/upgrade, inert-tombstone uninstall, external-manager collision skip, closed availability reasons, and default-enabled Owner control convergence. Tests must prove malformed or flood input is bounded and every observer failure leaves native brew argv, stdio, and exit behavior unchanged.
+
+Wave 36 tier 2 execution: resume at the retained Swift receiver buffer-exclusivity failure; test-first implement bounded fixed-socket datagram receive/drain, distinct detached user-origin reporting, activation-last lifecycle and collision reconciliation, external-manager skip, closed unavailable reasons, Owner-control convergence, and launcher failure parity; no signed build or host mutation; run focused serial tests, swift test --no-parallel, Scripts/check.sh, and exact-SHA CI.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -89,10 +91,14 @@ Its control-plane counterpart BMC-0006 has migration `141` allocated by the wave
 **The agent-side resume boundary is unchanged and is real work, not a formality:** the Swift receiver exclusivity failure. Wave 34 froze the three-byte datagram handoff and the separate user-origin recorder (`98fd238`, with package-policy adjustment `c5c0526`) and stopped there. Start from the exclusivity failure, not from the handoff design — that part is settled.
 
 This is the one tier-2 lane containing genuine unknown-cause debugging, so it is also the most likely to park again. Parking it a second time with a sharper boundary is a legitimate outcome; inventing a workaround that hides the exclusivity failure is not.
+
+Emergency pause 2026-08-15: preserved a targeted-green receiver partial. BrewCommandObservationReceiver now compiles without the prior UnsafeMutableRawBufferPointer exclusivity error by capturing the expected count before withUnsafeMutableBytes and passing the full fixed three-byte buffer; its focused serial test passed. Package.swift still reports the new receiver as unhandled for an additional target routing path. No protocol, pin, signing, verification, host, or tracker-external mutation occurred.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked with a proven package-ready partial: frozen 3-byte handoff encoding/decoding, socket-before-stdin observer ordering, and separate durable user-origin recorder state. Receiver composition failed to compile on buffer exclusivity at the two-attempt boundary and was removed. Resume only after the control-plane schema identifier is pre-assigned; first implement and test the bounded receiver, then distinct reporting and lifecycle/collision/unavailable behavior. No signed build, install, host, or live proof was attempted.
+
+Emergency-pause boundary: Parked after proving the exact three-byte receiver and exclusivity repair. Resume by resolving Package.swift target routing, then implement Unix socket bind/drain lifecycle, detached 300-second user-origin reporting and status heartbeat through the two frozen authenticated transport endpoints, lifecycle collision/external-manager handling, Owner-control convergence, and launcher parity before full serial gates.
 <!-- SECTION:FINAL_SUMMARY:END -->

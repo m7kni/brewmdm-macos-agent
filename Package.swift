@@ -170,6 +170,7 @@ let package = Package(
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
+                "BrewCommandObservationReceiver.swift",
             ],
             swiftSettings: variantSwiftSettings
         ),
@@ -202,6 +203,7 @@ let package = Package(
                 "BrewMDMInstalledVersionProjection.swift",
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
+                "BrewCommandObservationReceiver.swift",
             ],
             sources: ["main.swift"]
         ),
