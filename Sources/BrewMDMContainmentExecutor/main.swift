@@ -125,7 +125,10 @@ enum BrewMDMContainmentExecutorMain {
         // best-effort. Its failure cannot alter the brew mutation result.
         BrewCommandTelemetryRecorder(
             directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
-        ).record(command: commandArguments[0], arguments: Array(commandArguments.dropFirst()))
+        ).recordContainmentInvocation(
+            commandArguments: commandArguments,
+            outcome: result.outcome
+        )
         let presentation = HomebrewContainmentCommandPresentation(
             outcome: result.outcome,
             reportDeliveryPending: result.reportDeliveryPending

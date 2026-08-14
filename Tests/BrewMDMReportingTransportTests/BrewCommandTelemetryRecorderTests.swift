@@ -60,6 +60,29 @@ struct BrewCommandTelemetryRecorderTests {
     #expect(recorder.snapshot().counters[0].subcommand == .install)
   }
 
+  @Test("containment records one typed target only after execution starts")
+  func containmentExecutionShape() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let recorder = BrewCommandTelemetryRecorder(directory: directory)
+
+    recorder.recordContainmentInvocation(
+      commandArguments: ["install", "formula", "one-package"],
+      outcome: .targetDenied
+    )
+    #expect(recorder.snapshot().counters.isEmpty)
+
+    recorder.recordContainmentInvocation(
+      commandArguments: ["install", "formula", "one-package"],
+      outcome: .executionFailedContained
+    )
+    let counters = recorder.snapshot().counters
+    #expect(counters.count == 1)
+    #expect(counters[0].subcommand == .install)
+    #expect(counters[0].argumentShape == .singlePackage)
+    #expect(counters[0].invocationCount == 1)
+  }
+
   private func temporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

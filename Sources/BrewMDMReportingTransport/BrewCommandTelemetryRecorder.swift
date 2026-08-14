@@ -48,6 +48,26 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
     try? persist()
   }
 
+  /// Records the fixed containment CLI shape only when execution reached the
+  /// real package-manager process. The internal package-kind argument is not a
+  /// package target and therefore does not turn one target into a multiple-
+  /// package telemetry shape.
+  public func recordContainmentInvocation(
+    commandArguments: [String],
+    outcome: HomebrewContainmentOutcomeV1
+  ) {
+    guard commandArguments.count == 3 else { return }
+    switch outcome {
+    case .executedContained, .executedWithAdmittedDivergence,
+      .executionFailedContained, .containmentBreach, .containmentUnknown:
+      record(command: commandArguments[0], arguments: [commandArguments[2]])
+    case .policyUnavailableOrCorrupt, .targetDenied,
+      .predictionUnavailableOrAmbiguous, .predictedMemberDenied,
+      .preStateChanged:
+      return
+    }
+  }
+
   public func snapshot() -> BrewCommandTelemetryV1 {
     lock.lock(); defer { lock.unlock() }
     let current = now()
