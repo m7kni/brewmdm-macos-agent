@@ -127,8 +127,8 @@ enum BrewMDMCompliancePresentation: Equatable, Sendable {
   case unavailable
   case notEvaluated
   case compliant
-  // The frozen daemon status snapshot has no reason field. Keeping this
-  // optional prevents the app from inventing a cause for non-compliance.
+  // Keeping the reason optional prevents the app from inventing a cause when
+  // an older control plane omits the additive receipt outcome.
   case needsAttention(reason: String?)
 }
 
@@ -286,7 +286,27 @@ final class BrewMDMStatusViewModel: ObservableObject {
     case .compliant:
       return .compliant
     case .nonCompliant:
-      return .needsAttention(reason: nil)
+      return .needsAttention(reason: snapshot?.complianceOutcome.map(Self.complianceReason))
+    }
+  }
+
+  var complianceReason: String? {
+    guard case .needsAttention(let reason) = compliancePresentation else { return nil }
+    return reason
+  }
+
+  private static func complianceReason(_ outcome: HomebrewContainmentOutcomeV1) -> String {
+    switch outcome {
+    case .policyUnavailableOrCorrupt: "The containment policy was unavailable or corrupt."
+    case .targetDenied: "The requested software was denied by policy."
+    case .predictionUnavailableOrAmbiguous: "The predicted changes were unavailable or ambiguous."
+    case .predictedMemberDenied: "A predicted change was denied by policy."
+    case .preStateChanged: "The software state changed before execution."
+    case .executedContained: "The operation completed within containment."
+    case .executedWithAdmittedDivergence: "The operation completed with admitted divergence."
+    case .executionFailedContained: "The operation failed but remained contained."
+    case .containmentBreach: "The operation breached containment."
+    case .containmentUnknown: "Containment could not be verified."
     }
   }
 

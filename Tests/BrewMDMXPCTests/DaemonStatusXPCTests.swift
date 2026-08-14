@@ -154,6 +154,26 @@ struct DaemonStatusXPCTests {
         #expect(decoded.snapshot.administratorContact == contact)
     }
 
+    @Test("status XPC round-trips optional containment outcomes and rejects unknown raw values")
+    func containmentOutcomeRoundTripsAndRejectsUnknownRawValue() throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(lastCheckInAt: nil, compliance: .nonCompliant, complianceOutcome: .containmentBreach, activeOperation: nil, recentOperation: nil)
+        let data = try NSKeyedArchiver.archivedData(withRootObject: BrewMDMDaemonStatusXPCReply(requestIdentifier: UUID(), snapshot: snapshot), requiringSecureCoding: true)
+        #expect(try NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMDaemonStatusXPCReply.self, from: data)?.snapshot.complianceOutcome == .containmentBreach)
+
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        archiver.encode(UUID() as NSUUID, forKey: "requestIdentifier")
+        archiver.encode(BrewMDMAgentBuild.variant.rawValue as NSString, forKey: "buildVariant")
+        archiver.encode(BrewMDMDaemonStatusState.enrolled.rawValue as NSString, forKey: "state")
+        archiver.encode(BrewMDMDaemonComplianceState.nonCompliant.rawValue as NSString, forKey: "compliance")
+        archiver.encode("unknown" as NSString, forKey: "complianceOutcome")
+        archiver.encode(0, forKey: "operationHistory.count")
+        archiver.encode(0, forKey: "installedVersions.count")
+        archiver.finishEncoding()
+        let unarchiver = try NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
+        defer { unarchiver.finishDecoding() }
+        #expect(BrewMDMDaemonStatusXPCReply(coder: unarchiver) == nil)
+    }
+
     @Test("status details carry bounded read-only compliance and operation projections")
     func validatesStatusDetails() throws {
         let active = try BrewMDMDaemonOperationSummary(

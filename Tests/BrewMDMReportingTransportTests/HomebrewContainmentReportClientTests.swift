@@ -33,6 +33,7 @@ struct HomebrewContainmentReportClientTests {
     #expect(result.status == .committed)
     #expect(result.receipt.executionID == report.executionId)
     #expect(result.receipt.complianceStatus == .compliant)
+    #expect(result.receipt.outcome == nil)
     #expect(await sessions.count == 1)
     let bodies = await transport.bodies
     #expect(bodies.count == 2)
@@ -75,10 +76,26 @@ struct HomebrewContainmentReportClientTests {
 
     #expect(result.status == .replayed)
     #expect(result.receipt.complianceStatus == .nonCompliant)
+    #expect(result.receipt.outcome == nil)
     #expect(await sessions.count == 3)
     #expect(await sessions.invalidationCount == 1)
     #expect(await transport.bodies.count == 3)
     #expect(await sleeps.values == [600, 600])
+  }
+
+  @Test("accepts an optional closed receipt outcome and rejects an unknown one")
+  func receiptOutcomeIsOptionalAndClosed() async throws {
+    let report = containmentReport()
+    let valid = try receipt(executionID: report.executionId, status: "committed", complianceStatus: "non-compliant", outcome: .containmentBreach)
+    let presentClient = HomebrewContainmentReportClient(sessionAcquirer: ContainmentTestSessions(), transport: ContainmentTestTransport(results: [.success(.init(statusCode: 200, retryAfter: nil, body: valid))]), sleep: { _ in })
+    #expect(try await presentClient.report(report).receipt.outcome == .containmentBreach)
+
+    let absentClient = HomebrewContainmentReportClient(sessionAcquirer: ContainmentTestSessions(), transport: ContainmentTestTransport(results: [.success(.init(statusCode: 200, retryAfter: nil, body: try receipt(executionID: report.executionId, status: "committed")))]), sleep: { _ in })
+    #expect(try await absentClient.report(report).receipt.outcome == nil)
+
+    let unknown = Data(#"{"status":"committed","receipt":{"executionId":"\#(report.executionId)","acceptedAt":"2026-08-03T08:00:01Z","complianceStatus":"non-compliant","outcome":"unknown"}}"#.utf8)
+    let unknownClient = HomebrewContainmentReportClient(sessionAcquirer: ContainmentTestSessions(), transport: ContainmentTestTransport(results: [.success(.init(statusCode: 200, retryAfter: nil, body: unknown))]), sleep: { _ in })
+    await #expect(throws: HomebrewContainmentReportError.terminal) { _ = try await unknownClient.report(report) }
   }
 
   @Test("fails closed before acquisition for reports which cannot round-trip through the protocol")
@@ -236,16 +253,15 @@ private func digest(_ byte: UInt8) -> String {
 private func receipt(
   executionID: String,
   status: String,
-  complianceStatus: String = "compliant"
+  complianceStatus: String = "compliant",
+  outcome: HomebrewContainmentOutcomeV1? = nil
 ) throws -> Data {
-  try JSONSerialization.data(
+  var receipt: [String: String] = ["executionId": executionID, "acceptedAt": "2026-08-03T08:00:01.123456Z", "complianceStatus": complianceStatus]
+  if let outcome { receipt["outcome"] = outcome.rawValue }
+  return try JSONSerialization.data(
     withJSONObject: [
       "status": status,
-      "receipt": [
-        "executionId": executionID,
-        "acceptedAt": "2026-08-03T08:00:01.123456Z",
-        "complianceStatus": complianceStatus,
-      ],
+      "receipt": receipt,
     ],
     options: [.sortedKeys]
   )

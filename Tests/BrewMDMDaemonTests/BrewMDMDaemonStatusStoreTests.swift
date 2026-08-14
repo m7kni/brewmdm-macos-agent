@@ -30,6 +30,31 @@ struct BrewMDMDaemonStatusStoreTests {
         #expect(snapshot.lastCheckInAt == 1_785_751_800)
         #expect(snapshot.compliance == .nonCompliant)
         #expect(snapshot.activeOperation == active)
+        #expect(snapshot.complianceOutcome == nil)
+    }
+
+    @Test("preserves supplied compliance outcomes across rebuilds and clears an absent outcome")
+    func preservesAndClearsComplianceOutcome() throws {
+        let store = BrewMDMDaemonStatusStore()
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        try store.recordCompliance(.nonCompliant, outcome: .containmentBreach)
+        try store.recordCheckIn(at: 1_785_751_800)
+        try store.recordOperations(active: nil, recent: nil)
+        #expect(store.daemonStatus().complianceOutcome == .containmentBreach)
+
+        try store.recordCompliance(.nonCompliant, outcome: nil)
+        #expect(store.daemonStatus().complianceOutcome == nil)
+    }
+
+    @Test("preserves a supplied outcome when the receipt is compliant")
+    func preservesCompliantReceiptOutcome() throws {
+        let store = BrewMDMDaemonStatusStore()
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+
+        try store.recordCompliance(.compliant, outcome: .executedContained)
+
+        #expect(store.daemonStatus().compliance == .compliant)
+        #expect(store.daemonStatus().complianceOutcome == .executedContained)
     }
 
     @Test("an awaiting-approval presentation carries no prior enrolled details")

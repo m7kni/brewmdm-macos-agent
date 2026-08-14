@@ -109,6 +109,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let locatorRotated: Bool
   public let lastCheckInAt: UInt64?
   public let compliance: BrewMDMDaemonComplianceState
+  public let complianceOutcome: HomebrewContainmentOutcomeV1?
   public let activeOperation: BrewMDMDaemonOperationSummary?
   public let recentOperation: BrewMDMDaemonOperationSummary?
   public let operationHistory: [BrewMDMDaemonOperationSummary]
@@ -126,6 +127,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     locatorRotated = false
     lastCheckInAt = nil
     compliance = .notEvaluated
+    complianceOutcome = nil
     activeOperation = nil
     recentOperation = nil
     operationHistory = []
@@ -136,6 +138,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public static func enrolled(
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
+    complianceOutcome: HomebrewContainmentOutcomeV1? = nil,
     activeOperation: BrewMDMDaemonOperationSummary?,
     recentOperation: BrewMDMDaemonOperationSummary?,
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
@@ -146,6 +149,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       state: .enrolled,
       lastCheckInAt: lastCheckInAt,
       compliance: compliance,
+      complianceOutcome: complianceOutcome,
       activeOperation: activeOperation,
       recentOperation: recentOperation,
       operationHistory: operationHistory,
@@ -174,6 +178,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     blockingReason: BrewMDMDaemonBlockingReason? = nil,
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
+    complianceOutcome: HomebrewContainmentOutcomeV1? = nil,
     activeOperation: BrewMDMDaemonOperationSummary?,
     recentOperation: BrewMDMDaemonOperationSummary?,
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
@@ -203,6 +208,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       blockingReason: blockingReason,
       lastCheckInAt: lastCheckInAt,
       compliance: compliance,
+      complianceOutcome: complianceOutcome,
       activeOperation: activeOperation,
       recentOperation: recentOperation,
       operationHistory: operationHistory,
@@ -264,6 +270,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     self.locatorRotated = locatorRotated
     lastCheckInAt = nil
     compliance = .notEvaluated
+    complianceOutcome = nil
     activeOperation = nil
     recentOperation = nil
     operationHistory = []
@@ -276,6 +283,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     blockingReason: BrewMDMDaemonBlockingReason?,
     lastCheckInAt: UInt64?,
     compliance: BrewMDMDaemonComplianceState,
+    complianceOutcome: HomebrewContainmentOutcomeV1?,
     activeOperation: BrewMDMDaemonOperationSummary?,
     recentOperation: BrewMDMDaemonOperationSummary?,
     operationHistory: [BrewMDMDaemonOperationSummary],
@@ -291,6 +299,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     locatorRotated = false
     self.lastCheckInAt = lastCheckInAt
     self.compliance = compliance
+    self.complianceOutcome = complianceOutcome
     self.activeOperation = activeOperation
     self.recentOperation = recentOperation
     self.operationHistory = operationHistory
@@ -613,6 +622,10 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   }
 
   public required init?(coder: NSCoder) {
+    let rawComplianceOutcome = coder.decodeObject(
+      of: NSString.self,
+      forKey: "complianceOutcome"
+    ) as String?
     guard
       let identifier = coder.decodeObject(
         of: NSUUID.self,
@@ -638,7 +651,11 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     else {
       return nil
     }
+    let complianceOutcome = rawComplianceOutcome.flatMap {
+      HomebrewContainmentOutcomeV1(rawValue: $0)
+    }
     let administratorContact = Self.decodeAdministratorContact(coder)
+    guard rawComplianceOutcome == nil || complianceOutcome != nil else { return nil }
     let lastCheckInAt = coder.decodeObject(
       of: NSNumber.self,
       forKey: "lastCheckInAt"
@@ -664,6 +681,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         lastCheckInAt == nil,
         blockingReason == nil,
         compliance == .notEvaluated,
+        complianceOutcome == nil,
         activeOperation == nil,
         recentOperation == nil,
         operationHistory.isEmpty,
@@ -692,6 +710,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           blockingReason: blockingReason,
           lastCheckInAt: lastCheckInAt,
           compliance: compliance,
+          complianceOutcome: complianceOutcome,
           activeOperation: activeOperation,
           recentOperation: recentOperation,
           operationHistory: operationHistory,
@@ -713,6 +732,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     coder.encode(snapshot.state.rawValue as NSString, forKey: "state")
     coder.encode(snapshot.blockingReason?.rawValue as NSString?, forKey: "blockingReason")
     coder.encode(snapshot.compliance.rawValue as NSString, forKey: "compliance")
+    coder.encode(snapshot.complianceOutcome?.rawValue as NSString?, forKey: "complianceOutcome")
     coder.encode(snapshot.lastCheckInAt.map(NSNumber.init(value:)), forKey: "lastCheckInAt")
     Self.encodeOperation(snapshot.activeOperation, coder: coder, prefix: "activeOperation")
     Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")

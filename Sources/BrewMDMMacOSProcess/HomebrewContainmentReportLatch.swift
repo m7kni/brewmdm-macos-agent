@@ -61,6 +61,7 @@ package enum HomebrewContainmentComplianceProjectionV1: Equatable, Sendable {
 package struct HomebrewContainmentReportReceiptProjectionV1: Equatable, Sendable {
     package let acceptedAt: UInt64
     package let compliance: HomebrewContainmentComplianceProjectionV1
+    package let outcome: HomebrewContainmentOutcomeV1?
 }
 
 @discardableResult
@@ -78,14 +79,19 @@ package func validateHomebrewContainmentReportReceiptV1(
               let status = object["status"] as? String,
               ["committed", "replayed"].contains(status),
               let receipt = object["receipt"] as? [String: Any],
-              Set(receipt.keys) == ["executionId", "acceptedAt", "complianceStatus"],
+              Set(receipt.keys).isSubset(of: ["executionId", "acceptedAt", "complianceStatus", "outcome"]),
               receipt["executionId"] as? String == executionID,
               UUID(uuidString: executionID)?.uuidString.lowercased() == executionID,
               let acceptedAt = receipt["acceptedAt"] as? String,
               let acceptedDate = canonicalContainmentReceiptDate(acceptedAt),
               let complianceStatus = receipt["complianceStatus"] as? String,
-              ["compliant", "non-compliant"].contains(complianceStatus)
+              ["compliant", "non-compliant"].contains(complianceStatus),
+              let outcomeValue = receipt["outcome"] as? String?
         else {
+            throw HomebrewContainmentReportDeliveryError.invalidReceipt
+        }
+        let outcome = outcomeValue.flatMap { HomebrewContainmentOutcomeV1(rawValue: $0) }
+        guard outcomeValue == nil || outcome != nil else {
             throw HomebrewContainmentReportDeliveryError.invalidReceipt
         }
         let seconds = acceptedDate.timeIntervalSince1970
@@ -94,7 +100,8 @@ package func validateHomebrewContainmentReportReceiptV1(
         }
         return HomebrewContainmentReportReceiptProjectionV1(
             acceptedAt: UInt64(seconds.rounded(.down)),
-            compliance: complianceStatus == "compliant" ? .compliant : .nonCompliant
+            compliance: complianceStatus == "compliant" ? .compliant : .nonCompliant,
+            outcome: outcome
         )
     } catch let error as HomebrewContainmentReportDeliveryError {
         throw error

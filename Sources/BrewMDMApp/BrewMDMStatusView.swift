@@ -168,7 +168,10 @@ struct BrewMDMMainView: View {
 
       if viewModel.snapshot?.compliance == .nonCompliant {
         BrewMDMInsetPanel(fill: BrewMDMStatusTone.warning.tintColor) {
-          Text("The daemon did not say why this Mac is not compliant.")
+          Text(
+            viewModel.complianceReason
+              ?? "The daemon did not say why this Mac is not compliant."
+          )
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("brewmdm-current-blocking-reason")
         }

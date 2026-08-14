@@ -568,7 +568,8 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         )
         try statusStore.recordCheckIn(at: receipt.acceptedAt)
         try statusStore.recordCompliance(
-            receipt.compliance == .compliant ? .compliant : .nonCompliant
+            receipt.compliance == .compliant ? .compliant : .nonCompliant,
+            outcome: receipt.outcome
         )
     }
 

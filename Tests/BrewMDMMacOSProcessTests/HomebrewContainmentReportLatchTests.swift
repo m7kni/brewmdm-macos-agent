@@ -108,6 +108,27 @@ struct HomebrewContainmentReportLatchTests {
         )
         #expect(projection.acceptedAt == 1_785_924_672)
         #expect(projection.compliance == .compliant)
+        #expect(projection.outcome == nil)
+    }
+
+    @Test("receipt outcome is optional, closed, and preserved")
+    func validatesOptionalClosedReceiptOutcome() throws {
+        let executionID = "20000000-0000-4000-8000-000000000009"
+        let present = Data(
+            #"{"status":"committed","receipt":{"executionId":"\#(executionID)","acceptedAt":"2026-08-05T10:11:12Z","complianceStatus":"non-compliant","outcome":"containment-breach"}}"#.utf8
+        )
+        let absent = Data(
+            #"{"status":"committed","receipt":{"executionId":"\#(executionID)","acceptedAt":"2026-08-05T10:11:12Z","complianceStatus":"non-compliant"}}"#.utf8
+        )
+        let unknown = Data(
+            #"{"status":"committed","receipt":{"executionId":"\#(executionID)","acceptedAt":"2026-08-05T10:11:12Z","complianceStatus":"non-compliant","outcome":"unknown"}}"#.utf8
+        )
+
+        #expect(try validateHomebrewContainmentReportReceiptV1(present, executionID: executionID).outcome == .containmentBreach)
+        #expect(try validateHomebrewContainmentReportReceiptV1(absent, executionID: executionID).outcome == nil)
+        #expect(throws: HomebrewContainmentReportDeliveryError.invalidReceipt) {
+            try validateHomebrewContainmentReportReceiptV1(unknown, executionID: executionID)
+        }
     }
 
     @Test("duplicate or cross-execution receipt evidence cannot clear the latch")

@@ -255,6 +255,35 @@ struct BrewMDMStatusViewModelTests {
         ))
     }
 
+    @Test("maps every server-supplied containment outcome to its frozen user-facing reason")
+    @MainActor
+    func mapsContainmentOutcomeReasons() async throws {
+        let cases: [(HomebrewContainmentOutcomeV1, String)] = [
+            (.policyUnavailableOrCorrupt, "The containment policy was unavailable or corrupt."),
+            (.targetDenied, "The requested software was denied by policy."),
+            (.predictionUnavailableOrAmbiguous, "The predicted changes were unavailable or ambiguous."),
+            (.predictedMemberDenied, "A predicted change was denied by policy."),
+            (.preStateChanged, "The software state changed before execution."),
+            (.executedContained, "The operation completed within containment."),
+            (.executedWithAdmittedDivergence, "The operation completed with admitted divergence."),
+            (.executionFailedContained, "The operation failed but remained contained."),
+            (.containmentBreach, "The operation breached containment."),
+            (.containmentUnknown, "Containment could not be verified."),
+        ]
+        for (outcome, reason) in cases {
+            let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+                lastCheckInAt: nil,
+                compliance: .nonCompliant,
+                complianceOutcome: outcome,
+                activeOperation: nil,
+                recentOperation: nil
+            )
+            let model = BrewMDMStatusViewModel(client: StatusClientFixture(snapshot: snapshot))
+            await model.refresh()
+            #expect(model.compliancePresentation == .needsAttention(reason: reason))
+        }
+    }
+
     @Test("projects installed versions and retains app-local refresh transitions")
     @MainActor
     func projectsVersionsAndRetainsTransitions() async throws {

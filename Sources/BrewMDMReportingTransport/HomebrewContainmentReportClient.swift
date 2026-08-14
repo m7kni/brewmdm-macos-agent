@@ -6,6 +6,7 @@ public struct HomebrewContainmentReportReceipt: Equatable, Sendable {
   public let executionID: String
   public let acceptedAt: String
   public let complianceStatus: HomebrewContainmentComplianceStatus
+  public let outcome: HomebrewContainmentOutcomeV1?
 }
 
 public enum HomebrewContainmentComplianceStatus: Equatable, Sendable {
@@ -216,14 +217,19 @@ public struct HomebrewContainmentReportClient: Sendable {
         Set(object.keys) == ["status", "receipt"],
         let statusValue = object["status"] as? String,
         let receipt = object["receipt"] as? [String: Any],
-        Set(receipt.keys) == ["executionId", "acceptedAt", "complianceStatus"],
+        Set(receipt.keys).isSubset(of: ["executionId", "acceptedAt", "complianceStatus", "outcome"]),
         let receivedExecutionID = receipt["executionId"] as? String,
         receivedExecutionID == executionID,
         isCanonicalUUID(receivedExecutionID),
         let acceptedAt = receipt["acceptedAt"] as? String,
         isCanonicalTimestamp(acceptedAt),
-        let complianceStatusValue = receipt["complianceStatus"] as? String
+        let complianceStatusValue = receipt["complianceStatus"] as? String,
+        let outcomeValue = receipt["outcome"] as? String?
       else {
+        throw HomebrewContainmentReportError.terminal
+      }
+      let outcome = outcomeValue.flatMap { HomebrewContainmentOutcomeV1(rawValue: $0) }
+      guard outcomeValue == nil || outcome != nil else {
         throw HomebrewContainmentReportError.terminal
       }
 
@@ -244,7 +250,8 @@ public struct HomebrewContainmentReportClient: Sendable {
         receipt: HomebrewContainmentReportReceipt(
           executionID: receivedExecutionID,
           acceptedAt: acceptedAt,
-          complianceStatus: complianceStatus
+          complianceStatus: complianceStatus,
+          outcome: outcome
         )
       )
     } catch let error as HomebrewContainmentReportError {
