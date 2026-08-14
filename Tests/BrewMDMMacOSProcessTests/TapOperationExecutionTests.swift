@@ -83,6 +83,19 @@ struct TapOperationExecutionTests {
         #expect(await process.arguments.isEmpty)
     }
 
+    @Test("repository-local Git metadata is refused before a tap can launch")
+    func repositoryLocalGitMetadataIsRefused() throws {
+        let root = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+        let metadata = root.appending(path: "acme/homebrew-tools/.git")
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let configuration = TapRepositoryConfiguration(tapsRoot: root.path)
+        #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            try configuration.validate(tapName: "acme/tools")
+        }
+    }
+
     @Test("the frozen K2 public-remote corpus retains its digest and endpoint verdicts")
     func frozenPublicRemoteCorpusMatchesEndpointValidator() throws {
         let url = URL(filePath: #filePath).deletingLastPathComponent()
