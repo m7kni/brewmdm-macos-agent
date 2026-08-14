@@ -1,11 +1,11 @@
 ---
 id: BMA-0001
 title: Implement the seven approved daemon status enrichment asks
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 22:18'
+updated_date: '2026-08-14 23:38'
 labels:
   - companion-app
   - status-seam
@@ -57,7 +57,7 @@ Migrated from GitHub issue #22; full original at docs/history/issues/0022.md.
 - [x] #1 Ask 1 — operation journal on the seam, bound in companion-app-runtime-limits.v1.json, with the operationID / journal-exposure question resolved explicitly against macos-agent#9.
 - [x] #2 Ask 2 — progress on the operation summary, able to express "unknown", with no synthesised value.
 - [x] #3 Ask 3 — catalogue counts on the snapshot.
-- [ ] #4 Ask 4 — compliance reason where one can be honestly inferred; degraded string otherwise.
+- [x] #4 Ask 4 — compliance reason where one can be honestly inferred; degraded string otherwise.
 - [x] #5 Ask 5 — administrator contact in policy.
 - [x] #6 Ask 6 — installed version strings reaching the app.
 - [x] #7 Ask 7 — status transition log.
@@ -67,6 +67,8 @@ Migrated from GitHub issue #22; full original at docs/history/issues/0022.md.
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 35: implement asks 1 and 3 on the daemon status seam, asks 6 and 7 for installed versions and app-local transitions, assess ask 2 without synthesising progress, then implement ask 5 only after the control-plane backend commits; serialize SwiftPM validation, run Scripts/check.sh and swift test --no-parallel, commit and push to main, and verify exact-SHA CI.
+
+Wave 36 ask 4: after control-plane fd5ee9e landed the optional receipt outcome contract, accept the exact closed HomebrewContainmentOutcomeV1 in both receipt decoders; reject unknown values; clear to nil when the field is absent; propagate through the daemon status store, XPC snapshot and secure coding; render a deterministic reason only when supplied; preserve the existing degraded string otherwise; run focused tests, swift test --no-parallel, Scripts/check.sh, and exact-SHA CI.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -101,10 +103,14 @@ The daemon presentation-history store uses a private two-file recovery transacti
 ## Wave 35 landed validation
 
 Source commit `4fdde49aa7fe204e3b92854b92e0345924fd5b9f` passed exact-SHA CI run `31843671700` with all seven jobs green. Local proof included `swift test --no-parallel`, the complete `Scripts/check.sh` gate, 38 journal tests including three crash boundaries and direct 101-write retention, verified-policy contact tests, secure status-XPC tests, daemon projection tests, and app view-model tests. The operation presentation marker stores the SHA-256 digest of the pending canonical journal envelope rather than duplicating the envelope bytes; recovery applies history only when the committed journal digest matches. Installed-version projections that exceed the generated count/string bounds degrade atomically to unavailable for the companion and do not fail primary inventory publication or expose partial results. The administrator contact is decoded only from verified canonical policy bytes matching the already-authorised enforcement context digest and revision. `effectivePolicySignedFrames` remains 10; signing, verification, protocol pins, and the protocol checkout were unchanged. No deployment, stage/host access, signed/notarised production build, or live/on-device UI proof was performed.
+
+Wave 36 ask 4 landed at 82a0f8b2f813da6eb51597108e20243ef204b0d8. Both receipt decoders accept an absent additive outcome as nil, accept only HomebrewContainmentOutcomeV1, and reject unknown values. The daemon preserves the outcome through status storage and secure XPC coding; the app maps the closed enum through an exhaustive user-facing switch only for non-compliance and retains exactly "The daemon did not say why this Mac is not compliant." when absent. Root froze the ten reason strings as an ordinary internal presentation decision. Root review caught and test-first repaired an initial invariant that rejected compliant receipts carrying executed-contained. Focused suites, swift test --no-parallel, Scripts/check.sh, and exact-SHA CI run 31850886635 all passed. No protocol revision, repin, signing, verification, deployment, or on-device UI proof was performed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 35 landed asks 1, 3, 5, 6 and 7 at `4fdde49aa7fe204e3b92854b92e0345924fd5b9f` (exact-SHA CI `31843671700` green) and closed ask 2 as not implementable, retaining the indeterminate progress UI. Ask 4 remains deliberately unchecked for its own control-plane receipt-contract wave, so BMA-0001 remains In Progress.
+
+Wave 36 completion: ask 4 is done at source SHA 82a0f8b2f813da6eb51597108e20243ef204b0d8, exact-SHA CI 31850886635 green. The optional closed containment outcome now reaches the companion through both decoders, daemon status, and XPC; absent data preserves the shipped degraded wording, and unknown values fail closed. With ask 2 previously closed as not implementable and asks 1, 3, 5, 6, and 7 already landed, all seven enrichment asks are resolved.
 <!-- SECTION:FINAL_SUMMARY:END -->
