@@ -1,10 +1,10 @@
 ---
 id: BMA-0009
 title: Bootstrap Homebrew via the official installer when absent
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 22:18'
+updated_date: '2026-08-15 10:31'
 labels:
   - homebrew-bootstrap
   - backlog
@@ -53,9 +53,27 @@ Migrated from GitHub issue #62; full original at docs/history/issues/0062.md.
 <!-- AC:BEGIN -->
 - [ ] #1 A decision is recorded for prefix ownership, and a test proves the resulting prefix is writable by the identity that actually runs brew.
 - [ ] #2 The network dependency is explicit: documented as a property of the installing package, and absent from any path that runs without it.
-- [ ] #3 Bootstrapping is opt-in by a recorded mechanism, not unconditional.
+- [x] #3 Bootstrapping is opt-in by a recorded mechanism, not unconditional.
 - [ ] #4 The existing fail-closed guard still refuses when bootstrapping is not selected or not possible. It is not replaced.
 - [ ] #5 A slow or failed bootstrap leaves the machine in a state a second attempt can recover from, with no partial prefix.
-- [ ] #6 Intel is either handled or explicitly refused with a reason.
+- [x] #6 Intel is either handled or explicitly refused with a reason.
 - [ ] #7 Live proof on a freshly imaged endpoint with no Homebrew and no Command Line Tools.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 36 decision boundary: implement bootstrap, if resumed, as a distinct opt-in BrewMDM Homebrew Bootstrap package for Apple silicon. It uses the official Homebrew macOS .pkg configured for the brewmdm service account, verifies pinned local material by exact SHA-256 and size before fixed-argv installer execution, journals recoverable phases, then invokes the ordinary package and existing ownership lifecycle. The ordinary package remains network-free and its current absent-prefix refusal remains unchanged. Intel is explicitly unsupported because current packaging, process execution, PATH, containment and ownership seams all assume /opt/homebrew.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Read-only Wave 36 assessment. Prefix ownership and execution identity remain brewmdm; root and console-user ownership are rejected because both daemon and containment execution run as brewmdm. The opt-in mechanism is a distinct bootstrap artifact and receipt, not a preference that changes the normal package. Use the official Homebrew .pkg and its documented HOMEBREW_PKG_USER plist seam, not install.sh executed as root. Recovery requires a root-only lock and atomic phase journal, identity-bounded cleanup of a newly created empty prefix, strict material digest/size/kind verification, and closed progress events with elapsed heartbeats. No code, package, network request, host mutation, signing, notarisation or live install was performed. Unproved: official-pkg behavior without Command Line Tools, tolerance of a pre-created empty prefix, material delivery/authentication, signed packaging and fresh-image behavior.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 36 settled the local agent-side contract: distinct opt-in bootstrap artifact, brewmdm-owned Apple-silicon prefix, official pkg, normal package unchanged and Intel refused. Parked before implementation because BMC-0003 owns the mandatory authenticated material-delivery and trust design, while signed/notarised packaging and the required fresh-image live proof are forbidden this wave. Resume after BMC-0003 supplies the pinned asset metadata and delivery route, then implement the local state machine and obtain authorised signed-package fresh-host proof.
+<!-- SECTION:FINAL_SUMMARY:END -->
