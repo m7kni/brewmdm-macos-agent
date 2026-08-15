@@ -1,6 +1,7 @@
 import BrewMDMBuild
 import BrewMDMHomebrewOwnership
 import BrewMDMServiceLifecycle
+import Darwin
 import Foundation
 import Security
 
@@ -21,6 +22,313 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case deviceIdentityKeyRemoval = "device-identity-key-removal"
     case stateWrite = "state-write"
     case stateRemoval = "state-removal"
+    case commandPathShimReconciliation = "command-path-shim-reconciliation"
+    case commandPathShimDeactivation = "command-path-shim-deactivation"
+    case commandPathShimActivation = "command-path-shim-activation"
+    case commandPathShimUninstall = "command-path-shim-uninstall"
+}
+
+package enum BrewCommandPathShimStatus: String, Equatable, Sendable {
+    case available
+    case externalManagerPresent = "external-manager-present"
+    case collisionCheckUnavailable = "collision-check-unavailable"
+
+    package var markerBytes: Data {
+        Data("{\"version\":1,\"status\":\"\(rawValue)\"}\n".utf8)
+    }
+}
+
+package enum BrewCommandPathShimCollision: Equatable, Sendable {
+    case absent
+    case externalManagerPresent
+    case unavailable
+}
+
+/// Fixed-path, capability-free seam for PATH-shim reconciliation. Concrete
+/// implementations must use descriptor-relative no-follow atomic writes and
+/// read back their exact metadata before returning success.
+package protocol BrewCommandPathShimReconciling: Sendable {
+    func reconcile() throws -> BrewCommandPathShimStatus
+    func uninstallToTombstone() throws
+}
+
+package protocol BrewCommandPathShimProbe: Sendable {
+    func collision() throws -> BrewCommandPathShimCollision
+}
+
+/// Every method is fixed-path and must be implemented descriptor-relatively
+/// with O_NOFOLLOW, fsync, rename and independent metadata read-back.
+package protocol BrewCommandPathShimFileSystem: Sendable {
+    func deactivateActivation() throws
+    func validateObserverAndTemplate() throws -> Data
+    func atomicallyInstallLauncher(_ bytes: Data) throws
+    func atomicallyWriteMarker(_ bytes: Data) throws
+    func atomicallyActivatePath(_ bytes: Data) throws
+    func uninstallToForwardingTombstone() throws
+}
+
+package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
+    case unsafePath
+    case invalidMetadata
+    case readbackFailed
+}
+
+/// Darwin implementation used by the lifecycle executable.  The root is
+/// injectable solely for focused tests; production uses the fixed paths.
+package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFileSystem, @unchecked Sendable {
+    private static let maximumAssetBytes = 1024 * 1024
+
+    private let rootDescriptor: Int32
+    private let expectedUserID: uid_t
+    private let expectedGroupID: gid_t
+
+    package init(
+        root: URL = URL(fileURLWithPath: "/", isDirectory: true),
+        expectedUserID: uid_t = 0,
+        expectedGroupID: gid_t = 0
+    ) throws {
+        let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else { throw Self.posixError() }
+        rootDescriptor = descriptor
+        self.expectedUserID = expectedUserID
+        self.expectedGroupID = expectedGroupID
+    }
+
+    deinit { Darwin.close(rootDescriptor) }
+
+    package func deactivateActivation() throws { try remove("private/etc/paths.d/00-brewmdm") }
+    package func validateObserverAndTemplate() throws -> Data {
+        _ = try validatedBytes(
+            at: "Library/Application Support/BrewMDM/brewmdm-command-observer",
+            mode: 0o755
+        )
+        return try validatedBytes(
+            at: "Library/Application Support/BrewMDM/brew-command-launcher",
+            mode: 0o755
+        )
+    }
+    package func atomicallyInstallLauncher(_ bytes: Data) throws { try atomic(bytes, at: "opt/brewmdm/bin/brew", mode: 0o755) }
+    package func atomicallyWriteMarker(_ bytes: Data) throws { try atomic(bytes, at: "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1", mode: 0o644) }
+    package func atomicallyActivatePath(_ bytes: Data) throws { try atomic(bytes, at: "private/etc/paths.d/00-brewmdm", mode: 0o644) }
+    package func uninstallToForwardingTombstone() throws { try atomic(Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8), at: "opt/brewmdm/bin/brew", mode: 0o755) }
+
+    private func validatedBytes(at relative: String, mode: mode_t) throws -> Data {
+        try withParentDescriptor(of: relative) { parent, leaf in
+            let descriptor = openat(parent, leaf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            guard descriptor >= 0 else { throw Self.posixError() }
+            defer { Darwin.close(descriptor) }
+            var metadata = stat()
+            guard fstat(descriptor, &metadata) == 0 else { throw Self.posixError() }
+            try validate(metadata, mode: mode)
+            return try readAll(from: descriptor)
+        }
+    }
+
+    private func validate(_ metadata: stat, mode: mode_t) throws {
+        guard (metadata.st_mode & S_IFMT) == S_IFREG,
+              metadata.st_uid == expectedUserID,
+              metadata.st_gid == expectedGroupID,
+              (metadata.st_mode & 0o6000) == 0,
+              (metadata.st_mode & 0o777) == mode
+        else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+    }
+
+    private func atomic(_ bytes: Data, at relative: String, mode: mode_t) throws {
+        guard bytes.count <= Self.maximumAssetBytes else {
+            throw BrewCommandPathShimFileSystemError.invalidMetadata
+        }
+        try withParentDescriptor(
+            of: relative,
+            createMissingDirectories: relative.hasPrefix("opt/brewmdm/bin/")
+        ) { parent, leaf in
+            let temporary = ".brewmdm-\(UUID().uuidString)"
+            var temporaryExists = true
+            var descriptor = openat(
+                parent,
+                temporary,
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                mode
+            )
+            guard descriptor >= 0 else { throw Self.posixError() }
+            defer {
+                if descriptor >= 0 { Darwin.close(descriptor) }
+                if temporaryExists { _ = unlinkat(parent, temporary, 0) }
+            }
+            guard fchmod(descriptor, mode) == 0,
+                  fchown(descriptor, expectedUserID, expectedGroupID) == 0
+            else { throw Self.posixError() }
+            try writeAll(bytes, to: descriptor)
+            guard fsync(descriptor) == 0 else { throw Self.posixError() }
+            var writtenMetadata = stat()
+            guard fstat(descriptor, &writtenMetadata) == 0 else { throw Self.posixError() }
+            try validate(writtenMetadata, mode: mode)
+            guard Darwin.close(descriptor) == 0 else { throw Self.posixError() }
+            descriptor = -1
+            guard renameat(parent, temporary, parent, leaf) == 0 else { throw Self.posixError() }
+            temporaryExists = false
+            guard fsync(parent) == 0 else { throw Self.posixError() }
+
+            let installed = openat(parent, leaf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            guard installed >= 0 else { throw Self.posixError() }
+            defer { Darwin.close(installed) }
+            var installedMetadata = stat()
+            guard fstat(installed, &installedMetadata) == 0 else { throw Self.posixError() }
+            try validate(installedMetadata, mode: mode)
+            guard installedMetadata.st_dev == writtenMetadata.st_dev,
+                  installedMetadata.st_ino == writtenMetadata.st_ino,
+                  try readAll(from: installed) == bytes
+            else { throw BrewCommandPathShimFileSystemError.readbackFailed }
+        }
+    }
+
+    private func remove(_ relative: String) throws {
+        try withParentDescriptor(of: relative) { parent, leaf in
+            var metadata = stat()
+            if fstatat(parent, leaf, &metadata, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { return }
+                throw Self.posixError()
+            }
+            guard (metadata.st_mode & S_IFMT) == S_IFREG else {
+                throw BrewCommandPathShimFileSystemError.unsafePath
+            }
+            guard unlinkat(parent, leaf, 0) == 0,
+                  fsync(parent) == 0
+            else { throw Self.posixError() }
+            if fstatat(parent, leaf, &metadata, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT {
+                throw BrewCommandPathShimFileSystemError.readbackFailed
+            }
+        }
+    }
+
+    private func withParentDescriptor<T>(
+        of relative: String,
+        createMissingDirectories: Bool = false,
+        _ body: (Int32, String) throws -> T
+    ) throws -> T {
+        let components = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard components.count >= 2,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+        else { throw BrewCommandPathShimFileSystemError.unsafePath }
+        var descriptor = dup(rootDescriptor)
+        guard descriptor >= 0 else { throw Self.posixError() }
+        defer { Darwin.close(descriptor) }
+        for component in components.dropLast() {
+            var next = openat(descriptor, component, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            if next < 0, errno == ENOENT, createMissingDirectories {
+                guard mkdirat(descriptor, component, 0o755) == 0 else { throw Self.posixError() }
+                next = openat(descriptor, component, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+                guard next >= 0,
+                      fchmod(next, 0o755) == 0,
+                      fchown(next, expectedUserID, expectedGroupID) == 0,
+                      fsync(descriptor) == 0
+                else {
+                    if next >= 0 { Darwin.close(next) }
+                    throw Self.posixError()
+                }
+            }
+            guard next >= 0 else { throw Self.posixError() }
+            var metadata = stat()
+            guard fstat(next, &metadata) == 0,
+                  (metadata.st_mode & S_IFMT) == S_IFDIR,
+                  metadata.st_uid == expectedUserID,
+                  metadata.st_gid == expectedGroupID,
+                  (metadata.st_mode & 0o6000) == 0,
+                  (metadata.st_mode & 0o777) == 0o755
+            else {
+                Darwin.close(next)
+                throw BrewCommandPathShimFileSystemError.invalidMetadata
+            }
+            Darwin.close(descriptor)
+            descriptor = next
+        }
+        return try body(descriptor, components.last!)
+    }
+
+    private func writeAll(_ bytes: Data, to descriptor: Int32) throws {
+        try bytes.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(
+                    descriptor,
+                    raw.baseAddress?.advanced(by: offset),
+                    raw.count - offset
+                )
+                if written < 0, errno == EINTR { continue }
+                guard written > 0 else { throw Self.posixError() }
+                offset += written
+            }
+        }
+    }
+
+    private func readAll(from descriptor: Int32) throws -> Data {
+        guard lseek(descriptor, 0, SEEK_SET) >= 0 else { throw Self.posixError() }
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = buffer.withUnsafeMutableBytes {
+                Darwin.read(descriptor, $0.baseAddress, $0.count)
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count >= 0 else { throw Self.posixError() }
+            if count == 0 { return result }
+            guard result.count + count <= Self.maximumAssetBytes else {
+                throw BrewCommandPathShimFileSystemError.invalidMetadata
+            }
+            result.append(contentsOf: buffer.prefix(count))
+        }
+    }
+
+    private static func posixError() -> POSIXError {
+        POSIXError(.init(rawValue: errno) ?? .EIO)
+    }
+}
+
+package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sendable {
+    private let probe: any BrewCommandPathShimProbe
+    private let files: any BrewCommandPathShimFileSystem
+
+    package init(probe: any BrewCommandPathShimProbe, files: any BrewCommandPathShimFileSystem) {
+        self.probe = probe; self.files = files
+    }
+
+    package func reconcile() throws -> BrewCommandPathShimStatus {
+        let status: BrewCommandPathShimStatus
+        do {
+            switch try probe.collision() {
+            case .absent: status = .available
+            case .externalManagerPresent: status = .externalManagerPresent
+            case .unavailable: status = .collisionCheckUnavailable
+            }
+        } catch { status = .collisionCheckUnavailable }
+        guard status == .available else {
+            try files.deactivateActivation()
+            try files.atomicallyWriteMarker(status.markerBytes)
+            return status
+        }
+        do {
+            let launcher = try files.validateObserverAndTemplate()
+            try files.atomicallyInstallLauncher(launcher)
+            try files.atomicallyWriteMarker(status.markerBytes)
+            let launcherDirectory = URL(fileURLWithPath: BrewCommandPathShimAssets.launcherPath)
+                .deletingLastPathComponent().path
+            try files.atomicallyActivatePath(Data("\(launcherDirectory)\n\(BrewCommandPathShimAssets.nativeBrewPath)\n".utf8))
+            return status
+        } catch {
+            try? files.deactivateActivation()
+            try? files.atomicallyWriteMarker(BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes)
+            return .collisionCheckUnavailable
+        }
+    }
+
+    package func uninstallToTombstone() throws {
+        try files.deactivateActivation()
+        try files.uninstallToForwardingTombstone()
+    }
+}
+
+private struct BrewMDMNoopCommandPathShimLifecycle: BrewCommandPathShimReconciling {
+    func reconcile() throws -> BrewCommandPathShimStatus { .collisionCheckUnavailable }
+    func uninstallToTombstone() throws {}
 }
 
 package protocol BrewMDMDeviceIdentityKeyRemoving: Sendable {
@@ -311,6 +619,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private let stateStore: any BrewMDMInstallStateStoring
     private let deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving
     private let stageRecorder: any BrewMDMInstallLifecycleStageRecording
+    private let commandPathShim: any BrewCommandPathShimReconciling
 
     package init(
         serviceSystem: any BrewMDMServiceAccountSystem,
@@ -318,6 +627,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         stateStore: any BrewMDMInstallStateStoring,
         deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
             BrewMDMDiscardingDeviceIdentityKeyRemover(),
+        commandPathShim: any BrewCommandPathShimReconciling = BrewMDMNoopCommandPathShimLifecycle(),
         stageRecorder: any BrewMDMInstallLifecycleStageRecording =
             BrewMDMDiscardingInstallLifecycleStageRecorder()
     ) {
@@ -326,6 +636,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.stateStore = stateStore
         self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
         self.stageRecorder = stageRecorder
+        self.commandPathShim = commandPathShim
     }
 
     package func install() throws {
@@ -352,6 +663,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
         }
         if let existingState {
             try reconcileRecordedInstall(existingState)
+            stageRecorder.record(.commandPathShimReconciliation)
+            _ = try commandPathShim.reconcile()
             return
         }
 
@@ -385,6 +698,11 @@ package struct BrewMDMInstallLifecycle: Sendable {
             }
             throw operationError
         }
+        // The PATH shim is optional. Commit the core account, ownership, and
+        // durable install-state transaction before reconciliation so a shim
+        // failure remains resumable and can never enter the core rollback.
+        stageRecorder.record(.commandPathShimReconciliation)
+        _ = try commandPathShim.reconcile()
     }
 
     private func reconcileRecordedInstall(_ state: BrewMDMInstallState) throws {
@@ -416,6 +734,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private func uninstallLocked() throws {
         stageRecorder.record(.stateRead)
         let state = try stateStore.read()
+        stageRecorder.record(.commandPathShimUninstall)
+        try commandPathShim.uninstallToTombstone()
         stageRecorder.record(.homebrewOwnershipInspection)
         let currentOwnership = try ownershipSystem.inspectHomebrewOwnership()
         stageRecorder.record(.homebrewOwnershipRestorationPlanning)

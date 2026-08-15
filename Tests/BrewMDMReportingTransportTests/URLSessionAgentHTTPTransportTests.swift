@@ -9,6 +9,114 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
+  @Test("user-origin command telemetry and status use their frozen authenticated routes")
+  func userOriginCommandAnalyticsWireContract() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, headers: [:], bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+    let telemetry = Data(#"{"counters":[]}"#.utf8)
+    let status = Data(#"{"status":"available"}"#.utf8)
+
+    _ = try await transport.userOriginCommandAnalytics(body: telemetry, credential: credential)
+    _ = try await transport.userOriginCommandAnalyticsStatus(body: status, credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.method) == ["POST", "PUT"])
+    #expect(requests.map(\.path) == ["/agent/v1/command-analytics/user-origin", "/agent/v1/command-analytics/user-origin/status"])
+    #expect(requests.map(\.body) == [telemetry, status])
+  }
+
+  @Test("user-origin reporter closes only the two empty response outcomes")
+  func userOriginReporterOutcomes() async throws {
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let clock = UserOriginTestClock()
+    let recorder = BrewCommandTelemetryRecorder.userOrigin(
+      directory: directory,
+      now: { clock.now() }
+    )
+    let sessions = UserOriginTestSessions()
+    let disabledTransport = UserOriginTestTransport(statusCodes: [409], telemetryCodes: [])
+    var client = BrewCommandUserOriginReportClient(
+      recorder: recorder,
+      sessionAcquirer: sessions,
+      transport: disabledTransport
+    )
+    let disabledOutcome = await client.reportBestEffort(status: .available)
+    #expect(disabledOutcome == .ownerDisabled)
+
+    recorder.record(observation: .init(
+      subcommand: BrewMDMBrewSubcommand.allCases[0],
+      argumentShape: BrewMDMBrewArgumentShape.allCases[0]
+    ))
+    let diagnosticBody = try JSONEncoder().encode(recorder.snapshot())
+    _ = try BrewCommandTelemetryProtocolV1.decode(diagnosticBody)
+    let acceptedTransport = UserOriginTestTransport(statusCodes: [204], telemetryCodes: [204])
+    client = BrewCommandUserOriginReportClient(
+      recorder: recorder,
+      sessionAcquirer: sessions,
+      transport: acceptedTransport
+    )
+    let acceptedOutcome = await client.reportBestEffort(status: .available)
+    #expect(acceptedOutcome == .accepted)
+    #expect(recorder.snapshot().counters.isEmpty)
+
+    recorder.record(observation: .init(
+      subcommand: BrewMDMBrewSubcommand.allCases[0],
+      argumentShape: BrewMDMBrewArgumentShape.allCases[0]
+    ))
+    _ = try BrewCommandTelemetryProtocolV1.decode(JSONEncoder().encode(recorder.snapshot()))
+    let failedTransport = UserOriginTestTransport(statusCodes: [204], telemetryCodes: [500])
+    client = BrewCommandUserOriginReportClient(
+      recorder: recorder,
+      sessionAcquirer: sessions,
+      transport: failedTransport
+    )
+    let failedOutcome = await client.reportBestEffort(status: .available)
+    #expect(failedOutcome == nil)
+    #expect(recorder.snapshot().counters.first?.invocationCount == 1)
+
+    let rejectedTransport = UserOriginTestTransport(statusCodes: [204], telemetryCodes: [409])
+    client = BrewCommandUserOriginReportClient(
+      recorder: recorder,
+      sessionAcquirer: sessions,
+      transport: rejectedTransport
+    )
+    let rejectedOutcome = await client.reportBestEffort(status: .available)
+    #expect(rejectedOutcome == .ownerDisabled)
+    #expect(recorder.snapshot().counters.first?.invocationCount == 1)
+  }
+
+  @Test("an accepted user-origin report preserves observations recorded in flight")
+  func userOriginReporterPreservesConcurrentObservations() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let clock = UserOriginTestClock()
+    let recorder = BrewCommandTelemetryRecorder.userOrigin(
+      directory: directory,
+      now: { clock.now() }
+    )
+    let observation = BrewCommandObservationV1(
+      subcommand: BrewMDMBrewSubcommand.allCases[0],
+      argumentShape: BrewMDMBrewArgumentShape.allCases[0]
+    )
+    recorder.record(observation: observation)
+    let transport = InFlightRecordingUserOriginTestTransport(
+      recorder: recorder,
+      observation: observation
+    )
+    let client = BrewCommandUserOriginReportClient(
+      recorder: recorder,
+      sessionAcquirer: UserOriginTestSessions(),
+      transport: transport
+    )
+
+    let outcome = await client.reportBestEffort(status: .available)
+    #expect(outcome == .accepted)
+    #expect(recorder.snapshot().counters.first?.invocationCount == 1)
+  }
+
   @Test("endpoint-secret delivery uses the exact query-only GET and value-free receipt POST")
   func endpointSecretWireContract() async throws {
     let digest = Self.digest
@@ -1244,6 +1352,84 @@ struct URLSessionAgentHTTPTransportTests {
   }
 
   private static let digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+}
+
+private actor UserOriginTestSessions: DeviceSessionAcquiring {
+  func acquireSession() throws -> DeviceSessionCredential {
+    try DeviceSessionCredential(bytes: Data(0..<32))
+  }
+}
+
+private actor UserOriginTestTransport: AgentHTTPTransport {
+  private var statusCodes: [Int]
+  private var telemetryCodes: [Int]
+
+  init(statusCodes: [Int], telemetryCodes: [Int]) {
+    self.statusCodes = statusCodes
+    self.telemetryCodes = telemetryCodes
+  }
+
+  func challenge(body _: Data) throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+  func session(body _: Data, idempotencyKey _: String) throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+  func inventory(body _: Data, credential _: DeviceSessionCredential) throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+
+  func userOriginCommandAnalytics(
+    body _: Data,
+    credential _: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    response(statusCode: telemetryCodes.removeFirst())
+  }
+
+  func userOriginCommandAnalyticsStatus(
+    body _: Data,
+    credential _: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    response(statusCode: statusCodes.removeFirst())
+  }
+
+  private func response(statusCode: Int) -> AgentHTTPResponse {
+    AgentHTTPResponse(statusCode: statusCode, retryAfter: nil, body: Data())
+  }
+}
+
+private struct InFlightRecordingUserOriginTestTransport: AgentHTTPTransport {
+  let recorder: BrewCommandTelemetryRecorder
+  let observation: BrewCommandObservationV1
+
+  func challenge(body _: Data) throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+  func session(body _: Data, idempotencyKey _: String) throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+  func inventory(body _: Data, credential _: DeviceSessionCredential) throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
+
+  func userOriginCommandAnalytics(
+    body _: Data,
+    credential _: DeviceSessionCredential
+  ) async -> AgentHTTPResponse {
+    recorder.record(observation: observation)
+    await Task.yield()
+    return response(statusCode: 204)
+  }
+
+  func userOriginCommandAnalyticsStatus(
+    body _: Data,
+    credential _: DeviceSessionCredential
+  ) -> AgentHTTPResponse {
+    response(statusCode: 204)
+  }
+
+  private func response(statusCode: Int) -> AgentHTTPResponse {
+    AgentHTTPResponse(statusCode: statusCode, retryAfter: nil, body: Data())
+  }
+}
+
+private final class UserOriginTestClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var seconds: TimeInterval = 1_785_744_000
+
+  func now() -> Date {
+    lock.lock(); defer { lock.unlock() }
+    defer { seconds += 300 }
+    return Date(timeIntervalSince1970: seconds)
+  }
 }
 
 extension String {

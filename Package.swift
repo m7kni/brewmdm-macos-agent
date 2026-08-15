@@ -171,6 +171,7 @@ let package = Package(
                 "BrewMDMInstallLifecycleCommand.swift",
                 "BrewMDMInstallStateStore.swift",
                 "BrewCommandObservationReceiver.swift",
+                "BrewCommandObservationRuntime.swift",
             ],
             swiftSettings: variantSwiftSettings
         ),
@@ -204,6 +205,7 @@ let package = Package(
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
+                "BrewCommandObservationRuntime.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -233,6 +235,7 @@ let package = Package(
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
+                "BrewCommandObservationRuntime.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
