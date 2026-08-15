@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 23:49'
+updated_date: '2026-08-15 10:14'
 labels:
   - telemetry
   - path-shim
@@ -97,6 +97,12 @@ Emergency pause 2026-08-15: preserved a targeted-green receiver partial. BrewCom
 Wave 36 resumed after the emergency checkpoint. Continue from 15730ff: first resolve Package.swift target routing for the tested receiver, then complete socket lifecycle, detached reporting/status heartbeat, lifecycle/collision/external-manager handling, Owner-control convergence, launcher parity, gates, and CI.
 
 Emergency stop 2026-08-15 (second checkpoint): preserve the Package.swift routing correction and authenticated user-origin telemetry/status transport methods as WIP. Focused BrewCommandObservationReceiverTests passed and git diff --check passed; direct URL-session request-shape tests and all aggregate gates are unproven. Resume by adding those transport tests, then implement fixed-socket bind/drain, detached 300-second status/telemetry reporting, collision and external-manager handling, Owner-disable convergence, launcher failure parity, serial full tests, Scripts/check.sh, and exact-SHA CI.
+
+Wave 36 resumed after Rob explicitly lifted the emergency pause. Continue depth-first from exact-SHA-green checkpoint 8a62b71; preserve the frozen user-origin routes and finish the remaining socket, reporting, lifecycle, collision, availability, convergence, and launcher-parity work before final gates.
+
+Wave 36 landed safe partial `8b4e310a5ccd019aa1db7ce7041803c5dc615d55`; exact-SHA CI run 31878689538 completed successfully. Proven locally by `swift test --no-parallel` and `BREWMDM_PROTOCOL_ROOT=../protocol Scripts/check.sh`: four-byte datagrams are rejected, the observation socket is close-on-exec, drain/purge is serialized, durable purge retry keeps the receiver closed, tokenized acknowledgement preserves observations recorded while a report is in flight, optional shim reconciliation cannot roll back the core install, and an empty nonblocking socket ends draining immediately. Production composition remains deliberately absent.
+
+Parked at the authorised boundary: production activation still requires packaged-observer designated-requirement verification, which would touch verification/signing and is forbidden this wave. Also unproved are runtime-directory/socket-path identity hardening, concrete collision probing, native version-probe composition, full uninstall cleanup, and signed/on-device behavior. Resume only after the signing/verification boundary is authorised; then harden runtime identity and collision probing before composing `main.swift`. Protocol pins, signing, verification, taps, and `effectivePolicySignedFrames` were not changed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -105,4 +111,6 @@ Emergency stop 2026-08-15 (second checkpoint): preserve the Package.swift routin
 Parked with a proven package-ready partial: frozen 3-byte handoff encoding/decoding, socket-before-stdin observer ordering, and separate durable user-origin recorder state. Receiver composition failed to compile on buffer exclusivity at the two-attempt boundary and was removed. Resume only after the control-plane schema identifier is pre-assigned; first implement and test the bounded receiver, then distinct reporting and lifecycle/collision/unavailable behavior. No signed build, install, host, or live proof was attempted.
 
 Emergency-pause boundary: Parked after proving the exact three-byte receiver and exclusivity repair. Resume by resolving Package.swift target routing, then implement Unix socket bind/drain lifecycle, detached 300-second user-origin reporting and status heartbeat through the two frozen authenticated transport endpoints, lifecycle collision/external-manager handling, Owner-control convergence, and launcher parity before full serial gates.
+
+Wave 36 safe partial landed at `8b4e310a5ccd019aa1db7ce7041803c5dc615d55` with exact-SHA CI run 31878689538 green. Parked because production activation requires packaged-observer designated-requirement verification, a forbidden signing/verification boundary. Resume by authorising that boundary, then harden runtime/socket identity and collision probing before production composition.
 <!-- SECTION:FINAL_SUMMARY:END -->
