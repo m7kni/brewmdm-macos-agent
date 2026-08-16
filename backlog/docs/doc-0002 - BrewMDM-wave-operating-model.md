@@ -3,7 +3,7 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-14 22:16'
+updated_date: '2026-08-16 17:46'
 ---
 This document carries what is true of **BrewMDM** and nothing that is true of campaigns in general.
 
@@ -116,6 +116,43 @@ A lane that tries these burns hours or builds something thrown away.
   standing authority to deploy to **staging** at any time for any valid reason — see the staging
   section below for the authority and the fix-forward obligation that comes with it. Production
   deploys and host mutation remain his. Do not restore the old wording.
+
+## Goal files are the most likely thing in the room to be wrong (wave 37, 2026-08-16)
+
+Wave 37 produced nothing. Not because a lane failed — because its goal file carried three authoring
+defects, and the wave obeyed all three correctly. The whole run cost, including a tier 2 whose test
+environment had been purpose-built for it, came from prose written by the previous session.
+
+**1. A prohibition copied forward from the last goal outlived its reason.** Waves 35 and 36 said "no
+signing or verification code is modified", which was right for them because neither went near
+signing. Wave 37's headline feature needed a signing purpose that had been in the pinned protocol
+since the wave 33 cut. The goal forbade the thing it was commissioning.
+
+> **When writing a goal, read every prohibition against that wave's own headline.** A constraint
+> inherited from a previous wave is the single likeliest defect in a new one, because it looks
+> load-bearing and reads as settled. Copying the constraint block forward is the failure mode.
+
+**2. A stop rule was written as a run stop when it should have been a lane park.** One bad
+constraint should cost one lane. Wave 37's §8 made "touches signing" halt everything, so it cost the
+run.
+
+> **Stop rules park a lane and descend. Only a genuine catastrophe stops a run** — staging broken
+> beyond fix-forward, or something irreversible or production-touching. Everything else is a park
+> with a resume boundary. Write stop rules that way and a wrong constraint stays cheap.
+
+**3. The goal asserted a gate had been passed when the task said otherwise.** It claimed three
+approved designs; BMC-0014's AC #1, "design written and adversarially reviewed before
+implementation", was unticked. The worker spotted the contradiction, decided the newer goal outranked
+the older task, recorded doing so, and was wrong.
+
+> **Where a goal and a task disagree about whether a GATE has been passed — a design review, a
+> security review, an acceptance criterion — the TASK wins. A gate is a record of evidence; a goal is
+> a statement of intent, and intent cannot retroactively supply evidence.** Where they disagree about
+> scope, priority or sequencing, the goal wins. Say which kind of disagreement it is before choosing.
+
+The wave was right to notice all of this and right to stop before editing. **A worker that surfaces a
+contradiction in its own instructions is doing the job**; the fix belongs in the next goal, not in a
+worker that argues less.
 
 ## Corrections — kept with their framing
 
