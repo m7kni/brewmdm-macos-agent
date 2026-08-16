@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 21:04'
+updated_date: '2026-08-16 21:07'
 labels:
   - observability
   - log-streaming
@@ -99,6 +99,32 @@ The control-plane scaffold currently occupies migration 143, `db/queries/endpoin
 Decision taken while Rob was unavailable: do not land unmounted dead routes or label the JSON-file experiment a durable outbox merely because focused tests pass. Preserve the WIP in both dirty worktrees, park the lane, and keep every acceptance criterion open.
 
 Concrete resume boundary: first freeze the exact transport compression encoding and receipt/health state machine; replace the endpoint JSON rewrite with the existing descriptor-safe durable-store pattern, including fail-closed read, batch-age, immutable loss snapshot and acknowledged retirement; complete generated-limit eviction/loss tests. In parallel finish the control-plane exhaustive validator and one real-PostgreSQL transaction for custody, signature/digests, exact replay, records/losses, quota, retention, receipt and audit. Only then generate artifacts, wire daemon/reporting/status plus main/router, run full serialized gates, and proceed to stage/lab proof.
+
+## The wave 38 WIP is real, it spans both repos, and it was UNTRACKED (2026-08-16)
+
+Wave 38 reported "partial endpoint-streaming implementation preserved" and both repositories "level with origin". Both were true of **committed** state and hid something: the work was sitting as untracked and modified files in two live checkouts. `git status` showed it; the report did not, and one `git clean -fd` by any session sharing these trees would have destroyed it.
+
+Not a criticism of the decision — declining to land dead routes was right. The gap is that "preserved" and "level with origin" were reported together without saying where the work actually lived.
+
+**Snapshotted and pushed as tags, so it can no longer be lost:**
+
+| Repo | Tag | Commit |
+|---|---|---|
+| `macos-agent` | `bma-0003-wave38-wip` | `4bb9242` |
+| `control-plane` | `bma-0003-wave38-wip` | `51e206d` |
+
+Both working trees were then restored byte-for-byte to their prior state, so the files are still exactly where wave 38 left them — modified and untracked, not on `main`. **The tag is a safety net, not the source of truth; work from the checkout.**
+
+What is in it:
+
+- **macos-agent** — modified `Package.swift` and `Sources/BrewMDMLogging/BrewMDMEndpointLog.swift`; new `Sources/BrewMDMEndpointLogStreaming/` and `Tests/BrewMDMEndpointLogStreamingTests/`.
+- **control-plane** — new `db/schema/143_endpoint_log_stream.sql`, `db/queries/endpointlogstream/`, `internal/endpointlogstream/` with tests, and agent + owner route files with tests under `internal/httpapi/`.
+
+**Migration 143 is already taken by this WIP.** Do not reallocate it, and do not renumber it — 140 went to BMC-0034, 141 to BMC-0006, 142 is in use, and 143 is this.
+
+## Known design gap, found by wave 38
+
+**The supposedly frozen design does not define compression or content encoding.** Decide it explicitly and record the decision here before implementing the transport, rather than letting an implicit choice become the contract.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
