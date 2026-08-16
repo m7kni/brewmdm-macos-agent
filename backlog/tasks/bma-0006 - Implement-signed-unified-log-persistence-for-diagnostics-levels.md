@@ -1,15 +1,15 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 17:27'
+updated_date: '2026-08-16 17:45'
 labels:
   - design-approved
   - diagnostics
-milestone: wave37
+milestone: wave38
 dependencies: []
 references:
   - docs/history/issues/0055.md

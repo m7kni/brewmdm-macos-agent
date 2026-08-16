@@ -1,15 +1,15 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 17:27'
+updated_date: '2026-08-16 17:45'
 labels:
   - observability
   - log-streaming
-milestone: wave37
+milestone: wave38
 dependencies: []
 references:
   - docs/history/issues/0043.md
@@ -73,6 +73,14 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 Wave 37 hard stop (2026-08-16): source inspection proved the signed endpoint-log batch cannot be implemented without changing the endpoint signing boundary. `DeviceIdentitySigningPurpose`, the daemon’s exhaustive purpose adapter, and `BrewMDMRootHelperDeviceIdentitySigningPurpose` admit only device-authentication-v2, device-lifecycle-v1, and device-enrollment-commitment-v1, while the pinned protocol requires `endpoint-log-batch-v1`. `Package.swift` also explicitly allowlists daemon sources, so endpoint-stream composition needs manifest wiring. Goal §8 requires the whole run to stop if signing or verification would be touched. No source files changed and no tests ran.
 
 Concrete resume boundary: start a new explicitly authorised, security-reviewed signing-boundary change that adds the dedicated endpoint-log-batch-v1 purpose through `Sources/BrewMDMDeviceIdentity/DeviceIdentityKeyProvider.swift`, `Sources/BrewMDMDaemon/BrewMDMDaemonDeviceIdentityKeyProvider.swift`, `Sources/BrewMDMXPC/RootHelperXPC.swift`, and the root-helper purpose allowlist without adding general signing authority; add the required `Package.swift` daemon source/composition wiring. After that prerequisite is reviewed and landed, resume both endpoint and control-plane BMA-0003 implementation from the existing plan.
+
+## Unblocked by BMA-0026 (2026-08-16)
+
+Wave 37 parked this correctly, but on a **defective goal constraint, not a real scope problem.** That goal said "no signing or verification code is modified" — a sentence carried forward from waves 35 and 36, where it was correct because neither touched signing. This feature has required `endpoint-log-batch-v1` since the wave 33 protocol cut. The goal forbade the thing it was asking for.
+
+**Rob authorised the signing purpose on 2026-08-16, with a security review gate.** It is now **BMA-0026**, a task of its own so the boundary change is reviewed on its own terms. This task resumes only after BMA-0026's adversarial review returns clean.
+
+Nothing was lost: wave 37 changed no source, and its resume boundary named the exact four sites, which BMA-0026 now carries.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
