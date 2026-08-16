@@ -1,11 +1,11 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 17:45'
+updated_date: '2026-08-16 18:09'
 labels:
   - design-approved
   - diagnostics
@@ -63,6 +63,8 @@ Migrated from GitHub issue #55; full original at docs/history/issues/0055.md.
 1. Add the variant-derived fixed-purpose root LaunchDaemon and independently validate only the signed diagnostics-persistence directive.
 2. Implement compiler-fixed three-category log configuration, crash-safe root-owned state, idempotent apply/reset, expiry/reboot recovery, closed observability, packaging, and uninstall cleanup.
 3. Run focused tests, integrate through the serialized Swift gate, obtain the mandatory adversarial security verdict, and only after PASS perform the authorized signed lab-endpoint persistence proof.
+
+Wave 38: implement the approved variant-derived fixed-purpose root LaunchDaemon, independent signed-directive validation, compiler-fixed log configuration, crash-safe reset/expiry behavior, packaging and cleanup; run focused validation; obtain the mandatory security review before any Done transition or endpoint proof.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -85,10 +87,16 @@ Carry these into that wave:
 Wave 37 stopped under goal §8 before this lane began because BMA-0003 was proven to require a forbidden signing-boundary change. No BMA-0006 source files changed, no Swift tests ran, and the mandatory security review did not run, so there is no PASS/BLOCK verdict.
 
 Concrete resume boundary: begin from the unchanged macos-agent product source at 137efe1 after a new run contract resolves or explicitly authorises the BMA-0003 signing prerequisite. Execute the recorded implementation plan, serialize SwiftPM, integrate the fixed-purpose variant-derived LaunchDaemon, then run the mandatory Sol/high security review before any Done transition or endpoint installation.
+
+Wave 38 implementation preflight found a blocking authority-contract gap before source edits. The pinned protocol defines a standalone signed directive, but no control-plane route, macOS consumer route, daemon producer, local handoff path/format/ownership/lifecycle, or independently anchored root trust projection exists. Existing policy trust and enrollment binding state are service-account-owned and cannot safely become root authority; reusing them would let the lower-privilege account replace the trust anchor and signed bytes together. Decision taken while Rob was unavailable: do not invent a file authority channel or weaken ownership checks. Proposed resume boundary is a security-reviewed end-to-end contract freezing delivery bytes and route, producer, fixed handoff path/mode/atomic lifecycle, independent root anchor, and revision/epoch/replay/expiry transitions without touching effective-policy signing, the root helper, or the protocol pin. A mandatory security reviewer will now return the lane verdict.
+
+Wave 38 mandatory security review verdict: BLOCK. The standalone signed directive has no control-plane producer or authenticated delivery route, no daemon producer/runtime verifier, no fixed service-to-root handoff contract, and no independently anchored root trust projection. Existing policy trust and enrollment state are service-account-owned; adapting root to trust them would allow the lower-privilege account to replace the enrollment binding, policy root and signed bytes together. The endpoint-update precedent is not reusable because diagnostics has no compiled/root-owned trust root or revision floor. No source was edited and no build or endpoint work ran for this lane. Resume only after a security-reviewed design addendum freezes exact delivery bytes/route and producer; an independently authenticated root trust projection binding instance/device/baseline/key epoch/revision; signed key transitions and revocation/re-enrollment semantics; a fixed bounded no-follow atomic handoff slot and lifecycle; strict root validation/replay/expiry rules; root-owned revision/applied state; package ordering and reset behavior. This preserves the fences: no effective-policy verifier change, root-helper expansion, protocol repin or new Mach service.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked unstarted because Wave 37 hit its campaign-wide signing-boundary stop in BMA-0003. BMA-0006 remains wholly unimplemented and unreviewed; resume from the recorded plan and require the mandatory security verdict before completion.
+
+Wave 38 parked at the mandatory security gate with verdict BLOCK. Preflight and adversarial review proved the approved fixed-purpose LaunchDaemon lacks a safe producer-to-root authority contract in the pinned source. No BMA-0006 product source, package, host or endpoint changed. Resume at the security-reviewed end-to-end contract recorded in the implementation notes.
 <!-- SECTION:FINAL_SUMMARY:END -->

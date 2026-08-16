@@ -3,11 +3,11 @@ id: BMA-0026
 title: >-
   Add the endpoint-log-batch-v1 device signing purpose as a reviewed
   prerequisite
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-16 17:45'
-updated_date: '2026-08-16 18:18'
+updated_date: '2026-08-16 18:33'
 labels:
   - security
   - signing
@@ -50,7 +50,7 @@ Do not grant the new purpose any authority the existing three do not have, and d
 - [x] #3 Package.swift daemon source and composition wiring is added for the endpoint-stream target
 - [x] #4 effectivePolicySignedFrames remains 10 and no effective-policy signing or verification code is modified
 - [x] #5 An adversarial security review of this change alone returns clean before BMA-0003 implementation resumes
-- [ ] #6 swift test --no-parallel passes and exact-SHA CI is green
+- [x] #6 swift test --no-parallel passes and exact-SHA CI is green
 <!-- AC:END -->
 
 ## Definition of Done
@@ -71,3 +71,9 @@ Wave 38 security review verdict: PASS. The isolated four-insertion product diff 
 
 Wave 38 implementation complete locally. Added endpoint-log-batch-v1 to the two closed signing-purpose enums and the exhaustive daemon adapter, plus direct raw-value, signing delegation, daemon adapter and XPC secure-coding round-trip coverage for the new case. The mandatory security review returned PASS with no blocking finding. effectivePolicySignedFrames remains 10 and no effective-policy, XPC method, Mach service, key custody or protocol pin changed. Focused purpose tests passed; the serialized full swift test --no-parallel and Scripts/check.sh gate both passed with BREWMDM_PROTOCOL_ROOT resolved by Scripts/resolve-protocol-root.sh. Observable-source correction: the task/goal expected a Package.swift edit, but BrewMDMDaemonDeviceIdentityKeyProvider.swift was already included in daemon composition and the endpoint-stream target belongs to BMA-0003; no Package.swift change was necessary or honest.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Landed the fourth closed device-identity signing purpose at ae330f0793a691d343405f10d36b3b21f8588f59. Mandatory security review PASS; focused purpose coverage, swift test --no-parallel, Scripts/check.sh, and exact-SHA CI run 31964223026 all passed. effectivePolicySignedFrames remains 10; no effective-policy, XPC method, Mach service, key-custody, protocol-pin, or Package.swift change was required.
+<!-- SECTION:FINAL_SUMMARY:END -->

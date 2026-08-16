@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: To Do
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 17:45'
+updated_date: '2026-08-16 18:33'
 labels:
   - observability
   - log-streaming
@@ -65,6 +65,8 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 1. Implement the control-plane signed batch ingestion, durable bounded storage, replay-safe receipts, and per-device query behind new route files; keep router/schema generated artifacts integration-owned.
 2. Implement endpoint-authoritative opt-in, bounded durable outbox/loss accounting, signed publication over the reporting session, and expiry/opt-out behavior without affecting primary daemon work.
 3. Integrate the two halves, run focused tests and the serialized repository gate, then prove the opted-in/expiry path on staging and a lab endpoint before finalization.
+
+Wave 38 resumes after BMA-0026 security PASS. First freeze exact endpoint/control-plane ownership and shared wiring against the already-cut protocol. Then implement bounded outbox, closed-vocabulary capture, endpoint-authoritative opt-in/expiry, signed publication, replay-safe ingestion/query, and live proof without touching effective-policy signing, adding a Mach service, or coupling failures into primary daemon work.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -81,6 +83,10 @@ Wave 37 parked this correctly, but on a **defective goal constraint, not a real 
 **Rob authorised the signing purpose on 2026-08-16, with a security review gate.** It is now **BMA-0026**, a task of its own so the boundary change is reviewed on its own terms. This task resumes only after BMA-0026's adversarial review returns clean.
 
 Nothing was lost: wave 37 changed no source, and its resume boundary named the exact four sites, which BMA-0026 now carries.
+
+BMA-0026 adversarial review returned PASS on 2026-08-16. The endpoint-log-batch signing purpose is now present in the current uncommitted prerequisite diff with no new XPC/Mach surface and no effective-policy change, so this task may resume under the Wave 38 strict sequence.
+
+BMA-0026 is now landed at ae330f0793a691d343405f10d36b3b21f8588f59 and exact-SHA CI run 31964223026 passed. Correction to the prior note: the prerequisite is committed, not an uncommitted diff; BMA-0003 remains eligible to continue.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
