@@ -80,7 +80,7 @@ test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'protocol_checkout=$("$repo_root/Scripts/resolve-protocol-root.sh")' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'swiftpm_config="$temporary_root/swiftpm-config"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --original https://github.com/brewmdm/protocol.git \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail

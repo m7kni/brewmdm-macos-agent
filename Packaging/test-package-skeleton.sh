@@ -178,7 +178,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleIsRelocatable' "$component_pl
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleHasStrictIdentifier' "$component_plist")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_plist")" = upgrade
 
-protocol_checkout=$("$repo_root/Scripts/resolve-protocol-root.sh")
+protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}
 protocol_checkout=$(CDPATH= cd -- "$protocol_checkout" && pwd -P)
 protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")
 if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
