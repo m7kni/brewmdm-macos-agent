@@ -1,15 +1,15 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 18:56'
+updated_date: '2026-08-16 21:04'
 labels:
   - observability
   - log-streaming
-milestone: wave38
+milestone: wave39
 dependencies: []
 references:
   - docs/history/issues/0043.md

@@ -4,9 +4,11 @@ title: Add visible acknowledgement-delivery observability with live proof
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-16 21:04'
 labels:
   - policy
   - observability
+milestone: wave39
 dependencies: []
 references:
   - docs/history/issues/0064.md
