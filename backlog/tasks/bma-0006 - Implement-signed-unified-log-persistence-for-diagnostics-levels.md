@@ -4,10 +4,11 @@ title: Implement signed unified-log persistence for diagnostics levels
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 18:43'
+updated_date: '2026-08-16 17:10'
 labels:
   - design-approved
   - diagnostics
+milestone: wave37
 dependencies: []
 references:
   - docs/history/issues/0055.md

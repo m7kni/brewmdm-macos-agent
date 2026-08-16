@@ -4,9 +4,11 @@ title: Implement endpoint log streaming to the control plane
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-16 17:10'
 labels:
   - observability
   - log-streaming
+milestone: wave37
 dependencies: []
 references:
   - docs/history/issues/0043.md
