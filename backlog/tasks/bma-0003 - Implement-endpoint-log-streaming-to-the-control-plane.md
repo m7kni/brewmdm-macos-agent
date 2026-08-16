@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 21:07'
+updated_date: '2026-08-16 21:27'
 labels:
   - observability
   - log-streaming
@@ -57,6 +57,9 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 - [ ] #2 Endpoint publishes signed OTLP log batches to the control plane over the shared reporting transport/session, respecting endpoint-authoritative opt-in expiry.
 - [ ] #3 Control plane ingests, stores and exposes per-device query for received log batches, including receipt/replay handling per the signed contract.
 - [ ] #4 Live endpoint proof: an opted-in endpoint's logs are visible via query on the control plane, and expiry/opt-out stops streaming without affecting enrolment, inventory, containment or the update path.
+- [ ] #5 The owner endpoint-log-stream routes authorise, not merely authenticate: the session is passed into the service call following the established pattern at internal/httpapi/owner_diagnostics_routes.go, and no handler retains a discarded session
+- [ ] #6 A caller authenticated as a non-entitled user is refused on both the configure and query routes for a device they may not act on, proven by a test per route rather than by inspection
+- [ ] #7 endpointlogstream.Service.Query and .Configure take the session and enforce entitlement in the service layer; ActorID remains an audit field only and is never treated as an authorisation input
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -125,6 +128,31 @@ What is in it:
 ## Known design gap, found by wave 38
 
 **The supposedly frozen design does not define compression or content encoding.** Decide it explicitly and record the decision here before implementing the transport, rather than letting an implicit choice become the contract.
+
+## Security finding on the wave 38 WIP: the owner routes authenticate but never authorise (2026-08-16)
+
+An automated security review flagged two HIGH IDOR findings in the untracked control-plane WIP file `internal/httpapi/owner_endpoint_log_stream_routes.go`. **Both are real**, verified against source rather than accepted on the scanner's word, and the defect is slightly broader than the scanner described.
+
+**Not a live vulnerability.** The file is untracked WIP, is not on `main`, and has never been deployed. This is a defect in unfinished work — recorded here so wave 39 finishes it correctly rather than landing it.
+
+### What is actually wrong
+
+`ownerEnrollmentRoutes.authorizeRequest` (`internal/httpapi/owner_enrollment_routes.go:209`) **only authenticates**: it validates the session and CSRF tokens, checks `session.Scope == auth.GeneralSession`, and checks both IDs are canonical UUIDs. It performs **no authorisation of any kind** — not a role check, not a device-scope check.
+
+The WIP calls it and then throws the result away:
+
+- `query` — `s, ok := x.browser.authorizeRequest(w, r)` … then `x.service.Query(ctx, Query{DeviceID: id, …})` followed by a literal **`_ = s`**. The session is explicitly discarded, and `deviceId` comes straight from the URL.
+- `configure` — passes `s.UserID` only as `Audit{ActorID: …}`. An audit field records who did it; it does not decide whether they may.
+
+And `internal/endpointlogstream/service.go` contains **no reference to auth, sessions or capabilities at all** — `Query(ctx, q)` and `Configure(ctx, c, a)` take no session. So nothing authorises anywhere on this path. Any authenticated session of any role could enable log streaming on an arbitrary device and read its logs.
+
+### The codebase already has the pattern this WIP departs from
+
+Comparable owner routes **pass the session into the service call so the service authorises**. The closest analogue is device-scoped owner diagnostics, `internal/httpapi/owner_diagnostics_routes.go:78` — `x.service.Device(r.Context(), s, id)`. Route authenticates, service authorises.
+
+Note that almost no route file pairs `authorizeRequest` with `authorizeOwner`, so **do not "fix" this by bolting on an owner check in the handler** — that would be a second, divergent pattern. Follow the service-takes-the-session convention.
+
+`_ = s` is the tell: a placeholder where authorisation was going to go. Consistent with deliberately-unfinished work, and exactly the kind of thing that survives into a finished feature if nobody writes it down.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
