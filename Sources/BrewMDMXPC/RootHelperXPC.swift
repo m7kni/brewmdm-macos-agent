@@ -263,6 +263,7 @@ public enum BrewMDMRootHelperDeviceIdentitySigningPurpose: String, Codable, Equa
     case deviceAuthenticationV2 = "device-authentication-v2"
     case deviceLifecycleV1 = "device-lifecycle-v1"
     case deviceEnrollmentCommitmentV1 = "device-enrollment-commitment-v1"
+    case endpointLogBatchV1 = "endpoint-log-batch-v1"
 }
 
 public enum BrewMDMRootHelperDeviceIdentityOutcome: String, Codable, Equatable, Sendable {

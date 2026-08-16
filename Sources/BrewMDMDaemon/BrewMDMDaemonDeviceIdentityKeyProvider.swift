@@ -75,6 +75,8 @@ private struct BrewMDMRootHelperDeviceIdentitySigningAdapter:
             xpcPurpose = .deviceLifecycleV1
         case .deviceEnrollmentCommitmentV1:
             xpcPurpose = .deviceEnrollmentCommitmentV1
+        case .endpointLogBatchV1:
+            xpcPurpose = .endpointLogBatchV1
         }
         return try await client.sign(
             message: message,

@@ -177,6 +177,10 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
             BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV1.rawValue
                 == "device-enrollment-commitment-v1"
         )
+        #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.endpointLogBatchV1.rawValue
+                == "endpoint-log-batch-v1"
+        )
         #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "status") == nil)
         #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
     }
@@ -223,13 +227,13 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
         let message = Data("root-helper-signature-input".utf8)
         let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
             requestIdentifier: identifier,
-            purpose: .deviceLifecycleV1,
+            purpose: .endpointLogBatchV1,
             message: message
         )
 
         #expect(request.requestIdentifier == identifier)
         #expect(request.operation == .sign)
-        #expect(request.purpose == .deviceLifecycleV1)
+        #expect(request.purpose == .endpointLogBatchV1)
         #expect(request.message == message)
 
         let archived = try NSKeyedArchiver.archivedData(
@@ -242,7 +246,7 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
         )
         let decoded = try #require(unarchived)
         #expect(decoded.requestIdentifier == identifier)
-        #expect(decoded.purpose == .deviceLifecycleV1)
+        #expect(decoded.purpose == .endpointLogBatchV1)
         #expect(decoded.message == message)
     }
 

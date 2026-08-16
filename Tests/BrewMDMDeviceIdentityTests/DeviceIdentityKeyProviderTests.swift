@@ -30,6 +30,10 @@ func signingPurposesAreClosedProtocolVocabulary() {
         DeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV1.rawValue
             == "device-enrollment-commitment-v1"
     )
+    #expect(
+        DeviceIdentitySigningPurpose.endpointLogBatchV1.rawValue
+            == "endpoint-log-batch-v1"
+    )
     #expect(DeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
 }
 
@@ -41,10 +45,10 @@ func signingDelegatesBytesAndPurposeToRootHelper() async throws {
     ).loadOrCreateSigningKey()
     let message = Data("closed-purpose-message".utf8)
 
-    let signature = try await key.sign(message, purpose: .deviceLifecycleV1)
+    let signature = try await key.sign(message, purpose: .endpointLogBatchV1)
 
     #expect(signer.signedMessages == [message])
-    #expect(signer.signingPurposes == [.deviceLifecycleV1])
+    #expect(signer.signingPurposes == [.endpointLogBatchV1])
     #expect(
         try P256.Signing.PublicKey(x963Representation: signer.publicKey)
             .isValidSignature(

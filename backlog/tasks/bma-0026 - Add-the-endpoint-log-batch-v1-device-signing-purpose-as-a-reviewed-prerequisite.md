@@ -3,9 +3,11 @@ id: BMA-0026
 title: >-
   Add the endpoint-log-batch-v1 device signing purpose as a reviewed
   prerequisite
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-16 17:45'
+updated_date: '2026-08-16 18:18'
 labels:
   - security
   - signing
@@ -43,15 +45,29 @@ Do not grant the new purpose any authority the existing three do not have, and d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 endpoint-log-batch-v1 is added to the DeviceIdentity purpose enum, the daemon exhaustive adapter and the root-helper allowlist, with no other purpose gaining or losing authority
-- [ ] #2 The new purpose carries exactly the authority the existing three carry, with no general signing capability and no new XPC or mach surface
-- [ ] #3 Package.swift daemon source and composition wiring is added for the endpoint-stream target
-- [ ] #4 effectivePolicySignedFrames remains 10 and no effective-policy signing or verification code is modified
-- [ ] #5 An adversarial security review of this change alone returns clean before BMA-0003 implementation resumes
+- [x] #1 endpoint-log-batch-v1 is added to the DeviceIdentity purpose enum, the daemon exhaustive adapter and the root-helper allowlist, with no other purpose gaining or losing authority
+- [x] #2 The new purpose carries exactly the authority the existing three carry, with no general signing capability and no new XPC or mach surface
+- [x] #3 Package.swift daemon source and composition wiring is added for the endpoint-stream target
+- [x] #4 effectivePolicySignedFrames remains 10 and no effective-policy signing or verification code is modified
+- [x] #5 An adversarial security review of this change alone returns clean before BMA-0003 implementation resumes
 - [ ] #6 swift test --no-parallel passes and exact-SHA CI is green
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 38: make only the four-case device-identity purpose addition and the daemon endpoint-stream Package.swift composition wiring named by the task; run focused validation; obtain a security review of this isolated diff; then run the serialized repository gate, commit, push, and verify exact-SHA CI only after a clean verdict.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 38 security review verdict: PASS. The isolated four-insertion product diff keeps both purpose vocabularies closed, uses an exhaustive daemon adapter, changes no XPC method or Mach service, grants the new purpose exactly the existing signing authority, leaves root-helper custody signing-only, and leaves effectivePolicySignedFrames at 10. Non-blocking gap: existing raw-value, XPC round-trip, and private adapter tests do not directly exercise endpointLogBatchV1; root will add focused coverage before the serialized gate.
+
+Wave 38 implementation complete locally. Added endpoint-log-batch-v1 to the two closed signing-purpose enums and the exhaustive daemon adapter, plus direct raw-value, signing delegation, daemon adapter and XPC secure-coding round-trip coverage for the new case. The mandatory security review returned PASS with no blocking finding. effectivePolicySignedFrames remains 10 and no effective-policy, XPC method, Mach service, key custody or protocol pin changed. Focused purpose tests passed; the serialized full swift test --no-parallel and Scripts/check.sh gate both passed with BREWMDM_PROTOCOL_ROOT resolved by Scripts/resolve-protocol-root.sh. Observable-source correction: the task/goal expected a Package.swift edit, but BrewMDMDaemonDeviceIdentityKeyProvider.swift was already included in daemon composition and the endpoint-stream target belongs to BMA-0003; no Package.swift change was necessary or honest.
+<!-- SECTION:NOTES:END -->
