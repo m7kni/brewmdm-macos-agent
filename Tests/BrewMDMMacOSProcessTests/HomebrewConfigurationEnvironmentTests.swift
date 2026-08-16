@@ -116,6 +116,21 @@ func configurationPersistsAndProjectsAfterRestart() throws {
     #expect(try restarted.environment(over: ["PATH": "/usr/bin"])["HOMEBREW_VERBOSE"] == "1")
 }
 
+@Test("package execution retains explicit persistent cache and log paths")
+func packageExecutionRetainsPersistentCacheAndLogPaths() {
+    let environment = HomebrewProcessEnvironment.packageExecutionProtected(
+        accountName: "agent-user",
+        serviceHomeDirectory: "/private/var/db/brewmdm",
+        executionHomeDirectory: "/private/var/db/brewmdm/package-homes/unique",
+        temporaryDirectory: "/private/tmp/brewmdm/"
+    )
+
+    #expect(environment["HOME"] == "/private/var/db/brewmdm/package-homes/unique")
+    #expect(environment["HOMEBREW_USER_CONFIG_HOME"] == "/private/var/db/brewmdm/package-homes/unique")
+    #expect(environment["HOMEBREW_CACHE"] == "/private/var/db/brewmdm/Library/Caches/Homebrew")
+    #expect(environment["HOMEBREW_LOGS"] == "/private/var/db/brewmdm/Library/Logs/Homebrew")
+}
+
 @Test("acknowledges receipt only after persistence and reports the effective document")
 func configurationSynchronizerAcknowledgesAndReportsEffectiveState() async throws {
     let directory = try makeConfigurationDirectory()

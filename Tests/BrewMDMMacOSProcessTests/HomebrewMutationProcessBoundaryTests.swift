@@ -114,7 +114,7 @@ struct HomebrewMutationProcessBoundaryTests {
     @Test("the production adapter passes only the internally generated operation")
     func fixedExecutorGeneratesProcessSpecification() async throws {
         let process = RecordingMutationProcessExecutor()
-        let executor = MacOSHomebrewFixedOperationExecutor(processExecutor: process)
+        let executor = MacOSHomebrewFixedOperationExecutor(runner: packageRunner(process))
 
         try await executor.execute(
             operation: .uninstall,
@@ -346,7 +346,7 @@ struct HomebrewMutationProcessBoundaryTests {
         let process = RecordingMutationProcessExecutor(
             stdout: Data("homebrew/core/zlib\n".utf8)
         )
-        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let predictor = MacOSHomebrewDependencyPlanPredictor(runner: packageRunner(process))
         let target = HomebrewPackageReferenceV1(
             kind: .formula,
             identity: "homebrew/core/git"
@@ -368,7 +368,7 @@ struct HomebrewMutationProcessBoundaryTests {
         let process = RecordingMutationProcessExecutor(
             stdout: Data("homebrew/core/zlib\n".utf8)
         )
-        let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
+        let predictor = MacOSHomebrewDependencyPlanPredictor(runner: packageRunner(process))
         let target = HomebrewPackageReferenceV1(
             kind: .formula,
             identity: "homebrew/core/git"
@@ -525,6 +525,17 @@ struct HomebrewMutationProcessBoundaryTests {
             pinnedVersion: nil,
             autoUpdates: true,
             outdated: false
+        )
+    }
+
+    private func packageRunner(
+        _ executor: any HomebrewProcessExecuting
+    ) -> MacOSHomebrewProcessRunner {
+        MacOSHomebrewProcessRunner(
+            executor: executor,
+            makePackageExecutionHome: {
+                try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory())
+            }
         )
     }
 }

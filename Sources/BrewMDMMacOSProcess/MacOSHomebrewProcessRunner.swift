@@ -276,6 +276,34 @@ enum HomebrewProcessEnvironment {
             "USER": accountName,
         ]
     }
+
+    static func packageExecutionProtected(
+        accountName: String,
+        serviceHomeDirectory: String,
+        executionHomeDirectory: String,
+        temporaryDirectory: String
+    ) -> [String: String] {
+        var environment = make(
+            accountName: accountName,
+            homeDirectory: executionHomeDirectory,
+            temporaryDirectory: temporaryDirectory
+        )
+        environment.merge([
+            "HOMEBREW_USER_CONFIG_HOME": executionHomeDirectory,
+            "HOMEBREW_CACHE": serviceHomeDirectory + "/Library/Caches/Homebrew",
+            "HOMEBREW_LOGS": serviceHomeDirectory + "/Library/Logs/Homebrew",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ASKPASS": "/usr/bin/false",
+            "SSH_ASKPASS": "/usr/bin/false",
+            "XDG_CACHE_HOME": executionHomeDirectory,
+            "XDG_CONFIG_HOME": executionHomeDirectory,
+            "XDG_DATA_HOME": executionHomeDirectory,
+            "XDG_STATE_HOME": executionHomeDirectory,
+        ]) { _, protected in protected }
+        return environment
+    }
 }
 
 // A tap never inherits the service account's Home. Both descriptors remain
@@ -773,11 +801,13 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     private let executor: any HomebrewProcessExecuting
     private let tapRepositoryConfiguration: TapRepositoryConfiguration
     private let makeTapExecutionHome: @Sendable () throws -> TapExecutionHome
+    fileprivate let makePackageExecutionHome: @Sendable () throws -> HomebrewPackageExecutionHome
 
     public init() {
         executor = POSIXHomebrewProcessExecutor()
         tapRepositoryConfiguration = TapRepositoryConfiguration()
         makeTapExecutionHome = { try TapExecutionHome() }
+        makePackageExecutionHome = { try HomebrewPackageExecutionHome() }
     }
 
     init(
@@ -785,11 +815,15 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         tapRepositoryConfiguration: TapRepositoryConfiguration = TapRepositoryConfiguration(),
         makeTapExecutionHome: @escaping @Sendable () throws -> TapExecutionHome = {
             try TapExecutionHome()
+        },
+        makePackageExecutionHome: @escaping @Sendable () throws -> HomebrewPackageExecutionHome = {
+            try HomebrewPackageExecutionHome()
         }
     ) {
         self.executor = executor
         self.tapRepositoryConfiguration = tapRepositoryConfiguration
         self.makeTapExecutionHome = makeTapExecutionHome
+        self.makePackageExecutionHome = makePackageExecutionHome
     }
 
     public func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
@@ -825,12 +859,16 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
             architecture: context.architecture,
             operatingSystemMajor: context.operatingSystemMajor
         )
-        let baseline = HomebrewProcessEnvironment.make(
+        let executionHome = try makePackageExecutionHome()
+        let protectedEnvironment = HomebrewProcessEnvironment.packageExecutionProtected(
             accountName: context.accountName,
-            homeDirectory: context.homeDirectory,
+            serviceHomeDirectory: context.homeDirectory,
+            executionHomeDirectory: executionHome.path,
             temporaryDirectory: context.temporaryDirectory
         )
-        let environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
+        var environment = try DarwinHomebrewConfigurationStore().environment(over: protectedEnvironment)
+        environment.merge(protectedEnvironment) { _, protected in protected }
+        try executionHome.validateImmediatelyBeforeSpawn()
         return try await executor.execute(
             specification: specification,
             environment: environment
@@ -877,6 +915,10 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         runner = MacOSHomebrewProcessRunner(executor: processExecutor)
     }
 
+    init(runner: MacOSHomebrewProcessRunner) {
+        self.runner = runner
+    }
+
     package func execute(
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
@@ -910,13 +952,17 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         architecture: context.architecture,
         operatingSystemMajor: context.operatingSystemMajor
       )
-      let baseline = HomebrewProcessEnvironment.make(
+      let executionHome = try runner.makePackageExecutionHome()
+      let protectedEnvironment = HomebrewProcessEnvironment.packageExecutionProtected(
         accountName: context.accountName,
-        homeDirectory: context.homeDirectory,
+        serviceHomeDirectory: context.homeDirectory,
+        executionHomeDirectory: executionHome.path,
         temporaryDirectory: context.temporaryDirectory
       )
-      var environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
+      var environment = try DarwinHomebrewConfigurationStore().environment(over: protectedEnvironment)
       environment.merge(secretContext.environment) { _, secret in secret }
+      environment.merge(protectedEnvironment) { _, protected in protected }
+      try executionHome.validateImmediatelyBeforeSpawn()
       guard let capturing = runner.outputCapturingExecutor else {
         var output = HomebrewSafeOutputAccumulator()
         return output.complete(error: .launchFailed)
@@ -1007,6 +1053,10 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
 
     init(processExecutor: any HomebrewProcessExecuting) {
         runner = MacOSHomebrewProcessRunner(executor: processExecutor)
+    }
+
+    init(runner: MacOSHomebrewProcessRunner) {
+        self.runner = runner
     }
 
     package func predict(

@@ -6,7 +6,7 @@ import Testing
 @Test("runner returns bounded executor stdout")
 func runnerReturnsExecutorStdout() async throws {
     let executor = RecordingHomebrewProcessExecutor(stdout: Data("Homebrew 5.0.0\n".utf8))
-    let runner = MacOSHomebrewProcessRunner(executor: executor)
+    let runner = packageRunner(executor: executor)
 
     let output = try await runner.run(.version)
 
@@ -17,10 +17,43 @@ func runnerReturnsExecutorStdout() async throws {
     #expect(await executor.environments[0]["PATH"] == "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 }
 
+@Test("formula state and metadata processes use the package-specific HOME")
+func formulaStateAndMetadataProcessesUsePackageHome() async throws {
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let executor = RecordingHomebrewProcessExecutor(stdout: Data())
+    let runner = MacOSHomebrewProcessRunner(
+        executor: executor,
+        makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: parent.path) }
+    )
+
+    _ = try await runner.run(.inventory)
+    _ = try await runner.run(.formulaMetadata(["homebrew/core/example"]))
+
+    let environments = await executor.environments
+    #expect(environments.count == 2)
+    for environment in environments {
+        let home = try #require(environment["HOME"])
+        #expect(home.hasPrefix(parent.path + "/"))
+        #expect(environment["HOMEBREW_USER_CONFIG_HOME"] == home)
+        #expect(environment["HOMEBREW_CACHE"] != home + "/Library/Caches/Homebrew")
+        #expect(environment["HOMEBREW_LOGS"] != home + "/Library/Logs/Homebrew")
+        #expect(environment["GIT_CONFIG_GLOBAL"] == "/dev/null")
+        #expect(environment["GIT_CONFIG_NOSYSTEM"] == "1")
+        #expect(environment["GIT_TERMINAL_PROMPT"] == "0")
+        #expect(environment["XDG_CACHE_HOME"] == home)
+        #expect(environment["XDG_CONFIG_HOME"] == home)
+        #expect(environment["XDG_DATA_HOME"] == home)
+        #expect(environment["XDG_STATE_HOME"] == home)
+    }
+}
+
 @Test("runner rejects noncanonical formula metadata identities before process execution")
 func runnerRejectsInvalidFormulaMetadataIdentities() async throws {
     let executor = RecordingHomebrewProcessExecutor(stdout: Data())
-    let runner = MacOSHomebrewProcessRunner(executor: executor)
+    let runner = packageRunner(executor: executor)
 
     await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
         try await runner.run(.formulaMetadata(["--installed"]))
@@ -44,6 +77,38 @@ func tapHomeRejectsPathSwapBeforeSpawn() throws {
     #expect(throws: MacOSHomebrewProcessError.launchFailed) {
         try home.validateImmediatelyBeforeSpawn()
     }
+}
+
+@Test("package HOME rejects a pathname swap before spawn")
+func packageHomeRejectsPathSwapBeforeSpawn() throws {
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let home = try HomebrewPackageExecutionHome(parentPath: parent.path)
+    #expect(rmdir(home.path) == 0)
+    #expect(symlink(parent.path, home.path) == 0)
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        try home.validateImmediatelyBeforeSpawn()
+    }
+}
+
+@Test("package HOME is initially empty owner-only and removed after execution")
+func packageHomeIsNonpersistentAndOwnerOnly() throws {
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    var path: String?
+    do {
+        let home = try HomebrewPackageExecutionHome(parentPath: parent.path)
+        path = home.path
+        try home.validateImmediatelyBeforeSpawn()
+        var status = stat()
+        #expect(lstat(home.path, &status) == 0)
+        #expect((status.st_mode & 0o7777) == S_IRWXU)
+    }
+    #expect(path.map { !FileManager.default.fileExists(atPath: $0) } == true)
 }
 
 @Test("tap HOME is initially empty and owner-only")
@@ -102,4 +167,11 @@ private actor RecordingHomebrewProcessExecutor: HomebrewProcessExecuting {
         environments.append(environment)
         return stdout
     }
+}
+
+private func packageRunner(executor: any HomebrewProcessExecuting) -> MacOSHomebrewProcessRunner {
+    return MacOSHomebrewProcessRunner(
+        executor: executor,
+        makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) }
+    )
 }

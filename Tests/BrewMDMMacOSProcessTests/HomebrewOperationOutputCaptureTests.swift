@@ -98,6 +98,41 @@ func endpointSecretContextIsVolatileAndValueFree() throws {
   #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == before)
 }
 
+@Test("endpoint secret overlay cannot replace package execution containment keys")
+func endpointSecretOverlayCannotReplacePackageContainmentKeys() {
+  let protected = HomebrewProcessEnvironment.packageExecutionProtected(
+    accountName: "agent-user",
+    serviceHomeDirectory: "/private/var/db/brewmdm",
+    executionHomeDirectory: "/private/var/db/brewmdm/package-homes/unique",
+    temporaryDirectory: "/private/tmp/brewmdm/"
+  )
+  var environment = protected
+  environment.merge([
+    "HOME": "/tmp/secret-home",
+    "HOMEBREW_USER_CONFIG_HOME": "/tmp/secret-config",
+    "HOMEBREW_CACHE": "/tmp/secret-cache",
+    "HOMEBREW_LOGS": "/tmp/secret-logs",
+    "PATH": "/tmp/secret-path",
+    "TMPDIR": "/tmp/secret-tmp",
+    "GIT_CONFIG_GLOBAL": "/tmp/secret-gitconfig",
+    "XDG_CONFIG_HOME": "/tmp/secret-xdg-config",
+    "XDG_STATE_HOME": "/tmp/secret-xdg-state",
+    "BREWMDM_SYNTHETIC_TEST_VALUE": "__BREWMDM_SYNTHETIC_SECRET_MARKER__",
+  ]) { _, secret in secret }
+  environment.merge(protected) { _, protected in protected }
+
+  #expect(environment["BREWMDM_SYNTHETIC_TEST_VALUE"] == "__BREWMDM_SYNTHETIC_SECRET_MARKER__")
+  #expect(environment["HOME"] == protected["HOME"])
+  #expect(environment["HOMEBREW_USER_CONFIG_HOME"] == protected["HOMEBREW_USER_CONFIG_HOME"])
+  #expect(environment["HOMEBREW_CACHE"] == protected["HOMEBREW_CACHE"])
+  #expect(environment["HOMEBREW_LOGS"] == protected["HOMEBREW_LOGS"])
+  #expect(environment["PATH"] == protected["PATH"])
+  #expect(environment["TMPDIR"] == protected["TMPDIR"])
+  #expect(environment["GIT_CONFIG_GLOBAL"] == "/dev/null")
+  #expect(environment["XDG_CONFIG_HOME"] == protected["HOME"])
+  #expect(environment["XDG_STATE_HOME"] == protected["HOME"])
+}
+
 @Test("the protocol accepts a started journal record before capture begins")
 func startedJournalRecordAllowsUnstartedCapture() throws {
   let digest = String(repeating: "A", count: 43)
