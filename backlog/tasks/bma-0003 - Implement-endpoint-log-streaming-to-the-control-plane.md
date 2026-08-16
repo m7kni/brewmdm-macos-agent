@@ -1,10 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 17:10'
+updated_date: '2026-08-16 17:27'
 labels:
   - observability
   - log-streaming
@@ -57,3 +58,25 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 - [ ] #3 Control plane ingests, stores and exposes per-device query for received log batches, including receipt/replay handling per the signed contract.
 - [ ] #4 Live endpoint proof: an opted-in endpoint's logs are visible via query on the control plane, and expiry/opt-out stops streaming without affecting enrolment, inventory, containment or the update path.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Implement the control-plane signed batch ingestion, durable bounded storage, replay-safe receipts, and per-device query behind new route files; keep router/schema generated artifacts integration-owned.
+2. Implement endpoint-authoritative opt-in, bounded durable outbox/loss accounting, signed publication over the reporting session, and expiry/opt-out behavior without affecting primary daemon work.
+3. Integrate the two halves, run focused tests and the serialized repository gate, then prove the opted-in/expiry path on staging and a lab endpoint before finalization.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 37 hard stop (2026-08-16): source inspection proved the signed endpoint-log batch cannot be implemented without changing the endpoint signing boundary. `DeviceIdentitySigningPurpose`, the daemon’s exhaustive purpose adapter, and `BrewMDMRootHelperDeviceIdentitySigningPurpose` admit only device-authentication-v2, device-lifecycle-v1, and device-enrollment-commitment-v1, while the pinned protocol requires `endpoint-log-batch-v1`. `Package.swift` also explicitly allowlists daemon sources, so endpoint-stream composition needs manifest wiring. Goal §8 requires the whole run to stop if signing or verification would be touched. No source files changed and no tests ran.
+
+Concrete resume boundary: start a new explicitly authorised, security-reviewed signing-boundary change that adds the dedicated endpoint-log-batch-v1 purpose through `Sources/BrewMDMDeviceIdentity/DeviceIdentityKeyProvider.swift`, `Sources/BrewMDMDaemon/BrewMDMDaemonDeviceIdentityKeyProvider.swift`, `Sources/BrewMDMXPC/RootHelperXPC.swift`, and the root-helper purpose allowlist without adding general signing authority; add the required `Package.swift` daemon source/composition wiring. After that prerequisite is reviewed and landed, resume both endpoint and control-plane BMA-0003 implementation from the existing plan.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked before implementation: Wave 37 source inspection proved BMA-0003 necessarily crosses the signing/XPC boundary forbidden by goal §8. No product source changed and no acceptance criterion is proven; the implementation resumes only after a dedicated endpoint-log-batch-v1 signing-purpose prerequisite is explicitly authorised, reviewed, and wired.
+<!-- SECTION:FINAL_SUMMARY:END -->

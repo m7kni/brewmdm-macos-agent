@@ -1,10 +1,11 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 17:10'
+updated_date: '2026-08-16 17:27'
 labels:
   - design-approved
   - diagnostics
@@ -56,6 +57,14 @@ Migrated from GitHub issue #55; full original at docs/history/issues/0055.md.
 - [ ] #5 On-device proof shows records are actually persisted and retrievable in the unified log, not merely forwarded to Logger.debug/Logger.info.
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add the variant-derived fixed-purpose root LaunchDaemon and independently validate only the signed diagnostics-persistence directive.
+2. Implement compiler-fixed three-category log configuration, crash-safe root-owned state, idempotent apply/reset, expiry/reboot recovery, closed observability, packaging, and uninstall cleanup.
+3. Run focused tests, integrate through the serialized Swift gate, obtain the mandatory adversarial security verdict, and only after PASS perform the authorized signed lab-endpoint persistence proof.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -72,4 +81,14 @@ Carry these into that wave:
 - The launchd identifier must be **variant-derived**, never the literal `uk.brewmdm`, because production uses `app.brewmdm` and a hard-coded literal becomes a per-endpoint migration later.
 - The contract is at protocol `f4fe5cdc34e95776251a5255013d8d83cedc80ba` and both consumers have since been repinned forward to `a7e05730ce22121150627131c719d79f885b381d`, which carries it unchanged. **Neither consumer reads the directive yet.**
 - The existing unsigned `agent-diagnostics-configuration:v1` document remains explicitly unusable as authority for this privileged path.
+
+Wave 37 stopped under goal §8 before this lane began because BMA-0003 was proven to require a forbidden signing-boundary change. No BMA-0006 source files changed, no Swift tests ran, and the mandatory security review did not run, so there is no PASS/BLOCK verdict.
+
+Concrete resume boundary: begin from the unchanged macos-agent product source at 137efe1 after a new run contract resolves or explicitly authorises the BMA-0003 signing prerequisite. Execute the recorded implementation plan, serialize SwiftPM, integrate the fixed-purpose variant-derived LaunchDaemon, then run the mandatory Sol/high security review before any Done transition or endpoint installation.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked unstarted because Wave 37 hit its campaign-wide signing-boundary stop in BMA-0003. BMA-0006 remains wholly unimplemented and unreviewed; resume from the recorded plan and require the mandatory security verdict before completion.
+<!-- SECTION:FINAL_SUMMARY:END -->
