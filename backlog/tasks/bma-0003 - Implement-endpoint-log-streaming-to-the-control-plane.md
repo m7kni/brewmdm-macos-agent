@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 18:33'
+updated_date: '2026-08-16 18:56'
 labels:
   - observability
   - log-streaming
@@ -87,10 +87,24 @@ Nothing was lost: wave 37 changed no source, and its resume boundary named the e
 BMA-0026 adversarial review returned PASS on 2026-08-16. The endpoint-log-batch signing purpose is now present in the current uncommitted prerequisite diff with no new XPC/Mach surface and no effective-policy change, so this task may resume under the Wave 38 strict sequence.
 
 BMA-0026 is now landed at ae330f0793a691d343405f10d36b3b21f8588f59 and exact-SHA CI run 31964223026 passed. Correction to the prior note: the prerequisite is committed, not an uncommitted diff; BMA-0003 remains eligible to continue.
+
+## Wave 38 partial implementation review and park boundary (2026-08-16)
+
+The strict BMA-0026 prerequisite was satisfied first: source `ae330f0793a691d343405f10d36b3b21f8588f59`, security verdict PASS, exact-SHA CI `31964223026` green. BMA-0003 then started in the authorised order.
+
+Two bounded workers produced uncommitted endpoint and control-plane scaffolds. The endpoint core currently occupies `Package.swift`, `Sources/BrewMDMLogging/BrewMDMEndpointLog.swift`, `Sources/BrewMDMEndpointLogStreaming/EndpointLogStreaming.swift`, and `Tests/BrewMDMEndpointLogStreamingTests/EndpointLogStreamingTests.swift`. Root corrected typed cause mapping, strict zero-lifetime refusal, unsigned clock rollback, immutable-batch eviction, and stale test expectations. The focused serialized suite passed 6/6 and pins the protocol seven-frame signing vector. This proves only a compileable core experiment. Review found it is not a durable-outbox acceptance increment: unreadable persisted state can silently reset the sequence, persistence lacks the repository's descriptor/fsync/ownership hardening, an already-created batch never expires, acknowledged batches do not retire the exact loss-ledger snapshot they carried, terminal receipt/refusal and retry state are absent, generated capacity limits lack direct tests, and daemon transport/session/configuration/status composition is entirely unwired.
+
+The control-plane scaffold currently occupies migration 143, `db/queries/endpointlogstream/**`, `internal/endpointlogstream/**`, and unmounted endpoint-log route files/tests. Focused Go tests pass, and root resolved singleton `instance_id` as the present single-instance tenant custody key. It is still incomplete: exhaustive event/stage/cause/disposition validation, atomic PostgreSQL batch/record/loss/receipt/audit commit, exact-byte replay-versus-altered-duplicate handling, quota, retention deletion, bounded filtered query, device public-key custody, generated sqlc/schema artifacts, main/router wiring, and real-database tests are absent. The frozen design also says payloads are compressed in transit but does not freeze a compression/content-encoding contract; that must be resolved explicitly before mounting the route.
+
+Decision taken while Rob was unavailable: do not land unmounted dead routes or label the JSON-file experiment a durable outbox merely because focused tests pass. Preserve the WIP in both dirty worktrees, park the lane, and keep every acceptance criterion open.
+
+Concrete resume boundary: first freeze the exact transport compression encoding and receipt/health state machine; replace the endpoint JSON rewrite with the existing descriptor-safe durable-store pattern, including fail-closed read, batch-age, immutable loss snapshot and acknowledged retirement; complete generated-limit eviction/loss tests. In parallel finish the control-plane exhaustive validator and one real-PostgreSQL transaction for custody, signature/digests, exact replay, records/losses, quota, retention, receipt and audit. Only then generate artifacts, wire daemon/reporting/status plus main/router, run full serialized gates, and proceed to stage/lab proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked before implementation: Wave 37 source inspection proved BMA-0003 necessarily crosses the signing/XPC boundary forbidden by goal §8. No product source changed and no acceptance criterion is proven; the implementation resumes only after a dedicated endpoint-log-batch-v1 signing-purpose prerequisite is explicitly authorised, reviewed, and wired.
+
+Wave 38 cleared the reviewed signing prerequisite and produced focused endpoint/control-plane experiments, but no BMA-0003 acceptance criterion is claimed. Parked before landing on durable endpoint state, receipt/loss lifecycle, compressed transport, atomic server custody/replay/retention, integration wiring, full gates, and live proof. WIP is preserved uncommitted in both worktrees.
 <!-- SECTION:FINAL_SUMMARY:END -->
