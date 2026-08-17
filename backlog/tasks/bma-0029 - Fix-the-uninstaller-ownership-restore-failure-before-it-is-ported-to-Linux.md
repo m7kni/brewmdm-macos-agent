@@ -1,9 +1,10 @@
 ---
 id: BMA-0029
 title: Fix the uninstaller ownership-restore failure before it is ported to Linux
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-17 09:15'
+updated_date: '2026-08-17 16:55'
 labels:
   - v2
   - bug
@@ -46,3 +47,15 @@ The reversal path matters more on Linux than macOS, because D7 settled on a pref
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 41: implement the resumable uninstall and real transformed-script failure matrix only after BMA-0003 releases the shared installer/package wiring paths.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 41 mapping found direct overlap with the still-staged BMA-0003 change in Installer/brewmdm-uninstall, Package.swift, and Packaging/test-package-skeleton.sh. The lifecycle ordering defect is real, but mixing it into the security-blocked endpoint-log index would destroy lane ownership. Concrete resume boundary: after BMA-0003 is either landed or removed from the index, add test-first post-ownership-restore failures for account removal, identity-key removal and state removal; preserve exact-prefix/read-back safety; prove immediate uninstall retry and reinstall with the actual transformed script, then run the serial Swift gate and live endpoint acceptance.
+<!-- SECTION:NOTES:END -->
