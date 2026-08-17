@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# NOT a file to paste into the UI. Commit this as `.coderabbit.yaml` at the ROOT
+# of the four repos that consume the BrewMDM wire contract:
+#
+#   m7kni/control-plane    m7kni/macos-agent    m7kni/linux-agent    m7kni/website
+#
+# `inheritance: true` IS LOAD-BEARING AND MUST BE THE FIRST THING HERE.
+# Inheritance defaults to FALSE. Without this line, a repository .coderabbit.yaml
+# is the highest-priority source that exists, resolution STOPS at it, and the
+# entire org baseline is ignored — every unset value falls through to CodeRabbit's
+# schema defaults, not to the org config. A three-line file would silently strip
+# the profile, path filters, custom checks, bot filtering and tool muting from
+# that repo, and nothing would report it.
+#
+# With inheritance: true the merge is:
+#   scalars — child wins
+#   objects — deep merge, child properties override at each nesting level
+#   arrays  — child items first, then unique parent items appended, deduplicated
+#             by path / label / name / id / key
+#
+# So `linked_repositories` below ADDS to the org's three shared-tooling entries
+# rather than replacing them, and every other org setting still applies.
+
+inheritance: true
+
+knowledge_base:
+  linked_repositories:
+    - repository: m7kni/protocol
+      instructions: >-
+        The language-neutral wire contract for BrewMDM: schemas, conformance vectors, and the
+        generated TypeScript and Swift bindings shared by the control plane and the endpoint
+        agents. Treat any change touching these types as a fleet-compatibility question, not a
+        local refactor — agents update on their own schedule, so a server that stops accepting
+        the previous shape bricks every agent that has not yet updated. Flag a removed or
+        renamed field, an optional field becoming required, a narrowed type, a removed enum
+        value, or a changed default, unless the PR shows the compatibility path (versioned
+        endpoint, dual-read, deprecation window). Where bindings are generated, flag hand-edits
+        to generated output and any drift between the schema and the checked-in bindings.
