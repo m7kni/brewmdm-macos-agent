@@ -10,7 +10,7 @@ test "$#" -eq 1 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-revision='5690f0726fa68b4953ddb073d223ada96ed33e49'
+revision='1c1ee4d44d0310f941119ea3204452fd891f4b91'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
 package_skeleton=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh

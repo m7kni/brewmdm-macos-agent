@@ -21,7 +21,7 @@ migration it returns **44**: three task files and two archived issues mention th
 Those seven occurrences are records of what an earlier wave pinned, and both are places you must not
 rewrite — archived history would be falsified, and task markdown is CLI-owned. Excluding them gives
 the true 14 files and 37 pins. Measured against `f4fe5cdc34e95776251a5255013d8d83cedc80ba` while
-repinning to `5690f0726fa68b4953ddb073d223ada96ed33e49`.
+repinning to `1c1ee4d44d0310f941119ea3204452fd891f4b91`.
 
 The failure this prevents is not a stall on the wrong number: it is a `sed` across the raw match list
 rewriting the SHA inside archived issues and tracker tasks.
