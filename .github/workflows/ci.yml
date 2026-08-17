@@ -67,6 +67,24 @@ jobs:
           Scripts/check-license.sh
           git diff --check
 
+  # DO NOT merge this job into `packaging` to reclaim a pool slot. Proposed twice and
+  # rejected on 2026-08-18 (BMA-0035, closed). `packaging` carries the private protocol
+  # deploy key; this job carries no secret at all. Merging would hand that key to two
+  # scripts that have no need of it, and check-ci-policy.sh counts this file's secret
+  # references (expecting exactly two) to stop precisely that drift.
+  #
+  # NOTE FOR ANYONE EDITING COMMENTS HERE: check-ci-policy.sh and its mutation suite
+  # are plain substring/line matchers over this file, so a comment that merely NAMES a
+  # pinned token breaks the gate. Spelling out the secret-reference literal pushed the
+  # count from 2 to 3; naming the deploy-key variable made the suite's
+  # first-occurrence-only substitution hit the comment instead of the real reference,
+  # so `changed-secret-authority` stopped failing as designed. Describe tokens, do not
+  # quote them.
+  #
+  # Moving it to arc-arm64 instead does NOT work, and that was measured rather than
+  # assumed: Installer/test-service-bootstrap.sh passes on Linux (it substitutes fake
+  # launchctl/id/stat), but Scripts/check-package-policy.sh calls /usr/bin/plutil to
+  # read Package.resolved, which is macOS-only. Splitting the pair saves no slot.
   installer:
     name: Installer service-bootstrap check
     runs-on: macos-pool

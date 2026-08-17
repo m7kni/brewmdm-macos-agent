@@ -1,10 +1,10 @@
 ---
 id: BMA-0035
 title: Decide whether installer and packaging should merge into one macOS job
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-08-17 18:07'
-updated_date: '2026-08-17 18:36'
+updated_date: '2026-08-17 23:51'
 labels:
   - ci
   - performance
@@ -73,10 +73,10 @@ The two machines are within ~1.3x of each other in both directions, not 4-8x. Th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A decision is recorded on this task: merge, or keep separate, with the credential-boundary argument addressed either way.
+- [x] #1 A decision is recorded on this task: merge, or keep separate, with the credential-boundary argument addressed either way.
 - [ ] #2 If merging: check-ci-policy.sh and check-ci-policy.test.sh are updated in the same commit as ci.yml, and every assertion that changes has a mutation test proving it still fails when violated.
 - [ ] #3 If merging: the count of '${{ secrets.' occurrences in ci.yml is still asserted, and the new value is justified in the commit message.
-- [ ] #4 If keeping separate: the reason is written into a comment in ci.yml so the next reader does not re-propose it.
+- [x] #4 If keeping separate: the reason is written into a comment in ci.yml so the next reader does not re-propose it.
 <!-- AC:END -->
 
 ## Definition of Done
@@ -103,4 +103,34 @@ Replacing `plutil` with a portable `Package.resolved` reader would reopen option
 ## Label migration landed separately
 
 `runs-on: macos-mbp14` became `macos-pool` across `ci.yml`, `release-package.yml`, both policy checkers and both mutation suites in one commit. That does not change the slot count this task is about — `check-ci-policy.sh` still pins 3 macOS `runs-on` lines, and `swift-test`'s matrix still makes that 4 concurrent macOS jobs per run.
+
+## DECISION 2026-08-18 (Rob): KEEP SEPARATE. Closed.
+
+`installer` and `packaging` stay two jobs. The saving was one macOS slot per run; the cost was handing
+the private protocol deploy key to two scripts that hold no secret today. Not worth it.
+
+**The premise had also weakened.** This task was written against a **4-slot** pool, where macos-agent's
+4 macOS jobs took ~100% of it and the repo owned 194 of 232 slow-queue jobs. The pool is now **6 slots**
+(two Tart VMs on gfmbp went live 2026-08-17), so one push takes ~67% and the queueing that motivated the
+merge has roughly halved. Reopen only if macos-agent starts queueing again — and if it does, the
+`swift-test` matrix is the bigger lever, already investigated under BMA-0004.
+
+The reason is now a comment above the `installer` job in `ci.yml`, so this is not proposed a fourth time.
+
+### Trap found while writing that comment — cost two failed gate runs
+
+`check-ci-policy.sh` and `check-ci-policy.test.sh` are **plain substring and exact-line matchers over
+`ci.yml`**, so a comment that merely NAMES a pinned token breaks the gate:
+
+1. Writing the secret-reference literal in prose pushed the counted total from 2 to 3 →
+   `check-ci-policy.sh` failed outright.
+2. Naming the deploy-key variable in prose was worse and subtler: the mutation
+   `perl -0pi -e 's/<key>/WRONG_DEPLOY_KEY/'` has **no `/g`**, so it replaced the first occurrence —
+   now the comment — and left the real reference intact. The policy then correctly passed, so
+   `expect_failure changed-secret-authority` failed. The suite reported "policy unexpectedly accepted",
+   which reads like a weakened policy rather than a comment problem.
+
+**Describe pinned tokens; never quote them.** Any first-occurrence-only mutation in that suite is
+vulnerable to earlier prose, not just this one. Always run `check-ci-policy.test.sh` after editing
+`ci.yml`, including comment-only edits.
 <!-- SECTION:NOTES:END -->
