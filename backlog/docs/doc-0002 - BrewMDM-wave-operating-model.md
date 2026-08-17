@@ -3,7 +3,7 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-16 17:46'
+updated_date: '2026-08-17 08:00'
 ---
 This document carries what is true of **BrewMDM** and nothing that is true of campaigns in general.
 
@@ -116,6 +116,49 @@ A lane that tries these burns hours or builds something thrown away.
   standing authority to deploy to **staging** at any time for any valid reason — see the staging
   section below for the authority and the fix-forward obligation that comes with it. Production
   deploys and host mutation remain his. Do not restore the old wording.
+
+## The same goal defect recurred in wave 39 — the rule below was not enough (2026-08-17)
+
+The section that follows was written after wave 37 and says to read every prohibition against the
+wave's own headline. **Wave 39 obeyed that and lost a tier anyway**, because the defect was not in the
+headline. Its goal forbade protocol cuts — correct for the headline — while tier 4 commissioned
+BMC-0009.01, **whose first acceptance criterion is "a security-reviewed protocol revision … with both
+consumers repinned"**. Both mirror tasks parked without starting a line of work.
+
+So the rule is now stronger, and it is in the canonical fan-out document as a pre-flight check:
+
+> **Check every prohibition against every lane you are commissioning, not just the headline. Read the
+> acceptance criteria of every task you commission before writing the constraints.** The requirement
+> lives on the task, not in your memory of it. Opening the task would have caught both losses.
+
+**A prohibition that contradicts a commissioned lane is a defect in the goal, never a finding about
+the lane.** Fix it before launch by narrowing the prohibition to the surface you actually mean to
+protect, or by authorising the exception with its review gate.
+
+Three smaller wave 39 defects, all in the same family of "written once and inherited unexamined":
+
+- **The root was routed at `medium` for six consecutive waves when Appendix A says `high`.** Every
+  goal from wave 34 onward carried `DESIGN+INTEGRATION, standard depth → gpt-5.6-sol, medium`;
+  Appendix A's table says `high`. **The profile table is authoritative — state the role and depth and
+  let the profile resolve the route.** A hand-written route that contradicts the table silently
+  downgrades every run that inherits it.
+- **Goals told the root to re-read the goal before every lane**, which contradicts the context-cost
+  rules the re-imported doc-0001 now carries: re-reading once per lane leaves one copy per lane in the
+  root's context. Re-read after compaction.
+- **A task inherited a control-plane definition of done for environments-only work.** Do not carry an
+  acceptance criterion or DoD across repository conventions.
+
+**"Proven by a test" is not enough for an authorisation boundary.** Wave 39's BMA-0003 review found the
+IDOR criterion satisfied against a service mock returning `ErrRefused`. The criterion said "proven by a
+test per route rather than by inspection", and a mock satisfies that literally. **Say the test must
+exercise the real service and repository over real authenticated transport**, or a mock will meet the
+words and not the intent.
+
+**Prefer the `--append-*` form of every Backlog field that has one, not just the two named.** The
+standing rule named `--notes` and `--plan`; an agent read that enumeration as exhaustive and a
+finalisation guide recommended the destructive `--final-summary`, which the hook correctly refused.
+`--final-summary` → `--append-final-summary`. Check `--help` for an append variant before using any
+field-setting flag.
 
 ## Goal files are the most likely thing in the room to be wrong (wave 37, 2026-08-16)
 
