@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: To Do
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 07:59'
+updated_date: '2026-08-17 11:15'
 labels:
   - observability
   - log-streaming
@@ -76,6 +76,8 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 Wave 38 resumes after BMA-0026 security PASS. First freeze exact endpoint/control-plane ownership and shared wiring against the already-cut protocol. Then implement bounded outbox, closed-vocabulary capture, endpoint-authoritative opt-in/expiry, signed publication, replay-safe ingestion/query, and live proof without touching effective-policy signing, adding a Mach service, or coupling failures into primary daemon work.
 
 Wave 39 integration sequence: freeze compression/content encoding explicitly; finish the control-plane and endpoint halves in separate one-owner lanes; integrate generated artifacts and wiring at the root; obtain security review of the accumulated auth/signature/schema change; run serialized repository gates; then deploy and prove a real attributed batch plus expiry on stage.
+
+Wave 40: close the four recorded review findings in the preserved two-repository WIP; obtain a fresh adversarial security verdict over the integrated result; only on PASS run serialized gates, land both repositories, deploy the schema-bearing control plane, re-enrol both lab VMs, and prove a real attributed batch plus expiry.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -195,6 +197,8 @@ Rob chose this as wave 40's headline because it is close: the four BLOCK finding
 **One of the four is my acceptance criterion being enforced properly, and it carries a lesson.** Finding 3 is that AC #6 was satisfied against a service mock returning `ErrRefused` rather than a real route-through-database test. I wrote that criterion as "proven by a test per route rather than by inspection" — which a mock technically satisfies. **"Proven by a test" is not enough when the thing under test is an authorisation boundary; the test has to exercise the real service and repository.** AC #6 is amended accordingly below.
 
 The bar this task has missed three waves running is unchanged: **a real attributed batch reaching the control plane.** Focused tests green and a passing gate are not that.
+
+Wave 40 preflight matched the recorded dirty worktrees and exact CI-green heads. Routing correction: the goal names EXECUTION as Terra/medium, but generated doc-0001 Appendix A resolves fully specified EXECUTION to Luna/max; the profile is authoritative, so implementation uses the pinned brewmdm_lane_worker route and security review remains Sol/high.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
