@@ -5,11 +5,11 @@ status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 21:27'
+updated_date: '2026-08-17 07:59'
 labels:
   - observability
   - log-streaming
-milestone: wave39
+milestone: wave40
 dependencies: []
 references:
   - docs/history/issues/0043.md
@@ -60,6 +60,10 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 - [ ] #5 The owner endpoint-log-stream routes authorise, not merely authenticate: the session is passed into the service call following the established pattern at internal/httpapi/owner_diagnostics_routes.go, and no handler retains a discarded session
 - [ ] #6 A caller authenticated as a non-entitled user is refused on both the configure and query routes for a device they may not act on, proven by a test per route rather than by inspection
 - [ ] #7 endpointlogstream.Service.Query and .Configure take the session and enforce entitlement in the service layer; ActorID remains an audit field only and is never treated as an authorisation input
+- [ ] #8 Pre-upload outbox lock contention preserves the immutable batch and is classified as retrying rather than terminal server-refusal, with a zero-body contention proof; a transient LOCK_NB failure must never delete an unsent batch
+- [ ] #9 Both producer and receiver enforce the generated aggregateJsonNodes and nestingDepth limits, with boundary tests; a 1000-record batch exceeding the node bound is refused rather than accepted by the typed decoder
+- [ ] #10 The authorisation tests for AC #6 run through the production service and repository over real authenticated HTTP, not a service mock returning ErrRefused
+- [ ] #11 The daemon pre-outbox path is a single bounded nonblocking admission and drain mechanism rather than one unstructured Task per record; saturation is accounted in the durable loss ledger and primary logging is proven to return promptly under saturation
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -70,6 +74,8 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 3. Integrate the two halves, run focused tests and the serialized repository gate, then prove the opted-in/expiry path on staging and a lab endpoint before finalization.
 
 Wave 38 resumes after BMA-0026 security PASS. First freeze exact endpoint/control-plane ownership and shared wiring against the already-cut protocol. Then implement bounded outbox, closed-vocabulary capture, endpoint-authoritative opt-in/expiry, signed publication, replay-safe ingestion/query, and live proof without touching effective-policy signing, adding a Mach service, or coupling failures into primary daemon work.
+
+Wave 39 integration sequence: freeze compression/content encoding explicitly; finish the control-plane and endpoint halves in separate one-owner lanes; integrate generated artifacts and wiring at the root; obtain security review of the accumulated auth/signature/schema change; run serialized repository gates; then deploy and prove a real attributed batch plus expiry on stage.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -153,6 +159,42 @@ Comparable owner routes **pass the session into the service call so the service 
 Note that almost no route file pairs `authorizeRequest` with `authorizeOwner`, so **do not "fix" this by bolting on an owner check in the handler** — that would be a second, divergent pattern. Follow the service-takes-the-session convention.
 
 `_ = s` is the tell: a placeholder where authorisation was going to go. Consistent with deliberately-unfinished work, and exactly the kind of thing that survives into a finished feature if nobody writes it down.
+
+## Wave 39 transport decision (2026-08-16)
+
+Compression is explicit: the fixed batch-upload route requires exactly `Content-Type: application/json` and one `Content-Encoding: gzip`; absent, stacked, or any other content encoding is refused. The endpoint signs the existing uncompressed protocol payload, gzip-compresses the complete signed JSON envelope, persists those exact request bytes with the immutable batch, and reuses them unchanged for retry/replay. The control plane bounds both compressed input and decompressed output by the generated `outerIngressBytes` limit, rejects invalid gzip, concatenated members or trailing data, and only then performs strict envelope/mapping/digest/signature validation. Receipts remain uncompressed `application/json` with no `Content-Encoding`.
+
+Reason: the frozen design requires compression while the protocol deliberately leaves compression bytes transport-only and unsigned. Gzip is supported by the endpoint SDK zlib module and Go standard library, is interoperable and auditable, and avoids a protocol cut; persisting the compressed bytes preserves the exact-retry requirement across restart.
+
+## Wave 39 containment-to-daemon decision (2026-08-16)
+
+The frozen design names containment as an initial producer but defines no local handoff. Both the daemon and containment executor run as the same non-root `brewmdm` service account. Use one fixed service-account-owned, descriptor-safe outbox store guarded by a cross-process lock. Containment receives only a record-only adapter that sanitizes and atomically appends closed records; it cannot read stream configuration, form/sign batches, acquire sessions, upload, or process receipts. The daemon exclusively owns configuration, batching, signing and network delivery. This adds no Mach service, IPC listener, privilege, root-helper behavior, or second origin/channel; if local recording fails it remains best-effort and cannot affect containment.
+
+Decision taken while Rob was unavailable: this is the narrowest existing-process seam that satisfies the frozen initial-producer requirement without reading the macOS log store or adding an authority surface.
+
+## Wave 39 security review BLOCK (2026-08-17)
+
+The accumulated endpoint and control-plane implementation remains uncommitted in both live worktrees. Focused tests are green and the control-plane full gate passed through race tests, web build, and 341 Playwright checks before the documented local protocol-checkout-above-pin assertion. No commit, push, deploy, endpoint change, or real log-batch proof occurred.
+
+The mandatory adversarial review returned BLOCK on three proven resume items:
+
+1. Pre-upload outbox authorization persistence or lock contention is currently collapsed to terminal refusal; a transient LOCK_NB failure can delete an unsent immutable batch as server-refused. Preserve the batch and classify this path as retrying, with a zero-body contention proof.
+2. Both consumers omit the generated aggregateJsonNodes and nestingDepth limits. The producer can form a 1000-record batch exceeding the node bound and the server typed decoder accepts it. Enforce the exact generated structural definition on producer and receiver with boundary tests.
+3. AC #6 lacks route-through-database proof. Add real authenticated non-entitled configure and query HTTP tests using the production service/repository rather than a service mock that returns ErrRefused.
+
+Decision taken while Rob was unavailable: actor, target, action, and time are sufficient query-audit fields for the frozen contract. Persisting query filters or time windows would enlarge sensitive audit data without an explicit design requirement; revisit only through a separately frozen audit contract.
+
+## Wave 39 security-review addendum
+
+A fourth resume item was confirmed after the initial BLOCK: the daemon logger creates one unstructured Task per local record before the bounded outbox. That pre-outbox queue is unbounded, outside loss accounting, and can grow behind actor-isolated fsync work until memory pressure affects primary daemon work. Replace it with one bounded nonblocking admission/drain mechanism, account saturation in the durable loss ledger, and prove primary logging returns promptly under saturation.
+
+## Wave 40 headline. Four findings, all fixable, no new authority needed (2026-08-17)
+
+Rob chose this as wave 40's headline because it is close: the four BLOCK findings are concrete, and none of them needs a protocol cut, a new privilege path or any authorisation this task does not already have.
+
+**One of the four is my acceptance criterion being enforced properly, and it carries a lesson.** Finding 3 is that AC #6 was satisfied against a service mock returning `ErrRefused` rather than a real route-through-database test. I wrote that criterion as "proven by a test per route rather than by inspection" — which a mock technically satisfies. **"Proven by a test" is not enough when the thing under test is an authorisation boundary; the test has to exercise the real service and repository.** AC #6 is amended accordingly below.
+
+The bar this task has missed three waves running is unchanged: **a real attributed batch reaching the control plane.** Focused tests green and a passing gate are not that.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -161,4 +203,8 @@ Note that almost no route file pairs `authorizeRequest` with `authorizeOwner`, s
 Parked before implementation: Wave 37 source inspection proved BMA-0003 necessarily crosses the signing/XPC boundary forbidden by goal §8. No product source changed and no acceptance criterion is proven; the implementation resumes only after a dedicated endpoint-log-batch-v1 signing-purpose prerequisite is explicitly authorised, reviewed, and wired.
 
 Wave 38 cleared the reviewed signing prerequisite and produced focused endpoint/control-plane experiments, but no BMA-0003 acceptance criterion is claimed. Parked before landing on durable endpoint state, receipt/loss lifecycle, compressed transport, atomic server custody/replay/retention, integration wiring, full gates, and live proof. WIP is preserved uncommitted in both worktrees.
+
+Wave 39 parked Tier 1 on an adversarial security BLOCK. The implementation and generated artifacts remain uncommitted in control-plane and macos-agent. Resume at the three review findings recorded in the implementation notes, rerun the full review and exact-SHA gates, then deploy and prove a real attributed batch plus expiry. No live batch reached the control plane.
+
+Security-review addendum: the resume boundary has four findings, not three; the unbounded pre-outbox Task backlog is also blocking.
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,15 +1,15 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 00:55'
+updated_date: '2026-08-17 07:59'
 labels:
   - design-approved
   - diagnostics
-milestone: wave39
+milestone: wave40
 dependencies: []
 references:
   - docs/history/issues/0055.md
@@ -99,6 +99,25 @@ The design addendum is now in docs/unified-log-persistence-design.md. It freezes
 The addendum explicitly requires a future reviewed protocol cut before implementation. Wave 39 makes no protocol, package, launchd, root-helper, effective-policy, host, or endpoint change for this task. Documentation validation used git diff --check; no source test was appropriate for this design-only change. Mandatory adversarial review is next.
 
 Wave 39 mandatory adversarial design review verdict: BLOCK. Finding 1, high: first bootstrap is not independently device-bound; a fresh root owner can accept a variant-valid projection copied from another endpoint because it has no root-held local bootstrap identity. Freeze a root-created or installer-provisioned per-endpoint binding in the signed frames, including rotation and re-enrolment lifecycle. Finding 2, high: root state keeps only the active key fingerprint and revoked-set digest, which cannot verify the next old-root transition or prove monotonic revoked-set growth; its whole-record digest is undefined and self-referential. Freeze canonical digest-excluded state bytes and persist the bounded active public key plus complete revoked set, or equivalent authenticated proofs. Finding 3, high: the producer signs an exact prior root-state digest it cannot observe because the state is root-only, root has no network, and no acknowledgement exists. Missed delivery or failed publication makes later revocation or re-enrolment bind the wrong predecessor. Freeze a bounded authenticated state receipt and recovery mechanism, or a projection chain that can advance from any permitted root floor without trusting service-owned state. Finding 4, medium: schema and wrapper member names, kind byte mapping, reset/current prior-digest semantics, lifetime bounds, overlap-key identity and retirement floor, canonical root-state digest bytes, and clock-rollback high-water state remain unfrozen. The fixed no-follow slot, dual-signature intent, package ordering, cleanup, variant-derived identifiers, and stated fences were otherwise sound. Resume only by revising the addendum to close all four findings and repeating the adversarial design review. No implementation, protocol, package, host, endpoint, or effective-policy change is authorised by this artifact.
+
+## Third attempt authorised, and its protocol cut is authorised but GATED (Rob, 2026-08-17)
+
+Two adversarial reviews have now returned BLOCK. Rob was offered parking this to redesign the authority model with him directly, and chose **one more addendum revision followed by the same review**. The reviewer called everything outside the four findings sound, so this is convergent work rather than open-ended.
+
+**Close all four findings, then repeat the adversarial design review:**
+
+1. **High — first bootstrap is not device-bound.** A fresh root owner would accept a variant-valid projection copied from another endpoint, because root holds no local bootstrap identity. Freeze a root-created or installer-provisioned per-endpoint binding inside the signed frames, with its rotation and re-enrolment lifecycle.
+2. **High — root state is insufficient and its digest is self-referential.** Keeping only the active key fingerprint and a revoked-set digest cannot verify the next old-root transition or prove monotonic revoked-set growth. Freeze canonical digest-excluded state bytes and persist the bounded active public key plus the complete revoked set, or equivalent authenticated proofs.
+3. **High — the producer signs a prior root-state digest it cannot observe.** Root state is root-only, root has no network, and no acknowledgement exists, so a missed delivery binds the wrong predecessor on later revocation or re-enrolment. Freeze a bounded authenticated state receipt and recovery mechanism, or a projection chain that can advance from any permitted root floor without trusting service-owned state.
+4. **Medium — exact bytes and semantics unfrozen.** Schema and wrapper member names, kind byte mapping, reset and current prior-digest semantics, lifetime bounds, overlap-key identity and retirement floor, canonical root-state digest bytes, and clock-rollback high-water state.
+
+## The cut is authorised but must not happen before the review passes
+
+Rob authorised protocol cuts for both the mirror and this task in wave 40. **That authorisation is not permission to cut first.** This addendum has failed review twice; cutting protocol surface for an authority model that has not passed review would bake an unreviewed design into an immutable revision, and a protocol revision is far harder to walk back than a document.
+
+**Order is: revise the addendum → adversarial review returns PASS → then and only then the cut.** If the review returns BLOCK a third time, park and do not cut. Rob's own choice of a revise-and-review lane implies this ordering; it is not a narrowing of his authorisation.
+
+Fences unchanged: no effective-policy verifier change, no root-helper expansion, no new Mach service, and the launchd identifier stays variant-derived rather than the literal `uk.brewmdm`.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -1,12 +1,12 @@
 ---
 id: BMA-0028
 title: Recover device sessions after live stage re-enrollment
-status: Parked
+status: To Do
 assignee: []
 created_date: '2026-08-17 07:30'
-updated_date: '2026-08-17 07:40'
+updated_date: '2026-08-17 07:58'
 labels: []
-milestone: wave39
+milestone: wave40
 dependencies: []
 priority: high
 type: bug
