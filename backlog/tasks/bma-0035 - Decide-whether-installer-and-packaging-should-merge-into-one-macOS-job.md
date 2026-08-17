@@ -4,6 +4,7 @@ title: Decide whether installer and packaging should merge into one macOS job
 status: To Do
 assignee: []
 created_date: '2026-08-17 18:07'
+updated_date: '2026-08-17 18:36'
 labels:
   - ci
   - performance
@@ -82,3 +83,24 @@ The two machines are within ~1.3x of each other in both directions, not 4-8x. Th
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+## Option 3 is DEAD — tested 2026-08-17, do not re-propose
+
+The description offers a third option: move `installer`'s two script invocations to the existing `arc-arm64` `installer-uninstall` job, removing a macOS slot outright with no secret exposure. It called that "probably the best option". **It does not work.** Both scripts were run on Linux (Fedora 44, camden) to check:
+
+| script | result on Linux |
+|---|---|
+| `Installer/test-service-bootstrap.sh` | **PASS** — fully portable. It fakes `launchctl`, `id -u` and `stat -f` by substitution, so no real macOS binary is invoked. |
+| `Scripts/check-package-policy.test.sh` | **FAIL** — `check-package-policy.sh` calls `/usr/bin/plutil` (lines 14, 27, 35) to read `Package.resolved`. macOS-only. |
+
+So the `installer` job must stay on macOS regardless. Splitting the two scripts would keep a macOS job for the plutil-dependent one and save no slot, so it is not worth the churn. **Only options 1 and 2 remain live**, and the credential-boundary argument in the description is the whole decision.
+
+Replacing `plutil` with a portable `Package.resolved` reader would reopen option 3, but that is a rewrite of a supply-chain checker and needs its own task and its own mutation tests.
+
+## Label migration landed separately
+
+`runs-on: macos-mbp14` became `macos-pool` across `ci.yml`, `release-package.yml`, both policy checkers and both mutation suites in one commit. That does not change the slot count this task is about — `check-ci-policy.sh` still pins 3 macOS `runs-on` lines, and `swift-test`'s matrix still makes that 4 concurrent macOS jobs per run.
+<!-- SECTION:NOTES:END -->
