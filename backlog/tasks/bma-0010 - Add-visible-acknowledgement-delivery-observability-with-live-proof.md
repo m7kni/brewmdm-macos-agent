@@ -1,10 +1,11 @@
 ---
 id: BMA-0010
 title: Add visible acknowledgement-delivery observability with live proof
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 21:04'
+updated_date: '2026-08-17 07:40'
 labels:
   - policy
   - observability
@@ -51,3 +52,23 @@ Migrated from GitHub issue #64; full original at docs/history/issues/0064.md.
 <!-- AC:BEGIN -->
 - [ ] #1 The `policy-converged` observability event, or an equivalent, is emitted when a running daemon takes a new revision, so this failure mode is visible in the log rather than only in the journal mtime — proven live on the lab endpoints, not just in source.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Record both running daemon PIDs, revision-1 server ledger, trust-state and acknowledgement-journal baselines. 2. Activate a content-identical revision 2 through a fresh authenticated Owner API session without changing timing or restarting either daemon. 3. Observe through the established latency window for revision-2 delivery, a real server acknowledgement, durable journal movement and acknowledgement-delivered unified-log events; finish only from live evidence, otherwise park precisely.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 39 live-proof baseline: stage held revision 1 and one delivery per endpoint, with zero application acknowledgements. macos26 PID 66619 and macos27 PID 68059 were already running; their acknowledgement journals had not changed since 2026-08-13. A fresh development-auth session returned 201 and activated content-identical baseline revision 2 at 2026-08-17T07:14:48.124846Z. No daemon restart or timing change is permitted during observation. macos27 fetched revision 2 first; macos26 remains on its revision-1 trust-state baseline at the current sample. Completion still requires server acknowledgement plus the new live delivery event.
+
+Wave 39 final live result: NOT PROVEN. Revision 2 activated at 07:14:48.124846 UTC. macos27, without daemon restart, fetched and stored revision 2 at 07:15:01.941794; its PID stayed 68059 and it consumed 57 device-session challenges through 07:39:55.821576. At 07:40:12, 25m10s after delivery, policy_application_acknowledgements still contained zero rows, the local acknowledgement-journal mtime remained 2026-08-13-era baseline 1786662538, and /usr/bin/log show --info found zero acknowledgement-delivered, acknowledgement-refused or acknowledgement-failed records. macos26 PID 66619 never fetched revision 2: it consumed exactly three challenges ending 06:26:10.925889 and no later session, so its separate post-re-enrollment session stall is BMA-0028. No daemon restart or timing change was made. Concrete resume boundary: first resolve BMA-0028 for macos26; independently trace why macos27's normal running-daemon refresh path advanced policy trust without recording or attempting acknowledgement at the existing cadence, then repeat a fresh-revision proof with server row, durable journal movement and the --info unified-log event before checking AC #1.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked after a real revision-2 live attempt failed to produce application acknowledgement evidence. macos27 took revision 2 without restart but produced no server row, journal movement or delivery/refusal/failure event through 25m10s; macos26 never reacquired post-enrollment session authority and is tracked as BMA-0028. Timing and daemon processes were deliberately unchanged.
+<!-- SECTION:FINAL_SUMMARY:END -->
