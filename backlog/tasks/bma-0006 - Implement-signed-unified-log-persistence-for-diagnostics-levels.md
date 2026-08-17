@@ -1,11 +1,11 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: To Do
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 07:59'
+updated_date: '2026-08-17 11:20'
 labels:
   - design-approved
   - diagnostics
@@ -65,6 +65,8 @@ Migrated from GitHub issue #55; full original at docs/history/issues/0055.md.
 3. Run focused tests, integrate through the serialized Swift gate, obtain the mandatory adversarial security verdict, and only after PASS perform the authorized signed lab-endpoint persistence proof.
 
 Wave 38: implement the approved variant-derived fixed-purpose root LaunchDaemon, independent signed-directive validation, compiler-fixed log configuration, crash-safe reset/expiry behavior, packaging and cleanup; run focused validation; obtain the mandatory security review before any Done transition or endpoint proof.
+
+Wave 40 attempt three: revise only docs/unified-log-persistence-design.md to close the four recorded bootstrap-binding, canonical root-state, producer-recovery, and exact-byte/clock findings; obtain a fresh Sol/high adversarial design verdict; cut diagnostics projection authority only if that verdict is PASS. No BMA-0006 implementation, package, host, endpoint, or effective-policy work.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -118,6 +120,8 @@ Rob authorised protocol cuts for both the mirror and this task in wave 40. **Tha
 **Order is: revise the addendum → adversarial review returns PASS → then and only then the cut.** If the review returns BLOCK a third time, park and do not cut. Rob's own choice of a revise-and-review lane implies this ordering; it is not a narrowing of his authorisation.
 
 Fences unchanged: no effective-policy verifier change, no root-helper expansion, no new Mach service, and the launchd identifier stays variant-derived rather than the literal `uk.brewmdm`.
+
+Wave 40 started the authorised third addendum attempt. The review gate remains authoritative: any third BLOCK parks the task and cancels Cut 2.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
