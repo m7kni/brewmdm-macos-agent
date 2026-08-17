@@ -1,10 +1,10 @@
 ---
 id: BMA-0028
 title: Recover device sessions after live stage re-enrollment
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-17 07:30'
-updated_date: '2026-08-17 07:58'
+updated_date: '2026-08-17 14:24'
 labels: []
 milestone: wave40
 dependencies: []
@@ -41,10 +41,16 @@ Wave 39 live acknowledgement proof found macos26 enrolled and delivered baseline
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 39 evidence: macos26 has one active generation-1 key and exactly three consumed device-session challenges, all ending at 06:26:10.925889 UTC; it created no further challenge through 07:40:12 while its daemon PID 66619 stayed running. macos27 on the same build created 57 consumed challenges through 07:39:55 and fetched revision 2. Source mapping places the recovery path in BrewMDMEnrollmentCustodian session acquisition and its long-running worker callers. Those files are currently part of the explicitly preserved, security-blocked BMA-0003 live-worktree WIP, and restarting macos26 would also destroy BMA-0010's no-restart evidence. No source or endpoint state was changed. Resume after BMA-0003 ownership is released or from an isolated clean integration lane, beginning with a failing lifecycle test rather than a restart workaround.
+
+Wave 40 source preflight confirmed a real silent-stall failure mode: the sole top-level daemon orchestration task returns if initial session establishment or bounded startup policy convergence fails, before long-running workers start, while the process can remain alive. This is not sufficient to explain macos26's exact Wave 39 evidence because that process had already enrolled and delivered revision 1; worker exit, stale custodian state, or older-build behavior remain possible.
+
+Concrete resume boundary: after BMA-0003 releases Sources/BrewMDMDaemon/main.swift and BrewMDMEnrollmentCustodian.swift, first add a focused injectable lifecycle test. Prove failed initial convergence cannot silently leave an alive process without workers and emits closed-vocabulary state; separately prove an established custodian with an aged or invalidated session mints a fresh session on the next worker cycle without restart. Change the custodian only if that test proves stale runState or shared-session minting is the cause; do not alter cadence or bypass policy convergence. Then use the recovered session to fetch a new revision and drive the existing acknowledgement reporter before live proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked at a concrete ownership and evidence boundary: macos26 has minted no post-enrollment session since 06:26 UTC, but the likely custodian/worker seam is owned by preserved BMA-0003 WIP and restarting the endpoint would invalidate the active proof. Resume with an isolated failing lifecycle test after that ownership is released.
+
+Wave 40 confirms a real startup orchestration stall but does not claim it caused the observed endpoint. BMA-0028 remains Parked because the required main/custodian seams are staged BMA-0003 ownership and live evidence distinguishes neither worker exit nor stale session state. Resume test-first after that ownership is released; no restart workaround or endpoint mutation occurred.
 <!-- SECTION:FINAL_SUMMARY:END -->
