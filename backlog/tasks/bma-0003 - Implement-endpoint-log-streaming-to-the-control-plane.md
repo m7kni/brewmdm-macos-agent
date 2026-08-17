@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 11:15'
+updated_date: '2026-08-17 11:22'
 labels:
   - observability
   - log-streaming
@@ -199,6 +199,8 @@ Rob chose this as wave 40's headline because it is close: the four BLOCK finding
 The bar this task has missed three waves running is unchanged: **a real attributed batch reaching the control plane.** Focused tests green and a passing gate are not that.
 
 Wave 40 preflight matched the recorded dirty worktrees and exact CI-green heads. Routing correction: the goal names EXECUTION as Terra/medium, but generated doc-0001 Appendix A resolves fully specified EXECUTION to Luna/max; the profile is authoritative, so implementation uses the pinned brewmdm_lane_worker route and security review remains Sol/high.
+
+Wave 40 root decision while Rob was unavailable: endpoint-log Query requires authz.DiagnosticsManage, matching Configure and the existing diagnostics service's GET/read paths. FleetRead is granted to every current role and would not establish the task's non-entitled-user boundary for sensitive diagnostic logs. A later audit class may add a separately reviewed read capability; it does not broaden this diagnostic stream now.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
