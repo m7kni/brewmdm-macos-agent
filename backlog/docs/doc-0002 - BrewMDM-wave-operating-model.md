@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-17 16:08'
+updated_date: '2026-08-17 19:38'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `77352ed`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `63f3a76`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -267,6 +267,18 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   builds something a user reaches, the acceptance check must name the entry point and require
   evidence that it resolves. A test navigating directly to a route proves the page exists, not that
   it is reachable.
+- **A test built from the fields your handler reads never represents the third party's real response.**
+  The OIDC callback required exactly two query parameters, `state` and `code`. Every unit test built its
+  request as `?state=…&code=…` — the two the handler reads — and passed. A real Microsoft Entra
+  authorization response carries a third, `session_state`, always. So the handler returned
+  400 `invalid-request` for **every live sign-in ever attempted**, and the acceptance criterion sat
+  unmet for four waves while the suite stayed green. There was even a test asserting an extra parameter
+  is refused, so the strictness was deliberate and covered; what was never represented was the real
+  shape. **When code validates something a third party sends, the fixture comes from that third party's
+  actual response, not from the fields you happen to consume.** Capture one and commit it.
+- **A workflow that never runs on push is not covered by a green CI run.** `release-package.yml` in
+  `macos-agent` is `workflow_dispatch:` only and holds 10 of the 38 protocol-pin occurrences. A repin can
+  be genuinely incomplete with CI fully green.
 - **A `404` from a degraded GitHub API is not proof of absence.** During the 2026-08-17 outage
   `gh run list -R brewmdm/control-plane` returned `404 Not Found` while `gh api
   repos/brewmdm/control-plane` succeeded on the same token, and `gh api user` returned `503`. An
