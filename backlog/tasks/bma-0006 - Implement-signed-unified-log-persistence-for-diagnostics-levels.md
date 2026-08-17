@@ -1,11 +1,11 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 11:20'
+updated_date: '2026-08-17 11:32'
 labels:
   - design-approved
   - diagnostics
@@ -122,6 +122,18 @@ Rob authorised protocol cuts for both the mirror and this task in wave 40. **Tha
 Fences unchanged: no effective-policy verifier change, no root-helper expansion, no new Mach service, and the launchd identifier stays variant-derived rather than the literal `uk.brewmdm`.
 
 Wave 40 started the authorised third addendum attempt. The review gate remains authoritative: any third BLOCK parks the task and cancels Cut 2.
+
+## Wave 40 third adversarial design review verdict: BLOCK
+
+Finding 1, high: effectiveNow = max(wall clock, persisted high-water) can remain below absolute expiry after a backward clock step, extending privileged persistence. A future revision must reset/refuse on rollback or freeze an equivalent monotonic persisted deadline across reboot.
+
+Finding 2, medium: the root binding advertisement has a maximum age but no periodic pre-expiry renewal, monotonic revision advancement, atomic publication, server retry acceptance, or restart recovery.
+
+Finding 3, medium: binding rotation publishes successor authority state before a multi-file key transition, while the missing-key rule then resets/refuses after an interrupted transition. Freeze explicit crash-recoverable phases and safe non-authoritative pending-key regeneration.
+
+Finding 4, medium: the design requires projection/directive enrollmentGeneration equality, but DiagnosticsPersistenceDirectiveV1 has no enrollmentGeneration member. Make the projection the sole signed generation binding or version the directive and freeze new canonical/signature bytes.
+
+The canonical full root-state/revoked-set finding and producer-recovery-without-root-state finding are closed. Fences remained intact: no effective-policy, root-helper, Mach service, implementation, package, host, endpoint, production, or protocol change. Per the Wave 40 gate, this third BLOCK parks the task and cancels Cut 2.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -132,4 +144,6 @@ Parked unstarted because Wave 37 hit its campaign-wide signing-boundary stop in 
 Wave 38 parked at the mandatory security gate with verdict BLOCK. Preflight and adversarial review proved the approved fixed-purpose LaunchDaemon lacks a safe producer-to-root authority contract in the pinned source. No BMA-0006 product source, package, host or endpoint changed. Resume at the security-reviewed end-to-end contract recorded in the implementation notes.
 
 Wave 39 produced the requested authority-delivery addendum and stopped at its mandatory adversarial review with verdict BLOCK. The addendum remains design-only and BMA-0006 remains wholly unimplemented. Resume by closing the four recorded bootstrap-binding, root-state, producer-recovery, and exact-byte/clock findings, then repeat the adversarial review before any protocol cut or implementation.
+
+Wave 40 completed the authorised third addendum revision and obtained the mandatory adversarial verdict: BLOCK. The improved design is preserved, but Cut 2 did not happen and BMA-0006 implementation remains out of scope. Resume only under new authority by correcting the four clock rollback, advertisement renewal, crash-safe binding rotation, and nonexistent directive-generation comparison findings, then obtaining a fresh adversarial PASS before any protocol cut.
 <!-- SECTION:FINAL_SUMMARY:END -->
