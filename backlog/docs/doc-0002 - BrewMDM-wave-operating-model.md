@@ -3,8 +3,23 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-17 08:00'
+updated_date: '2026-08-17 09:43'
 ---
+> **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
+> `rknightion/agent-docs` at commit `1b0c0e7`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> with only this checkout has the whole document.
+>
+> **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
+> silently discarded by the next render, and worse, it makes this board disagree with every other one
+> until someone notices. That has happened: five boards were synced by hand and one diverged within
+> the hour.
+>
+> Corrections are expected and welcome — this document is meant to absorb what each run learns. Make
+> them at the source, where one edit reaches every consuming repository, and run `bin/doctor` to prove
+> nothing is stale.
+>
+> Do not summarise, compress or adapt the body. A compression drifts from its source while continuing
+> to look authoritative.
 This document carries what is true of **BrewMDM** and nothing that is true of campaigns in general.
 
 The campaign model itself — run contract and run modes, the routing contract, authority and the
@@ -356,8 +371,15 @@ ID from an earlier wave's notes is stale.
   including `installed[].installedOnRequest`, which is on the wire, already stored, and queried by
   nothing.
 - **No dependency edges exist anywhere**: no table, no column, no protocol field.
-- **No device facts exist.** The device-metadata schema is custodian assignments and operator notes
-  only, and the enrolment schemas carry none.
+- **"No device facts exist" was WRONG — corrected 2026-08-17.** The claim was attractive because
+  `db/schema/81_device_metadata.sql` really *is* custodian assignments and operator notes only, and
+  reading that file confirms the belief. But device facts are a **different** schema and they are
+  fully wired: `db/schema/102_device_facts.sql` defines `device_fact_observations` and
+  `device_fact_heads`, `internal/devicefacts/service.go` implements the service, and it is consumed by
+  `internal/groups/dynamic.go`, `internal/ownerread/service.go` and `internal/export/export.go`. Facts
+  are stored as `jsonb`, so there are no per-platform columns. A lane planning off the old wording
+  budgets for building something already built. The enrolment half of the old claim stands: the
+  enrolment schemas carry no facts.
 - Schema is applied **whole**, compared against a digest — there is no incremental migration, so a
   changed file reapplies everything. Migration numbers are an append-only registry: pre-assign them in
   the goal, and a lane wanting a different one stops and says so.
