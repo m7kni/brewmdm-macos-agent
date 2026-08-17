@@ -1,11 +1,11 @@
 ---
 id: BMA-0010
 title: Add visible acknowledgement-delivery observability with live proof
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 07:58'
+updated_date: '2026-08-17 14:25'
 labels:
   - policy
   - observability
@@ -65,10 +65,16 @@ Migrated from GitHub issue #64; full original at docs/history/issues/0064.md.
 Wave 39 live-proof baseline: stage held revision 1 and one delivery per endpoint, with zero application acknowledgements. macos26 PID 66619 and macos27 PID 68059 were already running; their acknowledgement journals had not changed since 2026-08-13. A fresh development-auth session returned 201 and activated content-identical baseline revision 2 at 2026-08-17T07:14:48.124846Z. No daemon restart or timing change is permitted during observation. macos27 fetched revision 2 first; macos26 remains on its revision-1 trust-state baseline at the current sample. Completion still requires server acknowledgement plus the new live delivery event.
 
 Wave 39 final live result: NOT PROVEN. Revision 2 activated at 07:14:48.124846 UTC. macos27, without daemon restart, fetched and stored revision 2 at 07:15:01.941794; its PID stayed 68059 and it consumed 57 device-session challenges through 07:39:55.821576. At 07:40:12, 25m10s after delivery, policy_application_acknowledgements still contained zero rows, the local acknowledgement-journal mtime remained 2026-08-13-era baseline 1786662538, and /usr/bin/log show --info found zero acknowledgement-delivered, acknowledgement-refused or acknowledgement-failed records. macos26 PID 66619 never fetched revision 2: it consumed exactly three challenges ending 06:26:10.925889 and no later session, so its separate post-re-enrollment session stall is BMA-0028. No daemon restart or timing change was made. Concrete resume boundary: first resolve BMA-0028 for macos26; independently trace why macos27's normal running-daemon refresh path advanced policy trust without recording or attempting acknowledgement at the existing cadence, then repeat a fresh-revision proof with server row, durable journal movement and the --info unified-log event before checking AC #1.
+
+Wave 40 source map: current source calls PolicyApplicationAcknowledgementReporter from PolicyRefreshClient after accepted or idempotent policy trust, and the long-running worker invokes policy convergence before operation polling. Durable enqueue precedes delivery. The smallest missing automated proof is production-shaped composition: drive one worker cycle with a fresh signed revision and assert trust advances, exactly one applied acknowledgement is journaled and delivered, the closed event is emitted, and an idempotent cycle deduplicates; a delivery/session failure must retain the pending journal record.
+
+Live proof cannot be repeated truthfully while BMA-0028 is unresolved. The current lab endpoints run signed test package 0.3.28-wave38.a93f125-test with original PIDs 66619 and 68059; no acknowledgement event appeared in the prior 24-hour read. macos26 has no recovered session, and current source does not establish whether macos27's historical no-ack result came from composition, session, or build differences. No restart, cadence change, new revision, package, or endpoint mutation occurred in Wave 40.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked after a real revision-2 live attempt failed to produce application acknowledgement evidence. macos27 took revision 2 without restart but produced no server row, journal movement or delivery/refusal/failure event through 25m10s; macos26 never reacquired post-enrollment session authority and is tracked as BMA-0028. Timing and daemon processes were deliberately unchanged.
+
+Wave 40 leaves BMA-0010 Parked behind BMA-0028 session recovery and a production-shaped worker-to-reporter test. Current source contains the acknowledgement boundary, but no new live server row, durable journal movement, or closed-vocabulary acknowledgement event was proven. Resume only after session recovery, then activate a fresh revision without restarting or changing cadence and require all three live evidence surfaces.
 <!-- SECTION:FINAL_SUMMARY:END -->
