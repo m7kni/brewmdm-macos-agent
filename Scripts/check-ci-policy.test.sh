@@ -28,7 +28,7 @@ expect_failure() {
 "$checker" "$repo_root/.github/workflows/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/macos-mbp14/macos-26-intel/' "$temporary_root/ci.yml"
+perl -0pi -e 's/macos-pool/macos-26-intel/' "$temporary_root/ci.yml"
 expect_failure non-arm64-runner "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"

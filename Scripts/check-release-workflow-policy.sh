@@ -48,7 +48,7 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # Self-hosted. The OpenBao role binds runner_environment=self-hosted, so a
 # hosted runner would be rejected at login; pinning it here fails faster and
 # stops the runner silently changing under the custody model.
-test "$(grep -Fxc '    runs-on: macos-mbp14' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail

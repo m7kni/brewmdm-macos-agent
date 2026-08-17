@@ -69,7 +69,7 @@ jobs:
 
   installer:
     name: Installer service-bootstrap check
-    runs-on: macos-mbp14
+    runs-on: macos-pool
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -107,7 +107,7 @@ jobs:
 
   packaging:
     name: Packaging checks
-    runs-on: macos-mbp14
+    runs-on: macos-pool
     timeout-minutes: 10
     steps:
       - name: Check out repository
@@ -143,7 +143,7 @@ jobs:
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})
-    runs-on: macos-mbp14
+    runs-on: macos-pool
     timeout-minutes: 20
     strategy:
       fail-fast: false
