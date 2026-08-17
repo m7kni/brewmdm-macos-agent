@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 14:22'
+updated_date: '2026-08-17 17:26'
 labels:
   - observability
   - log-streaming
@@ -78,6 +78,8 @@ Wave 38 resumes after BMA-0026 security PASS. First freeze exact endpoint/contro
 Wave 39 integration sequence: freeze compression/content encoding explicitly; finish the control-plane and endpoint halves in separate one-owner lanes; integrate generated artifacts and wiring at the root; obtain security review of the accumulated auth/signature/schema change; run serialized repository gates; then deploy and prove a real attributed batch plus expiry on stage.
 
 Wave 40: close the four recorded review findings in the preserved two-repository WIP; obtain a fresh adversarial security verdict over the integrated result; only on PASS run serialized gates, land both repositories, deploy the schema-bearing control plane, re-enrol both lab VMs, and prove a real attributed batch plus expiry.
+
+Wave 41: enumerate every producer and receiver failure path into a tested invariant table; implement the missing preservation, fail-closed consent, pre-release accounting and loss-interval compaction semantics; run focused tests and both serialized repository gates; obtain a fresh adversarial security verdict; then, only if Actions is operational, land both repos, prove exact-SHA CI, deploy the schema-bearing control plane, re-enrol and prove a real attributed batch plus expiry. If Actions remains unavailable, refresh both annotated WIP tags and leave the complete change staged.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -209,6 +211,73 @@ The frozen design required a bounded owner query but did not freeze the response
 Wave 40 mandatory adversarial re-review: BLOCK with four Medium findings. (1) Any local pre-upload authorization persistence failure other than lock contention can be mapped to terminal refusal and delete an unsent immutable batch after zero HTTP bytes. (2) A valid disabled or shorter-expiry configuration whose local persistence fails is suppressed, so the cycle can continue under stale enabled consent. (3) The bounded admission drain clears work before durable recording and suppresses recorder errors, silently losing admitted records without durable loss accounting. (4) A valid 1024-entry loss ledger requires at least 5121 JSON nodes against the 4096-node limit; pendingBatch can then return nil forever because compaction starts only above 1024 entries. Proven sound in the same review: production control-plane authz and real HTTP refusal tests, quota/retention/replay, receiver structural bounds, and protected signing/tap exclusions. Focused Go endpoint-log and HTTP tests passed; both diffs passed git diff check; SwiftPM was not rerun by the reviewer.
 
 Concrete resume boundary: classify every local pre-upload authorization persistence failure as retryable and preserve the batch; stop publication whenever an authenticated configuration cannot be applied; retain, boundedly requeue, or durably account recorder failures; compact loss intervals until the complete envelope fits all generated structure limits. Add zero-body proofs for the first two failure paths, durable accounting proof for drain failures, and a maximum alternating-loss publication proof. Then rerun serialized gates and obtain a fresh adversarial security review before any commit, deploy, or endpoint proof.
+
+Wave 41 resumed after GitHub Actions remained in major outage at preflight. Work the whole pipeline as one invariant sweep before implementation: preserve every admitted record and unsent batch on non-HTTP failure; fail closed when authenticated consent cannot be durably applied; durably account genuine loss before release; and construct every envelope within generated structural limits while preserving publication liveness. Landing, exact-SHA CI, deploy and live proof remain check-then-branch on Actions recovery.
+
+## Wave 41 complete invariant sweep
+
+`P*` paths are in macos-agent; `C*` paths are in control-plane. PASS means source plus the named focused test exists; the integrated local repository gates are recorded separately. The sweep verdict is BLOCK because C19 and C20 require product/security authority before implementation.
+
+| ID | Path | Failure mode | Classification | Durable accounting | Exact test | Result |
+|---|---|---|---|---|---|---|
+| P1 | `EndpointLogStreaming.swift` | Expired or disabled consent continues publication | Consent fail-closed | No publication; retained batch intact | `configurationExpiry` | PASS |
+| P2 | `BrewMDMDaemonEndpointLogStreamComposition.swift` | Configuration refresh error permits upload | Consent fail-closed | Batch retained | `configurationRefreshFailuresFailClosed` | PASS |
+| P3 | same | Authenticated configuration cannot persist but stale consent remains usable | Consent fail-closed | No release before durable apply | `configurationPersistenceFailureFailsClosed` | PASS |
+| P4 | `EndpointLogStreaming.swift` | Corrupt or unsafe persisted state silently resets | State fail-closed | No fabricated sequence or batch state | `unsafePersistedStateFailsClosed` | PASS |
+| P5 | same | Persisted state write failure loses mutable state | Preserve/retry | Existing state retained; error surfaces | `injectedPersistenceFailuresPreserveState` | PASS |
+| P6 | `BrewMDMEndpointLog.swift` | Arbitrary local values reach the wire | Closed-vocabulary admission | Refused before admission | `sanitizedGzipAdmission` | PASS |
+| P7 | `EndpointLogStreaming.swift` | Local fields make one record oversize | Bounded admission | Refusal/loss, not malformed publication | `localFieldsCannotReachRecordOversize` | PASS |
+| P8 | same | Capacity eviction silently discards admitted records | Bounded-loss accounting | Evictions enter loss ledger | `deterministicCapacityEviction`, `bulkLossPreservesDroppedRecordCount` | PASS |
+| P9 | same | Cross-process outbox lock contention mutates state | Preserve/retry | No batch deletion or mutation | `contendedLockFailsClosed` | PASS |
+| P10 | same | Sequence overflow wraps or corrupts identity | Fail-closed | Existing state preserved | `sequenceOverflowPreservesState` | PASS |
+| P11 | same | Subsequent admission mutates a formed batch | Immutable-batch preservation | Frozen record/loss snapshot retained | `immutableBatchAndLossSnapshot` | PASS |
+| P12 | same | Local age expiry discards an unsent formed batch | Preserve/retry | Batch remains retryable; no synthetic loss | `generatedBoundsAndExpiry` | PASS |
+| P13 | same | Receipt retires the wrong loss snapshot | Exact receipt accounting | Only exact acknowledged snapshot retires | `outcomesAndExactAcknowledgement` | PASS |
+| P14 | same | Signing failure releases unsent batch | Preserve/retry | Immutable batch retained | `signingFailure` | PASS |
+| P15 | same | Producer forms envelope above generated node/depth limits | Structural-bound refusal | No malformed envelope emitted | `producerHonoursStructuralNodeBound` | PASS |
+| P16 | same | Alternating loss intervals exceed node bound and wedge publication | Bounded compaction/liveness | Compact intervals without losing count/coverage | `alternatingLossLedgerPublishesWithinGeneratedLimits` | PASS |
+| P17 | same | Gzip output one byte above ingress boundary discards batch | Backpressure/preserve | Batch retained | `signedGzipIngressBoundaryPreservesBatch` | PASS |
+| P18 | `BrewMDMDaemonEndpointLogStreamComposition.swift` | Generic local pre-upload failure is treated as server refusal | Preserve/retry | Zero-body failure retains batch | `genericPreUploadOutboxFailureRetriesWithoutBody` | PASS |
+| P19 | same | Contended pre-upload lock deletes immutable batch | Preserve/retry | Zero-body contention retains batch | `contendedPreUploadLockRetriesWithoutBody` | PASS |
+| P20 | same | Transport fails before body transmission | Preserve/retry | Batch remains pending | `zeroByteTransportFailurePreservesBatch` | PASS |
+| P21 | same | Malformed receipt releases batch | Preserve/retry | Batch remains pending | `malformedReceiptRetriesWithoutRelease` | PASS |
+| P22 | same | Authenticated terminal refusal omits loss accounting | Terminal release with accounting | Refusal durable before release | `authenticatedTerminalRefusalReleasesWithLoss` | PASS |
+| P23 | same | Receipt persistence failure advances sender state | Exact replay | Same immutable batch remains replayable | `receiptApplicationPersistenceFailureReplaysExactBatch` | PASS |
+| P24 | same | Dependency/session failure affects primary daemon work | Out-of-band retry | Batch preserved; primary work unaffected | `dependencyFailureRetriesWithoutDataLoss`, `expiryStopsAuthenticatedRetry` | PASS |
+| P25 | same | Saturated admission blocks logging or drops silently | Nonblocking bounded admission | Saturation recorded in durable loss ledger | `saturatedAdmissionIsDurableAndNonblocking` | PASS |
+| P26 | same | Recorder failure after drain clear loses records | Requeue before durable success | Uncommitted record suffix requeued | `recorderFailureRequeuesUntilDurableSuccess` | PASS |
+| P27 | same | Loss-drain failure after record success loses interval | Requeue before durable success | Uncommitted loss suffix requeued | `recordLossDrainFailureRequeuesLossAfterRecordSucceeds` | PASS |
+| P28 | same, `main.swift` | Setup/runtime failure ends optional stream permanently | Out-of-band bounded retry | No stream-state deletion; cancellation clean | `setupFailureIsOutOfBand`, `optionalEndpointLogFailuresRetryWithCappedBackoff`, `optionalEndpointLogRetryReturnsOnCancellation` | PASS |
+| C1 | `agent_endpoint_log_stream_routes.go` | Missing, stacked or wrong content encoding accepted | Strict transport admission | No database write | gzip/content-type route tests | PASS |
+| C2 | same | Compressed/decompressed body exceeds generated bound | Structural-bound refusal | No database write | exact compressed/decompressed-bound tests | PASS |
+| C3 | same | Invalid, concatenated or trailing gzip accepted | Strict transport admission | No database write | invalid/singleton gzip tests | PASS |
+| C4 | `service.go` | Envelope exceeds generated nodes/depth | Structural-bound refusal | No batch/record/loss/audit write | decoder structural-bound tests | PASS |
+| C5 | same | Invalid UTF-8 or unknown vocabulary reaches storage | Closed-vocabulary refusal | No commit | `TestAcceptRefusesIngressBytesAndInvalidUTF8BeforeCommit`, decoder vocabulary tests | PASS |
+| C6 | `agent_endpoint_log_stream_routes.go` | Missing/invalid agent authority accepted | Authentication refusal | No commit | malformed/header and bearer-authority tests | PASS |
+| C7 | `postgres.go` | Missing/inactive custody or unavailable state treated as enabled | Fail-closed authority | No commit; disabled/unavailable returned | `TestPostgresRepositoryResolveRefusesAbsentAndInactiveCustody`, `TestResolveGeneratesDisabledConfigurationForMissingStateAndFailsClosedForCorruptionOrUnavailableStorage` | PASS |
+| C8 | `service.go` | Invalid signature or digest mismatch commits | Integrity refusal | No commit | `TestAcceptRefusesSignatureBeforeCommit`, `TestAcceptRefusesPayloadAndLossDigestMismatchBeforeCommit` | PASS |
+| C9 | `postgres.go` | Partial batch/records/loss/receipt/audit commit | Atomic transaction | All or nothing | `TestPostgresRepositoryAcceptRollsBackBatchRecordsLossUsageReceiptAndAuditTogether` | PASS |
+| C10 | same | Quota race exceeds bounded storage | Quota refusal | No commit beyond quota | PostgreSQL quota tests | PASS |
+| C11 | same | Exact accepted replay ingested twice while identity retained | Idempotent replay | Existing receipt returned | `TestPostgresRepositoryAuthorizesPersistsAndReplaysAnImmutableBatch` | PASS while identity retained |
+| C12 | same | Exact refused replay changes disposition | Stable refusal replay | Existing refused receipt returned | PostgreSQL refusal/replay tests | PASS while identity retained |
+| C13 | same | Altered duplicate accepted as replay | Integrity refusal | No second commit | immutable-batch/altered-duplicate PostgreSQL tests | PASS |
+| C14 | owner route, `postgres.go` | Unauthorised configuration or partial audit | Service authz and atomic configure | Config/audit roll back together | production non-entitled configure HTTP test; `TestPostgresRepositoryConfigureRollsBackWhenAuditInsertFails` | PASS |
+| C15 | owner route, `postgres.go` | Unauthorised or silently truncated query | Service authz; fail-visible bound | Query audit rollback; `truncated` response | production non-entitled query HTTP test; bounded-query tests | PASS |
+| C16 | `postgres.go` | Incomplete repository receipt treated as accepted | Availability refusal | No release signal | `TestAcceptRejectsIncompleteRepositoryReceiptAsUnavailable` | PASS |
+| C17 | retention service/audit | Expired batches/refusals never purge | Retention execution | Delete records and receipts by class | `TestEndpointLogRetentionDeletesExpiredBatchesAndRefusalsByClass` | PASS; exposes C19 |
+| C18 | service and agent route | Transient custody/repository failure flattened to terminal refusal | Unavailable/retryable | No commit; client retries | `TestAcceptPreservesTransientCustodyFailure` | PASS |
+| C19 | `postgres.go`, retention service, migration 143 | Retention deletes the only replay identity, so a retained endpoint batch can later be re-ingested or receive a different refusal | Lifecycle idempotency gap | No replay tombstone survives retention | No retention-then-replay test | **BLOCK** |
+| C20 | owner route | Delayed/replayed enable regenerates relative expiry or overwrites a later disable | Consent concurrency/replay gap | Atomic write/audit has no revision, precondition or idempotency identity | No delayed-config-replay/revision test | **BLOCK** |
+
+Invariant verdicts: (1) producer preservation/accounting PASS locally, but end-to-end replay safety BLOCK on C19; (2) local authenticated-consent persistence is fail-closed, but Owner consent concurrency/replay BLOCK on C20; (3) out-of-band bounded admission PASS; (4) generated structural bounds and producer liveness PASS.
+
+Concrete resume boundary: freeze and authorise the smallest durable replay identity that survives accepted/refused retention, plus Owner configuration concurrency semantics (revision/precondition and/or idempotency identity, including stale enable after later disable). Add retention-then-replay and delayed-config-replay tests, rerun focused suites and both repository gates, then repeat the mandatory adversarial security review. No protocol cut or consent/replay product semantics may be inferred in this lane.
+
+## Wave 41 security-review correction to C19
+
+The invariant sweep initially classified C19 as a present BLOCK. The frozen security review disproved that reachability claim for the only authorised production mode. Diagnostic configuration lasts at most 86,400 seconds; diagnostic replay identity is retained for 604,800 seconds; every publication cycle refreshes authenticated configuration before reading a pending batch; and applying expired or disabled diagnostic configuration removes the batch. Retry authority therefore ends at least six days before replay identity can be retained away. C19 is **PASS for the current reachable diagnostic lifecycle**. Audit mode has no authorised configure path; before one is exposed, freeze whether expired audit batches retire locally or replay tombstones survive the maximum retry lifetime. That is a future-contract question, not a current finding.
+
+Mandatory adversarial security verdict: **BLOCK**, with one Medium finding, C20 only. A delayed authenticated Owner enable request can arrive after a later disable, calculate a fresh relative expiry, and unconditionally overwrite the disable because configuration has no revision or expected-revision precondition. Resume at C20: freeze a monotonic revision or opaque ETag and an atomic expected-revision precondition; add stale-enable-after-disable and lost-response retry tests asserting no state, expiry, or audit mutation; rerun both gates and repeat security review before commit or deploy.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -223,4 +292,8 @@ Wave 39 parked Tier 1 on an adversarial security BLOCK. The implementation and g
 Security-review addendum: the resume boundary has four findings, not three; the unbounded pre-outbox Task backlog is also blocking.
 
 Wave 40 closed the prior four findings and passed both repository gates locally, but the mandatory integrated adversarial re-review BLOCKED on four new Medium data-loss, consent, and publication-liveness findings. No BMA-0003 source was committed or deployed, and no real attributed batch reached the control plane. The full Wave 40 WIP remains staged in both consumer worktrees at the recorded resume boundary.
+
+Wave 41 completed the cross-pipeline invariant sweep and the integrated implementation passes both local repository gates, but the mandatory review boundary remains blocked before landing. The implementation closes all four Wave 40 findings and every enumerated producer path is covered by a named test. Two cross-lifecycle security contracts remain unfrozen: retention deletes the only accepted/refused replay identity, and Owner configuration has no revision/precondition or idempotency identity to reject delayed stale consent updates. No BMA-0003 source was committed or deployed, and no real attributed batch reached the control plane. Resume only after C19/C20 semantics are authorised and tested, then repeat the adversarial review before commit, exact-SHA CI, schema-bearing stage deploy, re-enrolment and live proof.
+
+Correction to the preceding Wave 41 summary: the security review proved C19 is PASS for the current diagnostic lifecycle because retry authority expires at least six days before replay identity retention. The final security verdict remains BLOCK on C20 alone: delayed stale Owner enable can reverse a later disable without a revision/precondition. Resume at C20 only.
 <!-- SECTION:FINAL_SUMMARY:END -->
