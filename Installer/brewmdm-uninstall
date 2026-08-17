@@ -89,7 +89,4 @@ remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-appl
 remove_and_prove_absent "/private/var/db/brewmdm/endpoint-update-apply-failure-v1.json"
 remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.lock"
 remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp"
-remove_and_prove_absent "/private/var/db/brewmdm/endpoint-log-stream.v1.json"
-remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.lock"
-remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.tmp"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"

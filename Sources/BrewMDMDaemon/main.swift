@@ -2,7 +2,6 @@ import BrewMDMDaemon
 import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMDiagnostics
-import BrewMDMEndpointLogStreaming
 import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
@@ -42,14 +41,10 @@ do {
 }
 
 let statusStore = BrewMDMDaemonStatusStore()
-let endpointLogRecorder = BrewMDMEndpointLogStreamRecorderCell()
-let endpointLogger = BrewMDMEndpointLogStreamingLogger(
-  base: DarwinDiagnosticsLevelLogger(
-    component: .daemon,
-    base: BrewMDMSystemEndpointLogger(),
-    now: currentUnixSeconds
-  ),
-  recorder: endpointLogRecorder
+let endpointLogger = DarwinDiagnosticsLevelLogger(
+  component: .daemon,
+  base: BrewMDMSystemEndpointLogger(),
+  now: currentUnixSeconds
 )
 endpointLogger.record(.init(component: .daemon, event: .daemonStarted))
 endpointLogger.record(.init(
@@ -246,16 +241,6 @@ Task {
   await inventoryChangeMonitor.publishStartupInventory()
   let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
   let deviceFactsTask = Task { await publishDeviceFacts(deviceFactsReporter) }
-  // Endpoint-log setup has its own optional task. Descriptor/key/outbox work
-  // cannot delay policy convergence, startup inventory, or operation handling.
-  let endpointLogStreamTask = Task {
-    await runEndpointLogStream(
-      recorder: endpointLogRecorder,
-      keyProvider: deviceIdentityKeyProvider,
-      custodian: custodian,
-      statusStore: statusStore
-    )
-  }
   let endpointUpdateTask = Task {
     await BrewMDMDaemonEndpointUpdateComposition(
       agentVersion: agentVersion,
@@ -279,8 +264,6 @@ Task {
   ).run()
   endpointUpdateTask.cancel()
   await endpointUpdateTask.value
-  endpointLogStreamTask.cancel()
-  await endpointLogStreamTask.value
   deviceFactsTask.cancel()
   await deviceFactsTask.value
   inventoryChangeTask.cancel()
@@ -295,69 +278,6 @@ withExtendedLifetime(
 private func currentUnixSeconds() -> UInt64 {
   let seconds = Date().timeIntervalSince1970
   return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
-}
-
-private func currentUnixNanoseconds() -> UInt64 {
-  let nanoseconds = Date().timeIntervalSince1970 * 1_000_000_000
-  return nanoseconds >= 0 && nanoseconds <= Double(UInt64.max)
-    ? UInt64(nanoseconds.rounded(.down)) : 0
-}
-
-private func runEndpointLogStream(
-  recorder: BrewMDMEndpointLogStreamRecorderCell,
-  keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider,
-  custodian: BrewMDMEnrollmentCustodian,
-  statusStore: BrewMDMDaemonStatusStore
-) async {
-  await runOptionalEndpointLogStream {
-    let signingKey = try await keyProvider.loadOrCreateSigningKey()
-    let outbox = try EndpointLogStreamOutbox(
-      location: BrewMDMEndpointLogStreamStore.location,
-      signingKey: signingKey
-    )
-    await recorder.install(
-      await outbox.makeRecorder(
-        now: currentUnixSeconds,
-        unixNanoseconds: currentUnixNanoseconds
-      )
-    )
-    let origin = try await endpointLogReportingOrigin(custodian)
-    let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-    await BrewMDMDaemonEndpointLogStreamComposition(
-      outbox: outbox,
-      sessionAcquirer: custodian,
-      transport: transport,
-      statusStore: statusStore,
-      now: currentUnixSeconds
-    ).run()
-  }
-}
-
-private func endpointLogReportingOrigin(
-  _ custodian: BrewMDMEnrollmentCustodian
-) async throws -> URL {
-  var retrySeconds = UInt64(EndpointLogStreamLimitsV1.retryInitialDelaySeconds)
-  while !Task.isCancelled {
-    do {
-      return try await custodian.reportingOrigin()
-    } catch let error as DeviceSessionAcquisitionError {
-      switch error {
-      case .cancelled:
-        throw CancellationError()
-      case .terminal:
-        throw error
-      case .retryable(let retryAfter):
-        let delay = max(retrySeconds, retryAfter?.delaySeconds ?? 0)
-        let doubled = retrySeconds.multipliedReportingOverflow(by: 2)
-        retrySeconds = min(
-          doubled.overflow ? .max : doubled.partialValue,
-          UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds)
-        )
-        try await Task.sleep(for: .seconds(Int64(delay)))
-      }
-    }
-  }
-  throw CancellationError()
 }
 
 private func publishDeviceFacts(_ reporter: DeviceFactsReportClient) async {

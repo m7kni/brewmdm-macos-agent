@@ -23,15 +23,6 @@ public protocol AgentHTTPTransport: Sendable {
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 
-  func endpointLogStreamConfiguration(
-    credential: DeviceSessionCredential
-  ) async throws -> AgentHTTPResponse
-
-  func endpointLogBatch(
-    body: Data,
-    credential: DeviceSessionCredential
-  ) async throws -> AgentHTTPResponse
-
   func containment(
     body: Data,
     credential: DeviceSessionCredential
@@ -74,20 +65,6 @@ extension AgentHTTPTransport {
     throw AgentHTTPTransportError.invalidRequest
   }
   public func deviceFacts(
-    body: Data,
-    credential _: DeviceSessionCredential
-  ) async throws -> AgentHTTPResponse {
-    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
-    throw AgentHTTPTransportError.invalidRequest
-  }
-
-  public func endpointLogStreamConfiguration(
-    credential _: DeviceSessionCredential
-  ) async throws -> AgentHTTPResponse {
-    throw AgentHTTPTransportError.invalidRequest
-  }
-
-  public func endpointLogBatch(
     body: Data,
     credential _: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {

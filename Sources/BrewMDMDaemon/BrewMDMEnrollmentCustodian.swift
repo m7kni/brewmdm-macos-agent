@@ -120,8 +120,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                     recentOperation: self.snapshot.recentOperation,
                     operationHistory: self.snapshot.operationHistory,
                     installedVersions: self.snapshot.installedVersions,
-                    administratorContact: self.snapshot.administratorContact,
-                    endpointLogStream: self.snapshot.endpointLogStream
+                    administratorContact: self.snapshot.administratorContact
                   )
             else {
                 self.snapshot = snapshot
@@ -143,8 +142,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 recentOperation: snapshot.recentOperation,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: snapshot.installedVersions,
-                administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                administratorContact: snapshot.administratorContact
             )
         }
     }
@@ -164,8 +162,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 recentOperation: snapshot.recentOperation,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: snapshot.installedVersions,
-                administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                administratorContact: snapshot.administratorContact
             )
         }
     }
@@ -185,8 +182,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 recentOperation: recent,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: snapshot.installedVersions,
-                administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                administratorContact: snapshot.administratorContact
             )
         }
     }
@@ -203,8 +199,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 recentOperation: snapshot.recentOperation,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: versions,
-                administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                administratorContact: snapshot.administratorContact
             )
         }
     }
@@ -225,28 +220,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: contact.map {
                     BrewMDMDaemonAdministratorContact(email: $0.email)
-                },
-                endpointLogStream: snapshot.endpointLogStream
-            )
-        }
-    }
-
-    package func recordEndpointLogStream(
-        _ endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
-    ) throws {
-        try replace { snapshot in
-            try BrewMDMDaemonStatusSnapshot.status(
-                state: snapshot.state,
-                blockingReason: snapshot.blockingReason,
-                lastCheckInAt: snapshot.lastCheckInAt,
-                compliance: snapshot.compliance,
-                complianceOutcome: snapshot.complianceOutcome,
-                activeOperation: snapshot.activeOperation,
-                recentOperation: snapshot.recentOperation,
-                operationHistory: snapshot.operationHistory,
-                installedVersions: snapshot.installedVersions,
-                administratorContact: snapshot.administratorContact,
-                endpointLogStream: endpointLogStream
+                }
             )
         }
     }
@@ -267,8 +241,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 recentOperation: operations.recent,
                 operationHistory: operations.history.filter(\.state.isTerminal),
                 installedVersions: stored.installedVersions,
-                administratorContact: stored.administratorContact,
-                endpointLogStream: stored.endpointLogStream
+                administratorContact: stored.administratorContact
               )
         else {
             return stored

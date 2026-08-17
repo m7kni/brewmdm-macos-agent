@@ -44,9 +44,6 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let dependencyEdgesPath = "/api/v1/agent/dependency-edges"
   private static let customAttributesPath = "/api/v1/agent/custom-attributes"
   private static let deviceFactsPath = "/agent/v1/device-facts"
-  private static let endpointLogStreamConfigurationPath =
-    "/agent/v1/endpoint-log-stream/configuration"
-  private static let endpointLogBatchPath = "/agent/v1/endpoint-log-stream/batches"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let commandAnalyticsPath = "/agent/v1/command-analytics"
   private static let userOriginCommandAnalyticsPath = "/agent/v1/command-analytics/user-origin"
@@ -69,7 +66,6 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let dependencyEdgesBodyLimit = Int(HomebrewDependencyEdgesLimitsV1.outerIngressBytes)
   private static let customAttributesBodyLimit = Int(CustomAttributesLimitsV1.outerIngressBytes)
   private static let deviceFactsBodyLimit = Int(DeviceFactsLimitsV1.outerIngressBytes)
-  private static let endpointLogStreamBodyLimit = Int(EndpointLogStreamLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let commandAnalyticsBodyLimit = Int(BrewCommandTelemetryLimitsV1.outerIngressBytes)
   private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
@@ -196,37 +192,6 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body: body,
       bodyLimit: Self.deviceFactsBodyLimit,
       path: Self.deviceFactsPath,
-      idempotencyKey: nil,
-      credential: credential
-    )
-  }
-
-  public func endpointLogStreamConfiguration(
-    credential: DeviceSessionCredential
-  ) async throws -> AgentHTTPResponse {
-    try await send(
-      method: "GET",
-      body: Data(),
-      bodyLimit: 0,
-      responseBodyLimit: Self.endpointLogStreamBodyLimit,
-      path: Self.endpointLogStreamConfigurationPath,
-      sendsJSON: false,
-      idempotencyKey: nil,
-      credential: credential
-    )
-  }
-
-  public func endpointLogBatch(
-    body: Data,
-    credential: DeviceSessionCredential
-  ) async throws -> AgentHTTPResponse {
-    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
-    return try await send(
-      body: body,
-      bodyLimit: Self.endpointLogStreamBodyLimit,
-      responseBodyLimit: Self.endpointLogStreamBodyLimit,
-      path: Self.endpointLogBatchPath,
-      contentEncoding: "gzip",
       idempotencyKey: nil,
       credential: credential
     )
@@ -726,7 +691,6 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     path: String,
     queryItems: [URLQueryItem] = [],
     sendsJSON: Bool = true,
-    contentEncoding: String? = nil,
     idempotencyKey: String?,
     credential: DeviceSessionCredential?,
     timeoutInterval: TimeInterval = 30,
@@ -745,9 +709,6 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     request.timeoutInterval = timeoutInterval
     if sendsJSON {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    }
-    if let contentEncoding {
-      request.setValue(contentEncoding, forHTTPHeaderField: "Content-Encoding")
     }
     if let body {
       request.httpBody = body

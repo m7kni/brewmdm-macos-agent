@@ -168,7 +168,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         self = .httpStatus(status)
     }
 
-    package var value: String {
+    fileprivate var value: String {
         switch self {
         case .concurrentRun: "concurrent-run"
         case .bindingConflict: "binding-conflict"

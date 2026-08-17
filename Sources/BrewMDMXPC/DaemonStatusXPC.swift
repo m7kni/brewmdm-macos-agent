@@ -27,52 +27,6 @@ public enum BrewMDMDaemonComplianceState: String, Equatable, Sendable {
   case nonCompliant = "non-compliant"
 }
 
-public enum BrewMDMDaemonEndpointLogStreamState: String, Equatable, Sendable {
-  case disabled
-  case enabled
-  case expired
-}
-
-public struct BrewMDMDaemonEndpointLogStreamStatus: Equatable, Sendable {
-  public let state: BrewMDMDaemonEndpointLogStreamState
-  public let expiresAt: UInt64?
-  public let deliveryHealth: EndpointLogDeliveryHealthStateV1
-  public let lastAcknowledgedSequence: UInt64
-
-  public init(
-    state: BrewMDMDaemonEndpointLogStreamState,
-    expiresAt: UInt64? = nil,
-    deliveryHealth: EndpointLogDeliveryHealthStateV1 = .healthy,
-    lastAcknowledgedSequence: UInt64 = 0
-  ) throws {
-    let stateHasExpectedExpiry: Bool
-    switch state {
-    case .disabled:
-      stateHasExpectedExpiry = expiresAt == nil
-    case .enabled, .expired:
-      stateHasExpectedExpiry = expiresAt != nil
-    }
-    guard
-      stateHasExpectedExpiry,
-      expiresAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds }) ?? true
-    else {
-      throw BrewMDMDaemonStatusError.invalidSnapshot
-    }
-    self.state = state
-    self.expiresAt = expiresAt
-    self.deliveryHealth = deliveryHealth
-    self.lastAcknowledgedSequence = lastAcknowledgedSequence
-  }
-
-  public static let disabled = try! Self(state: .disabled)
-
-  public var health: EndpointLogDeliveryHealthStateV1 { deliveryHealth }
-
-  public var lastAcknowledgedSequenceString: String {
-    String(lastAcknowledgedSequence)
-  }
-}
-
 public enum BrewMDMDaemonOperationState: String, Equatable, Sendable {
   case offered
   case running
@@ -161,7 +115,6 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let operationHistory: [BrewMDMDaemonOperationSummary]
   public let installedVersions: [BrewMDMDaemonInstalledVersion]
   public let administratorContact: BrewMDMDaemonAdministratorContact?
-  public let endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
 
   public init(state: BrewMDMDaemonStatusState) {
     precondition(state != .awaitingApproval && state != .enrolledNotConverging)
@@ -180,7 +133,6 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory = []
     installedVersions = []
     administratorContact = nil
-    endpointLogStream = .disabled
   }
 
   public static func enrolled(
@@ -191,8 +143,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     recentOperation: BrewMDMDaemonOperationSummary?,
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
-    administratorContact: BrewMDMDaemonAdministratorContact? = nil,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .disabled
+    administratorContact: BrewMDMDaemonAdministratorContact? = nil
   ) throws -> Self {
     try status(
       state: .enrolled,
@@ -203,8 +154,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       recentOperation: recentOperation,
       operationHistory: operationHistory,
       installedVersions: installedVersions,
-      administratorContact: administratorContact,
-      endpointLogStream: endpointLogStream
+      administratorContact: administratorContact
     )
   }
 
@@ -233,8 +183,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     recentOperation: BrewMDMDaemonOperationSummary?,
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
-    administratorContact: BrewMDMDaemonAdministratorContact? = nil,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .disabled
+    administratorContact: BrewMDMDaemonAdministratorContact? = nil
   ) throws -> Self {
     guard state != .awaitingApproval,
       (state == .enrolledNotConverging) == (blockingReason != nil),
@@ -264,8 +213,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       recentOperation: recentOperation,
       operationHistory: operationHistory,
       installedVersions: installedVersions,
-      administratorContact: administratorContact,
-      endpointLogStream: endpointLogStream
+      administratorContact: administratorContact
     )
   }
 
@@ -328,7 +276,6 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory = []
     installedVersions = []
     administratorContact = nil
-    endpointLogStream = .disabled
   }
 
   private init(
@@ -341,8 +288,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     recentOperation: BrewMDMDaemonOperationSummary?,
     operationHistory: [BrewMDMDaemonOperationSummary],
     installedVersions: [BrewMDMDaemonInstalledVersion],
-    administratorContact: BrewMDMDaemonAdministratorContact?,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
+    administratorContact: BrewMDMDaemonAdministratorContact?
   ) {
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -359,7 +305,6 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     self.operationHistory = operationHistory
     self.installedVersions = installedVersions
     self.administratorContact = administratorContact
-    self.endpointLogStream = endpointLogStream
   }
 }
 
@@ -681,18 +626,6 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       of: NSString.self,
       forKey: "complianceOutcome"
     ) as String?
-    let rawEndpointLogStreamState = coder.decodeObject(
-      of: NSString.self,
-      forKey: "endpointLogStream.state"
-    ) as String?
-    let rawEndpointLogDeliveryHealth = coder.decodeObject(
-      of: NSString.self,
-      forKey: "endpointLogStream.deliveryHealth"
-    ) as String?
-    let rawEndpointLogLastAcknowledgedSequence = coder.decodeObject(
-      of: NSString.self,
-      forKey: "endpointLogStream.lastAcknowledgedSequence"
-    ) as String?
     guard
       let identifier = coder.decodeObject(
         of: NSUUID.self,
@@ -714,46 +647,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       let activeOperation = Self.decodeOperation(coder, prefix: "activeOperation"),
       let recentOperation = Self.decodeOperation(coder, prefix: "recentOperation"),
       let operationHistory = Self.decodeOperationHistory(coder),
-      let installedVersions = Self.decodeInstalledVersions(coder),
-      let rawEndpointLogStreamState,
-      let endpointLogStreamState = BrewMDMDaemonEndpointLogStreamState(
-        rawValue: rawEndpointLogStreamState
-      ),
-      let rawEndpointLogDeliveryHealth,
-      let endpointLogDeliveryHealth = EndpointLogDeliveryHealthStateV1(
-        rawValue: rawEndpointLogDeliveryHealth
-      ),
-      let rawEndpointLogLastAcknowledgedSequence,
-      let endpointLogLastAcknowledgedSequence = Self.decodeCanonicalUInt64(
-        rawEndpointLogLastAcknowledgedSequence
-      )
-    else {
-      return nil
-    }
-    let endpointLogStreamExpiresAt: UInt64?
-    if coder.containsValue(forKey: "endpointLogStream.expiresAt") {
-      guard
-        let rawEndpointLogStreamExpiresAt = coder.decodeObject(
-          of: NSNumber.self,
-          forKey: "endpointLogStream.expiresAt"
-        ),
-        let decodedEndpointLogStreamExpiresAt = Self.decodeCanonicalUInt64(
-          rawEndpointLogStreamExpiresAt
-        )
-      else {
-        return nil
-      }
-      endpointLogStreamExpiresAt = decodedEndpointLogStreamExpiresAt
-    } else {
-      endpointLogStreamExpiresAt = nil
-    }
-    guard
-      let endpointLogStream = try? BrewMDMDaemonEndpointLogStreamStatus(
-        state: endpointLogStreamState,
-        expiresAt: endpointLogStreamExpiresAt,
-        deliveryHealth: endpointLogDeliveryHealth,
-        lastAcknowledgedSequence: endpointLogLastAcknowledgedSequence
-      )
+      let installedVersions = Self.decodeInstalledVersions(coder)
     else {
       return nil
     }
@@ -791,8 +685,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         activeOperation == nil,
         recentOperation == nil,
         operationHistory.isEmpty,
-        administratorContact == nil,
-        endpointLogStream == .disabled
+        administratorContact == nil
       else {
         return nil
       }
@@ -822,8 +715,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           recentOperation: recentOperation,
           operationHistory: operationHistory,
           installedVersions: installedVersions,
-          administratorContact: administratorContact,
-          endpointLogStream: endpointLogStream
+          administratorContact: administratorContact
         )
       else {
         return nil
@@ -847,39 +739,12 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     Self.encodeOperationHistory(snapshot.operationHistory, coder: coder)
     Self.encodeInstalledVersions(snapshot.installedVersions, coder: coder)
     coder.encode(snapshot.administratorContact?.email as NSString?, forKey: "administratorContact.email")
-    coder.encode(
-      snapshot.endpointLogStream.state.rawValue as NSString,
-      forKey: "endpointLogStream.state"
-    )
-    coder.encode(
-      snapshot.endpointLogStream.deliveryHealth.rawValue as NSString,
-      forKey: "endpointLogStream.deliveryHealth"
-    )
-    coder.encode(
-      snapshot.endpointLogStream.lastAcknowledgedSequenceString as NSString,
-      forKey: "endpointLogStream.lastAcknowledgedSequence"
-    )
-    if let expiresAt = snapshot.endpointLogStream.expiresAt {
-      coder.encode(NSNumber(value: expiresAt), forKey: "endpointLogStream.expiresAt")
-    }
     if snapshot.state == .awaitingApproval {
       coder.encode(snapshot.verificationURI as NSString?, forKey: "verificationURI")
       coder.encode(snapshot.locatorCode as NSString?, forKey: "locatorCode")
       coder.encode(snapshot.expiresAt.map(NSNumber.init(value:)), forKey: "expiresAt")
       coder.encode(snapshot.locatorRotated, forKey: "locatorRotated")
     }
-  }
-
-  private static func decodeCanonicalUInt64(_ number: NSNumber) -> UInt64? {
-    guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-    let raw = number.stringValue
-    guard let value = UInt64(raw), String(value) == raw else { return nil }
-    return value
-  }
-
-  private static func decodeCanonicalUInt64(_ raw: String) -> UInt64? {
-    guard let value = UInt64(raw), String(value) == raw else { return nil }
-    return value
   }
 
   private static func decodeOperation(

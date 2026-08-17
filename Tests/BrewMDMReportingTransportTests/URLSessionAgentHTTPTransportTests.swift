@@ -9,57 +9,6 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
-  @Test("endpoint log streaming uses the fixed authenticated GET and gzip POST routes")
-  func endpointLogStreamingWireContract() async throws {
-    let responseHeaders = ["Content-Type": "application/json", "Cache-Control": "no-store"]
-    AgentHTTPStubURLProtocol.reset(
-      defaultPlan: .http(statusCode: 200, headers: responseHeaders, bodyChunks: [Data("{}".utf8)])
-    )
-    defer { AgentHTTPStubURLProtocol.reset() }
-    let transport = try makeTransport()
-    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
-    let batch = Data(repeating: 7, count: Int(EndpointLogStreamLimitsV1.outerIngressBytes))
-
-    _ = try await transport.endpointLogStreamConfiguration(credential: credential)
-    _ = try await transport.endpointLogBatch(body: batch, credential: credential)
-
-    let requests = AgentHTTPStubURLProtocol.capturedRequests()
-    #expect(requests.map(\.method) == ["GET", "POST"])
-    #expect(requests.map(\.path) == [
-      "/agent/v1/endpoint-log-stream/configuration",
-      "/agent/v1/endpoint-log-stream/batches",
-    ])
-    #expect(requests[0].body.isEmpty)
-    #expect(requests[0].contentType == nil)
-    #expect(requests[0].contentEncoding == nil)
-    #expect(requests[1].body == batch)
-    #expect(requests[1].contentType == "application/json")
-    #expect(requests[1].contentEncoding == "gzip")
-    #expect(requests.allSatisfy { $0.idempotencyKey == nil })
-  }
-
-  @Test("endpoint log streaming enforces the generated request and response bounds")
-  func endpointLogStreamingBounds() async throws {
-    AgentHTTPStubURLProtocol.reset(
-      defaultPlan: .http(statusCode: 200, bodyChunks: [
-        Data(repeating: 1, count: Int(EndpointLogStreamLimitsV1.outerIngressBytes) + 1),
-      ])
-    )
-    defer { AgentHTTPStubURLProtocol.reset() }
-    let transport = try makeTransport()
-    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
-
-    await #expect(throws: AgentHTTPTransportError.requestTooLarge) {
-      _ = try await transport.endpointLogBatch(
-        body: Data(repeating: 0, count: Int(EndpointLogStreamLimitsV1.outerIngressBytes) + 1),
-        credential: credential
-      )
-    }
-    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
-      _ = try await transport.endpointLogStreamConfiguration(credential: credential)
-    }
-  }
-
   @Test("user-origin command telemetry and status use their frozen authenticated routes")
   func userOriginCommandAnalyticsWireContract() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, headers: [:], bodyChunks: []))
