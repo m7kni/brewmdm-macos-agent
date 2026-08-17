@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-17 15:06'
+updated_date: '2026-08-17 16:08'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `b0d76d8`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `77352ed`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -389,7 +389,11 @@ ID from an earlier wave's notes is stale.
 - `device_homebrew_inventory_current_packages.facts` is jsonb holding the whole package record —
   including `installed[].installedOnRequest`, which is on the wire, already stored, and queried by
   nothing.
-- **No dependency edges exist anywhere**: no table, no column, no protocol field.
+- **"No dependency edges exist anywhere" was WRONG — corrected 2026-08-17.**
+  `db/schema/105_dependency_edges.sql` defines observation, head and current-projection tables, and
+  `internal/dependencyedge/service.go` ingests the protocol document into them. These are endpoint
+  observations of declared and installed edges; they are retention or demand evidence, not
+  upstream-authoritative dependency closure for mirror materialisation.
 - **"No device facts exist" was WRONG — corrected 2026-08-17.** The claim was attractive because
   `db/schema/81_device_metadata.sql` really *is* custodian assignments and operator notes only, and
   reading that file confirms the belief. But device facts are a **different** schema and they are
