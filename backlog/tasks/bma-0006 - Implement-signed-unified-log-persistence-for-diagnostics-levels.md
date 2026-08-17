@@ -1,11 +1,11 @@
 ---
 id: BMA-0006
 title: Implement signed unified-log persistence for diagnostics levels
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-16 21:04'
+updated_date: '2026-08-17 00:55'
 labels:
   - design-approved
   - diagnostics
@@ -91,6 +91,14 @@ Concrete resume boundary: begin from the unchanged macos-agent product source at
 Wave 38 implementation preflight found a blocking authority-contract gap before source edits. The pinned protocol defines a standalone signed directive, but no control-plane route, macOS consumer route, daemon producer, local handoff path/format/ownership/lifecycle, or independently anchored root trust projection exists. Existing policy trust and enrollment binding state are service-account-owned and cannot safely become root authority; reusing them would let the lower-privilege account replace the trust anchor and signed bytes together. Decision taken while Rob was unavailable: do not invent a file authority channel or weaken ownership checks. Proposed resume boundary is a security-reviewed end-to-end contract freezing delivery bytes and route, producer, fixed handoff path/mode/atomic lifecycle, independent root anchor, and revision/epoch/replay/expiry transitions without touching effective-policy signing, the root helper, or the protocol pin. A mandatory security reviewer will now return the lane verdict.
 
 Wave 38 mandatory security review verdict: BLOCK. The standalone signed directive has no control-plane producer or authenticated delivery route, no daemon producer/runtime verifier, no fixed service-to-root handoff contract, and no independently anchored root trust projection. Existing policy trust and enrollment state are service-account-owned; adapting root to trust them would allow the lower-privilege account to replace the enrollment binding, policy root and signed bytes together. The endpoint-update precedent is not reusable because diagnostics has no compiled/root-owned trust root or revision floor. No source was edited and no build or endpoint work ran for this lane. Resume only after a security-reviewed design addendum freezes exact delivery bytes/route and producer; an independently authenticated root trust projection binding instance/device/baseline/key epoch/revision; signed key transitions and revocation/re-enrollment semantics; a fixed bounded no-follow atomic handoff slot and lifecycle; strict root validation/replay/expiry rules; root-owned revision/applied state; package ordering and reset behavior. This preserves the fences: no effective-policy verifier change, root-helper expansion, protocol repin or new Mach service.
+
+## Wave 39 authority-delivery addendum authored
+
+The design addendum is now in docs/unified-log-persistence-design.md. It freezes a separate variant-compiled diagnostics projection authority with OpenBao-held signing custody; a device-session-authenticated fixed delivery route and sole control-plane producer; exact signed projection frames and canonical bytes; a bounded fixed no-follow atomic service-to-root slot; independent root validation, replay floors, root-owned state, signed policy-key transitions, revocation and re-enrollment; and install, upgrade, downgrade, reset, and uninstall ordering.
+
+The addendum explicitly requires a future reviewed protocol cut before implementation. Wave 39 makes no protocol, package, launchd, root-helper, effective-policy, host, or endpoint change for this task. Documentation validation used git diff --check; no source test was appropriate for this design-only change. Mandatory adversarial review is next.
+
+Wave 39 mandatory adversarial design review verdict: BLOCK. Finding 1, high: first bootstrap is not independently device-bound; a fresh root owner can accept a variant-valid projection copied from another endpoint because it has no root-held local bootstrap identity. Freeze a root-created or installer-provisioned per-endpoint binding in the signed frames, including rotation and re-enrolment lifecycle. Finding 2, high: root state keeps only the active key fingerprint and revoked-set digest, which cannot verify the next old-root transition or prove monotonic revoked-set growth; its whole-record digest is undefined and self-referential. Freeze canonical digest-excluded state bytes and persist the bounded active public key plus complete revoked set, or equivalent authenticated proofs. Finding 3, high: the producer signs an exact prior root-state digest it cannot observe because the state is root-only, root has no network, and no acknowledgement exists. Missed delivery or failed publication makes later revocation or re-enrolment bind the wrong predecessor. Freeze a bounded authenticated state receipt and recovery mechanism, or a projection chain that can advance from any permitted root floor without trusting service-owned state. Finding 4, medium: schema and wrapper member names, kind byte mapping, reset/current prior-digest semantics, lifetime bounds, overlap-key identity and retirement floor, canonical root-state digest bytes, and clock-rollback high-water state remain unfrozen. The fixed no-follow slot, dual-signature intent, package ordering, cleanup, variant-derived identifiers, and stated fences were otherwise sound. Resume only by revising the addendum to close all four findings and repeating the adversarial design review. No implementation, protocol, package, host, endpoint, or effective-policy change is authorised by this artifact.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -99,4 +107,6 @@ Wave 38 mandatory security review verdict: BLOCK. The standalone signed directiv
 Parked unstarted because Wave 37 hit its campaign-wide signing-boundary stop in BMA-0003. BMA-0006 remains wholly unimplemented and unreviewed; resume from the recorded plan and require the mandatory security verdict before completion.
 
 Wave 38 parked at the mandatory security gate with verdict BLOCK. Preflight and adversarial review proved the approved fixed-purpose LaunchDaemon lacks a safe producer-to-root authority contract in the pinned source. No BMA-0006 product source, package, host or endpoint changed. Resume at the security-reviewed end-to-end contract recorded in the implementation notes.
+
+Wave 39 produced the requested authority-delivery addendum and stopped at its mandatory adversarial review with verdict BLOCK. The addendum remains design-only and BMA-0006 remains wholly unimplemented. Resume by closing the four recorded bootstrap-binding, root-state, producer-recovery, and exact-byte/clock findings, then repeat the adversarial review before any protocol cut or implementation.
 <!-- SECTION:FINAL_SUMMARY:END -->
