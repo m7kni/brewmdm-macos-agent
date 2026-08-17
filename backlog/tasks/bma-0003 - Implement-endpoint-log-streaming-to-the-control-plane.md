@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 11:22'
+updated_date: '2026-08-17 14:22'
 labels:
   - observability
   - log-streaming
@@ -201,6 +201,14 @@ The bar this task has missed three waves running is unchanged: **a real attribut
 Wave 40 preflight matched the recorded dirty worktrees and exact CI-green heads. Routing correction: the goal names EXECUTION as Terra/medium, but generated doc-0001 Appendix A resolves fully specified EXECUTION to Luna/max; the profile is authoritative, so implementation uses the pinned brewmdm_lane_worker route and security review remains Sol/high.
 
 Wave 40 root decision while Rob was unavailable: endpoint-log Query requires authz.DiagnosticsManage, matching Configure and the existing diagnostics service's GET/read paths. FleetRead is granted to every current role and would not establish the task's non-entitled-user boundary for sensitive diagnostic logs. A later audit class may add a separately reviewed read capability; it does not broaden this diagnostic stream now.
+
+## Wave 40 unavailable-owner decision: bounded query disclosure
+
+The frozen design required a bounded owner query but did not freeze the response shape at the 1,000-record cap. A silent cap would make evidence omission indistinguishable from a complete result. Root therefore froze a required `truncated` boolean: the repository fetches cap+1 rows, returns at most 1,000, and sets `truncated=true` exactly when row 1,001 exists. This is a low-level fail-visible API decision taken while Rob was unavailable; pagination remains outside this lane.
+
+Wave 40 mandatory adversarial re-review: BLOCK with four Medium findings. (1) Any local pre-upload authorization persistence failure other than lock contention can be mapped to terminal refusal and delete an unsent immutable batch after zero HTTP bytes. (2) A valid disabled or shorter-expiry configuration whose local persistence fails is suppressed, so the cycle can continue under stale enabled consent. (3) The bounded admission drain clears work before durable recording and suppresses recorder errors, silently losing admitted records without durable loss accounting. (4) A valid 1024-entry loss ledger requires at least 5121 JSON nodes against the 4096-node limit; pendingBatch can then return nil forever because compaction starts only above 1024 entries. Proven sound in the same review: production control-plane authz and real HTTP refusal tests, quota/retention/replay, receiver structural bounds, and protected signing/tap exclusions. Focused Go endpoint-log and HTTP tests passed; both diffs passed git diff check; SwiftPM was not rerun by the reviewer.
+
+Concrete resume boundary: classify every local pre-upload authorization persistence failure as retryable and preserve the batch; stop publication whenever an authenticated configuration cannot be applied; retain, boundedly requeue, or durably account recorder failures; compact loss intervals until the complete envelope fits all generated structure limits. Add zero-body proofs for the first two failure paths, durable accounting proof for drain failures, and a maximum alternating-loss publication proof. Then rerun serialized gates and obtain a fresh adversarial security review before any commit, deploy, or endpoint proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -213,4 +221,6 @@ Wave 38 cleared the reviewed signing prerequisite and produced focused endpoint/
 Wave 39 parked Tier 1 on an adversarial security BLOCK. The implementation and generated artifacts remain uncommitted in control-plane and macos-agent. Resume at the three review findings recorded in the implementation notes, rerun the full review and exact-SHA gates, then deploy and prove a real attributed batch plus expiry. No live batch reached the control plane.
 
 Security-review addendum: the resume boundary has four findings, not three; the unbounded pre-outbox Task backlog is also blocking.
+
+Wave 40 closed the prior four findings and passed both repository gates locally, but the mandatory integrated adversarial re-review BLOCKED on four new Medium data-loss, consent, and publication-liveness findings. No BMA-0003 source was committed or deployed, and no real attributed batch reached the control plane. The full Wave 40 WIP remains staged in both consumer worktrees at the recorded resume boundary.
 <!-- SECTION:FINAL_SUMMARY:END -->
