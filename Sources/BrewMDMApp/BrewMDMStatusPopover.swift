@@ -38,6 +38,7 @@ struct BrewMDMStatusView: View {
           BrewMDMOperationCard(operation: operation)
         }
         checkInFigures
+        endpointLogStreamCompactStatus
         standardActions
       }
     }
@@ -121,6 +122,7 @@ struct BrewMDMStatusView: View {
         }
       }
       BrewMDMOperationCard(operation: operation)
+      endpointLogStreamCompactStatus
       if let completed = viewModel.completedOperations.first {
         LabeledContent("Last completed") {
           Text(completed.targetIdentity)
@@ -134,6 +136,30 @@ struct BrewMDMStatusView: View {
   private var operationSummaryLine: String? {
     viewModel.snapshot?.lastCheckInAt.map {
       "Enrolled · compliant · \(shortTime($0))"
+    }
+  }
+
+  @ViewBuilder
+  private var endpointLogStreamCompactStatus: some View {
+    if viewModel.snapshot != nil {
+      BrewMDMInsetPanel {
+        VStack(alignment: .leading, spacing: 5) {
+          LabeledContent("Endpoint logs", value: viewModel.endpointLogStreamStateText)
+          if let expiresAt = viewModel.endpointLogStreamExpiresAtDisplayText {
+            LabeledContent("Expires at", value: expiresAt)
+          }
+          LabeledContent(
+            "Delivery health",
+            value: viewModel.endpointLogStreamDeliveryHealthText
+          )
+          LabeledContent(
+            "Last acknowledged sequence",
+            value: viewModel.endpointLogStreamLastAcknowledgedSequenceText
+          )
+        }
+        .font(.caption)
+      }
+      .accessibilityIdentifier("brewmdm-endpoint-log-stream-status")
     }
   }
 
@@ -242,13 +268,7 @@ struct BrewMDMStatusView: View {
 
   private var copyDiagnosticsButton: some View {
     Button {
-      copy(
-        BrewMDMNativePresentation.diagnosticsText(
-          status: viewModel.status,
-          snapshot: viewModel.snapshot,
-          connection: viewModel.daemonConnection,
-          isSnapshotStale: viewModel.isSnapshotStale
-        ))
+      copy(viewModel.diagnosticsText)
     } label: {
       Label("Copy diagnostics", systemImage: "doc.on.doc")
         .frame(maxWidth: .infinity)

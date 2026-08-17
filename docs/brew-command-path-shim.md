@@ -4,8 +4,8 @@
 
 This document freezes the endpoint design for observing user-initiated `brew`
 commands. It carries forward the decisions on
-[control-plane issue 66](https://github.com/brewmdm/control-plane/issues/66) and
-[macOS-agent issue 52](https://github.com/brewmdm/macos-agent/issues/52). It does
+[control-plane issue 66](https://github.com/m7kni/brewmdm-control-plane/issues/66) and
+[macOS-agent issue 52](https://github.com/m7kni/brewmdm-macos-agent/issues/52). It does
 not change the telemetry vocabulary or payload, grant command authority, or
 make command analytics audit evidence.
 
@@ -198,7 +198,7 @@ and reporting cadence; this document introduces no numeric protocol bound.
 ## Resumable install and upgrade
 
 Shim reconciliation is a fixed-path extension of the current install lifecycle
-from [macOS-agent issue 15](https://github.com/brewmdm/macos-agent/issues/15),
+from [macOS-agent issue 15](https://github.com/m7kni/brewmdm-macos-agent/issues/15),
 not a second installer. It extends
 [`BrewMDMInstallLifecycle`](../Sources/BrewMDMDaemon/BrewMDMInstallLifecycle.swift),
 runs under its existing exclusive lifecycle lock, and adds named stages to the

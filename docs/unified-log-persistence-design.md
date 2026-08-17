@@ -1,6 +1,6 @@
 # Unified-log persistence for selected diagnostics levels
 
-Issue [macos-agent#55](https://github.com/brewmdm/macos-agent/issues/55) asks for
+Issue [macos-agent#55](https://github.com/m7kni/brewmdm-macos-agent/issues/55) asks for
 the missing persistence half of endpoint diagnostics. This document is a design
 boundary, not implementation authority.
 

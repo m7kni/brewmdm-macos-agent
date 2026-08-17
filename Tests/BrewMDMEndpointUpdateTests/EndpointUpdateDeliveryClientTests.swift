@@ -148,7 +148,7 @@ struct EndpointUpdateDeliveryClientTests {
     )
 
     // The schema requires the key, so `encodeIfPresent`-style omission would be
-    // a 400. See brewmdm/protocol docs/protocol-batch-2026-08-10.md section 2.3.
+    // a 400. See m7kni/brewmdm-protocol docs/protocol-batch-2026-08-10.md section 2.3.
     #expect(
       await transport.requests() == [
         EndpointUpdateHTTPRequest(

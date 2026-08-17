@@ -118,7 +118,7 @@ jobs:
       - name: Check out private protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: brewmdm/protocol
+          repository: m7kni/brewmdm-protocol
           ref: 5690f0726fa68b4953ddb073d223ada96ed33e49
           fetch-depth: 0
           path: .private-dependencies/protocol-5690f0726fa68b4953ddb073d223ada96ed33e49
@@ -160,7 +160,7 @@ jobs:
       - name: Check out private protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: brewmdm/protocol
+          repository: m7kni/brewmdm-protocol
           ref: 5690f0726fa68b4953ddb073d223ada96ed33e49
           fetch-depth: 0
           path: .private-dependencies/protocol-5690f0726fa68b4953ddb073d223ada96ed33e49

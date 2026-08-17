@@ -1,6 +1,7 @@
 import BrewMDMDaemon
 import BrewMDMDiagnostics
 import BrewMDMDeviceIdentity
+import BrewMDMEndpointLogStreaming
 import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
@@ -17,10 +18,14 @@ private struct SystemInventoryClock: HomebrewInventoryClock {
 @main
 enum BrewMDMContainmentExecutorMain {
     static func main() async {
-        let logger = DarwinDiagnosticsLevelLogger(
-            component: .containment,
-            base: BrewMDMSystemEndpointLogger(),
-            now: currentUnixSeconds
+        let recorder = await endpointLogRecorder()
+        let logger = ContainmentEndpointLogBuffer(
+            base: DarwinDiagnosticsLevelLogger(
+                component: .containment,
+                base: BrewMDMSystemEndpointLogger(),
+                now: currentUnixSeconds
+            ),
+            recorder: recorder
         )
         logger.record(BrewMDMEndpointLogRecord(
             component: .containment,
@@ -28,6 +33,7 @@ enum BrewMDMContainmentExecutorMain {
         ))
         do {
             let presentation = try await execute(logger: logger)
+            await logger.flush()
             FileHandle.standardOutput.write(Data(presentation.standardOutput.utf8))
             exit(presentation.exitStatus)
         } catch {
@@ -36,8 +42,22 @@ enum BrewMDMContainmentExecutorMain {
                 event: .containmentTerminal,
                 disposition: .failed
             ))
+            await logger.flush()
             FileHandle.standardError.write(Data("containment-unavailable\n".utf8))
             exit(EX_UNAVAILABLE)
+        }
+    }
+
+    private static func endpointLogRecorder() async -> (any EndpointLogStreamRecording)? {
+        do {
+            return try EndpointLogStreamOutbox.makeRecorder(
+                location: BrewMDMEndpointLogStreamStore.location,
+                now: currentUnixSeconds,
+                unixNanoseconds: currentUnixNanoseconds
+            )
+        } catch {
+            // Local recording is optional and cannot alter containment.
+            return nil
         }
     }
 
@@ -295,4 +315,10 @@ private enum ContainmentCompositionError: Error {
 private func currentUnixSeconds() -> UInt64 {
     let seconds = Date().timeIntervalSince1970
     return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
+}
+
+private func currentUnixNanoseconds() -> UInt64 {
+    let nanoseconds = Date().timeIntervalSince1970 * 1_000_000_000
+    return nanoseconds >= 0 && nanoseconds <= Double(UInt64.max)
+        ? UInt64(nanoseconds.rounded(.down)) : 0
 }

@@ -5,11 +5,11 @@ boundaries. Delivery status and exact evidence remain in GitHub issues.
 
 ## Repository and licence boundary
 
-`brewmdm/macos-agent` is Apache-2.0-licensed endpoint code. The repository
+`m7kni/brewmdm-macos-agent` is Apache-2.0-licensed endpoint code. The repository
 remains private until a separately approved project-wide public-release gate.
 It never vendors AGPL control-plane implementation code.
 
-The language-neutral inventory protocol belongs to `brewmdm/protocol`. This
+The language-neutral inventory protocol belongs to `m7kni/brewmdm-protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at exact commit
 `5690f0726fa68b4953ddb073d223ada96ed33e49`. Dependency direction is one way:
 the agent may consume released protocol material; the protocol never depends

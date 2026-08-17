@@ -3,7 +3,7 @@
 # NOT a file to paste into the UI. Commit this as `.coderabbit.yaml` at the ROOT
 # of the four repos that consume the BrewMDM wire contract:
 #
-#   m7kni/control-plane    m7kni/macos-agent    m7kni/linux-agent    m7kni/website
+#   m7kni/brewmdm-control-plane    m7kni/brewmdm-macos-agent    m7kni/brewmdm-linux-agent    m7kni/brewmdm-website
 #
 # `inheritance: true` IS LOAD-BEARING AND MUST BE THE FIRST THING HERE.
 # Inheritance defaults to FALSE. Without this line, a repository .coderabbit.yaml
@@ -26,7 +26,7 @@ inheritance: true
 
 knowledge_base:
   linked_repositories:
-    - repository: m7kni/protocol
+    - repository: m7kni/brewmdm-protocol
       instructions: >-
         The language-neutral wire contract for BrewMDM: schemas, conformance vectors, and the
         generated TypeScript and Swift bindings shared by the control plane and the endpoint

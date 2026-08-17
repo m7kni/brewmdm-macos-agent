@@ -31,7 +31,7 @@ test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 8 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 8 || fail
-test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 2 || fail

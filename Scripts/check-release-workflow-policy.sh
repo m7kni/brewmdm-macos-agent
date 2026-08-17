@@ -64,7 +64,7 @@ test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || f
 # Both secret reads stay off the tailnet join path; this runner is already on it.
 test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '          repository: brewmdm/protocol' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$protocol_revision" "$workflow")" -eq 1 || fail

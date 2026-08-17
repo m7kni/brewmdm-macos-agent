@@ -93,6 +93,15 @@ let package = Package(
             ]
         ),
         .target(
+            name: "BrewMDMEndpointLogStreaming",
+            dependencies: [
+                "BrewMDMBuild",
+                "BrewMDMDeviceIdentity",
+                "BrewMDMLogging",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .target(
             name: "BrewMDMReportingTransport",
             dependencies: [
                 "BrewMDMDeviceIdentity",
@@ -136,6 +145,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMBuild",
                 "BrewMDMEndpointUpdate",
+                "BrewMDMEndpointLogStreaming",
                 "BrewMDMDiagnostics",
                 "BrewMDMLogging",
                 "BrewMDMServiceLifecycle",
@@ -160,6 +170,7 @@ let package = Package(
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
                 "BrewMDMDaemonEndpointUpdateComposition.swift",
+                "BrewMDMDaemonEndpointLogStreamComposition.swift",
                 "BrewMDMEndpointUpdatePollDiagnostic.swift",
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
@@ -180,6 +191,7 @@ let package = Package(
             dependencies: [
 				"BrewMDMBuild",
                 "BrewMDMDaemon",
+                "BrewMDMEndpointLogStreaming",
                 "BrewMDMLogging",
                 "BrewMDMInventoryCollector",
                 "BrewMDMMacOSProcess",
@@ -193,6 +205,7 @@ let package = Package(
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
                 "BrewMDMDaemonEndpointUpdateComposition.swift",
+                "BrewMDMDaemonEndpointLogStreamComposition.swift",
                 "BrewMDMEndpointUpdatePollDiagnostic.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
@@ -224,6 +237,7 @@ let package = Package(
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
                 "BrewMDMDaemonEndpointUpdateComposition.swift",
+                "BrewMDMDaemonEndpointLogStreamComposition.swift",
                 "BrewMDMEndpointUpdatePollDiagnostic.swift",
                 "BrewMDMInstallLifecycle.swift",
                 "BrewMDMInstallLifecycleCommand.swift",
@@ -253,6 +267,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMDaemon",
                 "BrewMDMDiagnostics",
+                "BrewMDMEndpointLogStreaming",
                 "BrewMDMLogging",
                 "BrewMDMInventoryCollector",
                 "BrewMDMMacOSProcess",
@@ -330,6 +345,15 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "BrewMDMEndpointLogStreamingTests",
+            dependencies: [
+                "BrewMDMEndpointLogStreaming",
+                "BrewMDMDeviceIdentity",
+                "BrewMDMLogging",
+                .product(name: "BrewMDMProtocol", package: "protocol"),
+            ]
+        ),
+        .testTarget(
             name: "BrewMDMReportingTransportTests",
             dependencies: [
                 "BrewMDMReportingTransport",
@@ -385,6 +409,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMBuild",
                 "BrewMDMDaemon",
+                "BrewMDMEndpointLogStreaming",
                 "BrewMDMEndpointUpdate",
                 "BrewMDMServiceLifecycle",
                 "BrewMDMHomebrewOwnership",

@@ -18,7 +18,7 @@ accepted.
 
 Contributions are Apache-2.0. Do not copy AGPL control-plane implementation
 code into this repository. Public protocol behavior comes only from the exact
-released `brewmdm/protocol` dependency; raw Homebrew source normalization is
+released `m7kni/brewmdm-protocol` dependency; raw Homebrew source normalization is
 owned here.
 
 Use strict test-driven development for behavior changes and run:

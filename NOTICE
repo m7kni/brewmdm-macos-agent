@@ -4,5 +4,5 @@ Copyright 2026 BrewMDM contributors
 Licensed under the Apache License, Version 2.0.
 
 This work consumes BrewMDM Protocol from
-https://github.com/brewmdm/protocol at commit
+https://github.com/m7kni/brewmdm-protocol at commit
 183d92d45b86670a36061a100797f6231214c36b, also licensed under Apache-2.0.
