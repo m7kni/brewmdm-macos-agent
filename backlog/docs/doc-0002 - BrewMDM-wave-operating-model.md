@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-17 10:38'
+updated_date: '2026-08-17 15:06'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `f3a9e30`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `b0d76d8`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -104,6 +104,15 @@ safety.
 - **These checkouts may be live.** A wave edits them directly, so re-check `git status` immediately
   before any commit and **never `git add -A`, `git add .` or `git commit -a`** — stage explicit paths.
   A blanket add once swept three lanes' in-flight work into an unrelated commit.
+- **Stage individual files, never a directory.** A directory path is still an "explicit path" and it
+  picks up whatever happens to be in it. `git add backlog/tasks/` once swept a generated schema digest
+  and four generated store files out of another lane's in-flight work, and broke CI for five commits —
+  the digest then referenced a deliberately-untracked schema fragment.
+- **Preserved WIP left in the index is a loaded gun.** When a wave parks work by staging it rather than
+  leaving it unstaged, a bare `git commit -m '...'` lands that entire change set — no `-a`, no `git add`
+  needed. Before committing anything unrelated in such a tree, unstage deliberately or use an explicit
+  pathspec (`git commit -m '...' -- <path>`), then re-check `git status`. Prefer leaving parked WIP
+  unstaged for exactly this reason, and say in the report which state you left it in.
 - Host fence: do not touch any host that is not the two lab VMs, the staging host or the signing Mac.
   **Never the operator's second Mac** — it hosts nothing in this system and reaching it is always a
   mistake. The aliases are in the ssh config; they are kept here because a fence written as "the
@@ -258,6 +267,16 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   builds something a user reaches, the acceptance check must name the entry point and require
   evidence that it resolves. A test navigating directly to a route proves the page exists, not that
   it is reachable.
+- **A `404` from a degraded GitHub API is not proof of absence.** During the 2026-08-17 outage
+  `gh run list -R brewmdm/control-plane` returned `404 Not Found` while `gh api
+  repos/brewmdm/control-plane` succeeded on the same token, and `gh api user` returned `503`. An
+  absence inferred from one `404` reads exactly like a real absence. Check
+  `https://www.githubstatus.com/api/v2/status.json` and retry before concluding a run, repo or
+  artefact does not exist. The private-repo version of the same trap: an unauthenticated search
+  returning nothing is an auth artefact, not evidence.
+- **A CI failure before checkout is not a verdict on the commit.** A pre-checkout `HTTP 429` from
+  codeload leaves the head **unproven**, not failing. Never bank it as either — and never let a local
+  gate pass be written up as CI-green while it stands in for one.
 
 ---
 
