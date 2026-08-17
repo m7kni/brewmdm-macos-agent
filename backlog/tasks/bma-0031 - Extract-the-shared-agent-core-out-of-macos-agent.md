@@ -1,0 +1,58 @@
+---
+id: BMA-0031
+title: Extract the shared agent core out of macos-agent
+status: To Do
+assignee: []
+created_date: '2026-08-17 09:16'
+labels:
+  - v2
+milestone: m-2
+dependencies: []
+type: feature
+ordinal: 31000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Phase 3 of the v2 Linux programme (BMC-0044). Implements D3.
+
+## Do not start this before the Linux CI job is green and stable
+
+D3 settled on shared core plus two thin platform products, explicitly **staged**. BMA-0030 must be green and stable first, so this refactor is mechanical against a proven boundary rather than a guess at one. Starting early converts a mechanical move into a discovery exercise.
+
+## Target
+
+`brewmdm/linux-agent` exists (private, currently empty). The shared core becomes a package both products consume; the macOS product keeps its packaging, signing and notarisation path untouched.
+
+## The constraint that shapes this
+
+**No `#if os(Linux)` in the signing or packaging path.** That is why option A (extend macos-agent with conditionals) was rejected at D3 — it puts branches through exactly the code you least want branching. Option B (a fully separate Linux repo duplicating ~22k lines of neutral logic) was rejected because duplication is the worse failure.
+
+## Pinning cost, and the trap in counting it
+
+This repo pins the protocol by full 40-character SHA in **14 files / 37 occurrences** — a number that has been stale before, so count it rather than trusting any written figure:
+
+```sh
+rg --hidden -io -F <sha> . -g "!backlog/**" -g "!docs/history/**" | wc -l
+```
+
+Both flags are load-bearing: a case-sensitive sweep once returned 35 against the true 37 and left two pins stale while the repin looked complete, and `--hidden` is required because `.github/workflows/ci.yml` alone holds 11 pins with `release-package.yml` holding 10.
+
+**The extraction adds a third repo to the lockstep.** Decide and record how the shared core is pinned by both products before moving any code, not after.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The set of modules moving to the core is exactly the set the Linux CI job already proves compiles, with any addition justified individually
+- [ ] #2 No conditional compilation appears anywhere in the macOS signing, packaging or notarisation path
+- [ ] #3 The macOS product builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run
+- [ ] #4 Scripts/check.sh passes, and the protocol pin count is re-counted with the documented command rather than carried forward from this description
+- [ ] #5 The pinning relationship between the core and both products is written down before code moves, including who repins whom and in what order
+- [ ] #6 A rarely-dispatched workflow is dispatched at least once after the path changes, since release-package.yml has silently rotted after a checkout-path change before
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+<!-- DOD:END -->

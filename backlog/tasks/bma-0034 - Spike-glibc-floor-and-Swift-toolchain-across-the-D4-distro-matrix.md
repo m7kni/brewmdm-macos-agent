@@ -1,0 +1,51 @@
+---
+id: BMA-0034
+title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
+status: To Do
+assignee: []
+created_date: '2026-08-17 09:17'
+labels:
+  - v2
+  - scoping
+milestone: m-2
+dependencies: []
+type: chore
+ordinal: 34000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Spike for the v2 Linux programme (BMC-0044), from D4 and D15. **Deliverable is a written recommendation plus a proven build target.**
+
+## What is settled
+
+- **D4** — Ubuntu/Debian + RHEL + Fedora, x86_64 and arm64, latest major releases only.
+- **D15** — static Swift stdlib on glibc (`--static-swift-stdlib`), so one binary per architecture serves all four distro families.
+
+## What is not settled, and must be before the matrix is committed
+
+**1. Which family has the oldest glibc at its latest major, and does a binary built there actually run on the other three?** Static Swift stdlib still leaves a glibc floor. Widening the floor later is far more painful than starting wide, so the build target has to be chosen up front and proven by execution on every family, not by version-number comparison.
+
+**2. Swift toolchain availability on RHEL and Fedora build hosts.** Verified 2026-08-17 that Swift 6.1 builds the protocol layer on Ubuntu. **RHEL and Fedora are untested.** This is a CI question as much as a build one: the runner image is owned by `brewmdm/ci-tools`, and a new build target means a new image digest that does nothing until it is pinned in `rkps-awsinfra`.
+
+**3. arm64 may already be forced.** CI here runs on a self-hosted arc-arm64 image, so if the first real Linux fleet is the runners themselves, arm64 is not optional. Establish this before scoping the matrix as x86_64-first.
+
+## Explicitly rejected, do not re-open without new evidence
+
+Fully static musl via the Swift Static Linux SDK. It removes the glibc floor entirely, but **static musl breaks NSS — and the agent calls `getpwnam`/`getgrnam` (6 sites each) for service-account resolution.** That would need reworking to parse `/etc/passwd` directly or resolve at install time. If the spike finds the glibc floor genuinely unworkable, musl returns to the table *with* that rework costed, not as a free swap.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 One build target is named, and a binary built there is proven to execute on the latest major of all four distro families on both architectures
+- [ ] #2 Swift toolchain availability is established by building on RHEL and Fedora hosts, not by reading support matrices
+- [ ] #3 The CI consequence is stated concretely: whether a new ci-tools image digest is needed and what must be pinned in rkps-awsinfra
+- [ ] #4 Whether arm64 is forced by the existing self-hosted runner estate is answered yes or no with evidence
+- [ ] #5 The glibc floor is stated as a specific version, and what happens when a supported distro moves past it is written down
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+<!-- DOD:END -->
