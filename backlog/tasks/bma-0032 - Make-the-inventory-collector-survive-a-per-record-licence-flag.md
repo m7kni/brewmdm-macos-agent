@@ -4,11 +4,12 @@ title: Make the inventory collector survive a per-record licence flag
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-18 22:47'
+updated_date: '2026-08-18 23:03'
 labels:
   - v2
 milestone: m-2
-dependencies: []
+dependencies:
+  - BMA-0038
 type: feature
 ordinal: 32000
 ---

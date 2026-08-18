@@ -4,10 +4,12 @@ title: Extract the shared agent core out of macos-agent
 status: To Do
 assignee: []
 created_date: '2026-08-17 09:16'
+updated_date: '2026-08-18 23:03'
 labels:
   - v2
 milestone: m-2
-dependencies: []
+dependencies:
+  - BMA-0030
 type: feature
 ordinal: 31000
 ---

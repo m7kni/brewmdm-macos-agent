@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-18 19:37'
+updated_date: '2026-08-18 23:01'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `479f902`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `1acb154`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -64,12 +64,22 @@ Two flags in that command are load-bearing and both have cost a half-landed repi
 Acceptance for any repin is that a `--hidden -i` search for the **old** SHA returns nothing in either
 consumer and the new count equals the old.
 
-**Never write a full protocol SHA into prose in a consumer repo — the counter counts documentation.**
-Wave 45 recorded its measurement in `macos-agent/AGENTS.md` citing the incoming revision in full. That
-made the file the 15th "pinning" file and the count 38 against a true 37. Because acceptance is *the
-new count equals the old*, one documentation mention permanently offsets every later repin by one, and
-the next wave either hunts a pin that does not exist or "fixes" one that was never wrong. **Cite
-revisions by short prefix in prose.** The count is of *pins*; a sentence about a pin is not one.
+**Never record a HISTORICAL revision citation in prose in a consumer repo — the counter counts
+documentation.** Wave 45 wrote its measurement into `macos-agent/AGENTS.md` citing the incoming
+revision in full. That made the file the 15th "pinning" file and the count 38 against a true 37.
+Because acceptance is *the new count equals the old*, one such mention permanently offsets every later
+repin by one, and the next wave either hunts a pin that does not exist or "fixes" one that was never
+wrong. **Cite a revision by short prefix whenever the sentence is a record rather than a pin.**
+
+**The distinguishing test is whether the repin procedure UPDATES the sentence, and the rule as first
+written in wave 46 was too broad — corrected 2026-08-19.** `macos-agent/README.md` and
+`macos-agent/docs/architecture.md` each carry the full SHA in an ordinary prose sentence ("consumes the
+`BrewMDMProtocol` Swift product at exact commit …"), and both are **correct and must stay**: they are
+rewritten by every repin, they are two of the 14 files, and they are already inside the baseline 37.
+Deleting them to satisfy a literal reading of "never in prose" would itself change the count. So the
+rule is not *no full SHA in prose*; it is **no full SHA in a sentence the repin does not maintain** — a
+measurement, a changelog line, a note about what some earlier wave pinned. Those go stale and offset
+the count forever; a maintained prose pin does neither.
 
 **A repin proves both consumers compile against the new revision. It never proves either one reads a
 changed field.** Say which contracts are proven *read* and which only proven *compiled*; a wave that
