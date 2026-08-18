@@ -1,14 +1,19 @@
 ---
 id: BMA-0028
 title: Recover device sessions after live stage re-enrollment
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-17 07:30'
-updated_date: '2026-08-18 12:05'
+updated_date: '2026-08-18 13:15'
 labels: []
 milestone: wave40
 dependencies: []
+modified_files:
+  - Sources/BrewMDMReportingTransport/PolicyRefreshClient.swift
+  - Tests/BrewMDMReportingTransportTests/PolicyRefreshClientTests.swift
+  - .github/workflows/release-package.yml
+  - Scripts/check-release-workflow-policy.sh
 priority: high
 type: bug
 ordinal: 28000
@@ -22,14 +27,14 @@ Wave 39 live acknowledgement proof found macos26 enrolled and delivered baseline
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 After live database rebuild and re-enrollment, an already-running daemon acquires fresh device-session authority without requiring a process restart
-- [ ] #2 The endpoint fetches a subsequently activated policy revision and reports its application acknowledgement through that recovered session
-- [ ] #3 A stale or unavailable post-re-enrollment session state is surfaced through closed-vocabulary observability rather than silently stalling policy and reporting work
+- [x] #1 After live database rebuild and re-enrollment, an already-running daemon acquires fresh device-session authority without requiring a process restart
+- [x] #2 The endpoint fetches a subsequently activated policy revision and reports its application acknowledgement through that recovered session
+- [x] #3 A stale or unavailable post-re-enrollment session state is surfaced through closed-vocabulary observability rather than silently stalling policy and reporting work
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -58,6 +63,14 @@ Decision taken unattended: keep BMA-0028 Parked rather than mix session-lifecycl
 Wave 42 tracker-state commit 46676e7988bcf39cc2728750f0c8be5d21ccc463 is exact-head CI green: run 32110749625 completed successfully.
 
 Wave 44 ownership is now clear because BMA-0003 landed at 0bdb3fe18d0300a7b81be91d3a61c95c7b9bff75. Pre-deploy observation IDs and daemon PIDs were recorded before the authorized database rebuild and re-enrolment.
+
+Wave 44 landed the session-recovery product fix at 6d432d13eee1a0c79144f488c92863853acba009: an effective-policy 401 invalidates only the rejected cached credential, reacquires authority once, and retries once; second 401 and all other failure contracts remain terminal. Focused XcodeBuildMCP test passed 1/1, the full gate passed with BREWMDM_PROTOCOL_ROOT=/private/tmp/protocol at exact pin 1c1ee4d44d0310f941119ea3204452fd891f4b91, CodeRabbit returned zero findings, and exact-head CI run 32137308993 completed success.
+
+The first protected package run 32137822913 and exact-input retry 32138584830 both failed after the full gate because swift build left the persistent runner without the application signing identity. Wave 44 repaired that deterministic workflow boundary at 181d09eb17b117157111dc33112d404b2b9ac3ac by reasserting the keychain search list, unlock, and identity immediately before codesign; policy mutation tests, actionlint, CodeRabbit, and exact-head CI run 32139503573 all passed. Protected package run 32139996657 then completed success at that exact SHA, including signing, notarisation, stapling and cleanup. The retained package at /private/tmp/brewmdm-wave44-bma0028-package.efPfxZ has SHA-256 9a9962fdfdc44ce0c8f483822cff2ca5a84d5f084f720fec3108de23db72ea6a and provenance source 181d09eb17b117157111dc33112d404b2b9ac3ac; pkgutil, Gatekeeper and stapler validation passed.
+
+Installed 0.3.31-wave44.181d09e-test on macos26 and macos27; remote package copies were deleted and local artifact retained. New daemon PIDs were macos26 22461 and macos27 65913. Unattended decision: because no supported Owner route revokes one device session, Wave 44 updated only macos26 exact newest active session 37d33e5d-41ba-4df6-aa39-96629d28bbfb to revoked in staging, then immediately activated unchanged policy revision 2. PID 22461 did not change. Stage request evidence is exact: effective-policy 401 at 2026-08-18T13:11:44.463592304Z; challenge 200 at 13:11:44.654630913Z; replacement session ad1578f1-71a5-4ea9-821f-5edcd9e32015 created at 13:11:44.790780Z; session mint 200 at 13:11:44.920611650Z; retry effective-policy 200 at 13:11:45.191207379Z; delivery revision 2 recorded at 13:11:45.045759Z.
+
+Revision 2 produced no new acknowledgement because the durable local journal already held a delivered applied revision-2 acknowledgement from the previous database incarnation; its correct dedup contract suppressed the duplicate after the stage rebuild. Unattended decision: activate separate unchanged revision 3 for the BMA-0028 acknowledgement criterion and reserve a fresh later revision for BMA-0010. With PID 22461 still unchanged, revision 3 delivered at 2026-08-18T13:14:02.765192Z; applied acknowledgement 51708104-e0c9-481e-80a4-6ab928204553 committed at 13:14:03.055398Z; the journal advanced from mtime 1786969577 and 589 bytes to 1787058843 and 861 bytes; /usr/bin/log show --info recorded acknowledgement-delivered and event=policy-converged at local 06:14:03. Closed-vocabulary failure remains PolicyRefreshError.unavailable/response-rejected and successful recovery is visibly policy-converged rather than a silent stall.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -68,4 +81,6 @@ Parked at a concrete ownership and evidence boundary: macos26 has minted no post
 Wave 40 confirms a real startup orchestration stall but does not claim it caused the observed endpoint. BMA-0028 remains Parked because the required main/custodian seams are staged BMA-0003 ownership and live evidence distinguishes neither worker exit nor stale session state. Resume test-first after that ownership is released; no restart workaround or endpoint mutation occurred.
 
 Wave 42 found the BMA-0003 staged set restored at current origin/main and owning both session-recovery seams. BMA-0028 remains Parked; no source, index, endpoint or cadence changed. Resume only from a clean ownership boundary with the focused lifecycle tests.
+
+Done in Wave 44. Product commit 6d432d13eee1a0c79144f488c92863853acba009 recovers once from an effective-policy 401 by invalidating the rejected session, reminting authority and retrying without restart or cadence change. Workflow commit 181d09eb17b117157111dc33112d404b2b9ac3ac made the signed live-proof package deterministic on the persistent runner. Exact-SHA CI is green, the protected package is signed/notarised/stapled, and live macos26 proof with unchanged PID 22461 showed 401 -> fresh challenge/session -> 200 -> revision delivery -> durable applied acknowledgement -> acknowledgement-delivered and policy-converged.
 <!-- SECTION:FINAL_SUMMARY:END -->
