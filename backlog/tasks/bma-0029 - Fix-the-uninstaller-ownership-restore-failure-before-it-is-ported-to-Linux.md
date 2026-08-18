@@ -4,7 +4,7 @@ title: Design immutable per-device prefix provenance and a shared ownership core
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:15'
-updated_date: '2026-08-18 19:16'
+updated_date: '2026-08-18 22:47'
 labels:
   - v2
   - bug
@@ -114,6 +114,8 @@ False-pass warnings from the review: an authenticated device-facts route is not 
 Unattended decisions: reject device facts as authority; do not make the provenance store service-writable; do not add a signing purpose or widen the root helper, because Wave 45 expressly prohibits that capability change. A repair/re-review loop cannot resolve the first two findings inside this lane: the signed enrollment fields are separately uncommissioned protocol/control-plane work, and no compliant post-enrollment root finalizer presently exists. The other three state-machine repairs should be frozen in the same revision once that principal exists, not designed around an authority channel that may change.
 
 Concrete resume boundary: commission the signed immutable platform/prefix enrollment contract, then select a root transition principal that preserves the signing-only root-helper invariant (or explicitly amend that invariant in its own authorized security design). Revise the design with exact root-prepare/enrollment/finalize states, staged abort, a teardown journal spanning the lifecycle and real shell, and non-traversing quarantine/abandon under a new device identity; obtain a fresh adversarial PASS before source implementation. Only after implementation has an exact signed notarised build may AC #1 and #3 be proven on populated macOS 26 and 27 endpoints.
+
+Wave 46 landed the BMP-0009 protocol contract at 1b8999d but did not satisfy this task's root-transition prerequisite. The macOS consumer security review BLOCKED C0/H2/M1/L0: enrollment still digests literal {}, performs no descriptor-relative no-follow prefix validation/recheck, and discards platform/prefix instead of persisting immutable local binding state. Unattended decision 3(b) was taken: preserve the signing-only root-helper invariant; do not widen the helper or make the provenance store service-writable. No BMA-0029 source or live endpoint work started. Concrete resume boundary: first land a reviewed macOS enrollment implementation with canonical proposal bytes, stable root identity/recheck and immutable replay equality; then revise the root prepare/finalize, abort, teardown-journal and quarantine design around a compliant principal, obtain a fresh adversarial PASS, and only then implement/package/live-prove populated uninstall/reinstall.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

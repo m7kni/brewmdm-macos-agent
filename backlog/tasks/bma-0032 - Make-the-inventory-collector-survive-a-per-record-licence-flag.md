@@ -4,7 +4,7 @@ title: Make the inventory collector survive a per-record licence flag
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-18 19:07'
+updated_date: '2026-08-18 22:47'
 labels:
   - v2
 milestone: m-2
@@ -60,4 +60,6 @@ Consume the per-record truncation signal BMP-0007 puts on the wire, so a flagged
 Wave 45 compared this task with BMP-0007 before implementation. They are not competing fixes: BMP-0007 is the producer/conformance half that defines a required per-record truncation signal and the real 340-byte krb5 vector; this task is the macOS consumer half that reports the flagged record, preserves genuine decode failures, and retains diagnosable conformance errors. A consumer-only catch/skip would guess protocol meaning and weaken strict decoding.
 
 Wave 45 authorises protocol cuts only for Tier 2 Cut 3, but this task AC #5 and its description require consuming BMP-0007 and a counted repin. Unattended decision: PARK without source changes. Concrete resume boundary: after an authorised BMP-0007 cut lands, repin macos-agent, first prove the current collector fails the captured krb5 case for the intended limit-exceeded reason, then implement flagged-record handling while malformed JSON still fails the batch, run Scripts/check.sh, and prove the counted repin.
+
+Wave 46 cut BMP-0007 in batched protocol revision 1b8999d. Uncommitted macOS WIP now proves against a complete real krb5 capture that the 340-byte expression becomes license=nil plus licenseTruncated=true while the full snapshot survives; malformed JSON still fails; diagnostic code/path survives; focused inventory suites passed 23/23 and 13/13. The counted repin is 37 occurrences across 14 files with zero old-revision matches. None of this is landed: the combined repin WIP is coupled to BMP-0009 and received a security BLOCK C0/H2/M1/L0. Concrete resume boundary: complete BMP-0009 canonical proposal/topology/immutable-binding authority and obtain a fresh security PASS, rerun the full repository gate after the complete fixture change, then commit BMA-0032 with the counted repin and require exact-head CI. ACs remain unchecked until committed evidence exists.
 <!-- SECTION:NOTES:END -->
