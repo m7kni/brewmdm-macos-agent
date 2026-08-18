@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 00:40'
+updated_date: '2026-08-18 01:38'
 labels:
   - observability
   - log-streaming
@@ -292,6 +292,16 @@ Decision taken unattended from the in-repo OIDC expected-revision precedent: use
 Add a no-store owner configuration GET returning disabled and revision 0 when absent, or the persisted enabled or disabled state, absolute times and revision. Keep the agent protocol ConfigurationV1 response unchanged; this requires no protocol surface. Lost-response retry deliberately returns the same 409 rather than replay-success, then the authorized owner read resynchronizes. Preserve the documented owner endpoint-update convention by rejecting Idempotency-Key; the expected revision is the sole mutation identity and precondition.
 
 Named proofs: owner virtual and persisted revision read; revision-0 create; concurrent same-revision one-winner CAS; stale-enable-after-disable no mutation; lost-response retry no mutation; repository conflict no audit or expiry mutation; strict request/header and OpenAPI 200 and 409 coverage.
+
+## Wave 42 mandatory security review BLOCK (2026-08-18)
+
+C20 is closed in the uncommitted integrated implementation: the reviewer confirmed fresh DiagnosticsManage authorization, active-device/configuration row locking, exact expected-revision comparison, one-winner monotonic increment, database-derived expiry, atomic configuration/audit persistence, and no state, expiry, revision or audit mutation for stale-enable and lost-response conflicts. Both final local repository gates passed. The second CodeRabbit pass in each repository used the m7kni plan and returned zero findings.
+
+The mandatory integrated adversarial review returned BLOCK on one Medium availability/failure-isolation defect in Sources/BrewMDMDaemon/BrewMDMDaemonEndpointLogStreamComposition.swift. EndpointLogAdmissionBuffer.requeue prepends the complete failed suffix without reapplying capacity. During sustained recorder failure, each drain can admit another capacity while the prior suffix is in flight and then combine both sets, growing retained records N to 2N to 3N while retrying every 50 ms. The excess is outside the durable outbox and loss ledger, recreating AC #11s unbounded pre-outbox memory-pressure path.
+
+Concrete resume boundary: implement one bounded aggregate across queued and in-flight records; convert every overflow into bounded loss accounting; add a sustained recorder/persistence-failure test with concurrent admission proving memory remains bounded, primary logging remains prompt, and all excess is accounted. Then rerun the macOS focused suite and complete repository gate and obtain a fresh integrated adversarial security PASS before any product commit.
+
+No BMA-0003 product source was committed or pushed. No exact-SHA product CI, staging deploy, endpoint re-enrolment, real attributed batch, expiry or opt-out proof was attempted after BLOCK. The final uncommitted product WIP remains in the live control-plane and macos-agent worktrees on heads c2bec30 and 42cd6bd respectively; protocol remains clean at 1c1ee4d44d0310f941119ea3204452fd891f4b91.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -312,4 +322,6 @@ Wave 41 completed the cross-pipeline invariant sweep and the integrated implemen
 Correction to the preceding Wave 41 summary: the security review proved C19 is PASS for the current diagnostic lifecycle because retry authority expires at least six days before replay identity retention. The final security verdict remains BLOCK on C20 alone: delayed stale Owner enable can reverse a later disable without a revision/precondition. Resume at C20 only.
 
 Wave 41 final evidence: control-plane local `make check PROTOCOL_CONTEXT=/tmp/brewmdm-wave41-protocol-5690f072` passed after one transient advisory-test retry and a complete clean rerun; the macOS complete repository gate passed, including the serial endpoint-log suite and packaging checks. The repin CI debt is paid at the code-identical markdown heads: control-plane 7566e62 run 32044513939 attempt 2 SUCCESS; macos-agent b089f8f run 32044516095 attempt 2 SUCCESS. Later current heads contain tracker Markdown only and are workflow-path-filtered, so no exact-SHA run exists for them. The blocked product WIP remains staged as exactly 27 control-plane paths and 23 macOS paths, zero unstaged product paths, and is preserved in pushed annotated tags `bma-0003-wave41-wip` at snapshot commits 6eb55468847d9ca01c5f6ea32cbf2c9454e3a860 and 9e180f5e7be020bfd4cafaee4547ce4fce7dbd95 respectively. No source landed and no stage deploy or live batch proof was attempted after the security BLOCK.
+
+Wave 42 reimplemented the post-rename two-repository product diff and closed C20 locally. Both complete local gates passed and both final CodeRabbit passes returned zero findings. The mandatory integrated security review nevertheless BLOCKED landing on one Medium AC #11 defect: sustained recorder failure can make the nominally bounded in-memory admission queue grow without bound because requeue does not reapply aggregate capacity or account overflow. No product source landed, no product CI or stage deploy ran, and no real attributed batch reached the control plane. Resume at the bounded aggregate plus sustained-failure/concurrent-admission test recorded in the implementation notes, then repeat the full macOS gate and security review.
 <!-- SECTION:FINAL_SUMMARY:END -->
