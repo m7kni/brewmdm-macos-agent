@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 01:40'
+updated_date: '2026-08-18 08:15'
 labels:
   - observability
   - log-streaming
@@ -306,6 +306,48 @@ No BMA-0003 product source was committed or pushed. No exact-SHA product CI, sta
 ## Wave 42 durable WIP snapshots
 
 Decision taken unattended: preserve the blocked post-rename implementation before descending the ladder. Pushed annotated tag bma-0003-wave42-blocked-wip in both repositories. The control-plane snapshot commit is 5ae829263cd44971839588f00a3ca814b38466d0 and contains exactly 27 product paths from head c2bec30. The macos-agent snapshot commit is 1e82ee1a2ff4f91fef1ecd44adf86552ec1e5023 and contains exactly 23 product paths from tracker head d8e030c. Both live indexes retain those exact staged product sets; the tags are recovery safety nets, not mainline product commits.
+
+## Wave 42's BLOCK finding is CLOSED in the WIP (2026-08-18, main thread)
+
+The single Medium availability/failure-isolation finding is fixed in the preserved WIP. **Not landed** —
+BMA-0003's own gate requires a fresh adversarial security review over the integrated two-repository
+result before any of this source reaches main, and committing this file alone would put partial,
+unmounted endpoint-log code on main, which wave 38 deliberately refused.
+
+**The fix.** `EndpointLogAdmissionBuffer.requeue` now reapplies the aggregate bound: after the merge,
+`records.count <= capacity` holds unconditionally. The tail is dropped, not the head — requeued records
+are older and `insert(at: 0)` already places them first, and `admit` refuses the *newest* when full, so
+trimming the head would make the two paths disagree about which record survives. Every dropped record is
+accounted per level through the existing `lossIndex` bucketing, with the same saturation style `admit`
+uses. `admit`, `take` and `complete` are unchanged.
+
+**Reachability, re-derived — and the first test was wrong.** The growth window is the IN-FLIGHT window,
+not the retry backoff. `requeue` runs *before* the 50 ms sleep and clears `inFlight`, so during the sleep
+`records` already holds the requeued set and `admit` correctly sheds to the ledger. Growth happens only
+while `take` has emptied `records` and the drain is suspended inside `await recorder.record(...)`.
+
+A first attempt at the regression test used `FlakyEndpointLogStreamRecorder`, which throws immediately.
+That makes the in-flight window microseconds wide, so **the test passed with and without the fix** — a
+false pass of exactly the documented class, a double more permissive than the real path. Replaced with
+`GatedFailingEndpointLogStreamRecorder`, which blocks inside `record` until released and then throws,
+holding the window open deterministically.
+
+**Evidence.** With the trim removed the test fails at the bound —
+`Expectation failed: maximumDepth <= capacity`. With it present the suite passes 19/19, and the complete
+repository gate passes: `Scripts/check.sh` → `complete repository gate passed`, `GATE_EXIT=0`, run bare
+with the exit code captured on its own line.
+
+A read-only `admissionDepth()` seam was added to `BrewMDMEndpointLogStreamRecorderCell` so the bound can
+be asserted directly. It is required: a conservation assertion cannot see this defect, because `admit`
+keeps shedding to the loss ledger while retention grows behind it.
+
+**Durably preserved** as pushed tag `bma-0003-wave43-requeue-fixed` at snapshot
+`047e745a46e277bb210db7fb85575281282c7696`, on top of the 23 staged paths.
+
+**Resume boundary:** run the control-plane gate, CodeRabbit both repos, then the mandatory fresh
+adversarial security review over the integrated result. Only on PASS land each individually buildable
+commit, prove exact-SHA CI, deploy the schema-bearing control plane to stage, re-enrol both lab
+endpoints, and prove a real attributed batch plus expiry/opt-out.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

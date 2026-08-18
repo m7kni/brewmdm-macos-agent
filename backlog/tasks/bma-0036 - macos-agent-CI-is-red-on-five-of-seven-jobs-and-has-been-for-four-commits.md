@@ -4,7 +4,7 @@ title: 'macos-agent CI is red on five of seven jobs, and has been for four commi
 status: Done
 assignee: []
 created_date: '2026-08-17 23:43'
-updated_date: '2026-08-18 00:29'
+updated_date: '2026-08-18 08:00'
 labels: []
 dependencies: []
 ordinal: 36000
@@ -95,4 +95,21 @@ silently repaired itself; CI's plain-checkout jobs read the committed bytes. So 
 structurally unobservable from a local run, however many times it was repeated.
 
 All five causes are closed and observed green.
+
+## CORRECTION (2026-08-18, wave 43 assessment): the identity pollution is SYSTEMIC, not one repin's mistake
+
+The note above attributes the polluted \`Package.resolved\` identity to the 29197cb repin. That is too
+narrow and it matters, because it reads as a one-off slip rather than a property of the procedure.
+
+Two stale wave-38 worktrees left in /private/tmp both carry \`Package.resolved\` with
+\`"identity" : "protocol-a7e05730ce22121150627131c719d79f885b381d"\` — the same pollution shape at a
+**wave-32-era protocol revision**. So resolving against a revision-named mirror has been producing a
+revision-shaped identity since at least wave 38, across multiple repins.
+
+What was different this time is only that the polluted value got **committed**. Every earlier
+occurrence stayed in a scratch worktree where nothing read it.
+
+**How to apply:** treat the identity check as a required step of every repin, not as a post-mortem for
+this one. The local gate cannot catch it — a local \`swift build\` rewrites the identity back to
+\`protocol\` on disk before any checker reads it.
 <!-- SECTION:NOTES:END -->
