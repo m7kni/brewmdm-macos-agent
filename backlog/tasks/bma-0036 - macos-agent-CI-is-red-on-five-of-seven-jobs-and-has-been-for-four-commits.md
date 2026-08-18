@@ -1,9 +1,10 @@
 ---
 id: BMA-0036
 title: 'macos-agent CI is red on five of seven jobs, and has been for four commits'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-08-17 23:43'
+updated_date: '2026-08-18 00:29'
 labels: []
 dependencies: []
 ordinal: 36000
@@ -40,3 +41,58 @@ Packaging checks and Installer service-bootstrap check both exit 1 having printe
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+## Resolution (2026-08-18, commit 1d22a0b)
+
+Four of the five causes closed:
+
+- **Workflow lint**: `.github/actionlint.yaml` declared `macos-mbp14`, which no workflow uses as a
+  `runs-on` value. The real labels are `macos-pool` and `arc-arm64`. Declared `macos-pool` rather than
+  disabling the `runner-label` rule, so a genuine typo still fails. CONFIRMED green on 1d22a0b.
+- **Swift tests (production) and (test)**: the live device-facts test reads real host hardware and the
+  CI VM cannot answer, so `collect()` throws `.unavailable`. Now runs under `withKnownIssue` matched to
+  `.unavailable` ONLY, `isIntermittent: true`. Real facts are still asserted and any other error still
+  fails. (test) CONFIRMED green on 1d22a0b.
+- **Installer service-bootstrap check**: `Package.resolved` carried identity
+  `protocol-1c1ee4d44d0310f941119ea3204452fd891f4b91` where `Scripts/check-package-policy.sh` demands
+  `protocol`. CONFIRMED green on 1d22a0b.
+
+**Root cause, and it corrects an earlier finding.** The `29197cb` repin WAS implicated, having been
+recorded as not implicated. SwiftPM derives package identity from the **mirror** URL's last path
+component, and `29197cb` was resolved against a mirror named for the revision, so the revision-shaped
+identity was committed. Exactly one job saw it because the `installer` job checks out plain - no
+protocol checkout, no mirror, no resolve - so it validates the committed bytes literally, while
+`packaging` and `swift-test` configure their own mirrors and never run the checker. The `rev-parse`
+assertion passing in every job is what made the repin look innocent: it proves the *revision* was
+right and says nothing about the *identity*.
+
+**STILL OPEN: `Packaging checks`.** It exited 1 printing nothing and the cause was never found; it
+passes locally in full. Not fixed. Instead every script in that job, and the other silent-exit
+scripts, now prints the failing command and line before the shell unwinds via an `ERR` trap. All are
+macOS-only jobs, so there is no `dash` exposure from the bash-only trap. A repeat failure will name
+its cause.
+
+**Standing note.** `Scripts/check.sh` passes in full on a real Mac while those five CI jobs failed,
+because the macOS jobs land on a VM. A green local gate is not evidence about CI for this repo.
+
+## CORRECTION and closure (run 32084411112, all seven jobs success on 1d22a0b)
+
+The note above says `Packaging checks` was still open with an unknown cause. That was WRONG. It had the
+**same single root cause** as the installer job. `Scripts/resolve-protocol-root.sh` selects the pin with
+`pin.get("identity") == "protocol"`; against the polluted identity that set came back empty, the
+embedded Python raised `SystemExit(1)` - which prints nothing - and `set -e` unwound the script
+silently. That is the entire "exits 1 printing nothing" signature. **One defect caused three of the five
+red jobs**: Installer service-bootstrap, Packaging checks, and it is the same identity pollution
+described above.
+
+**Why a green local gate proved nothing, and this is the part worth keeping.** A local `swift build`
+re-resolves against the `.build/checkouts/protocol` mirror and rewrites `Package.resolved`'s identity
+back to `protocol` **on disk** before any checker reads it. The local gate was reading a file it had
+silently repaired itself; CI's plain-checkout jobs read the committed bytes. So the defect was
+structurally unobservable from a local run, however many times it was repeated.
+
+All five causes are closed and observed green.
+<!-- SECTION:NOTES:END -->
