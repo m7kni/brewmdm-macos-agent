@@ -1,0 +1,88 @@
+# SwiftLint configuration for brewmdm-macos-agent.
+#
+# The point of this file is CodeRabbit: SwiftLint is one of its built-in
+# analysers, and without a config in the repo root it has nothing to apply, so
+# review carried no Swift linting at all. It is NOT yet wired into CI — see the
+# backlog task for that.
+#
+# THRESHOLDS ARE SIZED TO THIS CODEBASE AS IT STANDS, deliberately loose. 239
+# Swift files, ~86k lines, never linted. Dropping in the thresholds used by
+# m7kni/portie (line 300/400, file 650/800) would flag several hundred existing
+# files on day one, which is noise, not signal. These values sit above the
+# current p99 so only genuine outliers surface; tighten them as the codebase is
+# brought down to them, rather than the other way round.
+#
+# Measured when this file was written — Sources file length p50 226, p90 770,
+# p95 989, p99 1449, max 1876. Line length p95 85, p99 103, p999 176, max 632.
+# Against the tree as committed this config yields 213 violations, 54 of them
+# errors, down from 367 before the layout rules were disabled. Nothing enforces
+# that count yet: CodeRabbit only comments on changed lines, and CI does not run
+# SwiftLint at all. Treat a rising count as a regression once CI does.
+
+excluded:
+  - .build
+  - .private-dependencies
+  - .swiftpm
+  - Packages
+  - docs
+  - backlog
+
+disabled_rules:
+  # Whitespace and collection layout are not enforced here — there is no
+  # formatter in CI, so these would fire constantly with nothing to fix them.
+  - closure_parameter_position
+  - opening_brace
+  - trailing_comma
+  # Fires on almost every test file in a suite this size.
+  - todo
+  # Pure layout, and there is no Swift formatter in CI to satisfy them. All
+  # noise until one is adopted.
+  - switch_case_alignment
+  - statement_position
+  - vertical_parameter_alignment
+  - control_statement
+  - redundant_discardable_let
+  - multiple_closures_with_trailing_closure
+
+line_length:
+  warning: 200
+  error: 400
+  ignores_comments: true
+  ignores_urls: true
+
+file_length:
+  warning: 1200
+  error: 2000
+
+type_body_length:
+  warning: 800
+  error: 1200
+
+function_body_length:
+  warning: 120
+  error: 200
+
+cyclomatic_complexity:
+  warning: 20
+  error: 30
+
+nesting:
+  type_level: 2
+  function_level: 3
+
+# Descriptive test type names routinely exceed the 40-character default —
+# 'HomebrewContainmentRemoteOperationAdapterTests' is a good name, not a
+# violation. Raised rather than disabled so genuinely absurd names still fire.
+type_name:
+  max_length:
+    warning: 60
+    error: 80
+
+identifier_name:
+  min_length:
+    warning: 2
+  max_length:
+    warning: 60
+    error: 80
+
+reporter: xcode
