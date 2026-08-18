@@ -136,6 +136,19 @@ package actor EndpointLogStreamOutbox {
         var createdAt: UInt64
     }
 
+    private struct StoredSigning: Codable, Sendable, Equatable {
+        var firstSequence: UInt64
+        var recordSequences: [UInt64]
+        var lossSnapshot: [StoredLoss]
+        var createdAt: UInt64
+    }
+
+    private struct AcknowledgedBatch: Codable, Sendable, Equatable {
+        var batchID: String
+        var firstSequence: UInt64
+        var lastSequence: UInt64
+    }
+
     private struct State: Codable, Sendable {
         var configuration: EndpointLogStreamConfigurationV1?
         var nextSequence: UInt64 = 1
@@ -145,7 +158,11 @@ package actor EndpointLogStreamOutbox {
         // batch cannot mutate that frozen snapshot. Keep the new accounting
         // durably local until the batch is acknowledged, then promote it.
         var deferredLosses: [StoredLoss]?
+        // This reservation is persisted before asynchronous signing releases
+        // the actor, making its loss identity immutable for acknowledgement.
+        var signing: StoredSigning?
         var batch: StoredBatch?
+        var lastAcknowledgedBatch: AcknowledgedBatch?
         var lastAcknowledgedSequence: UInt64 = 0
         var health: EndpointLogDeliveryHealthStateV1 = .healthy
     }
@@ -203,7 +220,19 @@ package actor EndpointLogStreamOutbox {
             expectedOwnerID: expectedOwnerID,
             expectedGroupID: expectedGroupID,
             fileOperations: fileOperations
-        ) { _ in () }
+        ) { lockedState in
+            guard optionalSigningKey != nil, lockedState.value.signing != nil else { return }
+            var recovered = lockedState.value
+            recovered.signing = nil
+            try Self.persist(
+                recovered,
+                location: location,
+                directoryDescriptor: lockedState.directoryDescriptor,
+                expectedOwnerID: expectedOwnerID,
+                expectedGroupID: expectedGroupID,
+                fileOperations: fileOperations
+            )
+        }
     }
 
     private static func productionFileOperations(
@@ -341,7 +370,12 @@ package actor EndpointLogStreamOutbox {
     package func pendingBatch(now: UInt64) async throws -> EndpointLogPendingBatch? {
         let preparation = try mutate { state -> BatchPreparation? in
             guard active(state.configuration, now: now) else { return nil }
-            guard state.batch == nil else { return nil }
+            if let signing = state.signing,
+               now >= signing.createdAt,
+               now - signing.createdAt >= UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds) {
+                state.signing = nil
+            }
+            guard state.batch == nil, state.signing == nil else { return nil }
             expireRecords(&state, now: now)
             compactLossLedger(&state)
             guard let first = state.records.first else { return nil }
@@ -355,10 +389,18 @@ package actor EndpointLogStreamOutbox {
                 selected = try selectContiguousBatch(from: state.records, lossSnapshot: state.losses)
             }
             guard !selected.isEmpty else { return nil }
+            let reservation = StoredSigning(
+                firstSequence: first.sequence,
+                recordSequences: selected.map(\.sequence),
+                lossSnapshot: state.losses,
+                createdAt: now
+            )
+            state.signing = reservation
             return BatchPreparation(
                 firstSequence: first.sequence,
                 records: selected,
-                lossSnapshot: state.losses
+                lossSnapshot: state.losses,
+                reservation: reservation
             )
         }
 
@@ -371,28 +413,42 @@ package actor EndpointLogStreamOutbox {
         } catch EndpointLogStreamError.batchStructureExceeded {
             try mutate { state in
                 guard state.batch == nil,
-                      state.records.starts(with: preparation.records),
-                      active(state.configuration, now: now)
+                      state.signing == preparation.reservation,
+                      state.records.starts(with: preparation.records)
                 else { return }
-                state.health = .backpressure
+                state.signing = nil
+                if active(state.configuration, now: now) {
+                    state.health = .backpressure
+                }
             }
             return try readBatch().map(pending)
         } catch {
             try mutate { state in
                 guard state.batch == nil,
-                      state.records.starts(with: preparation.records),
-                      active(state.configuration, now: now)
+                      state.signing == preparation.reservation,
+                      state.records.starts(with: preparation.records)
                 else { return }
-                state.health = .signingUnavailable
+                state.signing = nil
+                if active(state.configuration, now: now) {
+                    state.health = .signingUnavailable
+                }
             }
             return try readBatch().map(pending)
         }
 
         return try mutate { state in
-            guard active(state.configuration, now: now) else { return nil }
+            guard active(state.configuration, now: now) else {
+                if state.signing == preparation.reservation {
+                    state.signing = nil
+                }
+                return nil
+            }
             if let existing = state.batch { return pending(existing) }
-            guard state.records.starts(with: preparation.records) else { return nil }
+            guard state.signing == preparation.reservation,
+                  state.records.starts(with: preparation.records)
+            else { return nil }
             guard signed.requestBytes.count <= EndpointLogStreamLimitsV1.outerIngressBytes else {
+                state.signing = nil
                 state.health = .backpressure
                 return nil
             }
@@ -405,6 +461,7 @@ package actor EndpointLogStreamOutbox {
                 requestBytes: signed.requestBytes,
                 createdAt: now
             )
+            state.signing = nil
             state.batch = batch
             return pending(batch)
         }
@@ -418,8 +475,17 @@ package actor EndpointLogStreamOutbox {
             switch outcome {
             case .accepted(let batchID, let first, let last),
                  .replayed(let batchID, let first, let last):
-                guard let batch = state.batch,
-                      batch.batchID == batchID,
+                let receipt = AcknowledgedBatch(
+                    batchID: batchID,
+                    firstSequence: first,
+                    lastSequence: last
+                )
+                if state.lastAcknowledgedBatch == receipt { return }
+                guard let batch = state.batch else {
+                    refuseCurrentBatch(&state)
+                    return
+                }
+                guard batch.batchID == batchID,
                       batch.firstSequence == first,
                       batch.lastSequence == last
                 else {
@@ -430,6 +496,7 @@ package actor EndpointLogStreamOutbox {
                 let acknowledgedLosses = Set(batch.lossSnapshot.map(\.identifier))
                 state.losses.removeAll { acknowledgedLosses.contains($0.identifier) }
                 state.lastAcknowledgedSequence = last
+                state.lastAcknowledgedBatch = receipt
                 state.batch = nil
                 state.health = .healthy
             case .authenticationUnavailable:
@@ -466,6 +533,7 @@ package actor EndpointLogStreamOutbox {
         let firstSequence: UInt64
         let records: [StoredRecord]
         let lossSnapshot: [StoredLoss]
+        let reservation: StoredSigning
     }
 
     private struct SignedBatch: Sendable {
@@ -661,6 +729,7 @@ package actor EndpointLogStreamOutbox {
     ) {
         guard state.configuration?.retentionClass == .diagnostic else { return }
         discard(records: state.records, reason: reason, from: &state)
+        state.signing = nil
         state.batch = nil
         compactLossLedger(&state)
     }
@@ -704,7 +773,7 @@ package actor EndpointLogStreamOutbox {
     }
 
     private func evictionIndex(_ state: State) -> Int? {
-        let frozenSequences = Set(state.batch?.recordSequences ?? [])
+        let frozenSequences = Set((state.batch?.recordSequences ?? []) + (state.signing?.recordSequences ?? []))
         for severity in [EndpointLogSeverityV1.debug, .info, .error] {
             if let index = state.records.firstIndex(where: {
                 $0.severity == severity && !frozenSequences.contains($0.sequence)
@@ -740,7 +809,7 @@ package actor EndpointLogStreamOutbox {
             severity: severity,
             reason: reason
         )
-        let frozenIdentifiers = Set(state.batch?.lossSnapshot.map(\.identifier) ?? [])
+        let frozenIdentifiers = frozenLossIdentifiers(state)
         if let index = state.losses.indices.last(where: {
             !frozenIdentifiers.contains(state.losses[$0].identifier)
         }),
@@ -755,17 +824,17 @@ package actor EndpointLogStreamOutbox {
         compactLossLedger(&state)
     }
 
-    /// Compacts only mutable loss entries. An in-flight batch owns immutable
-    /// loss snapshots, so new loss accounting is deferred when the frozen
-    /// entries consume the entire ledger. The deferred entries are still
-    /// persisted atomically with the mutation and are promoted after receipt.
+    /// Compacts only mutable loss entries. A signing reservation or in-flight
+    /// batch owns immutable loss snapshots, so new loss accounting is deferred
+    /// when the frozen entries consume the entire ledger.
     private func compactLossLedger(_ state: inout State) {
-        if state.batch == nil, let deferred = state.deferredLosses, !deferred.isEmpty {
+        if state.batch == nil, state.signing == nil,
+           let deferred = state.deferredLosses, !deferred.isEmpty {
             state.losses.append(contentsOf: deferred)
             state.deferredLosses = nil
         }
 
-        let frozenIdentifiers = Set(state.batch?.lossSnapshot.map(\.identifier) ?? [])
+        let frozenIdentifiers = frozenLossIdentifiers(state)
         while state.losses.count > EndpointLogStreamLimitsV1.lossLedgerEntries {
             if !mergeTwoMutableLosses(&state, frozenIdentifiers: frozenIdentifiers) {
                 guard let index = state.losses.firstIndex(where: {
@@ -796,7 +865,7 @@ package actor EndpointLogStreamOutbox {
         frozenIdentifiers: Set<UUID>? = nil
     ) -> Bool {
         let frozen = frozenIdentifiers
-            ?? Set(state.batch?.lossSnapshot.map(\.identifier) ?? [])
+            ?? frozenLossIdentifiers(state)
         let mutableIndices = state.losses.indices.filter {
             !frozen.contains(state.losses[$0].identifier)
         }
@@ -827,6 +896,11 @@ package actor EndpointLogStreamOutbox {
                 reason: first.interval.reason
             )
         )
+    }
+
+    private func frozenLossIdentifiers(_ state: State) -> Set<UUID> {
+        Set((state.batch?.lossSnapshot ?? []).map(\.identifier))
+            .union((state.signing?.lossSnapshot ?? []).map(\.identifier))
     }
 
     private func pending(_ batch: StoredBatch) -> EndpointLogPendingBatch {
@@ -1078,6 +1152,21 @@ package actor EndpointLogStreamOutbox {
                 else { return false }
                 return first > 0 && first <= last
             }
+            && state.signing.map { signing in
+                guard state.batch == nil,
+                      signing.firstSequence > 0,
+                      !signing.recordSequences.isEmpty,
+                      let count = UInt64(exactly: signing.recordSequences.count)
+                else { return false }
+                let last = signing.firstSequence.addingReportingOverflow(count - 1)
+                guard !last.overflow,
+                      signing.recordSequences.first == signing.firstSequence,
+                      signing.recordSequences == Array(signing.firstSequence...last.partialValue)
+                else { return false }
+                return signing.recordSequences.allSatisfy { sequence in
+                    state.records.contains { $0.sequence == sequence }
+                }
+            } ?? true
             && state.batch.map { batch in
                 guard batch.firstSequence > 0,
                       batch.firstSequence <= batch.lastSequence,
@@ -1091,6 +1180,11 @@ package actor EndpointLogStreamOutbox {
                     && batch.lossSnapshot.count <= EndpointLogStreamLimitsV1.lossLedgerEntries
                     && batch.requestBytes.starts(with: Data([0x1F, 0x8B]))
                     && batch.requestBytes.count <= EndpointLogStreamLimitsV1.outerIngressBytes
+            } ?? true
+            && state.lastAcknowledgedBatch.map { receipt in
+                UUID(uuidString: receipt.batchID) != nil
+                    && receipt.firstSequence > 0
+                    && receipt.firstSequence <= receipt.lastSequence
             } ?? true
     }
 

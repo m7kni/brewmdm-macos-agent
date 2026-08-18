@@ -161,6 +161,229 @@ func immutableBatchAndLossSnapshot() async throws {
     #expect(try await box.deliveryHealth().lastAcknowledgedSequence == first.lastSequence)
 }
 
+@Test("suspended signing freezes its records across full-capacity admission and restart")
+func signingReservationFreezesCapacityEviction() async throws {
+    let location = try populatedLocation()
+    let key = SuspendingSigningKey()
+    let box = try EndpointLogStreamOutbox(location: location, signingKey: key)
+
+    let signing = Task { try await box.pendingBatch(now: 1) }
+    await key.waitUntilSigningStarts()
+
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 10_001, now: 1)
+    let persisted = try #require(
+        JSONSerialization.jsonObject(with: Data(contentsOf: location)) as? [String: Any]
+    )
+    let signingState = try #require(persisted["signing"] as? [String: Any])
+    let signingSequences = try #require(signingState["recordSequences"] as? [NSNumber])
+        .map(\.uint64Value)
+    #expect(!signingSequences.isEmpty)
+    #expect(signingSequences == Array(1...signingSequences.count).map(UInt64.init))
+    let persistedRecords = try #require(persisted["records"] as? [[String: Any]])
+        .compactMap { ($0["sequence"] as? NSNumber)?.uint64Value }
+    #expect(persistedRecords.contains(1))
+    #expect(persistedRecords.count == EndpointLogStreamLimitsV1.outboxRecords)
+
+    await key.releaseSigning()
+    let first = try #require(try await signing.value)
+    let restarted = try EndpointLogStreamOutbox(location: location, signingKey: TestKey())
+    #expect(try await restarted.pendingBatch(now: 2) == first)
+    #expect(first.firstSequence == 1)
+    #expect(first.recordCount == UInt64(signingSequences.count))
+}
+
+@Test("duplicate receipts for an accepted batch do not inspect or mutate a newer batch")
+func duplicateReceiptDoesNotRefuseNewerBatch() async throws {
+    let box = try outbox()
+    try await box.apply(configuration: enabled(), now: 1)
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 1, now: 1)
+    let first = try #require(await box.pendingBatch(now: 1))
+    try await box.apply(outcome: .accepted(
+        batchID: first.batchID,
+        firstSequence: first.firstSequence,
+        lastSequence: first.lastSequence
+    ))
+
+    try await box.record(record(.policyConverged), atUnixNanoseconds: 2, now: 1)
+    let newer = try #require(await box.pendingBatch(now: 2))
+    try await box.apply(outcome: .transportRetrying)
+    let healthBeforeDuplicate = try await box.deliveryHealth()
+
+    try await box.apply(outcome: .accepted(
+        batchID: first.batchID,
+        firstSequence: first.firstSequence,
+        lastSequence: first.lastSequence
+    ))
+    #expect(try await box.pendingBatch(now: 3) == newer)
+    #expect(try await box.deliveryHealth() == healthBeforeDuplicate)
+    #expect(try await box.retainedRecordCount() == 1)
+    #expect(try await box.losses().isEmpty)
+
+    try await box.apply(outcome: .replayed(
+        batchID: first.batchID,
+        firstSequence: first.firstSequence,
+        lastSequence: first.lastSequence
+    ))
+    #expect(try await box.pendingBatch(now: 3) == newer)
+    #expect(try await box.deliveryHealth() == healthBeforeDuplicate)
+    #expect(try await box.retainedRecordCount() == 1)
+}
+
+@Test("recorder-only construction preserves a live signing reservation")
+func recorderOnlyConstructionPreservesSigningReservation() async throws {
+    let directory = try temporaryDirectory()
+    let location = directory.appendingPathComponent("outbox.json")
+    let key = SuspendingSigningKey()
+    let box = try EndpointLogStreamOutbox(location: location, signingKey: key)
+    try await box.apply(configuration: enabled(), now: 1)
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 1, now: 1)
+
+    let signing = Task { try await box.pendingBatch(now: 1) }
+    await key.waitUntilSigningStarts()
+    _ = try EndpointLogStreamOutbox.makeRecorder(
+        location: location,
+        now: { 1 },
+        unixNanoseconds: { 1 }
+    )
+
+    await key.releaseSigning()
+    let pending = try #require(try await signing.value)
+    let reloaded = try EndpointLogStreamOutbox(location: location, signingKey: TestKey())
+    #expect(try await reloaded.pendingBatch(now: 2) == pending)
+}
+
+@Test("loss admitted while signing remains pending is not retired by the earlier receipt")
+func signingWindowKeepsPostSnapshotLossPending() async throws {
+    let key = SuspendingSigningKey()
+    let box = try outbox(key: key)
+    try await box.apply(configuration: enabled(), now: 1)
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 1, now: 1)
+    try await box.recordLoss(.debug, now: 1)
+
+    let signing = Task { try await box.pendingBatch(now: 1) }
+    await key.waitUntilSigningStarts()
+
+    try await box.recordLoss(.debug, now: 1)
+    await key.releaseSigning()
+
+    let first = try #require(try await signing.value)
+    #expect(first.lossIntervals.map(\.firstSequence) == ["2"])
+    #expect(first.lossIntervals.map(\.lastSequence) == ["2"])
+    let retry = try #require(await box.pendingBatch(now: 2))
+    #expect(retry == first)
+
+    try await box.apply(outcome: .accepted(
+        batchID: first.batchID,
+        firstSequence: first.firstSequence,
+        lastSequence: first.lastSequence
+    ))
+    #expect(try await box.losses().map(\.firstSequence) == ["3"])
+    #expect(try await box.losses().map(\.lastSequence) == ["3"])
+
+    try await box.apply(outcome: .accepted(
+        batchID: first.batchID,
+        firstSequence: first.firstSequence,
+        lastSequence: first.lastSequence
+    ))
+    #expect(try await box.deliveryHealth().state == .healthy)
+    #expect(try await box.losses().map(\.firstSequence) == ["3"])
+
+    try await box.record(record(.policyConverged), atUnixNanoseconds: 4, now: 1)
+    let later = try #require(await box.pendingBatch(now: 2))
+    #expect(later.lossIntervals.map(\.firstSequence) == ["3"])
+    #expect(later.lossIntervals.map(\.lastSequence) == ["3"])
+}
+
+@Test("an expired signing reservation is replaced and cannot be completed by its late signer")
+func expiredSigningReservationIsReplacedSafely() async throws {
+    let key = ExpiringSigningKey()
+    let box = try outbox(key: key)
+    try await box.apply(configuration: enabled(), now: 1)
+    let expiredAt = 1 + UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds) + 1
+    // Keep the record younger than the batch-age limit at the retry probe so
+    // this test isolates signing-reservation expiry.
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 1, now: expiredAt)
+
+    let firstSigning = Task { try await box.pendingBatch(now: 1) }
+    await key.waitUntilFirstSigningStarts()
+
+    let replacementSigning = Task { try await box.pendingBatch(now: expiredAt) }
+    let lateFirst = Task {
+        let result = try await firstSigning.value
+        await key.releaseReplacementSigning()
+        return result
+    }
+
+    let replacement: EndpointLogPendingBatch
+    do {
+        replacement = try #require(await replacementSigning.value)
+    } catch {
+        await key.releaseFirstSigning()
+        _ = try? await lateFirst.value
+        throw error
+    }
+
+    let stale = try await lateFirst.value
+    #expect(stale == nil)
+    #expect(try await box.pendingBatch(now: expiredAt) == replacement)
+
+    try await box.apply(outcome: .accepted(
+        batchID: replacement.batchID,
+        firstSequence: replacement.firstSequence,
+        lastSequence: replacement.lastSequence
+    ))
+    #expect(try await box.retainedRecordCount() == 0)
+}
+
+@Test("an orphaned signing reservation is cleared when the outbox restarts")
+func restartClearsOrphanedSigningReservation() async throws {
+    let directory = try temporaryDirectory()
+    let location = directory.appendingPathComponent("outbox.json")
+    let key = SuspendingSigningKey()
+    let original = try EndpointLogStreamOutbox(location: location, signingKey: key)
+    try await original.apply(configuration: enabled(), now: 1)
+    try await original.recordLoss(.debug, now: 1)
+    try await original.record(record(.daemonStarted), atUnixNanoseconds: 1, now: 1)
+
+    let staleSigning = Task { try await original.pendingBatch(now: 1) }
+    await key.waitUntilSigningStarts()
+
+    let restarted: EndpointLogStreamOutbox
+    let restartedPending: EndpointLogPendingBatch?
+    do {
+        let persisted = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: location)
+        ) as? [String: Any]
+        #expect(persisted?["signing"] != nil)
+
+        restarted = try EndpointLogStreamOutbox(location: location, signingKey: key)
+        restartedPending = try await restarted.pendingBatch(now: 1)
+    } catch {
+        await key.releaseSigning()
+        _ = try? await staleSigning.value
+        throw error
+    }
+
+    await key.releaseSigning()
+    let staleResult = try await staleSigning.value
+    let freshBatch = try #require(restartedPending)
+    #expect(freshBatch.recordCount == 1)
+    #expect(freshBatch.lossIntervals.map(\.firstSequence) == ["1"])
+    #expect(freshBatch.lossIntervals.map(\.lastSequence) == ["1"])
+    #expect(staleResult == freshBatch)
+    #expect(try await restarted.pendingBatch(now: 2) == freshBatch)
+    #expect(try await restarted.retainedRecordCount() == 1)
+    #expect(try await restarted.losses().map(\.firstSequence) == ["1"])
+
+    try await restarted.apply(outcome: .accepted(
+        batchID: freshBatch.batchID,
+        firstSequence: freshBatch.firstSequence,
+        lastSequence: freshBatch.lastSequence
+    ))
+    #expect(try await restarted.retainedRecordCount() == 0)
+    #expect(try await restarted.losses().isEmpty)
+}
+
 @Test("signing failure preserves affected records and remains retryable")
 func signingFailure() async throws {
     let box = try outbox(key: FailingKey())
@@ -593,6 +816,88 @@ private final class TestKey: DeviceIdentitySigningKey, @unchecked Sendable {
         messages.append(message)
         purposes.append(purpose)
         return try key.signature(for: message).rawRepresentation
+    }
+}
+
+private actor SuspendingSigningKey: DeviceIdentitySigningKey {
+    nonisolated let backing: DeviceIdentityKeyBacking = .systemKeychainRootHelper
+    private let key = P256.Signing.PrivateKey()
+    private var startWaiters = [CheckedContinuation<Void, Never>]()
+    private var signingContinuation: CheckedContinuation<Void, Never>?
+    private var suspendsFirstSigning = true
+
+    func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
+
+    func sign(_ message: Data, purpose: DeviceIdentitySigningPurpose) async throws -> Data {
+        guard purpose == .endpointLogBatchV1 else { throw DeviceIdentityError.signingFailed }
+        guard suspendsFirstSigning else { return try key.signature(for: message).rawRepresentation }
+        suspendsFirstSigning = false
+        await withCheckedContinuation { continuation in
+            signingContinuation = continuation
+            let waiters = startWaiters
+            startWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+        return try key.signature(for: message).rawRepresentation
+    }
+
+    func waitUntilSigningStarts() async {
+        if signingContinuation != nil { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func releaseSigning() {
+        signingContinuation?.resume()
+        signingContinuation = nil
+    }
+}
+
+private actor ExpiringSigningKey: DeviceIdentitySigningKey {
+    nonisolated let backing: DeviceIdentityKeyBacking = .systemKeychainRootHelper
+    private let key = P256.Signing.PrivateKey()
+    private var firstStartWaiters = [CheckedContinuation<Void, Never>]()
+    private var firstSigningContinuation: CheckedContinuation<Void, Never>?
+    private var replacementSigningContinuation: CheckedContinuation<Void, Never>?
+    private var signingCount = 0
+
+    func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
+
+    func sign(_ message: Data, purpose: DeviceIdentitySigningPurpose) async throws -> Data {
+        guard purpose == .endpointLogBatchV1 else { throw DeviceIdentityError.signingFailed }
+        signingCount += 1
+        switch signingCount {
+        case 1:
+            let waiters = firstStartWaiters
+            firstStartWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+            await withCheckedContinuation { continuation in
+                firstSigningContinuation = continuation
+            }
+        case 2:
+            firstSigningContinuation?.resume()
+            firstSigningContinuation = nil
+            await withCheckedContinuation { continuation in
+                replacementSigningContinuation = continuation
+            }
+        default:
+            break
+        }
+        return try key.signature(for: message).rawRepresentation
+    }
+
+    func waitUntilFirstSigningStarts() async {
+        if firstSigningContinuation != nil { return }
+        await withCheckedContinuation { firstStartWaiters.append($0) }
+    }
+
+    func releaseFirstSigning() {
+        firstSigningContinuation?.resume()
+        firstSigningContinuation = nil
+    }
+
+    func releaseReplacementSigning() {
+        replacementSigningContinuation?.resume()
+        replacementSigningContinuation = nil
     }
 }
 
