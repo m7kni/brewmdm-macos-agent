@@ -83,7 +83,12 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     }
 
     let credential = try await acquireSession()
-    let response = try await requestEffectivePolicy(credential: credential)
+    var response = try await requestEffectivePolicy(credential: credential)
+    if response.statusCode == 401 {
+      await sessionAcquirer.invalidateSession(rejectedCredential: credential)
+      let replacement = try await acquireSession()
+      response = try await requestEffectivePolicy(credential: replacement)
+    }
     if response.statusCode == 404 || response.statusCode == 503 {
       throw PolicyRefreshError.unavailable
     }

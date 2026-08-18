@@ -233,6 +233,40 @@ struct PolicyRefreshClientTests {
     #expect(await transport.requests == ["effective"])
   }
 
+  @Test("a rejected effective-policy credential is invalidated and reacquired once")
+  func effectivePolicy401RemintsSessionWithoutChangingRetryPolicy() async throws {
+    let fixture = try PolicyTestFixture()
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(
+      fixture.bootstrap, authority: fixture.authority
+    )
+    let rejected = try DeviceSessionCredential(
+      bytes: Data(repeating: 0x55, count: 32)
+    )
+    let replacement = try DeviceSessionCredential(
+      bytes: Data(repeating: 0x66, count: 32)
+    )
+    let sessions = PolicyTestRetryingSessions(results: [
+      .success(rejected), .success(replacement),
+    ])
+    let transport = PolicyRefresh401ThenSuccessTransport(responses: [
+      AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data()),
+      AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(fixture.envelope)
+      ),
+    ])
+    let client = PolicyRefreshClient(
+      sessionAcquirer: sessions, transport: transport, store: store
+    )
+
+    #expect(try await client.refresh(authority: fixture.authority) == .accepted)
+    #expect(await sessions.count == 2)
+    #expect(await sessions.invalidated == [Data(repeating: 0x55, count: 32)])
+    #expect(await transport.credentials == [
+      Data(repeating: 0x55, count: 32), Data(repeating: 0x66, count: 32),
+    ])
+  }
+
   @Test("absent trust bootstraps from enrollment authority then accepts effective policy")
   func absentStateBootstrapsThenAccepts() async throws {
     let fixture = try PolicyTestFixture()
@@ -567,6 +601,7 @@ private func makePolicyAcknowledgementTestDirectory() throws -> URL {
 private actor PolicyTestRetryingSessions: DeviceSessionAcquiring {
   private var results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]
   private(set) var count = 0
+  private(set) var invalidated: [Data] = []
 
   init(results: [Result<DeviceSessionCredential, DeviceSessionAcquisitionError>]) {
     self.results = results
@@ -575,6 +610,32 @@ private actor PolicyTestRetryingSessions: DeviceSessionAcquiring {
   func acquireSession() throws -> DeviceSessionCredential {
     count += 1
     return try results.removeFirst().get()
+  }
+
+  func invalidateSession(rejectedCredential: DeviceSessionCredential) {
+    invalidated.append(rejectedCredential.withUnsafeBytes { Data($0) })
+  }
+}
+
+private actor PolicyRefresh401ThenSuccessTransport: PolicyHTTPTransport {
+  private var responses: [AgentHTTPResponse]
+  private(set) var credentials: [Data] = []
+
+  init(responses: [AgentHTTPResponse]) {
+    self.responses = responses
+  }
+
+  func policyTrustBootstrap(
+    credential: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidResponse
+  }
+
+  func effectivePolicy(
+    credential: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    credentials.append(credential.withUnsafeBytes { Data($0) })
+    return responses.removeFirst()
   }
 }
 
