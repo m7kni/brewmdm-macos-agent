@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-18 10:36'
+updated_date: '2026-08-18 15:47'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `d1dc9ba`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `09108c8`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -347,6 +347,13 @@ screenshot older than the commit you are assessing is evidence about a tree that
 Compare the file mtime with `git log -1 --format=%cI <sha>` before drawing any conclusion, and regenerate
 rather than reasoning from a stale capture. The same staleness is why a lane must regenerate and *look*
 after its final commit, not before it.
+
+**Writing that as an acceptance criterion does not work, and this has now failed twice.** Wave 44
+carried an explicit AC — "regenerated screenshots are inspected after the final commit" — and ticked
+it while the captures on disk predated the final product commit by 23 minutes. An AC phrased as an
+*action* is ticked from memory of intending to do it. **Phrase it as a check with an observable
+artefact:** "the newest file in `web/screenshots/` has an mtime later than the final product commit,
+and the images were inspected". A reviewer can run that; "was inspected" they cannot.
 
 **6. Deliver both artefacts, always** — the goal file and a launch prompt referencing it by absolute
 path, in the same reply, both copy-paste ready. A launch prompt alone is not the deliverable: the file
