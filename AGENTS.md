@@ -21,7 +21,14 @@ migration it returns **44**: three task files and two archived issues mention th
 Those seven occurrences are records of what an earlier wave pinned, and both are places you must not
 rewrite — archived history would be falsified, and task markdown is CLI-owned. Excluding them gives
 the true 14 files and 37 pins. Measured against `f4fe5cdc34e95776251a5255013d8d83cedc80ba` while
-repinning to `912259c5ef7b770ac88c37935e0677ab666037ee`.
+repinning to the wave 45 mirror-lifecycle revision `912259c`.
+
+**Never write the full 40-character SHA into prose in this repo — the counter counts it.** Wave 45
+recorded its measurement here citing the incoming revision in full, which made this file the 15th
+"pinning" file and the count 38 rather than 37. Acceptance is *the new count equals the old*, so a
+single documentation mention permanently offsets every future repin by one, and the next wave either
+hunts a pin that does not exist or "fixes" one that was never wrong. **Cite revisions by short
+prefix in prose.** The count is of *pins*; a sentence about a pin is not one.
 
 The failure this prevents is not a stall on the wrong number: it is a `sed` across the raw match list
 rewriting the SHA inside archived issues and tracker tasks.

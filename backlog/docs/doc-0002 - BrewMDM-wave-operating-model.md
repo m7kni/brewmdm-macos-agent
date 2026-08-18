@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-18 15:47'
+updated_date: '2026-08-18 19:37'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `09108c8`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `479f902`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -45,7 +45,11 @@ transcript points at it, this pair is the successor.
 `protocol` is the shared contract and **both consumers pin it by SHA**. A protocol change is not done
 until both are repinned and green.
 
-- control-plane pins a **12-character pseudo-version** in `go.mod`.
+- control-plane pins in **14 places**: **3 12-character pseudo-versions** — one in `go.mod` and
+  **two in `go.sum`**, which always carries a line for the module zip and another for its `go.mod` —
+  and **11 full 40-character SHAs** in `.github/workflows/ci.yml`. **This bullet read "a 12-character
+  pseudo-version in `go.mod`" until 2026-08-18 and that was WRONG**: the `go.sum` pair is structural to
+  Go and never absent, so the old wording undercounted every time rather than occasionally.
 - macos-agent pins the **full 40-character SHA**, currently in **14 files / 37 occurrences**. That
   number has been stale before — it read "12 files" for several waves — so **count it, never trust a
   written figure**: `rg --hidden -io -F <sha> . | wc -l`.
@@ -59,6 +63,13 @@ Two flags in that command are load-bearing and both have cost a half-landed repi
 
 Acceptance for any repin is that a `--hidden -i` search for the **old** SHA returns nothing in either
 consumer and the new count equals the old.
+
+**Never write a full protocol SHA into prose in a consumer repo — the counter counts documentation.**
+Wave 45 recorded its measurement in `macos-agent/AGENTS.md` citing the incoming revision in full. That
+made the file the 15th "pinning" file and the count 38 against a true 37. Because acceptance is *the
+new count equals the old*, one documentation mention permanently offsets every later repin by one, and
+the next wave either hunts a pin that does not exist or "fixes" one that was never wrong. **Cite
+revisions by short prefix in prose.** The count is of *pins*; a sentence about a pin is not one.
 
 **A repin proves both consumers compile against the new revision. It never proves either one reads a
 changed field.** Say which contracts are proven *read* and which only proven *compiled*; a wave that
