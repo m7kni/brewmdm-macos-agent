@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 14:25'
+updated_date: '2026-08-18 07:17'
 labels:
   - policy
   - observability
@@ -69,6 +69,12 @@ Wave 39 final live result: NOT PROVEN. Revision 2 activated at 07:14:48.124846 U
 Wave 40 source map: current source calls PolicyApplicationAcknowledgementReporter from PolicyRefreshClient after accepted or idempotent policy trust, and the long-running worker invokes policy convergence before operation polling. Durable enqueue precedes delivery. The smallest missing automated proof is production-shaped composition: drive one worker cycle with a fresh signed revision and assert trust advances, exactly one applied acknowledgement is journaled and delivered, the closed event is emitted, and an idempotent cycle deduplicates; a delivery/session failure must retain the pending journal record.
 
 Live proof cannot be repeated truthfully while BMA-0028 is unresolved. The current lab endpoints run signed test package 0.3.28-wave38.a93f125-test with original PIDs 66619 and 68059; no acknowledgement event appeared in the prior 24-hour read. macos26 has no recovered session, and current source does not establish whether macos27's historical no-ack result came from composition, session, or build differences. No restart, cadence change, new revision, package, or endpoint mutation occurred in Wave 40.
+
+## Wave 42 dependency check
+
+BMA-0028 did not clear: current origin/main again has the security-blocked staged BMA-0003 set owning `main.swift` and `BrewMDMEnrollmentCustodian.swift`, so the session-recovery lane remained Parked without source or endpoint mutation. The production-shaped worker-to-reporter test and fresh live revision proof therefore remain ineligible.
+
+Decision taken unattended: preserve the no-restart/cadence boundary and do not activate another revision, install a package or reinterpret the historical 25m10s negative result. Resume only after BMA-0028 proves recovered long-running session authority, then add the production-shaped composition test and repeat the exact live server-row, durable-journal and `--info` unified-log proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -77,4 +83,6 @@ Live proof cannot be repeated truthfully while BMA-0028 is unresolved. The curre
 Parked after a real revision-2 live attempt failed to produce application acknowledgement evidence. macos27 took revision 2 without restart but produced no server row, journal movement or delivery/refusal/failure event through 25m10s; macos26 never reacquired post-enrollment session authority and is tracked as BMA-0028. Timing and daemon processes were deliberately unchanged.
 
 Wave 40 leaves BMA-0010 Parked behind BMA-0028 session recovery and a production-shaped worker-to-reporter test. Current source contains the acknowledgement boundary, but no new live server row, durable journal movement, or closed-vocabulary acknowledgement event was proven. Resume only after session recovery, then activate a fresh revision without restarting or changing cadence and require all three live evidence surfaces.
+
+Wave 42 left BMA-0010 Parked behind BMA-0028. No new revision, restart, timing change, package or endpoint mutation occurred; the prior negative live result remains evidence, not a cadence-fix mandate.
 <!-- SECTION:FINAL_SUMMARY:END -->
