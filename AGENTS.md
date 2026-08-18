@@ -49,6 +49,10 @@ Two of them fail on it, and both fail *silently*: `Scripts/check-package-policy.
 empty match raises `SystemExit(1)` from embedded Python, printing nothing. That single defect turned
 three CI jobs red on `29197cb` and stayed red for four commits.
 
+**It is systemic, not one repin's slip.** Two wave-38 worktrees still carry the same pollution shape at
+a wave-32-era revision (`protocol-a7e05730…`), so the procedure has been producing it across multiple
+repins; `29197cb` is only the first that got *committed*. Check the identity on every repin.
+
 It is structurally invisible from a local run: a local `swift build` re-resolves against
 `.build/checkouts/protocol` and **rewrites the identity back to `protocol` on disk** before any checker
 reads it, so `Scripts/check.sh` passes against a file it silently repaired itself, while CI's
