@@ -1,9 +1,10 @@
 ---
 id: BMA-0034
 title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-17 09:17'
+updated_date: '2026-08-18 22:45'
 labels:
   - v2
   - scoping
@@ -49,3 +50,13 @@ Fully static musl via the Swift Static Linux SDK. It removes the glibc floor ent
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 46 partial spike and clean pause. The live D4 candidate matrix was resolved and executed in disposable multi-architecture containers: Ubuntu 26.04 LTS used glibc 2.43 on arm64 and x86_64; Debian 13.6 used glibc 2.41 on both; RHEL UBI 10.2 used glibc 2.39 on arm64; Fedora 44 used glibc 2.43 on both. Native CT 130 separately proved Debian 13.1 x86_64 with glibc 2.41. The local arm64 host's x86_64 emulation ran Ubuntu, Debian and Fedora, but RHEL 10.2 failed before the shell with "CPU does not support x86-64-v3", so emulation cannot satisfy the required x86_64 RHEL execution. Fedora 44 repositories advertised swift-lang 6.3.2 for both architectures; RHEL UBI 10 advertised no Swift package. No compiler build was claimed. Existing CI remains arm64-only: ci-tools bakes Swift 6.1.2 from Ubuntu 24.04 aarch64 and rkps-awsinfra pins that image digest; publishing a replacement changes nothing until the infra pin is updated. Arm64 is therefore forced by the current runner estate.
+
+Unattended dependency decision: this spike gates protocol BMP-0010 and BMP-0012; neither Linux contract may be designed by analogy before the matrix and key-custody evidence exist.
+
+PARKED at the requested clean pause. Concrete resume boundary: use native x86_64 and arm64 RHEL 10.2/Fedora 44 hosts (not QEMU for RHEL), establish Swift toolchain builds on both families, choose RHEL 10 glibc 2.39 as the candidate floor, build one --static-swift-stdlib probe per architecture there, record binary hashes and readelf/GLIBC requirements, and execute those exact binaries on all eight latest-major cells. Then state the distro-major rollover policy and whether ci-tools needs a new multi-architecture image plus corresponding rkps-awsinfra runner pins.
+<!-- SECTION:NOTES:END -->
