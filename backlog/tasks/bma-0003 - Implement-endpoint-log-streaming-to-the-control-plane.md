@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 10:54'
+updated_date: '2026-08-18 12:25'
 labels:
   - observability
   - log-streaming
@@ -53,17 +53,17 @@ Migrated from GitHub issue #43; full original at docs/history/issues/0043.md.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Endpoint captures daemon log records into the durable bounded outbox per docs/endpoint-log-streaming.md and the frozen protocol contract in endpoint-log-stream-limits.v1.json.
-- [ ] #2 Endpoint publishes signed OTLP log batches to the control plane over the shared reporting transport/session, respecting endpoint-authoritative opt-in expiry.
-- [ ] #3 Control plane ingests, stores and exposes per-device query for received log batches, including receipt/replay handling per the signed contract.
-- [ ] #4 Live endpoint proof: an opted-in endpoint's logs are visible via query on the control plane, and expiry/opt-out stops streaming without affecting enrolment, inventory, containment or the update path.
-- [ ] #5 The owner endpoint-log-stream routes authorise, not merely authenticate: the session is passed into the service call following the established pattern at internal/httpapi/owner_diagnostics_routes.go, and no handler retains a discarded session
-- [ ] #6 A caller authenticated as a non-entitled user is refused on both the configure and query routes for a device they may not act on, proven by a test per route rather than by inspection
-- [ ] #7 endpointlogstream.Service.Query and .Configure take the session and enforce entitlement in the service layer; ActorID remains an audit field only and is never treated as an authorisation input
-- [ ] #8 Pre-upload outbox lock contention preserves the immutable batch and is classified as retrying rather than terminal server-refusal, with a zero-body contention proof; a transient LOCK_NB failure must never delete an unsent batch
-- [ ] #9 Both producer and receiver enforce the generated aggregateJsonNodes and nestingDepth limits, with boundary tests; a 1000-record batch exceeding the node bound is refused rather than accepted by the typed decoder
-- [ ] #10 The authorisation tests for AC #6 run through the production service and repository over real authenticated HTTP, not a service mock returning ErrRefused
-- [ ] #11 The daemon pre-outbox path is a single bounded nonblocking admission and drain mechanism rather than one unstructured Task per record; saturation is accounted in the durable loss ledger and primary logging is proven to return promptly under saturation
+- [x] #1 Endpoint captures daemon log records into the durable bounded outbox per docs/endpoint-log-streaming.md and the frozen protocol contract in endpoint-log-stream-limits.v1.json.
+- [x] #2 Endpoint publishes signed OTLP log batches to the control plane over the shared reporting transport/session, respecting endpoint-authoritative opt-in expiry.
+- [x] #3 Control plane ingests, stores and exposes per-device query for received log batches, including receipt/replay handling per the signed contract.
+- [x] #4 Live endpoint proof: an opted-in endpoint's logs are visible via query on the control plane, and expiry/opt-out stops streaming without affecting enrolment, inventory, containment or the update path.
+- [x] #5 The owner endpoint-log-stream routes authorise, not merely authenticate: the session is passed into the service call following the established pattern at internal/httpapi/owner_diagnostics_routes.go, and no handler retains a discarded session
+- [x] #6 A caller authenticated as a non-entitled user is refused on both the configure and query routes for a device they may not act on, proven by a test per route rather than by inspection
+- [x] #7 endpointlogstream.Service.Query and .Configure take the session and enforce entitlement in the service layer; ActorID remains an audit field only and is never treated as an authorisation input
+- [x] #8 Pre-upload outbox lock contention preserves the immutable batch and is classified as retrying rather than terminal server-refusal, with a zero-body contention proof; a transient LOCK_NB failure must never delete an unsent batch
+- [x] #9 Both producer and receiver enforce the generated aggregateJsonNodes and nestingDepth limits, with boundary tests; a 1000-record batch exceeding the node bound is refused rather than accepted by the typed decoder
+- [x] #10 The authorisation tests for AC #6 run through the production service and repository over real authenticated HTTP, not a service mock returning ErrRefused
+- [x] #11 The daemon pre-outbox path is a single bounded nonblocking admission and drain mechanism rather than one unstructured Task per record; saturation is accounted in the durable loss ledger and primary logging is proven to return promptly under saturation
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -362,6 +362,10 @@ Wave 43 mandatory integrated adversarial security verdict: BLOCK on two Medium d
 The Wave 42 requeue finding itself passed: the reviewer confirmed the aggregate trim and gated in-flight-window test are sound. Control-plane make check PROTOCOL_CONTEXT=../protocol passed after the post-fast-forward repair; macOS Scripts/check.sh evidence remained valid because macOS source did not change. Final CodeRabbit used the m7kni plan in both repositories; macOS returned zero findings, and control-plane had no Critical/Warning with one timestamp suggestion dismissed because the frozen C20 virtual disabled revision-0 contract requires zero timestamps.
 
 No BMA-0003 product source was committed or deployed, and no endpoint was restarted, re-enrolled or cadence-modified. The exact reviewed WIP remains staged: control-plane 27 paths, patch f19bcc12143b812dd365b665dc4afcddb94b0032bd14e1bbea3a77c05da646a9; macos-agent 23 paths, patch 6c8af790f696948eadc4a0fa74f11356c0af41a041c269521390ae33b3daf305. It is durably preserved in pushed annotated tag bma-0003-wave43-security-blocked, snapshot commits a966eddb45483775f20b6d503f32edee47757676 (control-plane) and 9caaac2b5fae8970b42dbb9ca792fbf2dc27d1ee (macos-agent).
+
+Wave 44 landed the control-plane half at 03c53a4cc29aab00900820c571e16cbbf25bfbde and the macOS half at 0bdb3fe18d0300a7b81be91d3a61c95c7b9bff75 after separate control-plane, macOS and seam security PASS verdicts under recorded decision 1(b). Exact-SHA CI passed: control-plane run 32132562171 and macOS run 32133412377. The signed test-only package run 32134868391 passed its full gate, skipped the production-key step, and produced a SHA-verified/notarised package bound to the macOS product SHA.
+
+Live stage proof: macos26 endpoint 31239eee-2d8a-44c3-a897-3270e5dbf62e and macos27 endpoint 6baa0129-6326-4c0c-a082-681af9167d9d each delivered one attributed batch that was read through the authenticated Owner query route with three closed-vocabulary records and truncated=false. macos26 later held at 2 batches/5 records with last receipt 12:21:01Z before its 12:21:41Z endpoint-authoritative expiry. macos27 held at 1 batch/3 records with last receipt 12:20:06Z before explicit revision-2 disable at 12:20:48Z. At 12:24:52Z both daemons retained post-install PIDs 20959/61891, both endpoints remained active, and last_seen_at continued advancing; no restart or cadence change was used for the stop proof. Reachable review Mediums remain independently gated in BMC-0005.01, BMA-0003.01 and BMA-0003.02; the audit-mode retention Medium is unreachable because production configure hardcodes diagnostic and service rejects audit.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -386,4 +390,6 @@ Wave 41 final evidence: control-plane local `make check PROTOCOL_CONTEXT=/tmp/br
 Wave 42 reimplemented the post-rename two-repository product diff and closed C20 locally. Both complete local gates passed and both final CodeRabbit passes returned zero findings. The mandatory integrated security review nevertheless BLOCKED landing on one Medium AC #11 defect: sustained recorder failure can make the nominally bounded in-memory admission queue grow without bound because requeue does not reapply aggregate capacity or account overflow. No product source landed, no product CI or stage deploy ran, and no real attributed batch reached the control plane. Resume at the bounded aggregate plus sustained-failure/concurrent-admission test recorded in the implementation notes, then repeat the full macOS gate and security review.
 
 Wave 43 parked BMA-0003 on a mandatory adversarial security BLOCK: retryable authentication-authority loss can be misclassified as terminal HTTP 400 and delete an immutable batch, and endpoint-log audit storage has no bounded retention path. Resume only after both defects have focused regression coverage, both complete repository gates pass, and a fresh integrated adversarial review returns PASS. No product commit, deploy, re-enrolment, live batch, expiry or opt-out proof occurred; exact staged WIP is preserved under bma-0003-wave43-security-blocked in both repositories.
+
+Wave 44 completed BMA-0003. The two repository halves landed after sliced security PASS verdicts, exact-SHA CI is green, the schema-bearing control plane is deployed to stage, and signed current agents on both lab endpoints delivered attributed closed-vocabulary batches visible through the Owner API. Natural expiry on macos26 and explicit revisioned opt-out on macos27 stopped further streaming while endpoint authority/liveness and daemon processes remained healthy. Follow-up Mediums are recorded in BMC-0005.01, BMA-0003.01 and BMA-0003.02 with independent gates.
 <!-- SECTION:FINAL_SUMMARY:END -->
