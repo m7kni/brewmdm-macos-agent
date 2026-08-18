@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 09:06'
+updated_date: '2026-08-18 10:06'
 labels:
   - observability
   - log-streaming
@@ -350,6 +350,16 @@ keeps shedding to the loss ledger while retention grows behind it.
 adversarial security review over the integrated result. Only on PASS land each individually buildable
 commit, prove exact-SHA CI, deploy the schema-bearing control plane to stage, re-enrol both lab
 endpoints, and prove a real attributed batch plus expiry/opt-out.
+
+Wave 43 mandatory integrated adversarial security verdict: BLOCK on two Medium defects after both repository gates and final CodeRabbit reviews passed.
+
+1. Authentication-authority loss after the route precheck is collapsed into shared ErrRefused/HTTP 400. If the session expires or is revoked before the custody/transaction recheck, the endpoint classifies 400 as terminal refusal, deletes the immutable batch, and records false serverRefused loss. Resume by introducing a distinct authentication-authority error for session/key/device custody loss, map it to 401, keep payload/signature/digest/configuration failures terminal, and add an interleaving renewal test proving the exact batch is retained and resent.
+
+2. endpoint_log_stream_audit_events is unbounded and outside retention/quota. Accepted-batch, configuration and Owner-query events accumulate indefinitely; ON DELETE SET NULL deliberately detaches batch audit rows and the other event classes have no parent deletion path. Resume by binding all three event classes to an explicit bounded retention path, preferably the existing retained audit subsystem, with expiry tests for accepted-batch, configuration and query events.
+
+The Wave 42 requeue finding itself passed: the reviewer confirmed the aggregate trim and gated in-flight-window test are sound. Control-plane make check PROTOCOL_CONTEXT=../protocol passed after the post-fast-forward repair; macOS Scripts/check.sh evidence remained valid because macOS source did not change. Final CodeRabbit used the m7kni plan in both repositories; macOS returned zero findings, and control-plane had no Critical/Warning with one timestamp suggestion dismissed because the frozen C20 virtual disabled revision-0 contract requires zero timestamps.
+
+No BMA-0003 product source was committed or deployed, and no endpoint was restarted, re-enrolled or cadence-modified. The exact reviewed WIP remains staged: control-plane 27 paths, patch f19bcc12143b812dd365b665dc4afcddb94b0032bd14e1bbea3a77c05da646a9; macos-agent 23 paths, patch 6c8af790f696948eadc4a0fa74f11356c0af41a041c269521390ae33b3daf305. It is durably preserved in pushed annotated tag bma-0003-wave43-security-blocked, snapshot commits a966eddb45483775f20b6d503f32edee47757676 (control-plane) and 9caaac2b5fae8970b42dbb9ca792fbf2dc27d1ee (macos-agent).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -372,4 +382,6 @@ Correction to the preceding Wave 41 summary: the security review proved C19 is P
 Wave 41 final evidence: control-plane local `make check PROTOCOL_CONTEXT=/tmp/brewmdm-wave41-protocol-5690f072` passed after one transient advisory-test retry and a complete clean rerun; the macOS complete repository gate passed, including the serial endpoint-log suite and packaging checks. The repin CI debt is paid at the code-identical markdown heads: control-plane 7566e62 run 32044513939 attempt 2 SUCCESS; macos-agent b089f8f run 32044516095 attempt 2 SUCCESS. Later current heads contain tracker Markdown only and are workflow-path-filtered, so no exact-SHA run exists for them. The blocked product WIP remains staged as exactly 27 control-plane paths and 23 macOS paths, zero unstaged product paths, and is preserved in pushed annotated tags `bma-0003-wave41-wip` at snapshot commits 6eb55468847d9ca01c5f6ea32cbf2c9454e3a860 and 9e180f5e7be020bfd4cafaee4547ce4fce7dbd95 respectively. No source landed and no stage deploy or live batch proof was attempted after the security BLOCK.
 
 Wave 42 reimplemented the post-rename two-repository product diff and closed C20 locally. Both complete local gates passed and both final CodeRabbit passes returned zero findings. The mandatory integrated security review nevertheless BLOCKED landing on one Medium AC #11 defect: sustained recorder failure can make the nominally bounded in-memory admission queue grow without bound because requeue does not reapply aggregate capacity or account overflow. No product source landed, no product CI or stage deploy ran, and no real attributed batch reached the control plane. Resume at the bounded aggregate plus sustained-failure/concurrent-admission test recorded in the implementation notes, then repeat the full macOS gate and security review.
+
+Wave 43 parked BMA-0003 on a mandatory adversarial security BLOCK: retryable authentication-authority loss can be misclassified as terminal HTTP 400 and delete an immutable batch, and endpoint-log audit storage has no bounded retention path. Resume only after both defects have focused regression coverage, both complete repository gates pass, and a fresh integrated adversarial review returns PASS. No product commit, deploy, re-enrolment, live batch, expiry or opt-out proof occurred; exact staged WIP is preserved under bma-0003-wave43-security-blocked in both repositories.
 <!-- SECTION:FINAL_SUMMARY:END -->
