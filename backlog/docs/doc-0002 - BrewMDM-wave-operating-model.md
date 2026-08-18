@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-17 19:38'
+updated_date: '2026-08-18 10:36'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `63f3a76`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `d1dc9ba`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -276,6 +276,13 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   is refused, so the strictness was deliberate and covered; what was never represented was the real
   shape. **When code validates something a third party sends, the fixture comes from that third party's
   actual response, not from the fields you happen to consume.** Capture one and commit it.
+- **Count occurrences with `-o`/`-io`, never `-c`.** `grep -c` and `rg -c` count matching **lines**, not
+  matches. Auditing the protocol pin in `macos-agent` with `-c` returned 36 against a true 38, because
+  `Tests/BrewMDMLoggingTests/BrewMDMEndpointLogTests.swift` carries the revision **twice on one line** —
+  once as a `protocolRevision:` argument and once inside the expected log string. A line holding two
+  references is exactly the shape that survives a repin, because fixing "the line" reads as done while
+  leaving a dead revision behind. Use `rg --hidden -io -F <sha> … | wc -l`, and treat any per-file total
+  that came from `-c` as unverified.
 - **A workflow that never runs on push is not covered by a green CI run.** `release-package.yml` in
   `macos-agent` is `workflow_dispatch:` only and holds 10 of the 38 protocol-pin occurrences. A repin can
   be genuinely incomplete with CI fully green.
@@ -331,7 +338,15 @@ everything from the tracker alone.
 
 **4. Correct the assistant's own wrong claims in the durable store**, not just in chat.
 
-**5. Look at screenshots.** Layout defects have been found only that way; no gate catches them.
+**5. Look at screenshots — and check their mtime against the head you are reviewing.** Layout
+defects have been found only this way; no gate catches them. But `web/screenshots/` is gitignored and
+only rewritten when the capture suite runs, so the images on disk routinely predate the last commits of
+the wave that produced them. In wave 43 they were captured two minutes *before* the commit that fixed
+the defect they were being used to check, and reading them showed the defect still present. **A
+screenshot older than the commit you are assessing is evidence about a tree that no longer exists.**
+Compare the file mtime with `git log -1 --format=%cI <sha>` before drawing any conclusion, and regenerate
+rather than reasoning from a stale capture. The same staleness is why a lane must regenerate and *look*
+after its final commit, not before it.
 
 **6. Deliver both artefacts, always** — the goal file and a launch prompt referencing it by absolute
 path, in the same reply, both copy-paste ready. A launch prompt alone is not the deliverable: the file
