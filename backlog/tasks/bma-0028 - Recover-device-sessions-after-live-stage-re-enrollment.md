@@ -1,10 +1,11 @@
 ---
 id: BMA-0028
 title: Recover device sessions after live stage re-enrollment
-status: Parked
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-17 07:30'
-updated_date: '2026-08-18 07:27'
+updated_date: '2026-08-18 12:05'
 labels: []
 milestone: wave40
 dependencies: []
@@ -35,6 +36,8 @@ Wave 39 live acknowledgement proof found macos26 enrolled and delivered baseline
 
 <!-- SECTION:PLAN:BEGIN -->
 1. Reproduce the post-re-enrollment no-session state with a focused custodian/worker lifecycle test. 2. Identify whether the stopped caller, custodian run state or shared session mint prevents a new challenge after the first credential ages out. 3. Fix closed-vocabulary visibility and recovery without weakening device authority, run the serialized Swift gate, then repeat the live revision/acknowledgement proof.
+
+Wave 44: start with failing lifecycle tests for initial convergence failure and aged/revoked session reminting; make the smallest custodian/orchestration recovery change without cadence or authority changes; run focused tests, the serialized full gate, CodeRabbit and live no-restart session/revision/acknowledgement proof.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -53,6 +56,8 @@ The Wave 42 handover said the BMA-0003 WIP was absent from working trees, but th
 Decision taken unattended: keep BMA-0028 Parked rather than mix session-lifecycle work into security-blocked staged WIP. No restart, re-enrolment, revision activation, cadence change, test package or endpoint mutation was attempted. Resume after BMA-0003 WIP is released from those files into a clean integration boundary, starting with the already-recorded failing injectable lifecycle tests.
 
 Wave 42 tracker-state commit 46676e7988bcf39cc2728750f0c8be5d21ccc463 is exact-head CI green: run 32110749625 completed successfully.
+
+Wave 44 ownership is now clear because BMA-0003 landed at 0bdb3fe18d0300a7b81be91d3a61c95c7b9bff75. Pre-deploy observation IDs and daemon PIDs were recorded before the authorized database rebuild and re-enrolment.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
