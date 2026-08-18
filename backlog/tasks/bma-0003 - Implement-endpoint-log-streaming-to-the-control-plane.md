@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 17:29'
+updated_date: '2026-08-18 00:40'
 labels:
   - observability
   - log-streaming
@@ -80,6 +80,8 @@ Wave 39 integration sequence: freeze compression/content encoding explicitly; fi
 Wave 40: close the four recorded review findings in the preserved two-repository WIP; obtain a fresh adversarial security verdict over the integrated result; only on PASS run serialized gates, land both repositories, deploy the schema-bearing control plane, re-enrol both lab VMs, and prove a real attributed batch plus expiry.
 
 Wave 41: enumerate every producer and receiver failure path into a tested invariant table; implement the missing preservation, fail-closed consent, pre-release accounting and loss-interval compaction semantics; run focused tests and both serialized repository gates; obtain a fresh adversarial security verdict; then, only if Actions is operational, land both repos, prove exact-SHA CI, deploy the schema-bearing control plane, re-enrol and prove a real attributed batch plus expiry. If Actions remains unavailable, refresh both annotated WIP tags and leave the complete change staged.
+
+Wave 42: freeze C20 on the existing owner-mutation revision precedent; reimplement the pre-rename Wave 41 product diff from the two pushed reference tags with the C20 contract and named stale-enable/lost-response tests; run both repository gates; obtain a fresh adversarial security PASS; then land each buildable commit, prove exact-SHA CI, deploy the schema-bearing control plane to stage, re-enrol both lab endpoints, and prove a real attributed batch plus expiry/opt-out.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -280,6 +282,16 @@ The invariant sweep initially classified C19 as a present BLOCK. The frozen secu
 Mandatory adversarial security verdict: **BLOCK**, with one Medium finding, C20 only. A delayed authenticated Owner enable request can arrive after a later disable, calculate a fresh relative expiry, and unconditionally overwrite the disable because configuration has no revision or expected-revision precondition. Resume at C20: freeze a monotonic revision or opaque ETag and an atomic expected-revision precondition; add stale-enable-after-disable and lost-response retry tests asserting no state, expiry, or audit mutation; rerun both gates and repeat security review before commit or deploy.
 
 Wave 41 final evidence: control-plane local `make check PROTOCOL_CONTEXT=/tmp/brewmdm-wave41-protocol-5690f072` passed after one transient advisory-test retry and a complete clean rerun; the macOS complete repository gate passed, including the serial endpoint-log suite and packaging checks. The repin CI debt is paid at the code-identical markdown heads: control-plane 7566e62 run 32044513939 attempt 2 SUCCESS; macos-agent b089f8f run 32044516095 attempt 2 SUCCESS. Later current heads contain tracker Markdown only and are workflow-path-filtered, so no exact-SHA run exists for them. The blocked product WIP remains staged as exactly 27 control-plane paths and 23 macOS paths, zero unstaged product paths, and is preserved in pushed annotated tags `bma-0003-wave41-wip` at snapshot commits 6eb55468847d9ca01c5f6ea32cbf2c9454e3a860 and 9e180f5e7be020bfd4cafaee4547ce4fce7dbd95 respectively. No source landed and no stage deploy or live batch proof was attempted after the security BLOCK.
+
+Wave 42 preflight correction: both consumer trees are clean, so the Wave 41 staged-WIP wording is stale. The only preserved product sources are the pushed annotated tags bma-0003-wave41-wip; Wave 42 will use them as reference and reimplement on the post-rename baseline.
+
+## Wave 42 C20 contract freeze
+
+Decision taken unattended from the in-repo OIDC expected-revision precedent: use a per-device monotonically increasing PostgreSQL BIGINT configuration revision, with virtual revision 0 for no row. The owner configure body is strict and carries expectedRevision; the repository authorizes, locks the active endpoint and configuration, compares before calculating database-time expiry, and on success increments once and inserts exactly one configuration-set audit entry in the same transaction. A stale expected revision returns 409 conflict with no state, expiry, revision, actor or configured time, or audit mutation.
+
+Add a no-store owner configuration GET returning disabled and revision 0 when absent, or the persisted enabled or disabled state, absolute times and revision. Keep the agent protocol ConfigurationV1 response unchanged; this requires no protocol surface. Lost-response retry deliberately returns the same 409 rather than replay-success, then the authorized owner read resynchronizes. Preserve the documented owner endpoint-update convention by rejecting Idempotency-Key; the expected revision is the sole mutation identity and precondition.
+
+Named proofs: owner virtual and persisted revision read; revision-0 create; concurrent same-revision one-winner CAS; stale-enable-after-disable no mutation; lost-response retry no mutation; repository conflict no audit or expiry mutation; strict request/header and OpenAPI 200 and 409 coverage.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
