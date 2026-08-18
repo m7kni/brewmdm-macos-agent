@@ -1,10 +1,10 @@
 ---
 id: BMA-0030
 title: Add a required Linux CI job compiling the platform-neutral agent modules
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-17 09:16'
+updated_date: '2026-08-18 07:31'
 labels:
   - v2
 milestone: m-2
@@ -54,3 +54,15 @@ The spike used the `swift:6.1` container image. Per D15 the shipping build is st
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 42 Tier 6 preflight parked before source or workflow edits. The task explicitly depends on BMP-0008, which remains To Do and requires a protocol batch document, Swift Linux compatibility changes, generated artifacts, release preparation and a required Linux CI job. Wave 42 authorises no protocol commit outside gated Cut 3, and Cut 3 itself was security-BLOCKED. Task gate evidence therefore outranks the goal's statement that BMA-0030 is viable. Concrete resume boundary: land and repin a green BMP-0008 protocol revision in an authorised cut, then implement the explicitly declared neutral-module job and prove a deliberate Darwin-import failure plus all existing macOS/release gates.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 42 parked this filler at its unmet BMP-0008 protocol dependency. No workflow, package, source, test, protocol, or consumer pin changed. Resume after a separately authorised and green Linux-buildable protocol cut.
+<!-- SECTION:FINAL_SUMMARY:END -->
