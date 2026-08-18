@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 07:17'
+updated_date: '2026-08-18 07:27'
 labels:
   - policy
   - observability
@@ -75,6 +75,8 @@ Live proof cannot be repeated truthfully while BMA-0028 is unresolved. The curre
 BMA-0028 did not clear: current origin/main again has the security-blocked staged BMA-0003 set owning `main.swift` and `BrewMDMEnrollmentCustodian.swift`, so the session-recovery lane remained Parked without source or endpoint mutation. The production-shaped worker-to-reporter test and fresh live revision proof therefore remain ineligible.
 
 Decision taken unattended: preserve the no-restart/cadence boundary and do not activate another revision, install a package or reinterpret the historical 25m10s negative result. Resume only after BMA-0028 proves recovered long-running session authority, then add the production-shaped composition test and repeat the exact live server-row, durable-journal and `--info` unified-log proof.
+
+Wave 42 tracker-state commit 46676e7988bcf39cc2728750f0c8be5d21ccc463 is exact-head CI green: run 32110749625 completed successfully.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

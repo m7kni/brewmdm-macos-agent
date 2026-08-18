@@ -4,7 +4,7 @@ title: Recover device sessions after live stage re-enrollment
 status: Parked
 assignee: []
 created_date: '2026-08-17 07:30'
-updated_date: '2026-08-18 07:17'
+updated_date: '2026-08-18 07:27'
 labels: []
 milestone: wave40
 dependencies: []
@@ -51,6 +51,8 @@ Concrete resume boundary: after BMA-0003 releases Sources/BrewMDMDaemon/main.swi
 The Wave 42 handover said the BMA-0003 WIP was absent from working trees, but the observable macOS-agent checkout at `efcd1e854746d061a458757f80f38594f0dcbbad` is level with `origin/main` and again carries the full staged BMA-0003 set. It includes both owned BMA-0028 seams, `Sources/BrewMDMDaemon/main.swift` and `Sources/BrewMDMDaemon/BrewMDMEnrollmentCustodian.swift`, plus their integrated logging/session composition. The checkout has no unstaged BMA-0028 change and the index was not touched.
 
 Decision taken unattended: keep BMA-0028 Parked rather than mix session-lifecycle work into security-blocked staged WIP. No restart, re-enrolment, revision activation, cadence change, test package or endpoint mutation was attempted. Resume after BMA-0003 WIP is released from those files into a clean integration boundary, starting with the already-recorded failing injectable lifecycle tests.
+
+Wave 42 tracker-state commit 46676e7988bcf39cc2728750f0c8be5d21ccc463 is exact-head CI green: run 32110749625 completed successfully.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
