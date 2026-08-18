@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 
+# Under `set -e`, a bare failing `test`/command exits silently with no
+# diagnostic at all -- CI then shows only "Process completed with exit
+# code 1" (see Scripts/resolve-protocol-root.sh's header). Name the exact
+# command and line that failed before the shell unwinds.
+set -o errtrace
+trap 'case $- in *e*) echo "check-package-policy.test: FAILED at line $LINENO: $BASH_COMMAND (exit $?)" >&2;; esac' ERR
+
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 checker="$repo_root/Scripts/check-package-policy.sh"
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-package-policy.XXXXXX")
@@ -19,7 +26,12 @@ expect_failure() {
     exit 1
   fi
   test ! -s "$temporary_root/$name.stdout"
-  test "$(cat "$temporary_root/$name.stderr")" = 'immutable protocol dependency policy failed'
+  # The checker now prepends an optional diagnostic line naming which
+  # specific assertion failed (Scripts/check-package-policy.sh), so stderr
+  # may carry more than one line. Only the final line is the stable,
+  # test-checkable marker; require it stay exactly that, whatever
+  # diagnostic detail precedes it.
+  test "$(tail -n 1 "$temporary_root/$name.stderr")" = 'immutable protocol dependency policy failed'
 }
 
 "$checker" "$repo_root/Package.swift" "$repo_root/Package.resolved"

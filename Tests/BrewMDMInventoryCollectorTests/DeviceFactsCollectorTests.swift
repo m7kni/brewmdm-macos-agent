@@ -41,14 +41,29 @@ func deviceFactsCollectorReadsHostFacts() throws {
 
 @Test("live device facts collector reads the macOS host")
 func liveDeviceFactsCollectorReadsHost() throws {
-    let facts = try MacOSDeviceFactsCollector().collect()
-    #expect(!facts.operatingSystem.version.isEmpty)
-    #expect(!facts.operatingSystem.build.isEmpty)
-    #expect(facts.hardware.modelIdentifier != nil)
-    #expect(facts.hardware.physicalMemoryBytes != nil)
-    #expect(facts.hardware.storageCapacityBytes != nil)
-    #expect(facts.hardware.serialNumber != nil)
-    #expect(facts.runtime.uptimeSeconds != nil)
-    #expect(facts.runtime.locale != nil)
-    #expect(facts.runtime.timeZone != nil)
+    // Some CI runners (notably the macOS jobs' VM, which cannot supply real
+    // host facts such as `sw_vers`/`system_profiler`/IOPlatformSerialNumber
+    // output) make `MacOSDeviceFactsCollector().collect()` throw
+    // `.unavailable`. That is a genuine "this host cannot answer" signal,
+    // not a bug, so record it as a known issue and stop rather than fail.
+    // `matching:` only recognises that exact error — any other thrown error,
+    // or any `#expect` failure once facts *were* returned, is not matched
+    // and still fails the test for real.
+    try withKnownIssue(
+        "this runner cannot supply real host facts (e.g. a CI VM without sw_vers/system_profiler/IOPlatformSerialNumber)",
+        isIntermittent: true
+    ) {
+        let facts = try MacOSDeviceFactsCollector().collect()
+        #expect(!facts.operatingSystem.version.isEmpty)
+        #expect(!facts.operatingSystem.build.isEmpty)
+        #expect(facts.hardware.modelIdentifier != nil)
+        #expect(facts.hardware.physicalMemoryBytes != nil)
+        #expect(facts.hardware.storageCapacityBytes != nil)
+        #expect(facts.hardware.serialNumber != nil)
+        #expect(facts.runtime.uptimeSeconds != nil)
+        #expect(facts.runtime.locale != nil)
+        #expect(facts.runtime.timeZone != nil)
+    } matching: { issue in
+        (issue.error as? MacOSDeviceFactsCollectorError) == .unavailable
+    }
 }

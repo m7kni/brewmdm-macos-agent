@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 
+# Under `set -e`, a bare failing `test`/command exits silently with no
+# diagnostic at all -- CI then shows only "Process completed with exit
+# code 1" (see Scripts/resolve-protocol-root.sh's header). Name the exact
+# command and line that failed before the shell unwinds.
+set -o errtrace
+trap 'case $- in *e*) echo "test-service-bootstrap: FAILED at line $LINENO: $BASH_COMMAND (exit $?)" >&2;; esac' ERR
+
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-service-bootstrap.XXXXXX")
 trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM

@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+# Under `set -e`, a bare failing `test`/command exits silently with no
+# diagnostic at all -- CI then shows only "Process completed with exit
+# code 1". That silence is exactly what cost a notarisation dispatch on
+# 2026-08-09 (see below); name the exact command and line that failed
+# before the shell unwinds, on top of the named failure messages further
+# down in this file.
+set -o errtrace
+trap 'case $- in *e*) echo "resolve-protocol-root: FAILED at line $LINENO: $BASH_COMMAND (exit $?)" >&2;; esac' ERR
+
 # Print the protocol checkout directory matching the exact revision pinned in
 # Package.resolved.
 #
