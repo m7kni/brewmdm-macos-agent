@@ -280,6 +280,15 @@ jobs:
           mkdir -p "$package_root" "$package_output" "$artifact_output"
           swift build -c release
           release_artifacts=$(swift build -c release --show-bin-path)
+          # `swift build` can leave this self-hosted runner in a fresh security
+          # session. Reassert the keychain immediately before the first codesign
+          # rather than relying only on the pre-build check above.
+          security list-keychains -d user -s "$signing_keychain" \
+            /Library/Keychains/System.keychain \
+            /System/Library/Keychains/SystemRootCertificates.keychain
+          security unlock-keychain -p '' "$signing_keychain"
+          security find-identity -v -p codesigning "$signing_keychain" \
+            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
           BREWMDM_VERSION="$BREWMDM_VERSION_INPUT" \
           BREWMDM_SIGNING_KEYCHAIN="$signing_keychain" \
           BREWMDM_DAEMON_PROVISIONING_PROFILE="$signing_directory/daemon.provisionprofile" \

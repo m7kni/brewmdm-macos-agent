@@ -130,9 +130,11 @@ test "$(/usr/bin/openssl x509 -in "$apple_g2_pem" -noout -fingerprint -sha256 | 
 test "$(grep -Fc "$apple_g2_sha256" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          security import Packaging/apple-developer-id-g2-ca.pem -k "$signing_keychain"' "$workflow")" -eq 1 || fail
 
-# The signing step must re-unlock the keychain: each step is a new security
-# session and a locked keychain reports "no identity found", not a lock error.
-test "$(grep -Fxc '          security unlock-keychain -p '"'"''"'"' "$signing_keychain"' "$workflow")" -eq 2 || fail
+# The signing step must re-unlock the keychain both on entry and after the
+# release build: either boundary can leave this persistent runner in a fresh
+# security session, and a locked keychain reports "no identity found" rather
+# than a lock error.
+test "$(grep -Fxc '          security unlock-keychain -p '"'"''"'"' "$signing_keychain"' "$workflow")" -eq 3 || fail
 
 test "$(grep -Fxc '      - name: Run complete repository gate' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: Scripts/check.sh' "$workflow")" -eq 1 || fail
@@ -151,8 +153,8 @@ test "$(grep -Fxc '          security list-keychains -d user | tr -d '"'"'"'"'"'
 # The search list must carry the system root keychains alongside the signing
 # keychain, or trust evaluation cannot reach the Apple Root CA anchor and the
 # pinned identities silently disappear from find-identity.
-test "$(grep -Fxc '            /System/Library/Keychains/SystemRootCertificates.keychain' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '            /Library/Keychains/System.keychain \' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '            /System/Library/Keychains/SystemRootCertificates.keychain' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '            /Library/Keychains/System.keychain \' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            security list-keychains -d user -s $(cat "$previous_list") || true' "$workflow")" -eq 1 || fail
 
 for input in \
