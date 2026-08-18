@@ -41,6 +41,20 @@ count equals the old. And a repin only ever proves this repo **compiles** agains
 never that it **reads** a changed field. State which contracts are proven read and which only
 proven compiled.
 
+**Check `Package.resolved`'s `identity` by eye after any repin, and never trust the local gate to catch
+it.** SwiftPM derives package identity from the **mirror URL's last path component**, so resolving
+against a revision-named mirror writes `protocol-<revision>` where every consumer requires `protocol`.
+Two of them fail on it, and both fail *silently*: `Scripts/check-package-policy.sh` asserts the literal
+`protocol`, and `Scripts/resolve-protocol-root.sh` selects the pin by `identity == "protocol"`, so an
+empty match raises `SystemExit(1)` from embedded Python, printing nothing. That single defect turned
+three CI jobs red on `29197cb` and stayed red for four commits.
+
+It is structurally invisible from a local run: a local `swift build` re-resolves against
+`.build/checkouts/protocol` and **rewrites the identity back to `protocol` on disk** before any checker
+reads it, so `Scripts/check.sh` passes against a file it silently repaired itself, while CI's
+plain-checkout jobs (`Policy checks`, `installer`) read the committed bytes. Diff `Package.resolved`
+against `git show HEAD:Package.resolved`, or run the checker against the committed version.
+
 ## Gate
 
 `Scripts/check.sh`. It needs `BREWMDM_PROTOCOL_ROOT` pointing at the protocol checkout; both callers
