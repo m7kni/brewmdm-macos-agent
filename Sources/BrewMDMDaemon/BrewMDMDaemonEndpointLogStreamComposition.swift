@@ -1,0 +1,613 @@
+import BrewMDMEndpointLogStreaming
+import BrewMDMLogging
+import BrewMDMProtocol
+import BrewMDMReportingTransport
+import BrewMDMXPC
+import CoreFoundation
+import Foundation
+
+package enum BrewMDMEndpointLogStreamStore {
+    package static let location = URL(
+        fileURLWithPath: "/private/var/db/brewmdm/endpoint-log-stream.v1.json"
+    )
+}
+
+/// Runs the diagnostic stream behind a failure boundary so setup or runtime
+/// failures cannot escape into enrolment, inventory, containment, or updates.
+package func runOptionalEndpointLogStream(
+    _ operation: @escaping () async throws -> Void,
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { duration in
+        try await Task.sleep(for: duration)
+    }
+) async {
+    var retrySeconds = UInt64(EndpointLogStreamLimitsV1.retryInitialDelaySeconds)
+    let maximumRetrySeconds = UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds)
+    while !Task.isCancelled {
+        do {
+            try await operation()
+            return
+        } catch is CancellationError {
+            return
+        } catch {
+            // Streaming is optional diagnostic work and cannot gate daemon
+            // work. Setup and runtime failures retry in this isolated task.
+            guard !Task.isCancelled else { return }
+        }
+
+        let delay = retrySeconds
+        let doubled = retrySeconds.multipliedReportingOverflow(by: 2)
+        retrySeconds = min(
+            doubled.overflow ? .max : doubled.partialValue,
+            maximumRetrySeconds
+        )
+        do {
+            try await sleep(.seconds(Int64(delay)))
+        } catch {
+            return
+        }
+    }
+}
+
+private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
+    struct LossWork: Sendable {
+        let record: BrewMDMEndpointLogRecord
+        let count: Int
+    }
+
+    struct Work: Sendable {
+        let id: UUID
+        let records: [BrewMDMEndpointLogRecord]
+        let losses: [LossWork]
+    }
+
+    private let capacity: Int
+    private let lock = NSLock()
+    private var records: [BrewMDMEndpointLogRecord] = []
+    private var lossExemplars: [BrewMDMEndpointLogRecord?] = [nil, nil, nil]
+    private var lossCounts = [0, 0, 0]
+    private var inFlight: Work?
+    private var wakePending = false
+    let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init(capacity: Int) {
+        precondition(capacity > 0)
+        self.capacity = capacity
+        (stream, continuation) = AsyncStream<Void>.makeStream()
+    }
+
+    func admit(_ record: BrewMDMEndpointLogRecord) {
+        let shouldWake = lock.withLock {
+            if records.count < capacity {
+                records.append(record)
+            } else {
+                let index = Self.lossIndex(record.level)
+                lossExemplars[index] = lossExemplars[index] ?? record
+                if lossCounts[index] < Int.max { lossCounts[index] += 1 }
+            }
+            guard !wakePending else { return false }
+            wakePending = true
+            return true
+        }
+        if shouldWake { continuation.yield(()) }
+    }
+
+    func take() -> Work? {
+        lock.withLock {
+            guard inFlight == nil else { return nil }
+            guard !records.isEmpty || lossCounts.contains(where: { $0 > 0 }) else {
+                wakePending = false
+                return nil
+            }
+            let work = Work(
+                id: UUID(),
+                records: records,
+                losses: lossExemplars.enumerated().compactMap { index, exemplar in
+                    guard let exemplar, lossCounts[index] > 0 else { return nil }
+                    return LossWork(record: exemplar, count: lossCounts[index])
+                }
+            )
+            records.removeAll(keepingCapacity: true)
+            lossExemplars = [nil, nil, nil]
+            lossCounts = [0, 0, 0]
+            inFlight = work
+            return work
+        }
+    }
+
+    func complete(_ work: Work) {
+        lock.withLock {
+            guard inFlight?.id == work.id else { return }
+            inFlight = nil
+            if records.isEmpty && !lossCounts.contains(where: { $0 > 0 }) {
+                wakePending = false
+            }
+        }
+    }
+
+    func requeue(_ work: Work) {
+        requeue(records: work.records, losses: work.losses, id: work.id)
+    }
+
+    func requeue(
+        records workRecords: [BrewMDMEndpointLogRecord],
+        losses workLosses: [LossWork],
+        id: UUID? = nil
+    ) {
+        lock.withLock {
+            if let id {
+                guard inFlight?.id == id else { return }
+            }
+            guard !workRecords.isEmpty || !workLosses.isEmpty else {
+                if id != nil { inFlight = nil }
+                return
+            }
+            records.insert(contentsOf: workRecords, at: 0)
+            // Requeue must reapply the aggregate bound. `take` empties `records`
+            // into the in-flight work, so `admit` refills it to `capacity` while
+            // that work is outstanding; without this trim, a failed drain merges
+            // both sets and retention grows by `capacity` on every retry — N, 2N,
+            // 3N, every 50 ms — outside the durable outbox and the loss ledger.
+            // That is AC #11's unbounded pre-outbox path.
+            //
+            // The tail is dropped, not the head: requeued records are older than
+            // newly admitted ones and `insert(at: 0)` already places them first,
+            // and `admit` above refuses the *newest* record when full. Trimming
+            // the head instead would make the two paths disagree about which
+            // record survives.
+            if records.count > capacity {
+                let overflow = records.count - capacity
+                for record in records.suffix(overflow) {
+                    let index = Self.lossIndex(record.level)
+                    lossExemplars[index] = lossExemplars[index] ?? record
+                    if lossCounts[index] < Int.max { lossCounts[index] += 1 }
+                }
+                records.removeLast(overflow)
+            }
+            for loss in workLosses {
+                let index = Self.lossIndex(loss.record.level)
+                lossExemplars[index] = lossExemplars[index] ?? loss.record
+                let (sum, overflow) = lossCounts[index].addingReportingOverflow(loss.count)
+                lossCounts[index] = overflow ? Int.max : sum
+            }
+            if id != nil { inFlight = nil }
+            wakePending = true
+        }
+    }
+
+    /// Records retained in the pre-outbox admission buffer, excluding in-flight
+    /// work. Exists so the aggregate bound can be asserted directly: the defect
+    /// this guards against is invisible to a conservation check, because `admit`
+    /// keeps shedding to the loss ledger while retention grows behind it.
+    func retainedRecordCount() -> Int {
+        lock.withLock { records.count }
+    }
+
+    private static func lossIndex(_ level: BrewMDMEndpointLogLevel) -> Int {
+        switch level {
+        case .debug: 0
+        case .info: 1
+        case .error: 2
+        }
+    }
+}
+
+package final class BrewMDMEndpointLogStreamRecorderCell: @unchecked Sendable {
+    private let buffer: EndpointLogAdmissionBuffer
+    private let lock = NSLock()
+    private var recorder: (any EndpointLogStreamRecording)?
+    private var drainTask: Task<Void, Never>?
+    private var drainStarted = false
+
+    package init(admissionCapacity: Int = EndpointLogStreamLimitsV1.outboxRecords) {
+        buffer = EndpointLogAdmissionBuffer(capacity: admissionCapacity)
+    }
+
+    package func install(_ recorder: any EndpointLogStreamRecording) async {
+        let shouldStart = lock.withLock {
+            self.recorder = recorder
+            guard !drainStarted else { return false }
+            drainStarted = true
+            return true
+        }
+        guard shouldStart else { return }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.drain()
+        }
+        lock.withLock { drainTask = task }
+        buffer.continuationSignal()
+    }
+
+    package func admit(_ record: BrewMDMEndpointLogRecord) {
+        guard record.component != .rootHelper else { return }
+        buffer.admit(record)
+    }
+
+    package func record(_ record: BrewMDMEndpointLogRecord) async {
+        admit(record)
+    }
+
+    /// Test seam for the pre-outbox aggregate bound. Read-only.
+    package func admissionDepth() -> Int {
+        buffer.retainedRecordCount()
+    }
+
+    private func drain() async {
+        for await _ in buffer.stream {
+            while let work = buffer.take() {
+                guard let recorder = lock.withLock({ self.recorder }) else {
+                    buffer.requeue(work)
+                    return
+                }
+                var remainingRecords = work.records
+                var remainingLosses = work.losses
+                do {
+                    for record in work.records {
+                        try Task.checkCancellation()
+                        try await recorder.record(record)
+                        remainingRecords.removeFirst()
+                    }
+                    for loss in work.losses {
+                        try Task.checkCancellation()
+                        try await recorder.recordLoss(loss.record, count: UInt64(loss.count))
+                        remainingLosses.removeFirst()
+                    }
+                    buffer.complete(work)
+                } catch {
+                    // A recorder can fail after a partial prefix. Only the
+                    // uncommitted suffix is requeued, preserving admitted
+                    // records and saturation accounting without duplicating
+                    // durable successes.
+                    buffer.requeue(
+                        records: remainingRecords,
+                        losses: remainingLosses,
+                        id: work.id
+                    )
+                    if Task.isCancelled { return }
+                    do {
+                        try await Task.sleep(for: .milliseconds(50))
+                    } catch {
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+private extension EndpointLogAdmissionBuffer {
+    func continuationSignal() {
+        let shouldWake = lock.withLock {
+            guard !wakePending else { return false }
+            wakePending = true
+            return true
+        }
+        if shouldWake { continuation.yield(()) }
+    }
+}
+
+/// Local logging is always completed synchronously. Streaming is admitted to
+/// one bounded nonblocking queue drained by one task and can never change
+/// product work.
+package struct BrewMDMEndpointLogStreamingLogger: BrewMDMEndpointLogging, Sendable {
+    private let base: any BrewMDMEndpointLogging
+    private let recorder: BrewMDMEndpointLogStreamRecorderCell
+
+    package init(
+        base: any BrewMDMEndpointLogging,
+        recorder: BrewMDMEndpointLogStreamRecorderCell
+    ) {
+        self.base = base
+        self.recorder = recorder
+    }
+
+    package func record(_ record: BrewMDMEndpointLogRecord) {
+        base.record(record)
+        recorder.admit(record)
+    }
+}
+
+package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
+    package enum CycleResult: Equatable, Sendable {
+        case idle
+        case progressed
+        case retrying
+        case cancelled
+    }
+
+    private enum ConfigurationRefreshResult {
+        case applied
+        case retrying
+        case cancelled
+    }
+
+    private static let configurationPollSeconds: UInt64 = 30
+
+    private let outbox: EndpointLogStreamOutbox
+    private let sessionAcquirer: any DeviceSessionAcquiring
+    private let transport: any AgentHTTPTransport
+    private let statusStore: BrewMDMDaemonStatusStore
+    private let now: @Sendable () -> UInt64
+
+    package init(
+        outbox: EndpointLogStreamOutbox,
+        sessionAcquirer: any DeviceSessionAcquiring,
+        transport: any AgentHTTPTransport,
+        statusStore: BrewMDMDaemonStatusStore,
+        now: @escaping @Sendable () -> UInt64
+    ) {
+        self.outbox = outbox
+        self.sessionAcquirer = sessionAcquirer
+        self.transport = transport
+        self.statusStore = statusStore
+        self.now = now
+    }
+
+    package func run() async {
+        var retrySeconds = UInt64(EndpointLogStreamLimitsV1.retryInitialDelaySeconds)
+        while !Task.isCancelled {
+            let result = await runOnce()
+            if result == .cancelled { return }
+            let delay: UInt64
+            switch result {
+            case .retrying:
+                delay = retrySeconds
+                let doubled = retrySeconds.multipliedReportingOverflow(by: 2)
+                retrySeconds = min(
+                    doubled.overflow ? .max : doubled.partialValue,
+                    UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds)
+                )
+            case .progressed:
+                retrySeconds = UInt64(EndpointLogStreamLimitsV1.retryInitialDelaySeconds)
+                delay = retrySeconds
+            case .idle:
+                retrySeconds = UInt64(EndpointLogStreamLimitsV1.retryInitialDelaySeconds)
+                delay = Self.configurationPollSeconds
+            case .cancelled:
+                return
+            }
+            do {
+                try await Task.sleep(for: .seconds(Int64(delay)))
+            } catch {
+                return
+            }
+        }
+    }
+
+    @discardableResult
+    package func runOnce() async -> CycleResult {
+        if Task.isCancelled { return .cancelled }
+        switch await refreshConfiguration() {
+        case .applied:
+            break
+        case .retrying:
+            await publishStatus()
+            return .retrying
+        case .cancelled:
+            return .cancelled
+        }
+        if Task.isCancelled { return .cancelled }
+
+        let pending: EndpointLogPendingBatch?
+        do {
+            pending = try await outbox.pendingBatch(now: now())
+        } catch {
+            await publishStatus()
+            return .retrying
+        }
+        guard let pending else {
+            await publishStatus()
+            return .idle
+        }
+
+        let outcome: EndpointLogBatchOutcome
+        do {
+            let response = try await BrewMDMAuthenticatedDeviceRequest(
+                sessionAcquirer: sessionAcquirer
+            ).perform { credential -> AgentHTTPResponse? in
+                guard try await outbox.authorizes(pending, now: now()) else { return nil }
+                let response = try await transport.endpointLogBatch(
+                    body: pending.requestBytes,
+                    credential: credential
+                )
+                if response.statusCode == 401 {
+                    throw AgentOperationAuthenticationError.unauthorized
+                }
+                return response
+            }
+            guard let response else {
+                await publishStatus()
+                return .idle
+            }
+            outcome = Self.batchOutcome(response, pending: pending)
+        } catch is CancellationError {
+            return .cancelled
+        } catch AgentOperationAuthenticationError.unauthorized {
+            outcome = .authenticationUnavailable
+        } catch DeviceSessionAcquisitionError.cancelled {
+            return .cancelled
+        } catch is DeviceSessionAcquisitionError {
+            outcome = .authenticationUnavailable
+        } catch AgentHTTPTransportError.cancelled {
+            return .cancelled
+        } catch AgentHTTPTransportError.transportFailed {
+            outcome = .transportRetrying
+        } catch EndpointLogStreamError.lockContended {
+            outcome = .transportRetrying
+        } catch {
+            // No authenticated terminal HTTP outcome was classified. This
+            // includes local authorization/persistence failures and every
+            // pre-send transport failure; the immutable batch must survive.
+            outcome = .transportRetrying
+        }
+        do {
+            try await outbox.apply(outcome: outcome)
+        } catch {
+            await publishStatus()
+            return .retrying
+        }
+        await publishStatus()
+        if case .transportRetrying = outcome { return .retrying }
+        if case .authenticationUnavailable = outcome { return .retrying }
+        return .progressed
+    }
+
+    private func refreshConfiguration() async -> ConfigurationRefreshResult {
+        do {
+            let response = try await BrewMDMAuthenticatedDeviceRequest(
+                sessionAcquirer: sessionAcquirer
+            ).perform { credential in
+                let response = try await transport.endpointLogStreamConfiguration(
+                    credential: credential
+                )
+                if response.statusCode == 401 {
+                    throw AgentOperationAuthenticationError.unauthorized
+                }
+                return response
+            }
+            guard response.statusCode == 200,
+                  response.contentType == "application/json",
+                  response.contentEncoding == nil,
+                  response.cacheControl == "no-store",
+                  let configuration = Self.configuration(response.body)
+            else { return .retrying }
+            try await outbox.apply(configuration: configuration, now: now())
+            return .applied
+        } catch is CancellationError {
+            return .cancelled
+        } catch DeviceSessionAcquisitionError.cancelled {
+            return .cancelled
+        } catch AgentHTTPTransportError.cancelled {
+            return .cancelled
+        } catch {
+            // A failed refresh never extends the last authenticated absolute
+            // expiry and, critically, cannot authorize a batch upload.
+            return .retrying
+        }
+    }
+
+    private func publishStatus() async {
+        guard let state = try? await outbox.status(now: now()),
+              let health = try? await outbox.deliveryHealth()
+        else { return }
+        let status: BrewMDMDaemonEndpointLogStreamStatus?
+        switch state {
+        case .disabled:
+            status = try? .init(
+                state: .disabled,
+                deliveryHealth: health.state,
+                lastAcknowledgedSequence: health.lastAcknowledgedSequence
+            )
+        case .enabled(let until):
+            status = try? .init(
+                state: .enabled,
+                expiresAt: until,
+                deliveryHealth: health.state,
+                lastAcknowledgedSequence: health.lastAcknowledgedSequence
+            )
+        case .expired(let at):
+            status = try? .init(
+                state: .expired,
+                expiresAt: at,
+                deliveryHealth: health.state,
+                lastAcknowledgedSequence: health.lastAcknowledgedSequence
+            )
+        }
+        if let status {
+            try? statusStore.recordEndpointLogStream(status)
+        }
+    }
+
+    private static func configuration(_ data: Data) -> EndpointLogStreamConfigurationV1? {
+        guard data.count <= EndpointLogStreamLimitsV1.outerIngressBytes,
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let fields = object as? [String: Any],
+              Set(fields.keys) == Set([
+                "schemaId", "protocolVersion", "state", "issuedAt", "expiresAt",
+                "retentionClass",
+              ]),
+              fields["schemaId"] as? String == EndpointLogStreamV1Constants.configurationSchemaId,
+              uint64(fields["protocolVersion"]) == EndpointLogStreamV1Constants.protocolVersion,
+              let rawState = fields["state"] as? String,
+              let state = EndpointLogStreamStateV1(rawValue: rawState),
+              let issuedAt = uint64(fields["issuedAt"]),
+              let expiresAt = uint64(fields["expiresAt"]),
+              let rawRetention = fields["retentionClass"] as? String,
+              let retention = EndpointLogRetentionClassV1(rawValue: rawRetention)
+        else { return nil }
+        return .init(
+            state: state,
+            issuedAt: issuedAt,
+            expiresAt: expiresAt,
+            retentionClass: retention
+        )
+    }
+
+    private static func batchOutcome(
+        _ response: AgentHTTPResponse,
+        pending: EndpointLogPendingBatch
+    ) -> EndpointLogBatchOutcome {
+        guard response.statusCode == 200 else {
+            if response.statusCode == 408 || response.statusCode == 425
+                || response.statusCode == 429 || response.statusCode == 503
+                || (500...599).contains(response.statusCode)
+            {
+                return .transportRetrying
+            }
+            return .terminalRefusal
+        }
+        guard response.contentType == "application/json",
+              response.contentEncoding == nil,
+              response.cacheControl == "no-store",
+              let object = try? JSONSerialization.jsonObject(with: response.body),
+              let fields = object as? [String: Any],
+              Set(fields.keys) == Set([
+                "schemaId", "protocolVersion", "batchId", "firstSequence",
+                "lastSequence", "receivedAt", "streamReceiptId", "disposition",
+              ]),
+              fields["schemaId"] as? String == EndpointLogStreamV1Constants.receiptSchemaId,
+              uint64(fields["protocolVersion"]) == EndpointLogStreamV1Constants.protocolVersion,
+              fields["batchId"] as? String == pending.batchID,
+              fields["firstSequence"] as? String == String(pending.firstSequence),
+              fields["lastSequence"] as? String == String(pending.lastSequence),
+              uint64(fields["receivedAt"]) != nil,
+              let receiptID = fields["streamReceiptId"] as? String,
+              canonicalUUID(receiptID),
+              let rawDisposition = fields["disposition"] as? String,
+              let disposition = EndpointLogBatchDispositionV1(rawValue: rawDisposition)
+        else { return .transportRetrying }
+        switch disposition {
+        case .accepted:
+            return .accepted(
+                batchID: pending.batchID,
+                firstSequence: pending.firstSequence,
+                lastSequence: pending.lastSequence
+            )
+        case .replayed:
+            return .replayed(
+                batchID: pending.batchID,
+                firstSequence: pending.firstSequence,
+                lastSequence: pending.lastSequence
+            )
+        case .refused:
+            return .terminalRefusal
+        }
+    }
+
+    private static func uint64(_ value: Any?) -> UInt64? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID()
+        else { return nil }
+        let raw = number.stringValue
+        guard let decoded = UInt64(raw), String(decoded) == raw,
+              decoded <= UInt64(EndpointLogStreamLimitsV1.maximumSafeInteger)
+        else { return nil }
+        return decoded
+    }
+
+    private static func canonicalUUID(_ value: String) -> Bool {
+        guard let parsed = UUID(uuidString: value) else { return false }
+        return parsed.uuidString.lowercased() == value
+    }
+}

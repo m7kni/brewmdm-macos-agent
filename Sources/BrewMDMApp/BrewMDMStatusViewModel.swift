@@ -265,6 +265,67 @@ final class BrewMDMStatusViewModel: ObservableObject {
     administratorContact.flatMap { URL(string: "mailto:\($0.email)") }
   }
 
+  var endpointLogStreamStatus: BrewMDMDaemonEndpointLogStreamStatus? {
+    snapshot?.endpointLogStream
+  }
+
+  var endpointLogStreamStateText: String {
+    guard let endpointLogStreamStatus else { return "not-supplied" }
+    return Self.endpointLogStreamStateText(endpointLogStreamStatus)
+  }
+
+  var endpointLogStreamExpiresAtText: String? {
+    guard let expiresAt = endpointLogStreamStatus?.expiresAt else { return nil }
+    return String(expiresAt)
+  }
+
+  var endpointLogStreamExpiresAtDisplayText: String? {
+    guard let expiresAt = endpointLogStreamStatus?.expiresAt else { return nil }
+    return Date(timeIntervalSince1970: TimeInterval(expiresAt)).formatted(
+      date: .abbreviated,
+      time: .standard
+    )
+  }
+
+  var endpointLogStreamDeliveryHealthText: String {
+    endpointLogStreamStatus?.deliveryHealth.rawValue ?? "not-supplied"
+  }
+
+  var endpointLogStreamLastAcknowledgedSequenceText: String {
+    endpointLogStreamStatus?.lastAcknowledgedSequenceString ?? "not-supplied"
+  }
+
+  var diagnosticsText: String {
+    var lines = [
+      BrewMDMNativePresentation.diagnosticsText(
+        status: status,
+        snapshot: snapshot,
+        connection: daemonConnection,
+        isSnapshotStale: isSnapshotStale
+      ),
+      "endpointLogStreamState: \(endpointLogStreamStateText)",
+      "endpointLogStreamDeliveryHealth: \(endpointLogStreamDeliveryHealthText)",
+      "endpointLogStreamLastAcknowledgedSequence: \(endpointLogStreamLastAcknowledgedSequenceText)",
+    ]
+    if let expiresAt = endpointLogStreamExpiresAtText {
+      lines.append("endpointLogStreamExpiresAt: \(expiresAt)")
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  static func endpointLogStreamStateText(
+    _ status: BrewMDMDaemonEndpointLogStreamStatus
+  ) -> String {
+    switch status.state {
+    case .disabled:
+      "disabled"
+    case .enabled:
+      "enabled"
+    case .expired:
+      "expired"
+    }
+  }
+
   var completedOperations: [BrewMDMDaemonOperationSummary] {
     snapshot?.operationHistory ?? []
   }
@@ -438,6 +499,18 @@ final class BrewMDMStatusViewModel: ObservableObject {
     if previous.state != current.state { appendTransition("Status: \(statusLabel)") }
     if previous.compliance != current.compliance {
       appendTransition("Compliance: \(compliancePresentationText(current.compliance))")
+    }
+    if previous.endpointLogStream.state != current.endpointLogStream.state
+      || previous.endpointLogStream.expiresAt != current.endpointLogStream.expiresAt
+    {
+      appendTransition(
+        "Endpoint log stream: \(Self.endpointLogStreamStateText(current.endpointLogStream))"
+      )
+    }
+    if previous.endpointLogStream.deliveryHealth != current.endpointLogStream.deliveryHealth {
+      appendTransition(
+        "Endpoint log delivery: \(current.endpointLogStream.deliveryHealth.rawValue)"
+      )
     }
     if previous.activeOperation?.presentationID != current.activeOperation?.presentationID
       || previous.activeOperation?.state != current.activeOperation?.state

@@ -40,7 +40,7 @@ count=$(grep -Fc 'revision: protocolRevision' "$manifest" || true)
 test "$count" -eq 1 || fail "expected exactly one occurrence of 'revision: protocolRevision' in $manifest, found $count"
 
 count=$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest" || true)
-test "$count" -eq 24 || fail "expected exactly 24 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"protocol\")' in $manifest, found $count"
+test "$count" -eq 26 || fail "expected exactly 26 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"protocol\")' in $manifest, found $count"
 
 count=$(grep -Fc '.package(' "$manifest" || true)
 test "$count" -eq 1 || fail "expected exactly one '.package(' declaration in $manifest, found $count"

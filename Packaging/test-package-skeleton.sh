@@ -130,6 +130,9 @@ uninstall_source="$repo_root/Installer/brewmdm-uninstall"
 /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/endpoint-update-apply-failure-v1.json"' "$uninstall_source" >/dev/null
 /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.lock"' "$uninstall_source" >/dev/null
 /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp"' "$uninstall_source" >/dev/null
+/usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/endpoint-log-stream.v1.json"' "$uninstall_source" >/dev/null
+/usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.lock"' "$uninstall_source" >/dev/null
+/usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.tmp"' "$uninstall_source" >/dev/null
 if /usr/bin/grep -F 'enrollment-binding' "$uninstall_source" >/dev/null; then
     exit 1
 fi
@@ -664,6 +667,9 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/endpoint-update-apply-failure-v1.json"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.lock"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/endpoint-log-stream.v1.json"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.lock"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.tmp"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"' "$path" >/dev/null
 }
 

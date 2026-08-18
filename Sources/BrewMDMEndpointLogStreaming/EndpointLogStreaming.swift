@@ -1,0 +1,1290 @@
+import BrewMDMBuild
+import BrewMDMDeviceIdentity
+import BrewMDMLogging
+import BrewMDMProtocol
+import CryptoKit
+import Darwin
+import Foundation
+import zlib
+
+package enum EndpointLogStreamStatus: Equatable, Sendable {
+    case disabled
+    case enabled(until: UInt64)
+    case expired(at: UInt64)
+}
+
+package enum EndpointLogStreamError: Error, Equatable, Sendable {
+    case invalidConfiguration
+    case persistence
+    case lockContended
+    case batchStructureExceeded
+    case signingUnavailable
+}
+
+/// Narrow file-operation seams used by the persistence tests. Production
+/// construction supplies the descriptor-relative Darwin operations below;
+/// tests can fail one operation before an atomic publish without weakening the
+/// store's safety checks.
+package struct EndpointLogStreamFileOperations: Sendable {
+    package let write: @Sendable (Data, Int32) throws -> Void
+    package let rename: @Sendable (Int32, String, Int32, String) -> Int32
+    package let lock: @Sendable (Int32) -> Int32
+    package let fsync: @Sendable (Int32) -> Int32
+    package let gzip: @Sendable (Data) throws -> Data
+
+    package init(
+        write: @escaping @Sendable (Data, Int32) throws -> Void,
+        rename: @escaping @Sendable (Int32, String, Int32, String) -> Int32,
+        lock: @escaping @Sendable (Int32) -> Int32,
+        fsync: @escaping @Sendable (Int32) -> Int32,
+        gzip: (@Sendable (Data) throws -> Data)? = nil
+    ) {
+        self.write = write
+        self.rename = rename
+        self.lock = lock
+        self.fsync = fsync
+        self.gzip = gzip ?? { try gzipEndpointLogData($0) }
+    }
+}
+
+package struct EndpointLogStreamDeliveryHealth: Equatable, Sendable {
+    package let state: EndpointLogDeliveryHealthStateV1
+    package let lastAcknowledgedSequence: UInt64
+}
+
+/// A complete immutable transport body, plus the metadata a transport needs to
+/// validate a receipt without decoding the gzip request body.
+package struct EndpointLogPendingBatch: Equatable, Sendable {
+    package let requestBytes: Data
+    package let batchID: String
+    package let firstSequence: UInt64
+    package let lastSequence: UInt64
+    package let recordCount: UInt64
+    package let lossIntervals: [EndpointLogLossIntervalV1]
+}
+
+/// Root-owned transport translates its concrete session/HTTP outcomes into
+/// these core outcomes. This target has no session, origin, credential, or
+/// retry schedule state.
+package enum EndpointLogBatchOutcome: Equatable, Sendable {
+    case accepted(batchID: String, firstSequence: UInt64, lastSequence: UInt64)
+    case replayed(batchID: String, firstSequence: UInt64, lastSequence: UInt64)
+    case authenticationUnavailable
+    case transportRetrying
+    case terminalRefusal
+}
+
+/// The containment composition receives this record-only seam. It cannot
+/// configure, batch, sign, inspect a pending batch, or acknowledge delivery.
+package protocol EndpointLogStreamRecording: Sendable {
+    func record(_ source: BrewMDMEndpointLogRecord) async throws
+    func recordLoss(_ source: BrewMDMEndpointLogRecord) async throws
+    func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) async throws
+}
+
+package struct EndpointLogStreamRecorder: EndpointLogStreamRecording, Sendable {
+    private let outbox: EndpointLogStreamOutbox
+    private let now: @Sendable () -> UInt64
+    private let unixNanoseconds: @Sendable () -> UInt64
+
+    init(
+        outbox: EndpointLogStreamOutbox,
+        now: @escaping @Sendable () -> UInt64,
+        unixNanoseconds: @escaping @Sendable () -> UInt64
+    ) {
+        self.outbox = outbox
+        self.now = now
+        self.unixNanoseconds = unixNanoseconds
+    }
+
+    package func record(_ source: BrewMDMEndpointLogRecord) async throws {
+        try await outbox.record(source, atUnixNanoseconds: unixNanoseconds(), now: now())
+    }
+
+    package func recordLoss(_ source: BrewMDMEndpointLogRecord) async throws {
+        try await outbox.recordLoss(source.level, now: now())
+    }
+
+    package func recordLoss(
+        _ source: BrewMDMEndpointLogRecord,
+        count: UInt64
+    ) async throws {
+        try await outbox.recordLoss(source.level, count: count, now: now())
+    }
+}
+
+package actor EndpointLogStreamOutbox {
+    private struct StoredRecord: Codable, Sendable, Equatable {
+        var sequence: UInt64
+        var severity: EndpointLogSeverityV1
+        var record: EndpointLogRecordV1
+        var acceptedAt: UInt64
+    }
+
+    private struct StoredLoss: Codable, Sendable, Equatable {
+        var identifier: UUID
+        var interval: EndpointLogLossIntervalV1
+    }
+
+    private struct StoredBatch: Codable, Sendable {
+        var batchID: String
+        var firstSequence: UInt64
+        var lastSequence: UInt64
+        var recordSequences: [UInt64]
+        var lossSnapshot: [StoredLoss]
+        var requestBytes: Data
+        var createdAt: UInt64
+    }
+
+    private struct State: Codable, Sendable {
+        var configuration: EndpointLogStreamConfigurationV1?
+        var nextSequence: UInt64 = 1
+        var records: [StoredRecord] = []
+        var losses: [StoredLoss] = []
+        // A loss arriving while every ledger entry belongs to an in-flight
+        // batch cannot mutate that frozen snapshot. Keep the new accounting
+        // durably local until the batch is acknowledged, then promote it.
+        var deferredLosses: [StoredLoss]?
+        var batch: StoredBatch?
+        var lastAcknowledgedSequence: UInt64 = 0
+        var health: EndpointLogDeliveryHealthStateV1 = .healthy
+    }
+
+    private let location: URL
+    private let signingKey: (any DeviceIdentitySigningKey)?
+    private let expectedOwnerID: uid_t
+    private let expectedGroupID: gid_t
+    private let fileOperations: EndpointLogStreamFileOperations
+
+    package init(location: URL, signingKey: any DeviceIdentitySigningKey) throws {
+        try self.init(
+            location: location,
+            optionalSigningKey: signingKey,
+            fileOperations: Self.productionFileOperations(fsyncCall: { Darwin.fsync($0) })
+        )
+    }
+
+    package init(
+        location: URL,
+        signingKey: any DeviceIdentitySigningKey,
+        fsyncCall: @escaping @Sendable (Int32) -> Int32
+    ) throws {
+        try self.init(
+            location: location,
+            optionalSigningKey: signingKey,
+            fileOperations: Self.productionFileOperations(fsyncCall: fsyncCall)
+        )
+    }
+
+    package init(
+        location: URL,
+        signingKey: any DeviceIdentitySigningKey,
+        fileOperations: EndpointLogStreamFileOperations
+    ) throws {
+        try self.init(
+            location: location,
+            optionalSigningKey: signingKey,
+            fileOperations: fileOperations
+        )
+    }
+
+    private init(
+        location: URL,
+        optionalSigningKey: (any DeviceIdentitySigningKey)?,
+        fileOperations: EndpointLogStreamFileOperations
+    ) throws {
+        self.location = location
+        self.signingKey = optionalSigningKey
+        self.fileOperations = fileOperations
+        expectedOwnerID = geteuid()
+        expectedGroupID = getegid()
+        try Self.withLockedState(
+            location: location,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            fileOperations: fileOperations
+        ) { _ in () }
+    }
+
+    private static func productionFileOperations(
+        fsyncCall: @escaping @Sendable (Int32) -> Int32
+    ) -> EndpointLogStreamFileOperations {
+        .init(
+            write: { data, descriptor in
+                try writeEndpointLogData(data, to: descriptor)
+            },
+            rename: { fromDirectory, fromName, toDirectory, toName in
+                renameat(fromDirectory, fromName, toDirectory, toName)
+            },
+            lock: { descriptor in
+                flock(descriptor, LOCK_EX | LOCK_NB)
+            },
+            fsync: fsyncCall
+        )
+    }
+
+    /// A short-lived producer receives only the record capability and does not
+    /// load or hold the device signing key. The daemon separately constructs
+    /// the signing-capable outbox over the same locked store.
+    package static func makeRecorder(
+        location: URL,
+        now: @escaping @Sendable () -> UInt64,
+        unixNanoseconds: @escaping @Sendable () -> UInt64
+    ) throws -> any EndpointLogStreamRecording {
+        let outbox = try EndpointLogStreamOutbox(
+            location: location,
+            optionalSigningKey: nil,
+            fileOperations: Self.productionFileOperations(fsyncCall: { Darwin.fsync($0) })
+        )
+        return EndpointLogStreamRecorder(
+            outbox: outbox,
+            now: now,
+            unixNanoseconds: unixNanoseconds
+        )
+    }
+
+    package func apply(
+        configuration: EndpointLogStreamConfigurationV1,
+        now: UInt64
+    ) throws {
+        guard Self.valid(configuration) else { throw EndpointLogStreamError.invalidConfiguration }
+        try mutate { state in
+            state.configuration = configuration
+            if configuration.state == .disabled || configuration.expiresAt <= now {
+                discardDiagnosticPayloads(from: &state, reason: .authorizationExpired)
+            }
+            compactLossLedger(&state)
+        }
+    }
+
+    /// The daemon creates this capability and passes only the protocol to
+    /// containment. Constructing it does not disclose the outbox itself.
+    package func makeRecorder(
+        now: @escaping @Sendable () -> UInt64,
+        unixNanoseconds: @escaping @Sendable () -> UInt64
+    ) -> any EndpointLogStreamRecording {
+        EndpointLogStreamRecorder(outbox: self, now: now, unixNanoseconds: unixNanoseconds)
+    }
+
+    package func status(now: UInt64) throws -> EndpointLogStreamStatus {
+        try mutate { state in
+            guard let configuration = state.configuration else { return .disabled }
+            guard configuration.state == .enabled else { return .disabled }
+            guard configuration.expiresAt > now else {
+                discardDiagnosticPayloads(from: &state, reason: .authorizationExpired)
+                return .expired(at: configuration.expiresAt)
+            }
+            return .enabled(until: configuration.expiresAt)
+        }
+    }
+
+    /// Copies only the frozen closed vocabulary. Rich local-only fields never
+    /// reach persisted state or the request body.
+    package func record(
+        _ source: BrewMDMEndpointLogRecord,
+        atUnixNanoseconds time: UInt64,
+        now: UInt64
+    ) throws {
+        try mutate { state in
+            guard active(state.configuration, now: now), source.component != .rootHelper else { return }
+            let item = StoredRecord(
+                sequence: state.nextSequence,
+                severity: severity(source.level),
+                record: EndpointLogRecordV1(
+                    timeUnixNano: String(time),
+                    severityNumber: severityNumber(source.level),
+                    severityText: severityText(source.level),
+                    attributes: attributes(source)
+                ),
+                acceptedAt: now
+            )
+            guard state.nextSequence < UInt64.max else { throw EndpointLogStreamError.persistence }
+            state.nextSequence += 1
+            if try encoded(item).count > EndpointLogStreamLimitsV1.batchBytes {
+                appendLoss(for: item, reason: .recordOversize, to: &state)
+            } else {
+                state.records.append(item)
+                if evictUntilWithinLimits(&state) {
+                    state.health = .backpressure
+                }
+            }
+            compactLossLedger(&state)
+        }
+    }
+
+    package func recordLoss(
+        _ level: BrewMDMEndpointLogLevel,
+        count: UInt64 = 1,
+        now: UInt64
+    ) throws {
+        guard count > 0 else { return }
+        try mutate { state in
+            guard active(state.configuration, now: now) else { return }
+            let next = state.nextSequence.addingReportingOverflow(count)
+            guard !next.overflow else { throw EndpointLogStreamError.persistence }
+            let firstSequence = state.nextSequence
+            let lastSequence = next.partialValue - 1
+            state.nextSequence = next.partialValue
+            appendLoss(
+                firstSequence: firstSequence,
+                lastSequence: lastSequence,
+                severity: severity(level),
+                reason: .bufferPressure,
+                to: &state
+            )
+            state.health = .backpressure
+            compactLossLedger(&state)
+        }
+    }
+
+    /// Returns a persisted gzip body byte-for-byte unchanged on every retry.
+    package func pendingBatch(now: UInt64) async throws -> EndpointLogPendingBatch? {
+        let preparation = try mutate { state -> BatchPreparation? in
+            guard active(state.configuration, now: now) else { return nil }
+            guard state.batch == nil else { return nil }
+            expireRecords(&state, now: now)
+            compactLossLedger(&state)
+            guard let first = state.records.first else { return nil }
+            var selected = try selectContiguousBatch(from: state.records, lossSnapshot: state.losses)
+            // A full alternating loss ledger can be legal local state while
+            // making the complete envelope exceed the generated node bound.
+            // Merge only mutable intervals until at least one record can fit;
+            // the sequence envelope widens, so coverage is retained.
+            while selected.isEmpty {
+                guard mergeTwoMutableLosses(&state) else { break }
+                selected = try selectContiguousBatch(from: state.records, lossSnapshot: state.losses)
+            }
+            guard !selected.isEmpty else { return nil }
+            return BatchPreparation(
+                firstSequence: first.sequence,
+                records: selected,
+                lossSnapshot: state.losses
+            )
+        }
+
+        if let existing = try readBatch() { return pending(existing) }
+        guard let preparation else { return nil }
+
+        let signed: SignedBatch
+        do {
+            signed = try await sign(preparation)
+        } catch EndpointLogStreamError.batchStructureExceeded {
+            try mutate { state in
+                guard state.batch == nil,
+                      state.records.starts(with: preparation.records),
+                      active(state.configuration, now: now)
+                else { return }
+                state.health = .backpressure
+            }
+            return try readBatch().map(pending)
+        } catch {
+            try mutate { state in
+                guard state.batch == nil,
+                      state.records.starts(with: preparation.records),
+                      active(state.configuration, now: now)
+                else { return }
+                state.health = .signingUnavailable
+            }
+            return try readBatch().map(pending)
+        }
+
+        return try mutate { state in
+            guard active(state.configuration, now: now) else { return nil }
+            if let existing = state.batch { return pending(existing) }
+            guard state.records.starts(with: preparation.records) else { return nil }
+            guard signed.requestBytes.count <= EndpointLogStreamLimitsV1.outerIngressBytes else {
+                state.health = .backpressure
+                return nil
+            }
+            let batch = StoredBatch(
+                batchID: signed.batchID,
+                firstSequence: preparation.firstSequence,
+                lastSequence: preparation.records.last!.sequence,
+                recordSequences: preparation.records.map(\.sequence),
+                lossSnapshot: preparation.lossSnapshot,
+                requestBytes: signed.requestBytes,
+                createdAt: now
+            )
+            state.batch = batch
+            return pending(batch)
+        }
+    }
+
+    /// Applies the receipt/result classification supplied by the root-owned
+    /// transport. Invalid receipt metadata is terminal and never retires a
+    /// different batch.
+    package func apply(outcome: EndpointLogBatchOutcome) throws {
+        try mutate { state in
+            switch outcome {
+            case .accepted(let batchID, let first, let last),
+                 .replayed(let batchID, let first, let last):
+                guard let batch = state.batch,
+                      batch.batchID == batchID,
+                      batch.firstSequence == first,
+                      batch.lastSequence == last
+                else {
+                    refuseCurrentBatch(&state)
+                    return
+                }
+                state.records.removeAll { batch.recordSequences.contains($0.sequence) }
+                let acknowledgedLosses = Set(batch.lossSnapshot.map(\.identifier))
+                state.losses.removeAll { acknowledgedLosses.contains($0.identifier) }
+                state.lastAcknowledgedSequence = last
+                state.batch = nil
+                state.health = .healthy
+            case .authenticationUnavailable:
+                state.health = .authenticationUnavailable
+            case .transportRetrying:
+                state.health = .transportRetrying
+            case .terminalRefusal:
+                refuseCurrentBatch(&state)
+            }
+            compactLossLedger(&state)
+        }
+    }
+
+    package func retainedRecordCount() throws -> Int { try inspect { $0.records.count } }
+    package func losses() throws -> [EndpointLogLossIntervalV1] { try inspect { $0.losses.map(\.interval) } }
+    package func deliveryHealth() throws -> EndpointLogStreamDeliveryHealth {
+        try inspect { .init(state: $0.health, lastAcknowledgedSequence: $0.lastAcknowledgedSequence) }
+    }
+
+    /// Re-checks endpoint-authoritative consent and immutable batch identity
+    /// under the cross-process lock immediately before each HTTP attempt.
+    package func authorizes(_ candidate: EndpointLogPendingBatch, now: UInt64) throws -> Bool {
+        try mutate { state in
+            guard active(state.configuration, now: now) else {
+                discardDiagnosticPayloads(from: &state, reason: .authorizationExpired)
+                return false
+            }
+            guard let batch = state.batch else { return false }
+            return pending(batch) == candidate
+        }
+    }
+
+    private struct BatchPreparation: Sendable {
+        let firstSequence: UInt64
+        let records: [StoredRecord]
+        let lossSnapshot: [StoredLoss]
+    }
+
+    private struct SignedBatch: Sendable {
+        let batchID: String
+        let requestBytes: Data
+    }
+
+    private func mutate<T>(_ body: (inout State) throws -> T) throws -> T {
+        try Self.withLockedState(
+            location: location,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            fileOperations: fileOperations
+        ) { lockedState in
+            var mutable = lockedState.value
+            let result = try body(&mutable)
+            try Self.persist(mutable, location: location, directoryDescriptor: lockedState.directoryDescriptor,
+                             expectedOwnerID: expectedOwnerID, expectedGroupID: expectedGroupID,
+                             fileOperations: fileOperations)
+            return result
+        }
+    }
+
+    private func inspect<T>(_ body: (State) throws -> T) throws -> T {
+        try Self.withLockedState(
+            location: location,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            fileOperations: fileOperations
+        ) { state in try body(state.value) }
+    }
+
+    private func readBatch() throws -> StoredBatch? { try inspect(\.batch) }
+
+    private func sign(_ preparation: BatchPreparation) async throws -> SignedBatch {
+        let resourceLogs = resourceLogs(for: preparation.records)
+        // These two digests cross the language boundary. They must not depend
+        // on Swift declaration order: the server canonicalizes decoded maps
+        // with lexicographically sorted UTF-8 keys.
+        let payload = try endpointLogCanonicalJSONV1(resourceLogs)
+        let lossIntervals = preparation.lossSnapshot.map(\.interval)
+        let lossBytes = try endpointLogCanonicalJSONV1(lossIntervals)
+        let batchID = UUID().uuidString.lowercased()
+        let last = preparation.records.last!.sequence
+        let signed = try endpointLogBatchSignedBytesV1(
+            schemaID: EndpointLogStreamV1Constants.batchSchemaId,
+            batchID: batchID,
+            first: preparation.firstSequence,
+            last: last,
+            count: UInt64(preparation.records.count),
+            lossDigest: Data(SHA256.hash(data: lossBytes)),
+            payloadDigest: Data(SHA256.hash(data: payload))
+        )
+        let signature: Data
+        do {
+            guard let signingKey else { throw EndpointLogStreamError.signingUnavailable }
+            signature = try await signingKey.sign(signed, purpose: .endpointLogBatchV1)
+        } catch {
+            throw EndpointLogStreamError.signingUnavailable
+        }
+        guard signature.count == EndpointLogStreamLimitsV1.p1363SignatureBytes else {
+            throw EndpointLogStreamError.signingUnavailable
+        }
+        let normalizedSignature: String
+        do {
+            normalizedSignature = try DeviceAuthenticationProtocolV2.normalizeP1363Signature(
+                base64URL(signature)
+            )
+        } catch {
+            throw EndpointLogStreamError.signingUnavailable
+        }
+        let envelope = EndpointLogBatchEnvelopeV1(
+            batchId: batchID,
+            firstSequence: String(preparation.firstSequence),
+            lastSequence: String(last),
+            recordCount: String(preparation.records.count),
+            resourceLogs: resourceLogs,
+            lossIntervals: lossIntervals,
+            lossLedgerSha256: base64URL(Data(SHA256.hash(data: lossBytes))),
+            uncompressedPayloadSha256: base64URL(Data(SHA256.hash(data: payload))),
+            signature: EndpointLogBatchSignatureV1(value: normalizedSignature)
+        )
+        let encodedEnvelope = try encoded(envelope)
+        guard endpointLogJSONStructureWithinGeneratedLimits(encodedEnvelope) else {
+            throw EndpointLogStreamError.batchStructureExceeded
+        }
+        return SignedBatch(batchID: batchID, requestBytes: try fileOperations.gzip(encodedEnvelope))
+    }
+
+    private func selectContiguousBatch(
+        from records: [StoredRecord],
+        lossSnapshot: [StoredLoss]
+    ) throws -> [StoredRecord] {
+        let baseline = structureEnvelope(records: [], lossSnapshot: lossSnapshot)
+        let baselineData = try encoded(baseline)
+        guard var aggregateNodes = endpointLogJSONNodeCount(baselineData),
+              aggregateNodes <= EndpointLogStreamLimitsV1.aggregateJsonNodes
+        else { return [] }
+
+        var selected: [StoredRecord] = []
+        var payloadBytes = 2 // The empty JSON array.
+        var envelopeBytes = baselineData.count
+        var envelopeMetadataBytes = 3 // firstSequence, lastSequence and recordCount are "0".
+        for record in records.prefix(EndpointLogStreamLimitsV1.batchRecords) {
+            if let previous = selected.last, record.sequence != previous.sequence + 1 { break }
+            let recordData = try encoded(record.record)
+            guard let recordNodes = endpointLogJSONNodeCount(recordData) else { break }
+            let separatorBytes = selected.isEmpty ? 0 : 1
+            let nextCount = selected.count + 1
+            let nextEnvelopeMetadataBytes = String(
+                selected.first?.sequence ?? record.sequence
+            ).utf8.count + String(record.sequence).utf8.count + String(nextCount).utf8.count
+            let nextPayloadBytes = payloadBytes.addingReportingOverflow(
+                separatorBytes + recordData.count
+            )
+            let nextEnvelopeBytes = envelopeBytes.addingReportingOverflow(
+                separatorBytes + recordData.count
+                    + nextEnvelopeMetadataBytes - envelopeMetadataBytes
+            )
+            let nextAggregateNodes = aggregateNodes.addingReportingOverflow(recordNodes)
+            guard !nextPayloadBytes.overflow,
+                  !nextEnvelopeBytes.overflow,
+                  !nextAggregateNodes.overflow,
+                  nextPayloadBytes.partialValue <= EndpointLogStreamLimitsV1.batchBytes,
+                  nextEnvelopeBytes.partialValue <= EndpointLogStreamLimitsV1.outerIngressBytes,
+                  nextAggregateNodes.partialValue <= EndpointLogStreamLimitsV1.aggregateJsonNodes
+            else { break }
+            selected.append(record)
+            payloadBytes = nextPayloadBytes.partialValue
+            envelopeBytes = nextEnvelopeBytes.partialValue
+            envelopeMetadataBytes = nextEnvelopeMetadataBytes
+            aggregateNodes = nextAggregateNodes.partialValue
+        }
+        guard !selected.isEmpty,
+              try fitsBatchStructure(selected, lossSnapshot: lossSnapshot)
+        else { return [] }
+        return selected
+    }
+
+    private func fitsBatchStructure(
+        _ records: [StoredRecord],
+        lossSnapshot: [StoredLoss]
+    ) throws -> Bool {
+        guard !records.isEmpty else { return false }
+        return endpointLogJSONStructureWithinGeneratedLimits(
+            try encoded(structureEnvelope(records: records, lossSnapshot: lossSnapshot))
+        )
+    }
+
+    private func structureEnvelope(
+        records: [StoredRecord],
+        lossSnapshot: [StoredLoss]
+    ) -> EndpointLogBatchEnvelopeV1 {
+        let firstSequence = records.first?.sequence ?? 0
+        let lastSequence = records.last?.sequence ?? firstSequence
+        return EndpointLogBatchEnvelopeV1(
+            batchId: UUID().uuidString.lowercased(),
+            firstSequence: String(firstSequence),
+            lastSequence: String(lastSequence),
+            recordCount: String(records.count),
+            resourceLogs: resourceLogs(for: records),
+            lossIntervals: lossSnapshot.map(\.interval),
+            lossLedgerSha256: base64URL(Data(repeating: 0, count: EndpointLogStreamLimitsV1.digestBytes)),
+            uncompressedPayloadSha256: base64URL(Data(repeating: 0, count: EndpointLogStreamLimitsV1.digestBytes)),
+            signature: .init(value: base64URL(Data(repeating: 0, count: EndpointLogStreamLimitsV1.p1363SignatureBytes)))
+        )
+    }
+
+    private func resourceLogs(for records: [StoredRecord]) -> [EndpointLogResourceLogsV1] {
+        [EndpointLogResourceLogsV1(
+            resource: EndpointLogResourceV1(attributes: [
+                attribute("service.name", "brewmdm.endpoint"),
+                attribute("service.namespace", BrewMDMAgentBuild.variant.productIdentifierPrefix),
+                attribute("telemetry.sdk.name", "brewmdm"),
+                attribute("telemetry.sdk.language", "swift"),
+            ]),
+            scopeLogs: [EndpointLogScopeLogsV1(logRecords: records.map(\.record))]
+        )]
+    }
+
+    private func expireRecords(_ state: inout State, now: UInt64) {
+        while let first = state.records.first,
+              now >= first.acceptedAt,
+              now - first.acceptedAt >= UInt64(EndpointLogStreamLimitsV1.batchMaximumAgeSeconds) {
+            state.records.removeFirst()
+            appendLoss(for: first, reason: .batchExpired, to: &state)
+        }
+    }
+
+    private func discardDiagnosticPayloads(
+        from state: inout State,
+        reason: EndpointLogLossReasonV1
+    ) {
+        guard state.configuration?.retentionClass == .diagnostic else { return }
+        discard(records: state.records, reason: reason, from: &state)
+        state.batch = nil
+        compactLossLedger(&state)
+    }
+
+    private func discard(
+        records: [StoredRecord],
+        reason: EndpointLogLossReasonV1,
+        from state: inout State
+    ) {
+        let sequences = Set(records.map(\.sequence))
+        state.records.removeAll { sequences.contains($0.sequence) }
+        for record in records { appendLoss(for: record, reason: reason, to: &state) }
+    }
+
+    private func refuseCurrentBatch(_ state: inout State) {
+        guard let batch = state.batch else {
+            state.health = .terminalRefusal
+            return
+        }
+        let records = state.records.filter { batch.recordSequences.contains($0.sequence) }
+        discard(records: records, reason: .serverRefused, from: &state)
+        state.batch = nil
+        state.health = .terminalRefusal
+        compactLossLedger(&state)
+    }
+
+    @discardableResult
+    private func evictUntilWithinLimits(_ state: inout State) -> Bool {
+        var evicted = false
+        while state.records.count > EndpointLogStreamLimitsV1.outboxRecords || retainedBytes(state) > EndpointLogStreamLimitsV1.outboxBytes {
+            guard let index = evictionIndex(state) else { break }
+            let record = state.records.remove(at: index)
+            appendLoss(for: record, reason: .bufferPressure, to: &state)
+            evicted = true
+        }
+        return evicted
+    }
+
+    private func retainedBytes(_ state: State) -> Int {
+        state.records.reduce(0) { $0 + ((try? encoded($1))?.count ?? EndpointLogStreamLimitsV1.outboxBytes) }
+    }
+
+    private func evictionIndex(_ state: State) -> Int? {
+        let frozenSequences = Set(state.batch?.recordSequences ?? [])
+        for severity in [EndpointLogSeverityV1.debug, .info, .error] {
+            if let index = state.records.firstIndex(where: {
+                $0.severity == severity && !frozenSequences.contains($0.sequence)
+            }) { return index }
+        }
+        return nil
+    }
+
+    private func appendLoss(
+        for record: StoredRecord,
+        reason: EndpointLogLossReasonV1,
+        to state: inout State
+    ) {
+        appendLoss(
+            firstSequence: record.sequence,
+            lastSequence: record.sequence,
+            severity: record.severity,
+            reason: reason,
+            to: &state
+        )
+    }
+
+    private func appendLoss(
+        firstSequence: UInt64,
+        lastSequence: UInt64,
+        severity: EndpointLogSeverityV1,
+        reason: EndpointLogLossReasonV1,
+        to state: inout State
+    ) {
+        let interval = EndpointLogLossIntervalV1(
+            firstSequence: String(firstSequence),
+            lastSequence: String(lastSequence),
+            severity: severity,
+            reason: reason
+        )
+        let frozenIdentifiers = Set(state.batch?.lossSnapshot.map(\.identifier) ?? [])
+        if let index = state.losses.indices.last(where: {
+            !frozenIdentifiers.contains(state.losses[$0].identifier)
+        }),
+           state.losses[index].interval.severity == interval.severity,
+           state.losses[index].interval.reason == interval.reason,
+           firstSequence > 0,
+           UInt64(state.losses[index].interval.lastSequence) == firstSequence - 1 {
+            state.losses[index].interval.lastSequence = interval.lastSequence
+        } else {
+            state.losses.append(.init(identifier: UUID(), interval: interval))
+        }
+        compactLossLedger(&state)
+    }
+
+    /// Compacts only mutable loss entries. An in-flight batch owns immutable
+    /// loss snapshots, so new loss accounting is deferred when the frozen
+    /// entries consume the entire ledger. The deferred entries are still
+    /// persisted atomically with the mutation and are promoted after receipt.
+    private func compactLossLedger(_ state: inout State) {
+        if state.batch == nil, let deferred = state.deferredLosses, !deferred.isEmpty {
+            state.losses.append(contentsOf: deferred)
+            state.deferredLosses = nil
+        }
+
+        let frozenIdentifiers = Set(state.batch?.lossSnapshot.map(\.identifier) ?? [])
+        while state.losses.count > EndpointLogStreamLimitsV1.lossLedgerEntries {
+            if !mergeTwoMutableLosses(&state, frozenIdentifiers: frozenIdentifiers) {
+                guard let index = state.losses.firstIndex(where: {
+                    !frozenIdentifiers.contains($0.identifier)
+                }) else { break }
+                var deferred = state.deferredLosses ?? []
+                deferred.append(state.losses.remove(at: index))
+                state.deferredLosses = deferred
+            }
+        }
+
+        if let deferred = state.deferredLosses, deferred.count > EndpointLogStreamLimitsV1.lossLedgerEntries {
+            var compacted = deferred
+            while compacted.count > EndpointLogStreamLimitsV1.lossLedgerEntries,
+                  let first = compacted.first,
+                  let second = compacted.dropFirst().first {
+                let merged = mergedLoss(first, second)
+                compacted.removeFirst(2)
+                compacted.insert(merged, at: 0)
+            }
+            state.deferredLosses = compacted
+        }
+    }
+
+    @discardableResult
+    private func mergeTwoMutableLosses(
+        _ state: inout State,
+        frozenIdentifiers: Set<UUID>? = nil
+    ) -> Bool {
+        let frozen = frozenIdentifiers
+            ?? Set(state.batch?.lossSnapshot.map(\.identifier) ?? [])
+        let mutableIndices = state.losses.indices.filter {
+            !frozen.contains(state.losses[$0].identifier)
+        }
+        guard mutableIndices.count >= 2 else { return false }
+        let firstIndex = mutableIndices[0]
+        let secondIndex = mutableIndices[1]
+        let merged = mergedLoss(state.losses[firstIndex], state.losses[secondIndex])
+        state.losses.remove(at: secondIndex)
+        state.losses[firstIndex] = merged
+        return true
+    }
+
+    private func mergedLoss(_ first: StoredLoss, _ second: StoredLoss) -> StoredLoss {
+        let firstSequence = min(
+            UInt64(first.interval.firstSequence)!,
+            UInt64(second.interval.firstSequence)!
+        )
+        let lastSequence = max(
+            UInt64(first.interval.lastSequence)!,
+            UInt64(second.interval.lastSequence)!
+        )
+        return .init(
+            identifier: UUID(),
+            interval: .init(
+                firstSequence: String(firstSequence),
+                lastSequence: String(lastSequence),
+                severity: first.interval.severity,
+                reason: first.interval.reason
+            )
+        )
+    }
+
+    private func pending(_ batch: StoredBatch) -> EndpointLogPendingBatch {
+        .init(
+            requestBytes: batch.requestBytes,
+            batchID: batch.batchID,
+            firstSequence: batch.firstSequence,
+            lastSequence: batch.lastSequence,
+            recordCount: UInt64(batch.recordSequences.count),
+            lossIntervals: batch.lossSnapshot.map(\.interval)
+        )
+    }
+
+    private func active(_ configuration: EndpointLogStreamConfigurationV1?, now: UInt64) -> Bool {
+        configuration?.state == .enabled && configuration!.expiresAt > now
+    }
+
+    private static func valid(_ configuration: EndpointLogStreamConfigurationV1) -> Bool {
+        configuration.schemaId == EndpointLogStreamV1Constants.configurationSchemaId
+            && configuration.protocolVersion == EndpointLogStreamV1Constants.protocolVersion
+            && configuration.expiresAt > configuration.issuedAt
+            && configuration.expiresAt - configuration.issuedAt
+                <= UInt64(EndpointLogStreamLimitsV1.configurationMaximumLifetimeSeconds)
+    }
+
+    private static func withLockedState<T>(
+        location: URL,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        fileOperations: EndpointLogStreamFileOperations,
+        _ body: (LockedState) throws -> T
+    ) throws -> T {
+        let directory = location.deletingLastPathComponent().path
+        // Descriptor-relative names and `O_RESOLVE_BENEATH` provide the
+        // required boundary for every final component.
+        let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard directoryDescriptor >= 0 else { throw EndpointLogStreamError.persistence }
+        defer { _ = close(directoryDescriptor) }
+        var directoryStatus = stat()
+        guard fstat(directoryDescriptor, &directoryStatus) == 0,
+              (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
+              directoryStatus.st_uid == expectedOwnerID,
+              directoryStatus.st_gid == expectedGroupID,
+              (directoryStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+        else { throw EndpointLogStreamError.persistence }
+
+        let lockName = ".\(location.lastPathComponent).lock"
+        var createdLock = false
+        var lockDescriptor = openat(
+            directoryDescriptor, lockName,
+            O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            S_IRUSR | S_IWUSR
+        )
+        if lockDescriptor >= 0 {
+            createdLock = true
+        } else if errno == EEXIST {
+            lockDescriptor = openat(
+                directoryDescriptor, lockName,
+                O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            )
+        }
+        guard lockDescriptor >= 0 else { throw EndpointLogStreamError.persistence }
+        defer { _ = close(lockDescriptor) }
+        guard (!createdLock || (fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0
+            && fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0)),
+              try isSafeFile(
+                lockDescriptor,
+                expectedOwnerID: expectedOwnerID,
+                expectedGroupID: expectedGroupID,
+                maximumBytes: 0,
+                allowsEmpty: true,
+                requiresEmpty: true
+              )
+        else { throw EndpointLogStreamError.persistence }
+        guard fileOperations.lock(lockDescriptor) == 0 else {
+            if errno == EWOULDBLOCK || errno == EAGAIN {
+                throw EndpointLogStreamError.lockContended
+            }
+            throw EndpointLogStreamError.persistence
+        }
+        defer { _ = flock(lockDescriptor, LOCK_UN) }
+
+        let state = try load(
+            location: location,
+            directoryDescriptor: directoryDescriptor,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID
+        )
+        return try body(.init(value: state, directoryDescriptor: directoryDescriptor))
+    }
+
+    private struct LockedState {
+        let value: State
+        let directoryDescriptor: Int32
+    }
+
+    private static func load(
+        location: URL,
+        directoryDescriptor: Int32,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t
+    ) throws -> State {
+        let descriptor = openat(
+            directoryDescriptor, location.lastPathComponent,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return State() }
+            throw EndpointLogStreamError.persistence
+        }
+        defer { _ = close(descriptor) }
+        guard try isSafeFile(
+            descriptor,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            maximumBytes: maximumPersistedBytes,
+            allowsEmpty: false
+        )
+        else { throw EndpointLogStreamError.persistence }
+        let bytes = try readAll(descriptor, maximumBytes: maximumPersistedBytes)
+        guard let state = try? JSONDecoder().decode(State.self, from: bytes), valid(state) else {
+            throw EndpointLogStreamError.persistence
+        }
+        return state
+    }
+
+    private static func persist(
+        _ state: State,
+        location: URL,
+        directoryDescriptor: Int32,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        fileOperations: EndpointLogStreamFileOperations
+    ) throws {
+        let bytes = try encoded(state)
+        guard bytes.count <= maximumPersistedBytes else {
+            throw EndpointLogStreamError.persistence
+        }
+        let temporaryName = ".\(location.lastPathComponent).tmp"
+        try removeSafeTemporary(
+            directoryDescriptor: directoryDescriptor,
+            temporaryName: temporaryName,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            fsyncCall: fileOperations.fsync
+        )
+        let descriptor = openat(
+            directoryDescriptor, temporaryName,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            S_IRUSR | S_IWUSR
+        )
+        guard descriptor >= 0 else { throw EndpointLogStreamError.persistence }
+        var published = false
+        defer {
+            _ = close(descriptor)
+            if !published { _ = unlinkat(directoryDescriptor, temporaryName, 0) }
+        }
+        guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+              fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+              try isSafeFile(
+                descriptor,
+                expectedOwnerID: expectedOwnerID,
+                expectedGroupID: expectedGroupID,
+                maximumBytes: maximumPersistedBytes,
+                allowsEmpty: true
+              )
+        else { throw EndpointLogStreamError.persistence }
+        try fileOperations.write(bytes, descriptor)
+        guard fileOperations.fsync(descriptor) == 0 else { throw EndpointLogStreamError.persistence }
+        guard fileOperations.rename(
+            directoryDescriptor,
+            temporaryName,
+            directoryDescriptor,
+            location.lastPathComponent
+        ) == 0
+        else { throw EndpointLogStreamError.persistence }
+        published = true
+        guard fileOperations.fsync(directoryDescriptor) == 0 else { throw EndpointLogStreamError.persistence }
+    }
+
+    private static func removeSafeTemporary(
+        directoryDescriptor: Int32,
+        temporaryName: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        fsyncCall: @Sendable (Int32) -> Int32
+    ) throws {
+        let descriptor = openat(
+            directoryDescriptor,
+            temporaryName,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return }
+            throw EndpointLogStreamError.persistence
+        }
+        defer { _ = close(descriptor) }
+        guard try isSafeFile(
+            descriptor,
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            maximumBytes: maximumPersistedBytes,
+            allowsEmpty: true
+        ), unlinkat(directoryDescriptor, temporaryName, 0) == 0,
+        fsyncCall(directoryDescriptor) == 0
+        else { throw EndpointLogStreamError.persistence }
+    }
+
+    private static func isSafeFile(
+        _ descriptor: Int32,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        maximumBytes: Int,
+        allowsEmpty: Bool,
+        requiresEmpty: Bool = false
+    ) throws -> Bool {
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else {
+            throw EndpointLogStreamError.persistence
+        }
+        let safe = (status.st_mode & S_IFMT) == S_IFREG
+            && status.st_nlink == 1
+            && status.st_uid == expectedOwnerID
+            && status.st_gid == expectedGroupID
+            && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == (S_IRUSR | S_IWUSR)
+            && status.st_size <= off_t(maximumBytes)
+            && (allowsEmpty || status.st_size > 0)
+            && (!requiresEmpty || status.st_size == 0)
+        return safe
+    }
+
+    private static func valid(_ state: State) -> Bool {
+        state.nextSequence > 0
+            && (state.configuration.map(Self.valid) ?? true)
+            && state.records.allSatisfy { $0.sequence > 0 && $0.sequence < state.nextSequence }
+            && state.records == state.records.sorted { $0.sequence < $1.sequence }
+            && Set(state.records.map(\.sequence)).count == state.records.count
+            && state.losses.count <= EndpointLogStreamLimitsV1.lossLedgerEntries
+            && (state.deferredLosses?.count ?? 0) <= EndpointLogStreamLimitsV1.lossLedgerEntries
+            && state.losses.allSatisfy { loss in
+                guard let first = UInt64(loss.interval.firstSequence),
+                      let last = UInt64(loss.interval.lastSequence)
+                else { return false }
+                return first > 0 && first <= last
+            }
+            && (state.deferredLosses ?? []).allSatisfy { loss in
+                guard let first = UInt64(loss.interval.firstSequence),
+                      let last = UInt64(loss.interval.lastSequence)
+                else { return false }
+                return first > 0 && first <= last
+            }
+            && state.batch.map { batch in
+                guard batch.firstSequence > 0,
+                      batch.firstSequence <= batch.lastSequence,
+                      let expectedCount = Int(exactly: batch.lastSequence - batch.firstSequence + 1)
+                else { return false }
+                return UUID(uuidString: batch.batchID) != nil
+                    && expectedCount <= EndpointLogStreamLimitsV1.batchRecords
+                    && batch.recordSequences.count == expectedCount
+                    && batch.recordSequences == Array(batch.firstSequence...batch.lastSequence)
+                    && batch.recordSequences.allSatisfy { sequence in state.records.contains { $0.sequence == sequence } }
+                    && batch.lossSnapshot.count <= EndpointLogStreamLimitsV1.lossLedgerEntries
+                    && batch.requestBytes.starts(with: Data([0x1F, 0x8B]))
+                    && batch.requestBytes.count <= EndpointLogStreamLimitsV1.outerIngressBytes
+            } ?? true
+    }
+
+    private static func readAll(_ descriptor: Int32, maximumBytes: Int) throws -> Data {
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: maximumBytes)
+        while true {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            guard count >= 0 else { throw EndpointLogStreamError.persistence }
+            if count == 0 { return bytes }
+            guard bytes.count <= maximumBytes - count else { throw EndpointLogStreamError.persistence }
+            bytes.append(buffer, count: count)
+        }
+    }
+
+}
+
+private let maximumPersistedBytes = EndpointLogStreamLimitsV1.outboxBytes
+    + EndpointLogStreamLimitsV1.outerIngressBytes
+
+private func writeEndpointLogData(_ data: Data, to descriptor: Int32) throws {
+    try data.withUnsafeBytes { raw in
+        guard let baseAddress = raw.baseAddress else { throw EndpointLogStreamError.persistence }
+        var offset = 0
+        while offset < raw.count {
+            let count = Darwin.write(descriptor, baseAddress.advanced(by: offset), raw.count - offset)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw EndpointLogStreamError.persistence }
+            offset += count
+        }
+    }
+}
+
+private extension EndpointLogStreamOutbox {
+    func attributes(_ record: BrewMDMEndpointLogRecord) -> [EndpointLogAttributeV1] {
+        var result = [attribute("brewmdm.component", record.component.rawValue), attribute("brewmdm.event", record.event.rawValue)]
+        if let stage = record.stage { result.append(attribute("brewmdm.stage", stage.rawValue)) }
+        if let cause = record.cause { result.append(attribute("brewmdm.cause", cause.value)) }
+        if let disposition = record.disposition { result.append(attribute("brewmdm.disposition", disposition.rawValue)) }
+        return result
+    }
+
+    func severity(_ level: BrewMDMEndpointLogLevel) -> EndpointLogSeverityV1 {
+        switch level { case .debug: .debug; case .info: .info; case .error: .error }
+    }
+
+    func severityNumber(_ level: BrewMDMEndpointLogLevel) -> UInt64 {
+        switch level { case .debug: 5; case .info: 9; case .error: 17 }
+    }
+
+    func severityText(_ level: BrewMDMEndpointLogLevel) -> String {
+        switch level { case .debug: "DEBUG"; case .info: "INFO"; case .error: "ERROR" }
+    }
+}
+
+private func attribute(_ key: String, _ value: String) -> EndpointLogAttributeV1 {
+    .init(key: key, value: .init(stringValue: value))
+}
+
+private func encoded<T: Encodable>(_ value: T) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    return try encoder.encode(value)
+}
+
+/// Stable recursive key order for the two digest-bound structures. This is
+/// deliberately separate from request-envelope serialization: only these
+/// bytes are recomputed by the Go map canonicalizer.
+package func endpointLogCanonicalJSONV1<T: Encodable>(_ value: T) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(value)
+}
+
+private func endpointLogJSONStructureWithinGeneratedLimits(_ data: Data) -> Bool {
+    guard data.count <= EndpointLogStreamLimitsV1.outerIngressBytes,
+          let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+    else { return false }
+    var nodes = 0
+    return walkEndpointLogJSONValue(value, containerDepth: 0, nodes: &nodes)
+}
+
+private func endpointLogJSONNodeCount(_ data: Data) -> Int? {
+    guard let value = try? JSONSerialization.jsonObject(
+        with: data,
+        options: [.fragmentsAllowed]
+    ) else { return nil }
+    var nodes = 0
+    countEndpointLogJSONNodes(value, nodes: &nodes)
+    return nodes
+}
+
+private func countEndpointLogJSONNodes(_ value: Any, nodes: inout Int) {
+    nodes += 1
+    if let object = value as? [String: Any] {
+        for child in object.values { countEndpointLogJSONNodes(child, nodes: &nodes) }
+    } else if let array = value as? [Any] {
+        for child in array { countEndpointLogJSONNodes(child, nodes: &nodes) }
+    }
+}
+
+private func walkEndpointLogJSONValue(
+    _ value: Any,
+    containerDepth: Int,
+    nodes: inout Int
+) -> Bool {
+    nodes += 1
+    guard nodes <= EndpointLogStreamLimitsV1.aggregateJsonNodes else { return false }
+    if let object = value as? [String: Any] {
+        let depth = containerDepth + 1
+        guard depth <= EndpointLogStreamLimitsV1.nestingDepth else { return false }
+        for child in object.values {
+            guard walkEndpointLogJSONValue(child, containerDepth: depth, nodes: &nodes) else {
+                return false
+            }
+        }
+    } else if let array = value as? [Any] {
+        let depth = containerDepth + 1
+        guard depth <= EndpointLogStreamLimitsV1.nestingDepth else { return false }
+        for child in array {
+            guard walkEndpointLogJSONValue(child, containerDepth: depth, nodes: &nodes) else {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+private func base64URL<C: Collection>(_ value: C) -> String where C.Element == UInt8 {
+    Data(value).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+}
+
+private func gzipEndpointLogData(_ data: Data) throws -> Data {
+    var stream = z_stream()
+    guard deflateInit2_(
+        &stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16,
+        MAX_MEM_LEVEL, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)
+    ) == Z_OK else { throw EndpointLogStreamError.persistence }
+    defer { deflateEnd(&stream) }
+
+    var output = Data()
+    let result: Int32 = try data.withUnsafeBytes { input in
+        guard let inputBase = input.bindMemory(to: Bytef.self).baseAddress else {
+            throw EndpointLogStreamError.persistence
+        }
+        stream.next_in = UnsafeMutablePointer(mutating: inputBase)
+        stream.avail_in = uInt(data.count)
+        var status: Int32 = Z_OK
+        repeat {
+            var buffer = [Bytef](repeating: 0, count: EndpointLogStreamLimitsV1.outerIngressBytes)
+            status = buffer.withUnsafeMutableBufferPointer { destination in
+                stream.next_out = destination.baseAddress
+                stream.avail_out = uInt(destination.count)
+                let code = deflate(&stream, Z_FINISH)
+                let written = destination.count - Int(stream.avail_out)
+                output.append(destination.baseAddress!, count: written)
+                return code
+            }
+        } while status == Z_OK
+        return status
+    }
+    guard result == Z_STREAM_END else { throw EndpointLogStreamError.persistence }
+    return output
+}
+
+package func endpointLogBatchSignedBytesV1(
+    schemaID: String,
+    batchID: String,
+    first: UInt64,
+    last: UInt64,
+    count: UInt64,
+    lossDigest: Data,
+    payloadDigest: Data
+) throws -> Data {
+    guard let uuid = UUID(uuidString: batchID),
+          first <= last,
+          count == last - first + 1,
+          lossDigest.count == EndpointLogStreamLimitsV1.digestBytes,
+          payloadDigest.count == EndpointLogStreamLimitsV1.digestBytes
+    else { throw EndpointLogStreamError.signingUnavailable }
+    let uuidBytes = withUnsafeBytes(of: uuid.uuid) { Data($0) }
+    func integer(_ value: UInt64) -> Data {
+        var number = value.bigEndian
+        return Data(bytes: &number, count: MemoryLayout<UInt64>.size)
+    }
+    var result = Data()
+    for frame in [Data(schemaID.utf8), uuidBytes, integer(first), integer(last), integer(count), lossDigest, payloadDigest] {
+        guard frame.count <= Int(UInt16.max) else { throw EndpointLogStreamError.signingUnavailable }
+        var length = UInt16(frame.count).bigEndian
+        result.append(Data(bytes: &length, count: MemoryLayout<UInt16>.size))
+        result.append(frame)
+    }
+    return result
+}

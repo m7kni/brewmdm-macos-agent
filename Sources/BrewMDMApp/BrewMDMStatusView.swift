@@ -166,6 +166,8 @@ struct BrewMDMMainView: View {
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("brewmdm-compliance-detail")
 
+      endpointLogStreamPanel
+
       if viewModel.snapshot?.compliance == .nonCompliant {
         BrewMDMInsetPanel(fill: BrewMDMStatusTone.warning.tintColor) {
           Text(
@@ -261,6 +263,31 @@ struct BrewMDMMainView: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  @ViewBuilder
+  private var endpointLogStreamPanel: some View {
+    if viewModel.snapshot != nil {
+      GroupBox("Endpoint log streaming") {
+        VStack(alignment: .leading, spacing: 8) {
+          LabeledContent("State", value: viewModel.endpointLogStreamStateText)
+          if let expiresAt = viewModel.endpointLogStreamExpiresAtDisplayText {
+            LabeledContent("Expires at", value: expiresAt)
+          }
+          LabeledContent(
+            "Delivery health",
+            value: viewModel.endpointLogStreamDeliveryHealthText
+          )
+          LabeledContent(
+            "Last acknowledged sequence",
+            value: viewModel.endpointLogStreamLastAcknowledgedSequenceText
+          )
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .accessibilityIdentifier("brewmdm-endpoint-log-stream-status")
     }
   }
 
@@ -582,6 +609,24 @@ struct BrewMDMMainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
+      GroupBox("Endpoint log streaming") {
+        VStack(alignment: .leading, spacing: 8) {
+          diagnosticRow("state", viewModel.endpointLogStreamStateText)
+          if let expiresAt = viewModel.endpointLogStreamExpiresAtText {
+            diagnosticRow("expiresAt", expiresAt)
+          }
+          diagnosticRow(
+            "deliveryHealth",
+            viewModel.endpointLogStreamDeliveryHealthText
+          )
+          diagnosticRow(
+            "lastAcknowledgedSequence",
+            viewModel.endpointLogStreamLastAcknowledgedSequenceText
+          )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .accessibilityIdentifier("brewmdm-endpoint-log-stream-status")
       GroupBox("Recent status changes") {
         if viewModel.statusTransitions.isEmpty {
           Text("Status changes appear after this app observes a refresh transition.")
@@ -687,13 +732,7 @@ struct BrewMDMMainView: View {
 
   private var copyDiagnosticsButton: some View {
     Button {
-      copy(
-        BrewMDMNativePresentation.diagnosticsText(
-          status: viewModel.status,
-          snapshot: viewModel.snapshot,
-          connection: viewModel.daemonConnection,
-          isSnapshotStale: viewModel.isSnapshotStale
-        ))
+      copy(viewModel.diagnosticsText)
     } label: {
       Label("Copy diagnostics", systemImage: "doc.on.doc")
     }
@@ -702,13 +741,7 @@ struct BrewMDMMainView: View {
 
   private var copyAllDiagnosticsButton: some View {
     Button {
-      copy(
-        BrewMDMNativePresentation.diagnosticsText(
-          status: viewModel.status,
-          snapshot: viewModel.snapshot,
-          connection: viewModel.daemonConnection,
-          isSnapshotStale: viewModel.isSnapshotStale
-        ))
+      copy(viewModel.diagnosticsText)
     } label: {
       Label("Copy all", systemImage: "doc.on.doc")
     }
