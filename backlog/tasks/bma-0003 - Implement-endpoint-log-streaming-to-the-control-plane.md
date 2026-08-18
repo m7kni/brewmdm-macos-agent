@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 01:38'
+updated_date: '2026-08-18 01:40'
 labels:
   - observability
   - log-streaming
@@ -302,6 +302,10 @@ The mandatory integrated adversarial review returned BLOCK on one Medium availab
 Concrete resume boundary: implement one bounded aggregate across queued and in-flight records; convert every overflow into bounded loss accounting; add a sustained recorder/persistence-failure test with concurrent admission proving memory remains bounded, primary logging remains prompt, and all excess is accounted. Then rerun the macOS focused suite and complete repository gate and obtain a fresh integrated adversarial security PASS before any product commit.
 
 No BMA-0003 product source was committed or pushed. No exact-SHA product CI, staging deploy, endpoint re-enrolment, real attributed batch, expiry or opt-out proof was attempted after BLOCK. The final uncommitted product WIP remains in the live control-plane and macos-agent worktrees on heads c2bec30 and 42cd6bd respectively; protocol remains clean at 1c1ee4d44d0310f941119ea3204452fd891f4b91.
+
+## Wave 42 durable WIP snapshots
+
+Decision taken unattended: preserve the blocked post-rename implementation before descending the ladder. Pushed annotated tag bma-0003-wave42-blocked-wip in both repositories. The control-plane snapshot commit is 5ae829263cd44971839588f00a3ca814b38466d0 and contains exactly 27 product paths from head c2bec30. The macos-agent snapshot commit is 1e82ee1a2ff4f91fef1ecd44adf86552ec1e5023 and contains exactly 23 product paths from tracker head d8e030c. Both live indexes retain those exact staged product sets; the tags are recovery safety nets, not mainline product commits.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
