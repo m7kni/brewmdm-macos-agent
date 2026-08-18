@@ -1,11 +1,11 @@
 ---
 id: BMA-0003
 title: Implement endpoint log streaming to the control plane
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 10:06'
+updated_date: '2026-08-18 10:54'
 labels:
   - observability
   - log-streaming
@@ -84,6 +84,8 @@ Wave 41: enumerate every producer and receiver failure path into a tested invari
 Wave 42: freeze C20 on the existing owner-mutation revision precedent; reimplement the pre-rename Wave 41 product diff from the two pushed reference tags with the C20 contract and named stale-enable/lost-response tests; run both repository gates; obtain a fresh adversarial security PASS; then land each buildable commit, prove exact-SHA CI, deploy the schema-bearing control plane to stage, re-enrol both lab endpoints, and prove a real attributed batch plus expiry/opt-out.
 
 Wave 43: preserve the handed-over staged product tree; run the outstanding control-plane gate, CodeRabbit on both repositories, and a fresh adversarial integrated security review. Only on PASS, land individually buildable commits, prove exact-SHA CI, deploy the schema-bearing control plane to stage, re-enrol both lab endpoints, and prove attributed streaming plus expiry and opt-out.
+
+Wave 44: fix the two control-plane-only review defects test-first; run the full control-plane gate and CodeRabbit; security-review and land the control-plane half independently; security-review and land the unchanged macOS half independently; then review only the seam before staging deployment and live attributed-batch, expiry, and opt-out proof.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
