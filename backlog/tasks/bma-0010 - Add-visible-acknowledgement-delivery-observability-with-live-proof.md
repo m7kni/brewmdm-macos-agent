@@ -1,11 +1,11 @@
 ---
 id: BMA-0010
 title: Add visible acknowledgement-delivery observability with live proof
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-18 07:27'
+updated_date: '2026-08-18 13:32'
 labels:
   - policy
   - observability
@@ -50,7 +50,7 @@ Migrated from GitHub issue #64; full original at docs/history/issues/0064.md.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The `policy-converged` observability event, or an equivalent, is emitted when a running daemon takes a new revision, so this failure mode is visible in the log rather than only in the journal mtime — proven live on the lab endpoints, not just in source.
+- [x] #1 The `policy-converged` observability event, or an equivalent, is emitted when a running daemon takes a new revision, so this failure mode is visible in the log rather than only in the journal mtime — proven live on the lab endpoints, not just in source.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -77,6 +77,8 @@ BMA-0028 did not clear: current origin/main again has the security-blocked stage
 Decision taken unattended: preserve the no-restart/cadence boundary and do not activate another revision, install a package or reinterpret the historical 25m10s negative result. Resume only after BMA-0028 proves recovered long-running session authority, then add the production-shaped composition test and repeat the exact live server-row, durable-journal and `--info` unified-log proof.
 
 Wave 42 tracker-state commit 46676e7988bcf39cc2728750f0c8be5d21ccc463 is exact-head CI green: run 32110749625 completed successfully.
+
+Wave 44 completion evidence. BMA-0028 first restored long-running session authority and both lab endpoints were upgraded from the signed/notarised test package. Before the acceptance revision, the live baseline at 2026-08-18T13:19:43Z recorded macos26 PID 22461, macos27 PID 65913, macos26 observation 92822961-a8c6-42f1-971e-85ba09c37ebe, macos27 observation 5e5c200e-2ce1-4874-bc34-c7b098a60e28, and macos26 acknowledgement-journal mtime/size 1787058843/861. Content-identical virtual revision 4 was activated at 2026-08-18T13:20:04.310680Z with no restart and no cadence change. macos26 received revision 4 at 13:20:06.756607Z and the server committed applied acknowledgement 9fdfba5e-3d3a-4ab3-92da-ab8c839b6b0c (occurred 13:20:06.917Z, received 13:20:07.038060Z). PID remained 22461; the durable journal advanced to mtime/size 1787059207/1133; /usr/bin/log show --info captured acknowledgement-delivered and event=policy-converged at local 06:20:07.128. Test commit cea020f9f905f0fde3b1147ae77afdb6485e0037 adds production-shaped worker composition coverage through the real PolicyRefreshClient and acknowledgement reporter: fresh delivery, second-cycle deduplication, and pending-journal retention after delivery failure. XcodeBuildMCP targeted tests passed 2/2; CodeRabbit used the m7kni plan and returned zero findings; Scripts/check.sh completed with EXIT=0; exact-SHA CI run 32142337733 completed success with all seven jobs green.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -87,4 +89,6 @@ Parked after a real revision-2 live attempt failed to produce application acknow
 Wave 40 leaves BMA-0010 Parked behind BMA-0028 session recovery and a production-shaped worker-to-reporter test. Current source contains the acknowledgement boundary, but no new live server row, durable journal movement, or closed-vocabulary acknowledgement event was proven. Resume only after session recovery, then activate a fresh revision without restarting or changing cadence and require all three live evidence surfaces.
 
 Wave 42 left BMA-0010 Parked behind BMA-0028. No new revision, restart, timing change, package or endpoint mutation occurred; the prior negative live result remains evidence, not a cadence-fix mandate.
+
+Done in Wave 44 at cea020f9f905f0fde3b1147ae77afdb6485e0037. A running daemon accepted virtual revision 4 without restart or cadence change, emitted both acknowledgement-delivered and policy-converged through /usr/bin/log show --info, advanced its durable journal, and committed server acknowledgement 9fdfba5e-3d3a-4ab3-92da-ab8c839b6b0c while PID 22461 remained unchanged. Production-shaped worker composition tests now pin delivery, idempotent deduplication, and failure retention. Full repository gate EXIT=0 and exact-SHA CI 32142337733 passed all seven jobs.
 <!-- SECTION:FINAL_SUMMARY:END -->
