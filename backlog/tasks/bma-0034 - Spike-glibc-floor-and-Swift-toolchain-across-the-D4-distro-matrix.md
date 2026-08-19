@@ -2,9 +2,10 @@
 id: BMA-0034
 title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-18 22:45'
+updated_date: '2026-08-19 01:48'
 labels:
   - v2
   - scoping
@@ -51,6 +52,18 @@ Fully static musl via the Swift Static Linux SDK. It removes the glibc floor ent
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 47 completion plan (2026-08-19):
+1. Reuse the Wave 46 candidate matrix only as historical evidence and start with a fast OrbStack arm64/x86 sweep, naming emulation honestly.
+2. Obtain native RHEL 10.2 and Fedora 44 x86_64 evidence on disposable oli LXCs with bridged DHCP; fall back to oli cloud-init VMs, then camden containers, only if the prior rung is non-viable. Use local OrbStack for native arm64. CT 130 remains read-only.
+3. Establish real Swift toolchain builds on RHEL and Fedora, choose RHEL 10/glibc 2.39 as the candidate floor, and build one --static-swift-stdlib probe per architecture.
+4. Record SHA-256 hashes and readelf GLIBC requirements, then execute those exact binaries on Ubuntu, Debian, RHEL, and Fedora latest-major cells for both architectures, recording the host rung per cell.
+5. State the distro rollover policy, arm64 runner consequence, required ci-tools image change, and rkps-awsinfra pin consequence without mutating either.
+6. Tear down every disposable resource created and return complete commands/evidence for root to persist and finalize.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -59,4 +72,12 @@ Wave 46 partial spike and clean pause. The live D4 candidate matrix was resolved
 Unattended dependency decision: this spike gates protocol BMP-0010 and BMP-0012; neither Linux contract may be designed by analogy before the matrix and key-custody evidence exist.
 
 PARKED at the requested clean pause. Concrete resume boundary: use native x86_64 and arm64 RHEL 10.2/Fedora 44 hosts (not QEMU for RHEL), establish Swift toolchain builds on both families, choose RHEL 10 glibc 2.39 as the candidate floor, build one --static-swift-stdlib probe per architecture there, record binary hashes and readelf/GLIBC requirements, and execute those exact binaries on all eight latest-major cells. Then state the distro-major rollover policy and whether ci-tools needs a new multi-architecture image plus corresponding rkps-awsinfra runner pins.
+
+Wave 47 matrix evidence. Rung 4, local OrbStack: native arm64 probe SHA-256 be612ab2d2e41af804d4305e6d4f01037f5d732c17f3363762b343488c57d473 executed in Ubuntu 26, Debian 13, RHEL UBI 10.2 and Fedora 44 containers; maximum required GLIBC was 2.38. Emulated x86 probe SHA-256 a1d0043b2d95a1dbe67d7a78db873d869d15d85b4754b713c1468ed81505e8d6 executed in Ubuntu, Debian and Fedora; RHEL UBI refused the emulated CPU for lacking x86-64-v3, so this is explicitly weaker emulation evidence. Rung 1, oli native x86_64 LXCs: created CT 107 AlmaLinux 10, CT 108 Fedora 44, CT 109 Debian 13 and CT 131 Ubuntu 26. Exact probe SHA-256 145931b19ef53b687911d110925541ba25b64c126fc11861874caf7bf94e3e09, maximum required GLIBC 2.38, executed with networking down in all four. All four CTs were destroyed. CT 110 creation was refused before mutation because that ID belongs to an unrelated VM. CT 130 stayed untouched. AlmaLinux 10 is RHEL-family evidence, not exact RHEL 10.2 branded evidence. Enterprise Linux protocol/static-stdlib build passed; Fedora regular protocol build passed, while Fedora static build failed loading the static standard library. The existing self-hosted runner estate remains arm64-only; a multi-architecture build needs a new ci-tools image digest and a corresponding rkps-awsinfra pin, neither authorised here. The second BMP-0012/BMP-0010 protocol cut did not run because exact native eight-cell evidence was not completed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked after materially extending the matrix without completing it. Resume with exact native RHEL 10.2 branded x86_64 evidence and native arm64 RHEL/Fedora build-host evidence, resolve Fedora static-standard-library loading, then build one exact static-stdlib probe per architecture and execute those exact hashes across all eight cells. Current evidence is host-rung attributed; do not promote OrbStack x86 emulation or AlmaLinux family evidence to the missing exact claims.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,10 +1,10 @@
 ---
 id: BMA-0032
 title: Make the inventory collector survive a per-record licence flag
-status: Parked
+status: Done
 assignee: []
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-18 23:03'
+updated_date: '2026-08-19 01:52'
 labels:
   - v2
 milestone: m-2
@@ -43,16 +43,16 @@ Consume the per-record truncation signal BMP-0007 puts on the wire, so a flagged
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An inventory containing one over-length licence expression produces a complete snapshot with that record flagged, proven against real captured brew output rather than a synthetic fixture
-- [ ] #2 Genuine decode failures still fail the batch; a test proves malformed JSON and a limit-exceeded record take different paths
-- [ ] #3 The underlying conformance error is preserved in diagnostics rather than masked, so the next failure of this class is diagnosable from logs alone
-- [ ] #4 A test uses the real krb5 340-byte expression, not a shortened stand-in
-- [ ] #5 The protocol repin is complete and counted with the documented --hidden -i command
+- [x] #1 An inventory containing one over-length licence expression produces a complete snapshot with that record flagged, proven against real captured brew output rather than a synthetic fixture
+- [x] #2 Genuine decode failures still fail the batch; a test proves malformed JSON and a limit-exceeded record take different paths
+- [x] #3 The underlying conformance error is preserved in diagnostics rather than masked, so the next failure of this class is diagnosable from logs alone
+- [x] #4 A test uses the real krb5 340-byte expression, not a shortened stand-in
+- [x] #5 The protocol repin is complete and counted with the documented --hidden -i command
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Notes
@@ -64,3 +64,9 @@ Wave 45 authorises protocol cuts only for Tier 2 Cut 3, but this task AC #5 and 
 
 Wave 46 cut BMP-0007 in batched protocol revision 1b8999d. Uncommitted macOS WIP now proves against a complete real krb5 capture that the 340-byte expression becomes license=nil plus licenseTruncated=true while the full snapshot survives; malformed JSON still fails; diagnostic code/path survives; focused inventory suites passed 23/23 and 13/13. The counted repin is 37 occurrences across 14 files with zero old-revision matches. None of this is landed: the combined repin WIP is coupled to BMP-0009 and received a security BLOCK C0/H2/M1/L0. Concrete resume boundary: complete BMP-0009 canonical proposal/topology/immutable-binding authority and obtain a fresh security PASS, rerun the full repository gate after the complete fixture change, then commit BMA-0032 with the counted repin and require exact-head CI. ACs remain unchecked until committed evidence exists.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 47 landed the captured krb5 per-record licence handling with the counted protocol repin in eb5ef50a91ab8a1df9b99de4c576aa202fad6614. The real 340-byte expression produces a complete snapshot with the record explicitly flagged, malformed JSON still fails the batch, and the underlying conformance diagnostic code/path remains available. The unreproducible live fixture is now tracked. Final isolated Scripts/check.sh passed and exact-head CI run 32206136059 completed success. Repin evidence: 37 occurrences across 14 files, zero outgoing-SHA matches, Package.resolved identity exactly protocol. This consumer proves the BMP-0007 truncation signal is read and acted on; other newly pinned protocol contracts are only proven compiled unless separately exercised.
+<!-- SECTION:FINAL_SUMMARY:END -->
