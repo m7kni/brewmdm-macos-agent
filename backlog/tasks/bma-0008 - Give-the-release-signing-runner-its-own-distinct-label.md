@@ -4,13 +4,14 @@ title: Give the release-signing runner its own distinct label
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 07:26'
+updated_date: '2026-08-19 10:04'
 labels:
   - ci-infra
   - signing
 dependencies: []
 references:
   - docs/history/issues/0061.md
+priority: high
 ordinal: 8000
 ---
 
@@ -57,4 +58,16 @@ Migrated from GitHub issue #61; full original at docs/history/issues/0061.md.
 
 <!-- SECTION:NOTES:BEGIN -->
 Cross-repository dependency reconciliation: environments BME-0004 owns the multi-machine runner-label topology that this signing-runner lane requires. Backlog cannot encode the cross-board edge; BME-0004 records the reciprocal note.
+
+ESCALATION 2026-08-19: what this task predicted has now happened twice, on worse hardware, and the workflow moved the wrong way in between.
+
+When this was written the release job was 'runs-on: macos-mbp14', a pool of five runners across two physical Macs. On 2026-08-17T19:35:48+01:00 commit b250d54 ('ci: move the macOS jobs onto the macos-pool label') moved it to macos-pool, which is BROADER, and on 17-18 August BME-0004 added four gfmbp Tart VM slots to that pool. On 2026-08-19 two release dispatches (32230650008 on gfmbpvm-1, 32231653070 on gfmbpvm-4) decrypted the Developer ID Application certificate and its private key from OpenBao onto a disposable CI VM before failing at codesign. See BMA-0039 for the full run table and evidence.
+
+The two mitigations this task credits held again: build_variant was test so the per-variant split never fetched the production endpoint-update release key, and 'Remove signing material' ran and succeeded in both runs.
+
+INTERIM FIX APPLIED at 617c2e4: runs-on is now macos-host-mbp14, carried only by the mbp14 slots. That closes the VM and macmini exposure for the release workflow specifically. IT DOES NOT CLOSE THIS TASK, and the reason is the part of this task that matters most: the OpenBao role still binds only runner_environment=self-hosted and refs/heads/main, so the BROKER still cannot distinguish one self-hosted runner from another. Any workflow on any self-hosted runner on main can still request the signing material; all that changed is which runners this one workflow asks for. The durable fix is still a purpose-named label plus a role that can identify the host, and the role half is Rob-owned OpenBao work.
+
+Note also that macos-host-mbp14 is an accident of the host-labelling scheme rather than a signing label. It is correct today because it happens to name the right machine, and it would silently become wrong if a second signing-capable host were ever given that label. A purpose-named label cannot drift that way, which is this task's whole point.
+
+Priority raised for the next wave: this is no longer a latent risk.
 <!-- SECTION:NOTES:END -->

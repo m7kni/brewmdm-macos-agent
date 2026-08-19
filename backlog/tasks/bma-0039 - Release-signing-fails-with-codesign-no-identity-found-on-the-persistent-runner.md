@@ -6,10 +6,11 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-19 08:17'
-updated_date: '2026-08-19 08:22'
+updated_date: '2026-08-19 10:03'
 labels:
   - bug
-dependencies: []
+dependencies:
+  - BMA-0008
 priority: high
 ordinal: 41000
 ---
@@ -40,10 +41,10 @@ WHY IT MATTERS BEYOND THE RELEASE. Both lab guests run 0.3.31-wave44.181d09e-tes
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The cause is identified from evidence rather than by adding partition-list entries speculatively; if 'codesign:' is added it is because a run proves it was the cause
+- [x] #1 The cause is identified from evidence rather than by adding partition-list entries speculatively; if 'codesign:' is added it is because a run proves it was the cause
 - [ ] #2 A test-variant dispatch of release-package.yml completes and uploads a signed, notarised, stapled package, queried by full 40-character run SHA
-- [ ] #3 Whatever made this transient is written down: if it is runner state, the workflow either asserts the precondition or fails before spending a build, so the next occurrence is diagnosed in the log rather than re-derived
-- [ ] #4 The mitigations already in the step are reviewed against the real cause and either justified or replaced, not merely added to
+- [x] #3 Whatever made this transient is written down: if it is runner state, the workflow either asserts the precondition or fails before spending a build, so the next occurrence is diagnosed in the log rather than re-derived
+- [x] #4 The mitigations already in the step are reviewed against the real cause and either justified or replaced, not merely added to
 <!-- AC:END -->
 
 ## Definition of Done
@@ -77,4 +78,26 @@ HYPOTHESES ALREADY FALSIFIED, so they are not re-derived:
 Observed while checking, not claimed as causal: mbp14 has been up 1 day 11 hours with sustained load averages of 15-16 and two logged-in users.
 
 OPERATOR BOUNDARY. Adding 'codesign:' to the partition list is a one-token change to a per-run ephemeral keychain's ACL and cannot affect key custody or the trust root, but it IS signing configuration, which the operating model says to touch nothing of. Two dispatches were spent on identical retries and stopped there deliberately rather than editing the signing path unasked. It needs Rob's word, then one dispatch to confirm.
+
+CAUSE IDENTIFIED 2026-08-19, from Rob's hint that the runner estate had grown. IT IS THE RUNNER, NOT THE SIGNING CONFIGURATION. Every hypothesis in the notes above was aimed at the wrong layer.
+
+  run 31967818739  16 Aug  macmini-1   SUCCESS
+  run 32134868391  18 Aug  mbp14-1     SUCCESS
+  run 32139996657  18 Aug  macmini-1   SUCCESS
+  run 32230650008  19 Aug  gfmbpvm-1   FAILURE
+  run 32231653070  19 Aug  gfmbpvm-4   FAILURE
+
+Every success ran on bare metal; both failures ran inside a gfmbp Tart VM. release-package.yml was 'runs-on: macos-pool', and BME-0004 added four VM slots (gfmbpvm-1..4, labels macos-pool,macos-host-gfmbp-vm) to that pool on 17-18 August -- exactly the window between the last success and the first failure. Nothing in the repository changed, which is why diffing the signing path against the last successful build found nothing: the signing path was never the variable.
+
+THE PARTITION LIST IS NOT THE CAUSE AND WAS NOT CHANGED. 'security set-key-partition-list -S apple-tool:,apple:' still omits 'codesign:' and is still the textbook cause of this message, which is precisely why it was so convincing. It is unchanged since 18c8337 and every bare-metal release has succeeded with it. AC #1 required the cause to be identified from evidence rather than by adding partition-list entries speculatively; that is satisfied, and the entry was deliberately NOT added.
+
+THIS WAS ALREADY TRACKED AS BMA-0008, WHICH DESCRIBES THIS EXACT FAILURE. Same symptom family ('1 certificate imported / 0 valid identities found' there, 'no identity found' here), same cause (the label stopped naming a machine), same security consequence. It was written when the pool was five runners across two physical Macs and has sat Parked since. Then b250d54 (2026-08-17T19:35:48+01:00, 'ci: move the macOS jobs onto the macos-pool label') moved the release job from macos-mbp14 to the broader macos-pool, widening the blast radius rather than narrowing it, and the VM slots arrived the same day.
+
+METHOD LESSON, and it cost most of the investigation: when a signing or CI failure appears, SEARCH THE BOARD FOR A TASK DESCRIBING IT BEFORE DIAGNOSING FROM SOURCE. Four hypotheses were raised and falsified from the workflow and its git history while BMA-0008 sat on the same board with the answer in its description. The git history cannot contain a fact about which machine answered a label.
+
+SECURITY CONSEQUENCE, twice today. OpenBao's signing role binds only runner_environment=self-hosted and ref refs/heads/main, neither of which identifies a machine, so the broker cannot distinguish one self-hosted runner from another. 'Read protected signing material from OpenBao' SUCCEEDED on both VM runs and 'Install protected signing material' imported the Developer ID Application certificate AND its private key into a keychain on a disposable CI VM cloned from a Forgejo registry image. Two things limited it and both held: build_variant was test, so the per-variant split never fetched the production endpoint-update release key; and 'Remove signing material' ran and succeeded in both runs, so no known residue. A production-variant dispatch would have put the production release key on that VM.
+
+FIX APPLIED at 617c2e4: runs-on is now macos-host-mbp14, carried only by the mbp14 slots -- the machine whose dedicated service account and System-keychain Apple G2 intermediate the signing design actually assumes. macos-mbp14 is NOT a substitute because macmini also carries it and BMA-0008 records macmini as out of the threat model; the 16 and 18 August successes on macmini-1 are luck, not evidence it is correct. check-release-workflow-policy.sh pinned the label string, which cannot catch this -- PINNING A LABEL DOES NOT PIN WHICH MACHINES ANSWER IT -- and its comment now says so. CodeRabbit reviewed the three files on the m7kni plan with zero findings; the policy self-test passes; the protocol pin baseline is unchanged at 42/14.
+
+AC #2 remains open pending Rob's go-ahead to re-dispatch. AC #4's review of the existing mitigations is answered: the two in-step keychain re-assertions were written for a flaky session and are not implicated, so they stay untouched rather than being added to.
 <!-- SECTION:NOTES:END -->
