@@ -1,10 +1,10 @@
 ---
 id: BMA-0031
 title: Extract the shared agent core out of macos-agent
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-18 23:03'
+updated_date: '2026-08-19 07:28'
 labels:
   - v2
 milestone: m-2
@@ -58,3 +58,15 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 47 fallback eligibility was met because BMA-0030 landed and remained exact-head green. The required real release-package workflow dispatch could not be honestly constructed: an empty workflow_dispatch returned HTTP 422 and created no run, while the workflow requires exact release/signing inputs that the task and wave do not specify. Those inputs were not invented and no source moved. CodeRabbit was skipped because no code changed. Resume with an approved exact test release version/build variant and every required signing/notarisation input, then freeze the core pinning relationship, move only the Linux-CI-proven modules, run the full Swift gate, and complete a real release-package dispatch.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked before code movement because the mandatory real signing/notarisation dispatch has unspecified required inputs; an empty dispatch returned HTTP 422 and no run. BMA-0030 is green, so the precise resume boundary is approved exact test-release inputs plus authority to execute that dispatch.
+<!-- SECTION:FINAL_SUMMARY:END -->
