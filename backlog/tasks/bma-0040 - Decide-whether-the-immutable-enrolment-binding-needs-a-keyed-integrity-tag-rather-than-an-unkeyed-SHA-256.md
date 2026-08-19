@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-19 14:01'
-updated_date: '2026-08-19 18:37'
+updated_date: '2026-08-19 22:40'
 labels:
   - security
 dependencies: []
@@ -66,6 +66,26 @@ Not implemented in this judgement lane because the real change necessarily spans
 Wave 49 implementation, 2026-08-19 — v4 keyed binding landed locally. The binding store now writes a domain-separated P-256 signed v4 frame and verifies the signature before field decode and before machine-authority comparison. Private-key custody remains in the existing root helper through the existing signing-only Mach service and deviceEnrollmentCommitmentV1 purpose; no new service, purpose, Keychain path, privilege path or Secure Enclave branch was added. Witnessed RED: the recomputed-unkeyed-SHA v3 substitution decoded before the change. GREEN after implementation and review repair: 91/91 tests across BrewMDMEnrollmentBindingStoreTests, BrewMDMEnrollmentCustodianTests, BrewMDMDaemonDeviceIdentityKeyProviderTests, DurableReadFIFOTests and HomebrewRemoteOperationCompositionTests. Refusals cover wrong key, malformed signature, replay over a changed body and domain mismatch; genuine v2-to-v4 and v3-to-v4 re-enrolment are proven in the production-shaped custodian tests. CodeRabbit used the m7kni plan and raised one major abstraction-boundary finding; the custodian now obtains the signing message through BrewMDMEnrollmentBindingStoring and reuses one derived public key, after which the same 91/91 suite passed. The signed-package and two-endpoint live ceremony remains deliberately unrun and is the assistant-owned resume boundary; no endpoint or production mutation occurred.
 
 Exact-commit local gate: Scripts/check.sh ran from a clean detached worktree at 37ec67c with a real temporary protocol checkout at pinned revision 1b8999df67e7f45f3a2b829b042a6509a9a9949d; complete repository gate passed with EXIT=0. The first two invocations exposed dependency-shape preconditions only (no cached protocol checkout, then an archive without git identity); neither was claimed as a product pass.
+
+BMA-0040 LIVE CEREMONY, assistant, 2026-08-19/20. The keyed v4 binding is now proven on real hardware, not only by test.
+
+Package: BrewMDM-0.3.33-wave49.838568f-test.pkg, sha256 ac77de498f9cfe7ecabd894f5dacf8322780b01b302039e1b2f2d7e60afccc48, built by workflow_dispatch run 32307304174 from main at 838568f96ae199b1d0e0fb88876e71a0d29cfb44. Notarised, 'accepted', source=Notarized Developer ID, origin=Developer ID Installer: M7KNI Ltd (YU65KTP3N8). The release job's own 'Run complete repository gate' step passed, so the full macos-agent gate is green on clean main at 838568f.
+
+CORRECTION TO AN ASSUMPTION MADE BEFORE THE RUN: there is NO in-place v3-to-v4 migration, and any plan that expects one is wrong. BrewMDMEnrollmentBindingStore.read validates a present legacy v2/v3 and then throws .absent; BrewMDMEnrollmentCustodian.swift:534 catches .absent ONLY, so the endpoint performs a FRESH ENROLMENT and is issued a new device record. Both endpoints therefore have new ids.
+
+Pre-state, both endpoints: package 0.3.32-wave47.dfe996d-test, binding magic 42 4d 42 03 (v3), 269 bytes. macos26 sha be4b8e62467707a6442bb1f1900bbfb96b7f750b2bcf3f7cf3af61fa6f2fb73b, macos27 sha 2583572526a006947a84515b5b88d1952ac6b392fac9fd0f6a6c156bbc227f78 (byte-identical to the value BMA-0038 restored, so macos27 was provably untampered in the interval).
+
+TEST 1 - tampered legacy v3 must not be a free re-enrolment trigger (macos26). One body byte flipped at offset 64, owner/mode/size preserved (brewmdm:brewmdm 0600 269). Installed the v4 package. Result: event=enrollment-refused cause=enrollment-failed, NO enrollment-binding.v4 written, tampered v3 left untouched, daemon alive. A corrupted legacy record yields unsafeRecord (terminal) rather than .absent, so it cannot be used to force re-enrolment. PASS.
+
+TEST 2 - clean legacy v3 upgrades by fresh enrolment (both). Restored the good v3; daemon created an interactive claim (POST /agent/v1/enrollment/claims 201) and presented an enrolment code. The repeated POST /agent/v1/enrollment/challenges 401 and cause=enrollment-retryable-completion seen meanwhile are NOT a failure - they are the designed wait for Owner approval. Approved via POST /api/v1/device-enrollment/claims/{id}/approve: macos26 claim f1699d1a-635c-4e03-8919-8a805aa20770, macos27 claim b0a66697-86b1-4f6a-84af-a9fdea4ecd4c, both 200 approved. Result: enrollment-binding.v4 written on both, magic 42 4d 42 04, 301 bytes (269 + 32, consistent with a 64-byte signature replacing the 32-byte unkeyed digest), brewmdm status 'enrolled'. macos26 v4 sha bc90c513eb9be158315e54767cf03734f3b1612539e805856c2d50d5897b3481, macos27 v4 sha 99286a8ee5ec9dc62abb18e7aa83f24f4250cd7135712f187c20e97ab2dc545c. PASS.
+
+TEST 3 - the same-UID forgery that DEFEATED v3 is refused by v4 (macos26, two variants). Variant A repeated BMA-0038's exact attack: the length-5 'macos' field at offset 0xd9 replaced with 'linux'. Variant B flipped one byte inside the origin URL at 0x25, leaving platform and prefix intact. BOTH produced brewmdm status 'enrollment blocked' and event=enrollment-refused cause=enrollment-failed, with the file left unchanged - no rebind, no overwrite - and critically NO new enrolment code presented, so an invalid record is not treated as absent. Variant B is the load-bearing one: with platform and prefix correct, the platform/prefix comparison could not have fired, so rejection is integrity-based. Under v3 this attacker succeeded in producing a well-formed record (the trailing digest is unkeyed and recomputable at the same UID) and was caught only by the later platform-vs-authority comparison; under v4 the record is rejected outright. PASS. Good v4 restored byte-exact (bc90c513...) and macos26 returned to 'enrolled'.
+
+Post-state: both endpoints on 0.3.33-wave49.838568f-test, enrolled, authorityStatus=active, liveness=current. NEW endpoint ids macos26 3678eb46-2833-43b8-b8d7-e6f0d5bf7b22, macos27 4f6c7aa5-9c8d-43b5-b095-51b309d17bde. Remote package copies deleted.
+
+TWO OBSERVATIONS, neither blocking, both unowned. (1) The legacy enrollment-binding.v3 file is RETAINED after v4 is written; nothing removes it. Harmless today because v4 wins the read path, but it is a stale credential-adjacent artefact. (2) Re-enrolment does NOT retire the prior device record: the superseded ids e7cd8fc6-a0f4-400a-ab3a-51457e7c0e1b (macos26) and 268245fb-89ef-4a72-8dcb-2800ded46dbd (macos27) remain authorityStatus=active, liveness=current, so the fleet shows four active records for two machines. Decide whether re-enrolment should supersede the old record or whether an Owner must retire it.
+
+AC #3 is inapplicable by construction: it is conditional on keeping the unkeyed tag, and keyed was chosen. Nothing further is owed on it.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
