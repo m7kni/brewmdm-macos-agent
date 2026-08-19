@@ -39,7 +39,7 @@ cannot honour a changing expiry or repair a crash/reboot during a live grant.
 The existing `agent-diagnostics-configuration:v1` document cannot be input to
 the root owner. Its schema deliberately says it is unsigned because it cannot
 reach a privileged path
-([`agent-diagnostics-configuration.v1.schema.json`](../../protocol/schema/agent-diagnostics-configuration.v1.schema.json)).
+([`agent-diagnostics-configuration.v1.schema.json`](../../brewmdm-protocol/schema/agent-diagnostics-configuration.v1.schema.json)).
 The current service-account-owned `diagnostics-levels.json` is consequently
 safe for filtering emitted records, but must never be treated as authorization
 to configure the system log.
