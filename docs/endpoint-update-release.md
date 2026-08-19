@@ -98,9 +98,10 @@ from nothing.
 **Record every dispatched value here.** A release that raises the floor and
 leaves no note makes the next one a guess.
 
-| Date | Version | `rollback_floor` |
-| --- | --- | --- |
-| 2026-08-19 | `0.3.32-wave47.d734713` | 400 |
+| Date | Version | `rollback_floor` | Outcome |
+| --- | --- | --- | --- |
+| 2026-08-19 | `0.3.32-wave47.d734713` | 400 | **no package** — both dispatches failed at codesign on a gfmbp VM runner, see BMA-0039 |
+| 2026-08-19 | `0.3.32-wave47.dfe996d` | 400 | dispatched on `macos-host-mbp14` after the runner pin |
 
 Values before 2026-08-19 were not recorded and are not recoverable. Both lab
 endpoints held no floor record when 400 was dispatched, so 400 is the effective
