@@ -80,3 +80,28 @@ maximum_agent_version=0.3.17      # admits 0.3.17-wave8.<sha>
 minimum_macos_version=26.0
 maximum_macos_version=27.9
 ```
+
+## The rollback floor has no other durable home
+
+`rollback_floor` is a monotonic `UInt64` that the signer writes into the manifest
+and the endpoint persists as `endpoint-update-rollback-floor-v1` in
+`/var/db/brewmdm`. `EndpointUpdateStores` accepts any value into an empty store
+and refuses anything below the stored one thereafter, so the floor is only ever
+meaningful relative to what an endpoint has already seen.
+
+That makes it the one release input with no source of truth in this repository,
+and on 2026-08-19 a sweep of both boards, both consumers and every doc found **no
+record of any value ever dispatched**. Its only home was per-endpoint state, and
+re-enrolment deletes that — so the programme-wide counter was reconstructible
+from nothing.
+
+**Record every dispatched value here.** A release that raises the floor and
+leaves no note makes the next one a guess.
+
+| Date | Version | `rollback_floor` |
+| --- | --- | --- |
+| 2026-08-19 | `0.3.32-wave47.d734713` | 400 |
+
+Values before 2026-08-19 were not recorded and are not recoverable. Both lab
+endpoints held no floor record when 400 was dispatched, so 400 is the effective
+floor for the lab fleet regardless of what preceded it.
