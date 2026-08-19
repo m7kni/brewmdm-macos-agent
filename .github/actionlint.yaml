@@ -1,14 +1,22 @@
 # actionlint does not know about self-hosted runner labels and errors with
-# `label "..." is unknown` unless they are declared here. These are the
-# self-hosted pools brewmdm CI runs on:
-#   macos-pool  - the two Mac minis workflows actually target via `runs-on:
-#                 macos-pool`; runner group macos-mbp14.
-#   macos-mbp14 - kept declared even though no workflow currently uses it as
-#                 a runs-on label directly, because it is the runner group
-#                 name for the same pool and may be attached as a label too.
-#   arc-arm64   - Actions Runner Controller pool on EKS, runner group eks-robknight
+# `label "..." is unknown` unless they are declared here. Adding a `runs-on:`
+# label to a workflow without adding it here turns CI red on the next commit,
+# whatever that commit changes -- which is how it was found.
+#
+#   macos-pool      - every self-hosted macOS runner: mbp14 (3 slots), macmini
+#                     (1) and the four gfmbp Tart VM slots. General macOS jobs.
+#   macos-mbp14     - the runner GROUP name. Also attached as a label by the
+#                     mbp14 and macmini slots, and answered by both despite the
+#                     name. Declared even though no workflow targets it today.
+#   brewmdm-signing - release signing only, carried by mbp14 slots 1-2 and
+#                     macmini-1 and deliberately NOT by the gfmbp VM slots.
+#                     `macos-pool` scheduled release signing onto a VM with no
+#                     signing identity twice on 2026-08-18 (BMA-0039); this
+#                     label is the fence.
+#   arc-arm64       - Actions Runner Controller pool on EKS, group eks-robknight
 self-hosted-runner:
   labels:
     - macos-pool
     - macos-mbp14
+    - brewmdm-signing
     - arc-arm64
