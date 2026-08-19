@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-19 08:10'
+updated_date: '2026-08-19 09:20'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `9c20734`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `3285e45`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -122,6 +122,10 @@ safety.
   device-detail badge.
 - The root commits and pushes **straight to `main`**. Never a PR, never rewritten history, never a
   force-push. Children do neither unless their lane delegates that exact action.
+  - **`dot-github` rejects a push roughly every time, and it is release-please, not a conflict you
+    caused.** The `release-please` bot lands a `chore(main): release x.y.z` commit on that repo's
+    `main` between your read and your push; it has now happened on four consecutive waves. Fetch,
+    **rebase**, push again. Never force-push it, and do not go looking for what you did wrong.
 - **These checkouts may be live.** A wave edits them directly, so re-check `git status` immediately
   before any commit and **never `git add -A`, `git add .` or `git commit -a`** — stage explicit paths.
   A blanket add once swept three lanes' in-flight work into an unrelated commit.
@@ -346,6 +350,24 @@ Naming these is the highest-value thing any goal does. Every one has already bit
 - **A CI failure before checkout is not a verdict on the commit.** A pre-checkout `HTTP 429` from
   codeload leaves the head **unproven**, not failing. Never bank it as either — and never let a local
   gate pass be written up as CI-green while it stands in for one.
+- **And the inverse: a red local gate is not a red `main`.** Three ways `control-plane`'s
+  `make check` fails on a tree that is fine, all live on 2026-08-19:
+  - **`PROTOCOL_CONTEXT` must point at the PINNED revision, not at `protocol`'s `main`.** The
+    `build-container` target asserts `git -C $PROTOCOL_CONTEXT rev-parse --short=12 HEAD` equals the
+    `go.mod` pseudo-version suffix. Any commit on `protocol`'s `main` past the pin breaks that
+    assertion — **including a tracker-only commit**, which is exactly what happened — so
+    `make check PROTOCOL_CONTEXT=../protocol` fails in *every* checkout while CI stays green,
+    because CI checks out `protocol` at the pinned SHA. Use `PROTOCOL_CONTEXT=/private/tmp/protocol`,
+    the detached worktree parked at the pin; that is what it is for. A lane reading this failure as a
+    broken pin will "fix" something that is not wrong.
+  - **Running the gate with unlanded schema WIP present REWRITES `db/schema/schema.sha256`** in the
+    working tree, so the digest then references untracked schema files. That is the mutation that once
+    broke CI for five commits, and it is reproducible on demand. Revert it with `git checkout --` and
+    run the gate in a clean detached worktree instead.
+  - **The `test` target is flaky under full-suite parallelism**, from testcontainers Postgres
+    contention rather than from any defect: two `internal/command` tests failed in the full suite and
+    both passed in isolation, with the whole package green on its own. Re-run the named package before
+    believing a failure.
 
 ---
 
@@ -509,6 +531,25 @@ rather than from a binding that points at dropped rows.
 - Policy activation requires the `required` array; omitting it returns a bare
   `{"error":"invalid-request"}`.
 - Guessing a column name has cost time twice. Introspect `information_schema.columns` instead.
+- **A plain stop/start of a staging VM does NOT rotate its SSH host key — proven 2026-08-19**, twice
+  in a row on VM 120. What rotates the key is `cc_ssh` deleting and regenerating `/etc/ssh/ssh_host_*`
+  when cloud-init decides it is looking at a **new instance**; the restart was never the trigger. The
+  key a tailnet client is offered is byte-identical to `/etc/ssh/ssh_host_ed25519_key.pub` and
+  `tailscale status` reports `SSH_HostKeys: None`, so this is the **system sshd** key and Tailscale is
+  only the transport — a fact worth holding because the task that chased it is named after Tailscale.
+  The clean evidence is the **file mtime** on `/etc/ssh/ssh_host_*`: it survives anything written to
+  the journal afterwards. The out-of-band rotation procedure is
+  `control-plane/docs/runbooks/environment-host-key-rotation.md`.
+- **`qm cloudinit dump <vmid> meta` does not report the instance-id the guest will adopt.** It read
+  `a55c8f43…` before, between and after two restarts while the guest held `cb078dc1…` throughout. It
+  looks exactly like a pending identity that the next boot will take, and a confident prediction was
+  made from it and was wrong. Relatedly, Proxmox logs `generating cloud-init ISO` on every `qm start`;
+  that is about the drive, not the guest, and does not mean cloud-init will rerun.
+- **Do not grep a guest's boot journal for evidence over a Tailscale SSH session.** `tailscaled` logs
+  the full remote command into that same journal, so a `grep` matches its own invocation and every
+  count comes back inflated — including counts of the very lines you are trying to prove absent. Two
+  readings were contaminated this way before switching to file mtimes. Writing the pattern as
+  `cach[e] invalid` does not save you either, once an earlier uncloaked command is already in the log.
 
 ## Environment
 
