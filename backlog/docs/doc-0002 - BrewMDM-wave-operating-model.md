@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-19 10:33'
+updated_date: '2026-08-19 10:49'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `257d2c5`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `7549324`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -585,10 +585,26 @@ rather than from a binding that points at dropped rows.
 - Signing material and CI secrets are referenced **by path** only, and the secret store is
   tailnet-only. Policy and role always share a name; roles bind the self-hosted runner environment and
   `refs/heads/main`, so a GitHub-hosted job is rejected **at login**.
-- **GitHub-hosted runners are not used in this org at all.** The self-hosted runner is org-scoped and
-  runs as a dedicated service account, so a signing keychain never touches a login keychain — but it
-  **persists between jobs**, which makes the release workflow's cleanup step load-bearing rather than
-  hygiene.
+- **GitHub-hosted runners are not used in this org at all.** The self-hosted runners are org-scoped,
+  and the signing keychain each release creates lives in `$RUNNER_TEMP`, so the cleanup step is
+  load-bearing rather than hygiene — the hosts persist between jobs.
+- **"THE self-hosted runner runs as a dedicated service account, so a signing keychain never touches a
+  login keychain" WAS WRONG — corrected 2026-08-19.** That sentence stood here in the singular and was
+  only ever true of **mbp14**. The macOS pool is answered by three physical machines: `mbp14` (2 JIT
+  slots), `macmini` (1) and `gfmbp` (4 slots from one Tart VM). Only mbp14 carries the signing
+  prerequisites — the dedicated service account and the Apple G2 intermediate in that host's System
+  keychain — so on any other member `find-identity` finds the imported certificate and `codesign`
+  still cannot use it. Two releases failed exactly that way on 2026-08-19.
+  - The scheduling control is the **label**, and it must name a host: `macos-pool` is every macOS
+    runner, and `macos-mbp14` is a pool label that also answers for macmini despite its name.
+    `release-package.yml` is pinned to `macos-host-mbp14`, which only the mbp14 slots carry.
+  - **GitHub's OIDC claims carry no runner identity**, so OpenBao cannot tell one self-hosted host
+    from another and never could. What it CAN bind is the workflow: the `brewmdm-macos-agent` and
+    `brewmdm-macos-agent-production` roles on the `gha/` JWT mount now bind
+    `workflow_ref` to `release-package.yml@refs/heads/main` alongside `ref`, `repository_id`,
+    `repository_owner_id` and `runner_environment`. Before that, any workflow in the repo on `main`
+    on any self-hosted runner could mint the signing material. **The mount is `gha/`, not `jwt/`** —
+    a read against `auth/jwt/role/...` returns 404 and looks like a missing role.
 - macOS `bash` is 3.2 and **caches hashed command paths**, returning 127 after a binary is deleted
   until `hash -r`; `zsh` re-resolves. Reproduced directly.
 
