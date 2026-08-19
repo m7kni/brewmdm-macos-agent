@@ -4,7 +4,7 @@ title: Give the release-signing runner its own distinct label
 status: Done
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 11:18'
+updated_date: '2026-08-19 14:21'
 labels:
   - ci-infra
   - signing
@@ -107,4 +107,21 @@ AC #1 and #2 DONE. brewmdm-signing added to RUNNER_LABEL in /usr/local/etc/brewm
 LOOSE END: mbp14 slot 1 was mid-job throughout and could not be restarted, so it is still registering WITHOUT brewmdm-signing. supervisor.sh sources the config once at start, outside its per-job loop, so a running supervisor holds the old RUNNER_LABEL in memory and WILL NOT self-correct -- slot 1 needs 'sudo launchctl kickstart -k system/com.brewmdm.ci.runner-1' on mbp14 once idle. Two signing slots are online meanwhile, so releases schedule fine; this only costs one slot of signing capacity.
 
 BEYOND THIS TASK, and proven: both OpenBao roles now bind workflow_ref to release-package.yml. Verification build 32244384422 completed green including 'Read protected signing material from OpenBao', so the tightening is confirmed live rather than merely written.
+
+FULLY LIVE ON ALL THREE SIGNING SLOTS, 2026-08-19 -- the last open piece is closed. Rob ran the
+kickstart on mbp14 slot 1; its supervisor restarted at 15:19:58 local and re-sourced RUNNER_LABEL.
+Read back from gh api /orgs/m7kni/actions/runners rather than from the config files:
+
+  mbp14-1-1787149199     online  macos-mbp14,macos-pool,macos-host-mbp14,brewmdm-signing
+  mbp14-2-1787144392     online  macos-mbp14,macos-pool,macos-host-mbp14,brewmdm-signing
+  macmini-1-1787143811   online  macos-mbp14,macos-pool,macos-host-macmini,brewmdm-signing
+  gfmbpvm-1..4           online  macos-pool,macos-host-gfmbp-vm            <- deliberately NOT signing
+
+That last row is the BMA-0039 fence, now visible in registration data instead of only in a config
+file. Prior registrations for each slot show `offline` and age out; do not read a stale offline row
+without the label as a slot that failed to pick it up.
+
+The runners are ORG-level, not repo-level. /repos/m7kni/brewmdm-macos-agent/actions/runners returns
+an empty list, which reads exactly like "no runners" -- and it stays empty even mid-job, because
+these are JIT ephemeral registrations. Query the org.
 <!-- SECTION:NOTES:END -->
