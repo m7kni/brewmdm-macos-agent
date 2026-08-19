@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-19 08:17'
-updated_date: '2026-08-19 08:18'
+updated_date: '2026-08-19 08:22'
 labels:
   - bug
 dependencies: []
@@ -55,4 +55,26 @@ WHY IT MATTERS BEYOND THE RELEASE. Both lab guests run 0.3.31-wave44.181d09e-tes
 
 <!-- SECTION:NOTES:BEGIN -->
 Blocks the live-endpoint half of BMA-0038 and any task needing an enrolled endpoint. BMA-0038 itself stays Done -- its acceptance criteria were met by tests and the served contract, and the wave 47 security review PASSed it -- so the dependency is deliberately NOT recorded as BMA-0038 depending on this task. A Done task carrying an open dependency reads as a false state and would be the first thing a later wave tried to reconcile.
+
+Second attempt, run 32231653070 (2026-08-19T08:14:40Z, same eight inputs): FAILED IDENTICALLY. Same message, same position -- 'Build complete! (26.29 sec)' at 08:21:04.98 then '6CFC85F26110798A6C6F16AABA6D1797C4B90D2D: no identity found' at 08:21:06.35. The install step again logged '1 certificate imported' and '1 valid identities found' for that exact hash at 08:20:36. Again no Apple notarisation was consumed.
+
+SO IT IS REPRODUCIBLE, NOT TRANSIENT. That matters: the workflow's own comments treat this failure class as a session that keeps resetting, i.e. as flaky, and both of its mitigations are written for a flake. A reproducible failure is not what they were built for, so re-running is not a strategy and neither is adding a third re-assertion.
+
+The diagnosis handle is the one-second gap between two commands against THE SAME keychain path:
+
+  security find-identity -v -p codesigning <keychain> | grep -q <hash>   -> PASSES
+  codesign --keychain <keychain> --sign <hash> <executable>              -> 'no identity found'
+
+find-identity reporting a valid identity means the certificate and its key pair are present. codesign failing after that is not a presence problem, it is an inability to USE the private key -- an ACL, partition-list or security-session access failure. Anyone picking this up should start there and not at 'is the certificate installed', which is already answered yes twice per run.
+
+HYPOTHESES ALREADY FALSIFIED, so they are not re-derived:
+
+- Stale or rotated certificate. No: imported and reported valid in both runs.
+- A wave 47 regression. No: release-package.yml's signing path is byte-identical to the last successful build 181d09e; the only diff is the ten protocol pin values. Diffed.
+- The partition list missing 'codesign:'. This is the textbook cause of this exact message, and 'security set-key-partition-list -S apple-tool:,apple:' does omit it -- but the line is unchanged since 18c8337 when the workflow was created, and every previous successful release ran with it. So it is NOT a regression. It remains the strongest CANDIDATE for a latent misconfiguration that only worked while the platform was lenient, but calling it the cause needs a run to prove it.
+- A macOS build change on the runner. Weak: mbp14 is macOS 27.0 build 26A5416b (the archived host matrix recorded 26A5388g, so it did move), but its last boot was 17 Aug 21:58, BEFORE the successful 18 Aug 13:01 build. So the successful build already ran on this build number.
+
+Observed while checking, not claimed as causal: mbp14 has been up 1 day 11 hours with sustained load averages of 15-16 and two logged-in users.
+
+OPERATOR BOUNDARY. Adding 'codesign:' to the partition list is a one-token change to a per-run ephemeral keychain's ACL and cannot affect key custody or the trust root, but it IS signing configuration, which the operating model says to touch nothing of. Two dispatches were spent on identical retries and stopped there deliberately rather than editing the signing path unasked. It needs Rob's word, then one dispatch to confirm.
 <!-- SECTION:NOTES:END -->
