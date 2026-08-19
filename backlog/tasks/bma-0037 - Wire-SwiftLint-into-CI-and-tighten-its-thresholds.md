@@ -4,9 +4,10 @@ title: Wire SwiftLint into CI and tighten its thresholds
 status: Done
 assignee: []
 created_date: '2026-08-18 22:04'
-updated_date: '2026-08-19 02:30'
+updated_date: '2026-08-19 07:26'
 labels: []
-dependencies: []
+dependencies:
+  - BMA-0030
 priority: high
 ordinal: 39000
 ---
@@ -39,6 +40,8 @@ A .swiftlint.yml now exists at the repo root, added so CodeRabbit's SwiftLint an
 Landed with BMA-0030 at 6f963a78ffe7df5e50021a94d4bda95484bf307d. The installer CI job runs SwiftLint over Sources and Tests with .swiftlint.yml and enforces a measured ceiling of 234 violations. The current run is at that ceiling; future increases fail. The source force sites were individually inspected: the optional original entry force unwrap and the DaemonStatusXPC try! were replaced with explicit safe control flow, and no try! or as! remains in Sources.
 
 A formatter was deliberately deferred: adopting one would create a broad unrelated rewrite, so the documented layout-rule exclusions remain. line_length, file_length, type_body_length, function_body_length and cyclomatic_complexity warning/error thresholds were stepped down while keeping named outliers visible in the config header. The isolated full Scripts/check.sh gate passed and exact-head CI run 32208341241 completed success, including the installer SwiftLint step. CodeRabbit completed on the combined Tier 2 source/workflow diff using the m7kni plan; its sole minor finding concerned an adjacent comment and was clarified.
+
+Wave 47 dependency reconciliation encoded the same-board prerequisite already stated by this task: BMA-0030 Linux-neutral CI had to land and remain green before SwiftLint integration shared the workflow lane.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

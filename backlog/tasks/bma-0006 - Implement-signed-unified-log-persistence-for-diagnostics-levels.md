@@ -5,12 +5,13 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-17 11:32'
+updated_date: '2026-08-19 07:26'
 labels:
   - design-approved
   - diagnostics
 milestone: wave40
-dependencies: []
+dependencies:
+  - BMA-0003
 references:
   - docs/history/issues/0055.md
 ordinal: 6000
@@ -134,6 +135,8 @@ Finding 3, medium: binding rotation publishes successor authority state before a
 Finding 4, medium: the design requires projection/directive enrollmentGeneration equality, but DiagnosticsPersistenceDirectiveV1 has no enrollmentGeneration member. Make the projection the sole signed generation binding or version the directive and freeze new canonical/signature bytes.
 
 The canonical full root-state/revoked-set finding and producer-recovery-without-root-state finding are closed. Fences remained intact: no effective-policy, root-helper, Mach service, implementation, package, host, endpoint, production, or protocol change. Per the Wave 40 gate, this third BLOCK parks the task and cancels Cut 2.
+
+Wave 47 dependency reconciliation encoded the same-board prerequisite recorded in the resume history: the signed endpoint-log stream foundation in BMA-0003 must exist before the privileged persistence implementation can consume its authority contract.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

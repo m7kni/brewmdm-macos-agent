@@ -4,6 +4,7 @@ title: Give the release-signing runner its own distinct label
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-19 07:26'
 labels:
   - ci-infra
   - signing
@@ -51,3 +52,9 @@ Migrated from GitHub issue #61; full original at docs/history/issues/0061.md.
 - [ ] #4 Remove the two stale offline runner registrations, 3207 and 3205.
 - [ ] #5 Correct the sourcebook's claim that the self-hosted macos-mbp14 runs as a dedicated _ghrunner service account with a signing keychain that never touches Rob's login keychain.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Cross-repository dependency reconciliation: environments BME-0004 owns the multi-machine runner-label topology that this signing-runner lane requires. Backlog cannot encode the cross-board edge; BME-0004 records the reciprocal note.
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Cut macos-agent CI wall-clock without weakening pinned CI policy
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-15 10:31'
+updated_date: '2026-08-19 07:26'
 labels:
   - ci
   - performance
@@ -56,6 +56,8 @@ Migrated from GitHub issue #44; full original at docs/history/issues/0044.md.
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 36 natural-run observation (no dispatch): a qualifying same-slot, same-variant, same-manifest-hash cold/warm pair completed successfully on mbp14-3. Cold run 31757351150 at 5d06102906db3b4f328adfed9f881ff1047f4afc, job 94635940776: scratch_path_preexisted=false, entry_count=0, disk_size_kib=0; Run Swift tests 310 s. Warm run 31786504319 at b03a84e5640c58dd579a8992ac24195ce35a264d, job 94723497405: scratch_path_preexisted=true, entry_count=10, disk_size_kib=901928; Run Swift tests 153 s. Both independently recompute to manifest hash 6b580bb6b5db9380c75d82f9980f0d1855612910fa56c083ad600c9d6916496e. Observed improvement: 157 s for the combined build-and-test step. This proves the requested natural warm/cold incrementality observation. It does not isolate build-only time or prove causality independent of source changes.
+
+Cross-repository dependency reconciliation: environments BME-0004 owns the multi-machine runner-label topology that this CI wall-clock task requires. Backlog cannot encode the cross-board edge; BME-0004 records the reciprocal note.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
