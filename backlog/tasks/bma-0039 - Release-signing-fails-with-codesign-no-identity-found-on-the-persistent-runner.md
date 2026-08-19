@@ -3,10 +3,10 @@ id: BMA-0039
 title: >-
   Release signing fails with codesign 'no identity found' on the persistent
   runner
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-08-19 08:17'
-updated_date: '2026-08-19 10:30'
+updated_date: '2026-08-19 11:18'
 labels:
   - bug
 dependencies:
@@ -42,7 +42,7 @@ WHY IT MATTERS BEYOND THE RELEASE. Both lab guests run 0.3.31-wave44.181d09e-tes
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The cause is identified from evidence rather than by adding partition-list entries speculatively; if 'codesign:' is added it is because a run proves it was the cause
-- [ ] #2 A test-variant dispatch of release-package.yml completes and uploads a signed, notarised, stapled package, queried by full 40-character run SHA
+- [x] #2 A test-variant dispatch of release-package.yml completes and uploads a signed, notarised, stapled package, queried by full 40-character run SHA
 - [x] #3 Whatever made this transient is written down: if it is runner state, the workflow either asserts the precondition or fails before spending a build, so the next occurrence is diagnosed in the log rather than re-derived
 - [x] #4 The mitigations already in the step are reviewed against the real cause and either justified or replaced, not merely added to
 <!-- AC:END -->
@@ -104,4 +104,14 @@ AC #2 remains open pending Rob's go-ahead to re-dispatch. AC #4's review of the 
 CORRECTION 2026-08-19, from Rob: THE GFMBP TART VMS ARE NOT DISPOSABLE. The note above calls the machine 'a disposable CI VM cloned from a Forgejo registry image', and that is wrong -- no macOS VM on these private repos is disposable; they are persistent runner hosts.
 
 It makes the exposure slightly worse rather than better, and it removes a mitigation I implied. Residue on a disposable guest is bounded by the guest's lifetime; on a persistent one it is not. What actually limited this was the 'Remove signing material' step running successfully in both runs, plus the test-variant split keeping the production release key out -- the machine's lifetime contributed nothing. Do not repeat the disposability framing; it is the kind of reassurance that reads as analysis.
+
+AC #2 SATISFIED 2026-08-19. Release build 32242925176 on mbp14-2: signed, notarised and stapled in 9m35s, artifact brewmdm-macos-agent-test-dfe996d3a4db28e6158d7a50385c115130e59c41, version 0.3.32-wave47.dfe996d. Verified locally: declared and actual sha256 both d59bd7d7ff925b0f9ca7e95c28bf0669e5e958620f9b6298f51543e63f0816f7, 'xcrun stapler validate' passes, pkgutil reports 'signed by a developer certificate issued by Apple for distribution' and 'trusted by the Apple notary service' under Developer ID Installer: M7KNI Ltd (YU65KTP3N8), provenance revision dfe996d3a4db28e6158d7a50385c115130e59c41.
+
+A second build, 32244384422, went green on mbp14-1 after both OpenBao roles were bound to workflow_ref, which proves that tightening did not break the login. The release job now pins to the purpose-named brewmdm-signing label rather than macos-host-mbp14; see BMA-0008, now Done.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed 2026-08-19. Cause was the runner, not the signing configuration: the release job scheduled on macos-pool, four gfmbp Tart VM slots joined that pool the day before, and both failures ran there while every success ran on bare metal. Fixed by pinning to a host label and then to the purpose-named brewmdm-signing label. Two signed, notarised and stapled packages produced on mbp14 afterwards. The partition-list theory was the convincing wrong answer and was deliberately never applied.
+<!-- SECTION:FINAL_SUMMARY:END -->

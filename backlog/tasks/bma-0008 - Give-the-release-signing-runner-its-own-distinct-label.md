@@ -1,10 +1,10 @@
 ---
 id: BMA-0008
 title: Give the release-signing runner its own distinct label
-status: Parked
+status: Done
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 10:54'
+updated_date: '2026-08-19 11:18'
 labels:
   - ci-infra
   - signing
@@ -47,9 +47,9 @@ Migrated from GitHub issue #61; full original at docs/history/issues/0061.md.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Give the signing host a distinct label (e.g. brewmdm-signing) applied only to the mbp14 runners that actually carry the signing prerequisites.
-- [ ] #2 Pin release-package.yml's runs-on to that label. Leave every other workflow on macos-mbp14 so the mac minis keep absorbing ordinary CI.
-- [ ] #3 Decide deliberately whether the mac minis should ever sign; if yes, give them the same signing setup rather than inheriting it by scheduling.
+- [x] #1 Give the signing host a distinct label (e.g. brewmdm-signing) applied only to the mbp14 runners that actually carry the signing prerequisites.
+- [x] #2 Pin release-package.yml's runs-on to that label. Leave every other workflow on macos-mbp14 so the mac minis keep absorbing ordinary CI.
+- [x] #3 Decide deliberately whether the mac minis should ever sign; if yes, give them the same signing setup rather than inheriting it by scheduling.
 - [x] #4 Remove the two stale offline runner registrations, 3207 and 3205.
 - [x] #5 Correct the sourcebook's claim that the self-hosted macos-mbp14 runs as a dedicated _ghrunner service account with a signing keychain that never touches Rob's login keychain.
 <!-- AC:END -->
@@ -95,4 +95,16 @@ WHAT REMAINS -- AC #1, #2 and #3 are one decision, not three. AC #2 is already s
   RUNNER_LABEL=macos-mbp14,macos-pool,macos-host-mbp14
 
 supervisor.sh sources that file and passes the list to generate-jitconfig, so adding brewmdm-signing takes effect on the next JIT registration with no rebuild. It is runner configuration on Rob's CI host and it interrupts in-flight jobs for other projects when the runners restart, and AC #3 -- whether the mac minis should ever sign -- decides whether the label goes on one host or two. Left for Rob.
+
+CLOSED 2026-08-19. Rob's AC #3 decision: YES, the mac minis should sign.
+
+That decision needed NO setup work, because this task's premise is out of date. It says the signing design assumed mbp14 -- dedicated service account, Apple G2 intermediate in the System keychain -- and 'none of that is true of the mac minis'. Verified live, macmini is already at parity: uid 470 _ghrunner exists, /opt/brewmdm-ci is _ghrunner-owned, the Developer ID Certification Authority count in the System keychain is 1 on both hosts, supervisor.sh is byte-identical (sha256 37c8c5f8586452f902cbd01eb73a8b56b23cbbdf19ed2494903f957b013f738d) and openssl@3 is present on both. macmini's /opt/brewmdm-ci dates from 17 Aug 18:57, so it was brought up to parity that day. The 16 and 18 August releases that succeeded on macmini-1 were therefore CORRECT, not luck -- an earlier note here called them luck and that was wrong.
+
+THE ODD ONE OUT IS THE GFMBP TART VM, and the difference is not the certificate. It HAS the G2 intermediate and openssl@3. What it lacks is the _ghrunner service account -- its runner runs as admin -- and it is macOS 26.6.1 against 27.0 on both signing hosts. Two candidate causes for the codesign failure and this run did not separate them; what is established is that the one structural difference between hosts that sign successfully and the host that does not is the service account.
+
+AC #1 and #2 DONE. brewmdm-signing added to RUNNER_LABEL in /usr/local/etc/brewmdm-ci/config on mbp14 and macmini (both backed up as config.bak-20260819), picked up on JIT re-registration. release-package.yml pins to it at 404c803, with the policy script and its negative test updated. Proven end to end: a dispatch was picked up by macmini-1 carrying brewmdm-signing and cancelled before signing, so the scheduling is verified without spending an Apple notarisation.
+
+LOOSE END: mbp14 slot 1 was mid-job throughout and could not be restarted, so it is still registering WITHOUT brewmdm-signing. supervisor.sh sources the config once at start, outside its per-job loop, so a running supervisor holds the old RUNNER_LABEL in memory and WILL NOT self-correct -- slot 1 needs 'sudo launchctl kickstart -k system/com.brewmdm.ci.runner-1' on mbp14 once idle. Two signing slots are online meanwhile, so releases schedule fine; this only costs one slot of signing capacity.
+
+BEYOND THIS TASK, and proven: both OpenBao roles now bind workflow_ref to release-package.yml. Verification build 32244384422 completed green including 'Read protected signing material from OpenBao', so the tightening is confirmed live rather than merely written.
 <!-- SECTION:NOTES:END -->
