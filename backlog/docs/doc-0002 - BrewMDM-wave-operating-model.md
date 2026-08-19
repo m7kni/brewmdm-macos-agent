@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-19 10:49'
+updated_date: '2026-08-19 17:23'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `7549324`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `fbfa235`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -279,6 +279,29 @@ worker that argues less.
 
 A bare corrected fact loses the warning that the old belief was *attractive*, and the next session
 re-derives the dead end. Each of these cost real investigation.
+
+**A rescope that relaxes a guarantee must be applied at every level the guarantee appears, not just
+the headline object.** This one cost four waves. Rob retired conservation for containment log
+*records* and the criteria were rewritten accordingly — but criterion #9 still required "the loss
+marker cannot itself be lost" and #2 still required a *durable* marker on every discard path. That is
+the same conservation guarantee, one level up. Making a marker un-losable on a one-shot executor needs
+a synchronous durable write before exit or a ledger drained later, which is exactly-once machinery
+under another name and is precisely what the two earlier reviews had blocked. So the implementation
+*grew* — +1678/-77 under a scope change meant to shrink it — and four consecutive adversarial reviews
+BLOCKed it with Highs going 3 → 4 → 5, because every round's repairs became the next round's findings.
+
+**The tell is an implementation getting bigger after a simplifying rescope.** Treat that as evidence
+the rescope did not reach far enough, and re-read the criteria before authorising another repair
+round. **Four of those five Highs lived in machinery the corrected contract deletes**, so opening them
+one at a time would have lost a fifth wave.
+
+**The generalisation: when several reviews block the same lane and each fix spawns new findings, the
+criterion is the suspect, not the lane and not the reviewer.** The doc already says a blocker can be
+real as stated and still be the criterion's defect; this is that, detected by the *shape* of repeated
+failure rather than by reading the blocker. Corrected 2026-08-19 with Rob's authorisation: the marker
+is now best-effort and loss must be **detectable** — records carry a monotonic `sequence` and the code
+already reserves the range as a structured loss, so a discard is attributable from the gap without the
+marker surviving.
 
 - "The catalogue identity bug caused the missing inventory" — **WRONG**; the daemon never reached that
   code.
