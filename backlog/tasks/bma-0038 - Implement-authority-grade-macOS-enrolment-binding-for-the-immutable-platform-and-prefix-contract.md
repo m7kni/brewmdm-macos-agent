@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-18 23:03'
-updated_date: '2026-08-19 11:50'
+updated_date: '2026-08-19 14:01'
 labels:
   - v2
   - security
@@ -108,6 +108,56 @@ REMAINING SEQUENCE, per doc-0002's re-enrolment specifics:
 6. The proof this task actually needs: that the platform and Homebrew-prefix commitment is read from the SIGNED RECORD on a live endpoint, not from literals and not from a test double. Record the endpoint ids -- a drop orphaned every earlier one, so any id in older notes is stale.
 
 Stage is at control-plane 7ead1ca3a9792327a255cd535d125f71b5195587 and verifies clean; it already carries the control-plane half of this contract.
+
+LIVE HALF COMPLETE, 2026-08-19 by the assistant main thread. Every claim below was observed, not inferred.
+
+Package: re-downloaded run 32242925176 (not rebuilt). sha256 matched the declared value, xcrun stapler
+validate passed, pkgutil reported Developer ID Installer: M7KNI Ltd (YU65KTP3N8) and notary trust --
+verified locally AND again on each guest after copy, together with spctl --assess --type install.
+
+Installed on both guests: 0.3.31-wave44.181d09e-test -> 0.3.32-wave47.dfe996d-test, 'The upgrade was
+successful' on each. Stage was at control-plane 7ead1ca-stage throughout (/api/v1/system/info).
+
+Policy was activated FIRST, before enrolment. Stage held revision 0 / activatedAt null -- never
+activated since the drop -- so enrolling first would have wedged both endpoints exactly as this task's
+notes warned. Activated open/open with empty arrays, expectedRevision 0, giving policy
+74c7a471-4745-4adb-b5fe-f89e8c78de0d revision 1.
+
+NEW ENDPOINT IDS (every id in any earlier note is orphaned by the drop):
+  macos26  e7cd8fc6-a0f4-400a-ab3a-51457e7c0e1b   instance c4cbab14-e44b-4b55-9795-bbdcead183ed
+  macos27  268245fb-89ef-4a72-8dcb-2800ded46dbd   instance c4cbab14-e44b-4b55-9795-bbdcead183ed
+Both authorityStatus=active, liveness=current, facts and inventory published.
+
+AC #6 and #4 ARE NOW PROVEN ON A LIVE ENDPOINT, by a negative, not by a coincidence. The positive case
+alone proves nothing here, because this machine's authority and the server's committed pair are BOTH
+macos + /opt/homebrew, so an implementation reading a literal would look identical. The negative:
+
+  1. enrollment-binding.v3 is authenticated by an UNKEYED SHA-256 over its own body, so a forged
+     binding with a recomputed digest decodes as valid. That is what made a live negative possible.
+  2. Substituting the prefix alone (/opt/homebrew -> /opt/homebrez, same length, digest recomputed)
+     was refused with cause=enrollment-failed -- NOT the binding comparison. The PROTOCOL pins it:
+     DeviceEnrollmentCommitment.validatePlatformPrefix rejects (platform=="macos" && prefix !=
+     "/opt/homebrew") outright, so the decode fails before requireCurrentPlatformPrefix is reached.
+     Anyone testing this contract will hit that first and can easily bank it as the wrong proof.
+  3. The pair that actually reaches the comparison is one the protocol ACCEPTS and the machine does
+     not: platform=linux, homebrewPrefix=/home/linuxbrew/.linuxbrew. Refused with
+     event=enrollment-refused cause=binding-conflict, 136 ms after daemon start.
+  4. Critically it did NOT rebind. establishSession falls through to a fresh enrolment on
+     BrewMDMEnrollmentBindingError.absent ONLY; bindingConflict propagates and the daemon fails
+     closed. No new claim appeared on the control plane and no retry loop ran.
+  5. Restored byte-exactly (sha256 2583572526a006947a84515b5b88d1952ac6b392fac9fd0f6a6c156bbc227f78),
+     restarted, and macos27 re-established its session, converged policy and published inventory. The
+     endpoint is in its correct state; nothing was left tampered.
+
+macos26 was deliberately left untouched throughout as the clean control.
+
+CORRECTION to this task's own earlier note, which was mine and was WRONG: it said /var/db/brewmdm held
+'.policy-trust-state.v2.lock with no v2 trust-state data file'. Both guests DID hold
+policy-trust-state.v2. The claim came from an `ls | head -20` that cut the directory listing off before
+that entry, and a truncated listing reads exactly like a real absence.
+
+Expected and not a defect: event=endpoint-update-poll-failed stage=resolve cause=http-503 on both
+guests. No release is published server-side; the endpoint-update path was deliberately not exercised.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
