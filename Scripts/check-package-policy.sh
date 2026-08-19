@@ -27,7 +27,7 @@ if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then
   fail "plutil could not extract 'pins' from $resolved -- not a valid plist/JSON or missing that key"
 fi
 
-revision='912259c5ef7b770ac88c37935e0677ab666037ee'
+revision='1b8999df67e7f45f3a2b829b042a6509a9a9949d'
 url='https://github.com/brewmdm/protocol.git'
 
 count=$(grep -Fxc "let protocolRevision = \"$revision\"" "$manifest" || true)
@@ -53,23 +53,31 @@ plutil_value() {
   /usr/bin/plutil -extract "$1" raw -o - "$resolved" 2>/dev/null || fail "plutil could not extract '$1' from $resolved"
 }
 
-value=$(plutil_value pins)
-test "$value" -eq 1 || fail "expected exactly 1 pin in $resolved, found $value"
+pin_count=$(plutil_value pins)
+protocol_count=0
+protocol_index=
+index=0
+while test "$index" -lt "$pin_count"; do
+  identity=$(plutil_value "pins.$index.identity")
+  if test "$identity" = 'protocol'; then
+    protocol_count=$((protocol_count + 1))
+    protocol_index=$index
+  fi
+  index=$((index + 1))
+done
+test "$protocol_count" -eq 1 || fail "expected exactly 1 protocol pin in $resolved, found $protocol_count among $pin_count total pins"
 
-value=$(plutil_value pins.0.identity)
-test "$value" = 'protocol' || fail "expected pins.0.identity == 'protocol' in $resolved, found '$value'"
+value=$(plutil_value "pins.$protocol_index.kind")
+test "$value" = 'remoteSourceControl' || fail "expected protocol pin kind == 'remoteSourceControl' in $resolved, found '$value'"
 
-value=$(plutil_value pins.0.kind)
-test "$value" = 'remoteSourceControl' || fail "expected pins.0.kind == 'remoteSourceControl' in $resolved, found '$value'"
+value=$(plutil_value "pins.$protocol_index.location")
+test "$value" = "$url" || fail "expected protocol pin location == '$url' in $resolved, found '$value'"
 
-value=$(plutil_value pins.0.location)
-test "$value" = "$url" || fail "expected pins.0.location == '$url' in $resolved, found '$value'"
+value=$(plutil_value "pins.$protocol_index.state.revision")
+test "$value" = "$revision" || fail "expected protocol pin revision == '$revision' in $resolved, found '$value'"
 
-value=$(plutil_value pins.0.state.revision)
-test "$value" = "$revision" || fail "expected pins.0.state.revision == '$revision' in $resolved, found '$value'"
-
-value=$(/usr/bin/plutil -extract pins.0.state json -o - "$resolved" 2>/dev/null || true)
+value=$(/usr/bin/plutil -extract "pins.$protocol_index.state" json -o - "$resolved" 2>/dev/null || true)
 expected="{\"revision\":\"$revision\"}"
-test "$value" = "$expected" || fail "expected pins.0.state to be exactly $expected in $resolved (no other keys, e.g. a stale branch/version alongside the revision), found '$value'"
+test "$value" = "$expected" || fail "expected protocol pin state to be exactly $expected in $resolved (no other keys, e.g. a stale branch/version alongside the revision), found '$value'"
 
 echo 'immutable protocol dependency policy passed'

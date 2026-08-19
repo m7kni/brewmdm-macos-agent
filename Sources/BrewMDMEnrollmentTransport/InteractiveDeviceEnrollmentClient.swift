@@ -8,6 +8,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
   private let origin: EnrollmentOrigin
   private let signingKey: any DeviceIdentitySigningKey
   private let transport: any EnrollmentHTTPTransport
+  private let platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding
   private let unixSeconds: @Sendable () -> UInt64
   private let idempotencyKey: @Sendable () throws -> String
 
@@ -21,6 +22,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       origin: origin,
       signingKey: signingKey,
       transport: URLSessionEnrollmentHTTPTransport(origin: origin),
+      platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
       unixSeconds: unixSeconds,
       idempotencyKey: idempotencyKey
     )
@@ -30,12 +32,14 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     origin: EnrollmentOrigin,
     signingKey: any DeviceIdentitySigningKey,
     transport: any EnrollmentHTTPTransport,
+    platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding,
     unixSeconds: @escaping @Sendable () -> UInt64,
     idempotencyKey: @escaping @Sendable () throws -> String
   ) {
     self.origin = origin
     self.signingKey = signingKey
     self.transport = transport
+    self.platformPrefixValidator = platformPrefixValidator
     self.unixSeconds = unixSeconds
     self.idempotencyKey = idempotencyKey
   }
@@ -104,6 +108,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
         ),
         proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
         transport: transport,
+        platformPrefixValidator: platformPrefixValidator,
         unixSeconds: unixSeconds,
         idempotencyKey: idempotencyKey
       )
@@ -168,6 +173,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     let idempotencyKey: String
     let deviceAuthorityVersion: UInt64
     let expectedPolicyKeyEpoch: UInt64?
+    let platformPrefix: EnrollmentPlatformPrefixBinding
+    let validation: EnrollmentPlatformPrefixValidation
   }
 
   private enum Phase: Sendable {
@@ -180,11 +187,10 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     case completed(EnrollmentResult)
   }
 
-  private static let challengeBody = Data("{}".utf8)
-
   private var phase: Phase
   private let proofBuilder: DeviceIdentityProofBuilder
   private let transport: any EnrollmentHTTPTransport
+  private let platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding
   private let unixSeconds: @Sendable () -> UInt64
   private let idempotencyKey: @Sendable () throws -> String
 
@@ -192,12 +198,14 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     claim: EnrollmentTrustedClaim,
     proofBuilder: DeviceIdentityProofBuilder,
     transport: any EnrollmentHTTPTransport,
+    platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding,
     unixSeconds: @escaping @Sendable () -> UInt64,
     idempotencyKey: @escaping @Sendable () throws -> String
   ) {
     phase = .awaitingPreapproval(claim)
     self.proofBuilder = proofBuilder
     self.transport = transport
+    self.platformPrefixValidator = platformPrefixValidator
     self.unixSeconds = unixSeconds
     self.idempotencyKey = idempotencyKey
   }
@@ -276,9 +284,20 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
 
   private func startCompletion(claim: EnrollmentTrustedClaim) async throws -> EnrollmentResult {
     let challengeResponse: EnrollmentHTTPResponse
+    let validation: EnrollmentPlatformPrefixValidation
     do {
+      validation = try platformPrefixValidator.beginValidation()
+      let decodedProposal = try DeviceEnrollmentCommitmentProtocolV1
+        .decodePlatformPrefixProposal(validation.canonicalProposal)
+      guard validation.canonicalProposal == (try validation.binding.canonicalProposalData()),
+        decodedProposal.platform == validation.binding.platform,
+        decodedProposal.homebrewPrefix == validation.binding.homebrewPrefix
+      else {
+        throw EnrollmentTransportError.terminal
+      }
+      try validation.recheck()
       challengeResponse = try await transport.claimChallenge(
-        body: Self.challengeBody,
+        body: validation.canonicalProposal,
         claimID: claim.claimId,
         claimSecret: claim.claimSecret
       )
@@ -319,8 +338,10 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     do {
       let envelope = try completionEnvelope(
         challengeResponse.body,
-        claim: claim
+        claim: claim,
+        validation: validation
       )
+      try validation.recheck()
       let submission = try await makeCommitmentSubmission(
         envelope: envelope,
         publicKey: claim.publicKey
@@ -335,7 +356,9 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           body: submission,
           idempotencyKey: key,
           deviceAuthorityVersion: envelope.deviceAuthorityVersion,
-          expectedPolicyKeyEpoch: envelope.expectedPolicyKeyEpoch
+          expectedPolicyKeyEpoch: envelope.expectedPolicyKeyEpoch,
+          platformPrefix: validation.binding,
+          validation: validation
         )
       )
     } catch let error as EnrollmentTransportError {
@@ -351,6 +374,12 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     claim: EnrollmentTrustedClaim,
     replay: CompletionReplay
   ) async throws -> EnrollmentResult {
+    do {
+      try replay.validation.recheck()
+    } catch {
+      phase = .terminal
+      throw EnrollmentTransportError.terminal
+    }
     let response: EnrollmentHTTPResponse
     do {
       response = try await transport.completeEnrollment(
@@ -400,7 +429,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           placement: claim.placement,
           deviceAuthorityVersion: replay.deviceAuthorityVersion,
           expectedPolicyKeyEpoch: replay.expectedPolicyKeyEpoch
-        )
+        ),
+        platformPrefix: replay.platformPrefix
       )
       phase = .completed(result)
       return result
@@ -412,7 +442,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
 
   private func completionEnvelope(
     _ data: Data,
-    claim: EnrollmentTrustedClaim
+    claim: EnrollmentTrustedClaim,
+    validation: EnrollmentPlatformPrefixValidation
   ) throws -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
     let value = try DeviceEnrollmentCommitmentProtocolV1.decodeChallengeTransport(data)
     guard value["messageType"] as? String == "enrollment-commitment-challenge",
@@ -422,10 +453,14 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       value["deviceId"] as? String == claim.deviceId,
       value["keyId"] as? String == claim.keyId,
       let deviceAuthorityVersion = (value["deviceAuthorityVersion"] as? NSNumber)?.uint64Value,
+      let platform = value["platform"] as? String,
+      let homebrewPrefix = value["homebrewPrefix"] as? String,
+      platform == validation.binding.platform,
+      homebrewPrefix == validation.binding.homebrewPrefix,
       let issuedAt = (value["issuedAt"] as? NSNumber)?.uint64Value,
       let expiresAt = (value["expiresAt"] as? NSNumber)?.uint64Value,
       let bodyDigest = value["bodyDigest"] as? String,
-      bodyDigest == Self.digest(Self.challengeBody)
+      bodyDigest == Self.digest(validation.canonicalProposal)
     else {
       throw EnrollmentTransportError.terminal
     }
@@ -445,6 +480,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       keyId: claim.keyId,
       deviceAuthorityVersion: deviceAuthorityVersion,
       expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
+      platform: platform,
+      homebrewPrefix: homebrewPrefix,
       issuedAt: issuedAt,
       expiresAt: expiresAt,
       bodyDigest: bodyDigest
@@ -479,6 +516,8 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         "keyId": envelope.keyId,
         "deviceAuthorityVersion": envelope.deviceAuthorityVersion,
         "expectedPolicyKeyEpoch": expectedPolicyKeyEpoch,
+        "platform": envelope.platform,
+        "homebrewPrefix": envelope.homebrewPrefix,
         "bodyDigest": envelope.bodyDigest,
         "signature": proof.signature,
       ],

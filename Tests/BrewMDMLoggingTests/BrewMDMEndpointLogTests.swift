@@ -38,7 +38,7 @@ struct BrewMDMEndpointLogTests {
     @Test("process identity records have fixed event shapes and info severity")
     func processIdentityRecordShapes() {
         let records: [(BrewMDMEndpointLogRecord, String)] = [
-            (.init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "912259c5ef7b770ac88c37935e0677ab666037ee"), "event=compiled-protocol-revision protocol-revision=912259c5ef7b770ac88c37935e0677ab666037ee"),
+            (.init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "1b8999df67e7f45f3a2b829b042a6509a9a9949d"), "event=compiled-protocol-revision protocol-revision=1b8999df67e7f45f3a2b829b042a6509a9a9949d"),
             (.init(component: .daemon, event: .enrollmentIdentityProvider, enrollmentOrigin: .managedConfiguration, keyProvider: .rootHelper), "event=enrollment-identity-provider enrollment-origin=managed-configuration key-provider=root-helper"),
             (.init(component: .daemon, event: .policyTrustRoots, policyTrustRoots: .pinnedPolicyRoot), "event=policy-trust-roots policy-trust-roots=pinned-policy-root"),
             (.init(component: .daemon, event: .endpointUpdateAssessor, gatekeeper: .darwinSecurityAssessment, metadataReader: .xar), "event=endpoint-update-assessor gatekeeper=darwin-security-assessment metadata-reader=xar"),
@@ -56,6 +56,30 @@ struct BrewMDMEndpointLogTests {
         #expect(BrewMDMEndpointLogCause(httpStatusCode: 100) == .httpStatus(100))
         #expect(BrewMDMEndpointLogCause(httpStatusCode: 599) == .httpStatus(599))
         #expect(BrewMDMEndpointLogCause(httpStatusCode: 600) == nil)
+    }
+
+    @Test("inventory diagnostics cannot inject unbounded or non-vocabulary log content")
+    func boundedInventoryDiagnostic() {
+        let record = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .inventoryCollectionFailed,
+            cause: .invalidInventorySourceDiagnostic(
+                "LIMIT Exceeded\n@" + String(repeating: "A", count: 120)
+            )
+        )
+        let expectedDiagnostic = "limit-exceeded--" + String(repeating: "a", count: 80)
+        #expect(
+            record.message
+                == "event=inventory-collection-failed cause=invalid-inventory-source-\(expectedDiagnostic)"
+        )
+        #expect(
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .inventoryCollectionFailed,
+                cause: .invalidInventorySourceDiagnostic("")
+            ).message
+                == "event=inventory-collection-failed cause=invalid-inventory-source-unclassified"
+        )
     }
 
     @Test("routine root-helper completions are debug-level")

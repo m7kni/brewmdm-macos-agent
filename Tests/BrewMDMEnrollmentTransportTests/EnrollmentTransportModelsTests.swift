@@ -116,11 +116,13 @@ struct EnrollmentTransportModelsTests {
   func decodesCompletionStates() throws {
     let issued = try EnrollmentApplicationModels.decodeCompletion(
       completionResponse(credentialState: "issued"),
-      expected: expectedReceipt
+      expected: expectedReceipt,
+      platformPrefix: testPlatformPrefix
     )
     let replayed = try EnrollmentApplicationModels.decodeCompletion(
       completionResponse(credentialState: "not-reissued"),
-      expected: expectedReceipt
+      expected: expectedReceipt,
+      platformPrefix: testPlatformPrefix
     )
 
     let expectedCredential = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
@@ -159,7 +161,8 @@ struct EnrollmentTransportModelsTests {
     #expect(throws: EnrollmentTransportError.terminal) {
       _ = try EnrollmentApplicationModels.decodeCompletion(
         completionResponse(violation: violation),
-        expected: expectedReceipt
+        expected: expectedReceipt,
+        platformPrefix: testPlatformPrefix
       )
     }
   }
@@ -182,7 +185,10 @@ struct EnrollmentTransportModelsTests {
       expectedPolicyKeyEpoch: 1,
       enrolledAt: "2026-08-03T10:00:00.000Z"
     )
-    let backing = StubCapabilityBacking(result: EnrollmentResult(receipt: receipt))
+    let backing = StubCapabilityBacking(result: EnrollmentResult(
+      receipt: receipt,
+      platformPrefix: testPlatformPrefix
+    ))
     let capability = PendingEnrollmentCapability(
       presentation: presentation,
       backing: backing
@@ -191,14 +197,17 @@ struct EnrollmentTransportModelsTests {
     requireSendable(origin)
     requireSendable(presentation)
     requireSendable(receipt)
-    requireSendable(EnrollmentResult(receipt: receipt))
+    requireSendable(EnrollmentResult(receipt: receipt, platformPrefix: testPlatformPrefix))
     requireSendable(EnrollmentRetryState.preapproval)
     requireSendable(EnrollmentTransportError.retryable(.completion))
     requireSendable(capability)
     #expect(origin.url.absoluteString == "https://brewmdm.uk")
     #expect(capability.presentation == presentation)
     try await capability.provePreapproval()
-    #expect(try await capability.complete() == EnrollmentResult(receipt: receipt))
+    #expect(try await capability.complete() == EnrollmentResult(
+      receipt: receipt,
+      platformPrefix: testPlatformPrefix
+    ))
     #expect(await backing.counts() == [1, 1])
 
     #expect(String(describing: capability) == "PendingEnrollmentCapability(<redacted>)")
@@ -440,7 +449,14 @@ private func completionResponse(
 
 private func requireSendable<T: Sendable>(_: T) {}
 
+private let testPlatformPrefix = try! EnrollmentPlatformPrefixBinding(
+  platform: "macos",
+  homebrewPrefix: "/opt/homebrew"
+)
+
 private actor StubCapabilityBacking: EnrollmentCapabilityBacking {
+  // Omits the production claim phase machine, topology validation, transport,
+  // and signing. This model test asserts only capability forwarding/redaction.
   private let result: EnrollmentResult
   private(set) var preapprovalCount = 0
   private(set) var completionCount = 0

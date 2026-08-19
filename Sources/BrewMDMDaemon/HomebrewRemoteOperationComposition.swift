@@ -765,6 +765,11 @@ private func homebrewInventoryCollectorLogCause(
     case .outdatedCommandFailed: .outdatedCommandFailed
     case .versionCommandFailed: .versionCommandFailed
     case .invalidInventorySource: .invalidInventorySource
+    case .invalidInventoryProjection(let error):
+        .invalidInventorySourceDiagnostic(
+            "protocol-\(error.code.rawValue)"
+                + (error.path.isEmpty ? "" : "-at-\(error.path.joined(separator: "-"))")
+        )
     case .invalidVersionOutput: .invalidVersionOutput
     case .invalidSnapshot: .invalidSnapshot
     case nil: nil

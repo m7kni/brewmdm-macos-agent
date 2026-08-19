@@ -15,24 +15,80 @@ struct BrewMDMEnrollmentBindingStoreTests {
         try fixture.store().persist(binding)
 
         #expect(try fixture.store().read() == binding)
+        let persistedBinding = try fixture.store().read()
+        let platform: String = persistedBinding.platform
+        let homebrewPrefix: String = persistedBinding.homebrewPrefix
+        #expect(platform == "macos")
+        #expect(homebrewPrefix == "/opt/homebrew")
         let persisted = try Data(contentsOf: fixture.bindingURL)
+        #expect(persisted.prefix(4) == Data([0x42, 0x4d, 0x42, 0x03]))
         #expect(!persisted.isEmpty)
         #expect(!String(decoding: persisted, as: UTF8.self).contains("claim-secret"))
         #expect(!String(decoding: persisted, as: UTF8.self).contains("bearer-token"))
     }
 
-    @Test("an exact replay is idempotent but any binding change fails closed")
+    @Test("an exact replay and any platform-prefix rebinding both fail closed")
     func refusesBindingChanges() throws {
         let fixture = try BindingStoreFixture()
         let binding = try fixture.binding()
         let store = fixture.store()
         try store.persist(binding)
 
-        try store.persist(binding)
         #expect(throws: BrewMDMEnrollmentBindingError.conflict) {
-            try store.persist(fixture.binding(deviceID: "123e4567-e89b-42d3-a456-426614174099"))
+            try store.persist(binding)
+        }
+        #expect(throws: BrewMDMEnrollmentBindingError.conflict) {
+            try store.persist(fixture.binding(
+                platform: "linux",
+                homebrewPrefix: "/home/linuxbrew/.linuxbrew"
+            ))
         }
         #expect(try store.read() == binding)
+    }
+
+    @Test("an exact pre-change v2 remains untouched while authenticated state creates v3")
+    func preservesLegacyV2AndCreatesV3() throws {
+        let fixture = try BindingStoreFixture()
+        let legacyURL = fixture.directory.appending(path: "enrollment-binding.v2")
+        let v3URL = fixture.directory.appending(path: "enrollment-binding.v3")
+        let legacy = try #require(Data(base64Encoded: preChangeV2BindingBase64))
+        #expect(legacy.prefix(4) == Data([0x42, 0x4d, 0x42, 0x02]))
+        try legacy.write(to: legacyURL)
+        #expect(chmod(legacyURL.path, S_IRUSR | S_IWUSR) == 0)
+        let store = fixture.store()
+
+        #expect(throws: BrewMDMEnrollmentBindingError.absent) {
+            _ = try store.read()
+        }
+        #expect(try Data(contentsOf: legacyURL) == legacy)
+
+        let authenticatedBinding = try fixture.binding()
+        try store.persist(authenticatedBinding)
+
+        #expect(try store.read() == authenticatedBinding)
+        #expect(try Data(contentsOf: legacyURL) == legacy)
+        let v3 = try Data(contentsOf: v3URL)
+        #expect(v3.prefix(4) == Data([0x42, 0x4d, 0x42, 0x03]))
+    }
+
+    @Test("legacy lookup distinguishes confirmed absence from indeterminate failure")
+    func legacyLookupFailsClosedUnlessAbsentIsConfirmed() throws {
+        #expect(try DarwinBrewMDMEnrollmentBindingStore.interpretEntryLookup(
+            result: 0,
+            failureErrno: EIO
+        ))
+        #expect(try !DarwinBrewMDMEnrollmentBindingStore.interpretEntryLookup(
+            result: -1,
+            failureErrno: ENOENT
+        ))
+        for failureErrno in [EACCES, EIO, ESTALE] {
+            #expect(throws: BrewMDMEnrollmentBindingError.unsafeRecord) {
+                try DarwinBrewMDMEnrollmentBindingStore.interpretEntryLookup(
+                    result: -1,
+                    failureErrno: failureErrno
+                )
+            }
+        }
     }
 
     @Test("rejects content corruption trailing data and unsafe record metadata")
@@ -109,6 +165,11 @@ struct BrewMDMEnrollmentBindingStoreTests {
     }
 }
 
+// Exact output of the pre-change v2 encoder for the fixture binding below.
+// It intentionally contains no platform or Homebrew-prefix fields.
+private let preChangeV2BindingBase64 =
+    "Qk1CAgASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABpM0uiVR0+2Mrb7KiPpEaYzRUMq5U4i1gjlIuqiODIG8="
+
 private final class BindingStoreFixture {
     let directory: URL
     let bindingURL: URL
@@ -118,7 +179,7 @@ private final class BindingStoreFixture {
             path: "brewmdm-enrollment-binding-\(UUID().uuidString)",
             directoryHint: .isDirectory
         )
-        bindingURL = directory.appending(path: "enrollment-binding.v2")
+        bindingURL = directory.appending(path: "enrollment-binding.v3")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         guard chown(directory.path, geteuid(), getegid()) == 0,
               chmod(directory.path, S_IRWXU) == 0
@@ -146,6 +207,8 @@ private final class BindingStoreFixture {
             repeating: 0x5a,
             count: DeviceAuthenticationV2Limits.digestBytes
         ),
+        platform: String = "macos",
+        homebrewPrefix: String = "/opt/homebrew",
         expectedPolicyKeyEpoch: UInt64? = 1
     ) throws -> BrewMDMEnrollmentBinding {
         try BrewMDMEnrollmentBinding(
@@ -155,7 +218,9 @@ private final class BindingStoreFixture {
             keyID: "123e4567-e89b-42d3-a456-426614174003",
             keyFingerprint: fingerprint,
             deviceAuthorityVersion: 1,
-            expectedPolicyKeyEpoch: expectedPolicyKeyEpoch
+            expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
+            platform: platform,
+            homebrewPrefix: homebrewPrefix
         )
     }
 }

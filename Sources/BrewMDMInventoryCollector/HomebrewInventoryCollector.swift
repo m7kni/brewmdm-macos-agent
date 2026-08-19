@@ -38,6 +38,7 @@ public enum HomebrewInventoryCollectorError: Error, Equatable, Sendable {
     case versionCommandFailed
     case invalidCatalogueFormulaIdentities
     case invalidInventorySource
+    case invalidInventoryProjection(HomebrewInventoryProtocolError)
     case invalidVersionOutput
     case invalidSnapshot
 }
@@ -57,6 +58,8 @@ extension HomebrewInventoryCollectorError: CustomStringConvertible {
             "Homebrew catalogue formula identities are invalid"
         case .invalidInventorySource:
             "Homebrew inventory source is invalid"
+        case .invalidInventoryProjection(let error):
+            error.description
         case .invalidVersionOutput:
             "Homebrew version output is invalid"
         case .invalidSnapshot:
@@ -140,6 +143,11 @@ public struct HomebrewInventoryCollector: Sendable {
             } else {
                 catalogueMetadata = []
             }
+        } catch let error as HomebrewInventorySourceError {
+            if case .invalidProjectedContent(let protocolError) = error {
+                throw HomebrewInventoryCollectorError.invalidInventoryProjection(protocolError)
+            }
+            throw HomebrewInventoryCollectorError.invalidInventorySource
         } catch {
             throw HomebrewInventoryCollectorError.invalidInventorySource
         }
@@ -150,6 +158,11 @@ public struct HomebrewInventoryCollector: Sendable {
                 outdatedOutput.stdout,
                 installed: installed
             )
+        } catch let error as HomebrewInventorySourceError {
+            if case .invalidProjectedContent(let protocolError) = error {
+                throw HomebrewInventoryCollectorError.invalidInventoryProjection(protocolError)
+            }
+            throw HomebrewInventoryCollectorError.invalidInventorySource
         } catch {
             throw HomebrewInventoryCollectorError.invalidInventorySource
         }

@@ -117,6 +117,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case outdatedCommandFailed
     case versionCommandFailed
     case invalidInventorySource
+    case invalidInventorySourceDiagnostic(String)
     case invalidVersionOutput
     case invalidSnapshot
     case denied
@@ -201,6 +202,8 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .outdatedCommandFailed: "outdated-command-failed"
         case .versionCommandFailed: "version-command-failed"
         case .invalidInventorySource: "invalid-inventory-source"
+        case .invalidInventorySourceDiagnostic(let diagnostic):
+            "invalid-inventory-source-\(Self.sanitizedDiagnostic(diagnostic))"
         case .invalidVersionOutput: "invalid-version-output"
         case .invalidSnapshot: "invalid-snapshot"
         case .denied: "denied"
@@ -236,6 +239,19 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .unclassified: "unclassified"
         case .httpStatus(let status): "http-\(status)"
         }
+    }
+
+    private static func sanitizedDiagnostic(_ diagnostic: String) -> String {
+        let normalized = diagnostic.lowercased().unicodeScalars.map { scalar -> Character in
+            switch scalar.value {
+            case 0x61 ... 0x7a, 0x30 ... 0x39, 0x2d:
+                Character(String(scalar))
+            default:
+                "-"
+            }
+        }
+        let bounded = String(normalized.prefix(96))
+        return bounded.isEmpty ? "unclassified" : bounded
     }
 }
 

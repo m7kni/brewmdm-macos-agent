@@ -1068,6 +1068,28 @@ struct HomebrewRemoteOperationCompositionTests {
         )])
     }
 
+    @Test("the inventory collection log retains the protocol failure and path")
+    func inventoryCollectionBoundaryRetainsProjectionDiagnostic() async {
+        let logger = EndpointLogRecorder()
+        let boundary = HomebrewInventoryCollectionLoggingBoundary(logger: logger)
+        let error = HomebrewInventoryCollectorError.invalidInventoryProjection(
+            .init(.limitExceeded, path: ["formulae", "13", "license"])
+        )
+
+        await #expect(throws: error) {
+            _ = try await boundary.collect { () async throws -> Bool in
+                throw error
+            }
+        }
+        #expect(logger.records == [BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .inventoryCollectionFailed,
+            cause: .invalidInventorySourceDiagnostic(
+                "protocol-limit-exceeded-at-formulae-13-license"
+            )
+        )])
+    }
+
     @Test(
         "failure terminal logging preserves prelaunch and post-start dispositions",
         arguments: [
@@ -1161,7 +1183,9 @@ struct HomebrewRemoteOperationCompositionTests {
             keyID: "30000000-0000-4000-8000-000000000001",
             keyFingerprint: fingerprint,
             deviceAuthorityVersion: 1,
-            expectedPolicyKeyEpoch: 1
+            expectedPolicyKeyEpoch: 1,
+            platform: "macos",
+            homebrewPrefix: "/opt/homebrew"
         )
     }
 
@@ -1438,6 +1462,9 @@ private struct FixedInventoryClock: HomebrewInventoryClock {
 private final class CompositionBindingStore:
     BrewMDMEnrollmentBindingStoring, @unchecked Sendable
 {
+    // Omits production descriptor safety, integrity framing, durability,
+    // immutable replay refusal, and platform-prefix validation. Composition
+    // tests provide already validated bindings and assert read orchestration.
     private let lock = NSLock()
     private var bindings: [BrewMDMEnrollmentBinding]
     private var reads = 0

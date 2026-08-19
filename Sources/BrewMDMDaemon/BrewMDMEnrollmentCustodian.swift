@@ -515,6 +515,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
 
             do {
                 let binding = try bindingStore.read()
+                try Self.requireCurrentPlatformPrefix(binding)
                 guard binding.origin == configuration.origin.url.absoluteString,
                       binding.keyFingerprint == fingerprint
                 else {
@@ -614,6 +615,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             let configuration = try configurationReader.read()
             let signingKey = try await keyProvider.loadOrCreateSigningKey()
             let binding = try bindingStore.read()
+            try Self.requireCurrentPlatformPrefix(binding)
             guard binding.origin == configuration.origin.url.absoluteString,
                   binding.keyFingerprint == (try await Self.fingerprint(signingKey))
             else {
@@ -641,6 +643,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             let configuration = try configurationReader.read()
             let signingKey = try await keyProvider.loadOrCreateSigningKey()
             let binding = try bindingStore.read()
+            try Self.requireCurrentPlatformPrefix(binding)
             guard binding.origin == configuration.origin.url.absoluteString,
                   binding.keyFingerprint == (try await Self.fingerprint(signingKey))
             else {
@@ -799,6 +802,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     break
                 }
 
+                guard result.platformPrefix
+                    == (try EnrollmentPlatformPrefixBinding.currentMacOSAuthority())
+                else {
+                    throw BrewMDMEnrollmentCustodyError.bindingConflict
+                }
                 let binding = try BrewMDMEnrollmentBinding(
                     origin: configuration.origin.url.absoluteString,
                     instanceID: result.receipt.instanceId,
@@ -806,7 +814,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     keyID: result.receipt.keyId,
                     keyFingerprint: fingerprint,
                     deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
-                    expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch
+                    expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
+                    platform: result.platformPrefix.platform,
+                    homebrewPrefix: result.platformPrefix.homebrewPrefix
                 )
                 try await persistBinding(binding)
                 if let session = result.sessionCredential {
@@ -830,7 +840,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 return
             } catch is CancellationError {
                 throw CancellationError()
-            } catch {
+            } catch BrewMDMEnrollmentBindingError.persistence {
                 do {
                     let published = try bindingStore.read()
                     guard published == binding else {
@@ -841,6 +851,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     try await pollDelay()
                 }
             }
+        }
+    }
+
+    private static func requireCurrentPlatformPrefix(
+        _ binding: BrewMDMEnrollmentBinding
+    ) throws {
+        guard try binding.validatedPlatformPrefix()
+            == EnrollmentPlatformPrefixBinding.currentMacOSAuthority()
+        else {
+            throw BrewMDMEnrollmentCustodyError.bindingConflict
         }
     }
 

@@ -65,6 +65,33 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
     )
   }
 
+  func testDecodeAndProjectFlagsTheCapturedKrb5LicenceWithoutDroppingTheRecord() throws {
+    let capture = try Data(
+      contentsOf: URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/krb5-macos-arm64.json")
+    )
+    let source = try XCTUnwrap(
+      try JSONSerialization.jsonObject(with: capture) as? [String: Any]
+    )
+    let formulae = try XCTUnwrap(source["formulae"] as? [[String: Any]])
+    let expression = try XCTUnwrap(formulae.first?["license"] as? String)
+
+    XCTAssertEqual(expression.utf8.count, 340)
+    let content = try HomebrewInventorySourceV2.decodeAndProject(capture)
+    let krb5 = try XCTUnwrap(content.formulae.first)
+    XCTAssertEqual(krb5.identity.token, "krb5")
+    XCTAssertNil(krb5.license)
+    XCTAssertTrue(krb5.licenseTruncated)
+    XCTAssertNoThrow(try HomebrewInventoryConformance.validate(content))
+  }
+
+  func testDecodeAndProjectKeepsMalformedJSONOnTheStrictFailurePath() {
+    assertSourceError(.invalidJSON) {
+      try HomebrewInventorySourceV2.decodeAndProject(Data(#"{"formulae":[]"#.utf8))
+    }
+  }
+
   func testDecodeCatalogueMetadataProjectsOnlyLocalHomebrewInfoFields() throws {
     let source = #"""
       {
@@ -101,7 +128,8 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
           displayName: "Visual Studio Code",
           description: nil,
           homepage: nil,
-          availableVersion: nil
+          availableVersion: nil,
+          availability: expectedCaskAvailability
         ),
         .init(
           kind: .formula,
@@ -109,7 +137,8 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
           displayName: "no-metadata",
           description: nil,
           homepage: nil,
-          availableVersion: nil
+          availableVersion: nil,
+          availability: expectedFormulaAvailability(hasBottle: false)
         ),
         .init(
           kind: .formula,
@@ -117,10 +146,71 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
           displayName: "wget",
           description: "Internet file retriever",
           homepage: "https://www.gnu.org/software/wget/",
-          availableVersion: "1.25.0"
+          availableVersion: "1.25.0",
+          availability: expectedFormulaAvailability(hasBottle: false)
         ),
       ]
     )
+  }
+
+  func testDecodeCatalogueMetadataDerivesTheExactCompiledBottleTuple() throws {
+    let source = #"""
+      {"formulae":[{
+        "name":"wget","tap":"homebrew/core","full_name":"wget",
+        "versions":{"stable":"1.25.0","bottle":true},
+        "bottle":{"stable":{"files":{"\#(expectedCatalogueBottleTag)":{"sha256":"ignored"}}}},
+        "installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false
+      }],"casks":[]}
+      """#
+
+    let metadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8))
+
+    XCTAssertEqual(metadata.map(\.availability), [expectedFormulaAvailability(hasBottle: true)])
+  }
+
+  func testDecodeCatalogueMetadataSelectsCompiledBottleFromMultiTagFeed() throws {
+    let source = #"""
+      {"formulae":[{
+        "name":"wget","tap":"homebrew/core","full_name":"wget",
+        "versions":{"stable":"1.25.0","bottle":true},
+        "bottle":{"stable":{"files":{"all":{"sha256":"ignored"},"\#(expectedCatalogueBottleTag)":{"sha256":"selected"}}}},
+        "installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false
+      }],"casks":[]}
+      """#
+
+    let metadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8))
+    XCTAssertEqual(metadata.map(\.availability), [expectedFormulaAvailability(hasBottle: true)])
+  }
+
+  func testDecodeCatalogueMetadataTreatsUniversalOnlyBottleAsUnavailableForTarget() throws {
+    let source = #"""
+      {"formulae":[{
+        "name":"wget","tap":"homebrew/core","full_name":"wget",
+        "versions":{"stable":"1.25.0","bottle":true},
+        "bottle":{"stable":{"files":{"all":{"sha256":"ignored"}}}},
+        "installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false
+      }],"casks":[]}
+      """#
+
+    let metadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8))
+    XCTAssertEqual(metadata.map(\.availability), [expectedFormulaAvailability(hasBottle: false)])
+  }
+
+  func testDecodeCatalogueMetadataTreatsAnotherTargetBottleAsUnavailable() throws {
+    let foreignTag = expectedCatalogueBottleTag == "x86_64_linux"
+      ? "arm64_tahoe"
+      : "x86_64_linux"
+    let source = #"""
+      {"formulae":[{
+        "name":"wget","tap":"homebrew/core","full_name":"wget",
+        "versions":{"stable":"1.25.0","bottle":true},
+        "bottle":{"stable":{"files":{"\#(foreignTag)":{"sha256":"ignored"}}}},
+        "installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false
+      }],"casks":[]}
+      """#
+
+    let metadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(Data(source.utf8))
+    XCTAssertEqual(metadata.map(\.availability), [expectedFormulaAvailability(hasBottle: false)])
   }
 
   /// Homebrew reports built-in-tap packages with a bare `full_name`/`full_token` and carries the
@@ -339,16 +429,21 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
   }
 
   func testDecodeAndProjectUsesReleasedProtocolValidationAsFinalAuthority() {
-    let invalidSources = [
-      #"{"formulae":[],"casks":[{"token":"cask","tap":"three/part/tap","installed":"1.0","pinned":false,"pinned_version":null,"auto_updates":null,"outdated":false}]}"#,
-      #"{"formulae":[{"name":"formula","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"missing","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#,
-      #"{"formulae":[],"casks":[{"token":"cask","tap":null,"installed":"1.0","pinned":false,"pinned_version":"1.0","auto_updates":null,"outdated":false}]}"#,
-      #"{"formulae":[{"name":"duplicate","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false},{"name":"duplicate","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#,
+    let invalidSources: [(String, [String])] = [
+      (#"{"formulae":[],"casks":[{"token":"cask","tap":"three/part/tap","installed":"1.0","pinned":false,"pinned_version":null,"auto_updates":null,"outdated":false}]}"#, ["identity", "tap"]),
+      (#"{"formulae":[{"name":"formula","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"missing","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#, ["formulae", "0", "linkedVersion"]),
+      (#"{"formulae":[],"casks":[{"token":"cask","tap":null,"installed":"1.0","pinned":false,"pinned_version":"1.0","auto_updates":null,"outdated":false}]}"#, ["casks", "0", "pinnedVersion"]),
+      (#"{"formulae":[{"name":"duplicate","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false},{"name":"duplicate","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"1.0","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#, ["formulae", "1", "identity"]),
     ]
 
-    for source in invalidSources {
-      assertSourceError(.invalidProjectedContent) {
+    for (source, path) in invalidSources {
+      XCTAssertThrowsError(
         try HomebrewInventorySourceV2.decodeAndProject(Data(source.utf8))
+      ) { error in
+        XCTAssertEqual(
+          error as? HomebrewInventorySourceError,
+          .invalidProjectedContent(.init(.invalidContent, path: path))
+        )
       }
     }
   }
@@ -379,7 +474,7 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
     XCTAssertNoThrow(try HomebrewInventoryConformance.validate(content))
     XCTAssertEqual(
       try HomebrewInventoryConformance.contentHash(for: content),
-      "gee0qfdM1-32HLMlUma_DSreVHqxlP05qFQC84sguik"
+      "5ka93RhSp2Rz2DUxSy5IkYyYFhFnIBiP6_gR5ZyFmkc"
     )
   }
 
@@ -435,6 +530,49 @@ final class HomebrewInventorySourceV2Tests: XCTestCase {
       try HomebrewInventorySourceV2.parseVersions(Data([0x48, 0xFF]))
     }
   }
+}
+
+private var expectedCaskAvailability: HomebrewInventoryCatalogueAvailabilityV2 {
+  .init(
+    platform: expectedCataloguePlatform,
+    architecture: expectedCatalogueArchitecture,
+    status: expectedCataloguePlatform == "linux" ? "hard-refused" : "no-bottle",
+    bottleTag: nil
+  )
+}
+
+private func expectedFormulaAvailability(
+  hasBottle: Bool
+) -> HomebrewInventoryCatalogueAvailabilityV2 {
+  .init(
+    platform: expectedCataloguePlatform,
+    architecture: expectedCatalogueArchitecture,
+    status: hasBottle ? "bottle" : "no-bottle",
+    bottleTag: hasBottle ? expectedCatalogueBottleTag : nil
+  )
+}
+
+private var expectedCataloguePlatform: String {
+  #if os(macOS)
+  "macos"
+  #else
+  "linux"
+  #endif
+}
+
+private var expectedCatalogueArchitecture: String {
+  #if arch(arm64)
+  "arm64"
+  #else
+  "x86_64"
+  #endif
+}
+
+private var expectedCatalogueBottleTag: String {
+  if expectedCataloguePlatform == "macos", expectedCatalogueArchitecture == "x86_64" {
+    return "tahoe"
+  }
+  return "\(expectedCatalogueArchitecture)_\(expectedCataloguePlatform == "macos" ? "tahoe" : "linux")"
 }
 
 extension XCTestCase {

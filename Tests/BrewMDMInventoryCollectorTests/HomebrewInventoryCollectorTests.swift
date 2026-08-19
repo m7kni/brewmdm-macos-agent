@@ -5,6 +5,64 @@ import Foundation
 import XCTest
 
 final class HomebrewInventoryCollectorTests: XCTestCase {
+    func testCollectKeepsTheCapturedKrb5RecordAndFlagsItsOverBoundLicence() async throws {
+        let capture = try Data(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("BrewMDMInventoryCoreTests/Fixtures/krb5-macos-arm64.json")
+        )
+        let runner = RecordingRunner(
+            results: [
+                .success(.init(stdout: capture)),
+                .success(.init(stdout: Data(#"{"formulae":[],"casks":[]}"#.utf8))),
+                .success(.init(stdout: Data("Homebrew 6.0.18\n".utf8))),
+            ]
+        )
+        let collector = HomebrewInventoryCollector(
+            runner: runner,
+            clock: RecordingClock(date: try XCTUnwrap(iso8601Date("2026-08-18T22:45:00.000Z")))
+        )
+
+        let snapshot = try await collector.collect(
+            agentVersion: "1.0.0",
+            catalogueFormulaIdentities: []
+        )
+
+        let krb5 = try XCTUnwrap(snapshot.content.installed.formulae.first)
+        XCTAssertEqual(snapshot.content.installed.formulae.count, 1)
+        XCTAssertEqual(krb5.identity.token, "krb5")
+        XCTAssertNil(krb5.license)
+        XCTAssertTrue(krb5.licenseTruncated)
+        XCTAssertNoThrow(try HomebrewInventoryConformance.verify(snapshot))
+    }
+
+    func testCollectPreservesTheUnderlyingProjectionFailureDiagnostic() async {
+        let invalid = #"{"formulae":[{"name":"broken","tap":null,"installed":[{"version":"1.0","installed_on_request":true}],"linked_keg":"missing","keg_only":false,"pinned":false,"outdated":false}],"casks":[]}"#
+        let runner = RecordingRunner(
+            results: [
+                .success(.init(stdout: Data(invalid.utf8))),
+                .success(.init(stdout: Data(#"{"formulae":[],"casks":[]}"#.utf8))),
+                .success(.init(stdout: Data("Homebrew 6.0.18\n".utf8))),
+            ]
+        )
+        let collector = HomebrewInventoryCollector(
+            runner: runner,
+            clock: RecordingClock(date: .distantPast)
+        )
+        let expected = HomebrewInventoryCollectorError.invalidInventoryProjection(
+            .init(.invalidContent, path: ["formulae", "0", "linkedVersion"])
+        )
+
+        await assertCollectorError(expected, excluding: "broken") {
+            _ = try await collector.collect(
+                agentVersion: "1.0.0",
+                catalogueFormulaIdentities: []
+            )
+        }
+    }
+
+
     func testCollectRunsInventoryOutdatedAndVersionExactlyOnceAndBuildsVerifiedSnapshot() async throws {
         let runner = RecordingRunner(
             results: [
@@ -138,7 +196,8 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
                     displayName: "hello",
                     description: "Program providing model for GNU coding standards and practices",
                     homepage: "https://www.gnu.org/software/hello/",
-                    availableVersion: "2.12.2"
+                    availableVersion: "2.12.2",
+                    availability: expectedFormulaAvailability(hasBottle: false)
                 ),
             ]
         )
@@ -480,4 +539,27 @@ private func assertCollectorError(
     } catch {
         XCTFail("Expected \(expected), got \(error)")
     }
+}
+
+private func expectedFormulaAvailability(
+    hasBottle: Bool
+) -> HomebrewInventoryCatalogueAvailabilityV2 {
+    #if os(macOS)
+    let platform = "macos"
+    #else
+    let platform = "linux"
+    #endif
+    #if arch(arm64)
+    let architecture = "arm64"
+    #else
+    let architecture = "x86_64"
+    #endif
+    return .init(
+        platform: platform,
+        architecture: architecture,
+        status: hasBottle ? "bottle" : "no-bottle",
+        bottleTag: hasBottle
+            ? "\(architecture)_\(platform == "macos" ? "tahoe" : "linux")"
+            : nil
+    )
 }

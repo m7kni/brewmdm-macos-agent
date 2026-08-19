@@ -5,6 +5,7 @@ import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -52,6 +53,8 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(binding.instanceID == instanceID)
         #expect(binding.deviceID == deviceID)
         #expect(binding.keyID == keyID)
+        #expect(binding.platform == "macos")
+        #expect(binding.homebrewPrefix == "/opt/homebrew")
         #expect(
             binding.keyFingerprint
                 == Data(SHA256.hash(data: try await signingKey.publicKeyX963()))
@@ -65,6 +68,35 @@ struct BrewMDMEnrollmentCustodianTests {
             event: .enrollmentRefused,
             cause: .enrollmentRetryableCompletion
         )))
+    }
+
+    @Test("authenticated enrollment preserves legacy v2 and establishes v3 authority")
+    func reenrollsLegacyV2IntoV3() async throws {
+        let legacyFixture = try LegacyV2EnrollmentDirectoryFixture()
+        let legacyBytes = try #require(Data(base64Encoded: legacyV2BindingBase64))
+        try legacyBytes.write(to: legacyFixture.legacyURL)
+        #expect(chmod(legacyFixture.legacyURL.path, S_IRUSR | S_IWUSR) == 0)
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult())]
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([pending]),
+            bindingStore: legacyFixture.store,
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(try legacyFixture.store.read().platform == "macos")
+        #expect(try legacyFixture.store.read().homebrewPrefix == "/opt/homebrew")
+        #expect(try Data(contentsOf: legacyFixture.legacyURL) == legacyBytes)
+        #expect(FileManager.default.fileExists(atPath: legacyFixture.v3URL.path))
+        #expect(await custodian.hasActiveSession())
     }
 
     @Test(
@@ -812,7 +844,9 @@ struct BrewMDMEnrollmentCustodianTests {
             keyID: keyID,
             keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
             deviceAuthorityVersion: 1,
-            expectedPolicyKeyEpoch: 1
+            expectedPolicyKeyEpoch: 1,
+            platform: "macos",
+            homebrewPrefix: "/opt/homebrew"
         )
         let pending = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP",
@@ -894,7 +928,9 @@ struct BrewMDMEnrollmentCustodianTests {
             keyID: keyID,
             keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
             deviceAuthorityVersion: 1,
-            expectedPolicyKeyEpoch: 1
+            expectedPolicyKeyEpoch: 1,
+            platform: "macos",
+            homebrewPrefix: "/opt/homebrew"
         )
         let starter = EnrollmentStarterFixture([])
         let minter = SessionMinterFixture(credential: try credential(0x55))
@@ -917,11 +953,86 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(minter.callCount == 0)
         #expect(statuses.snapshots.last?.state == .failedClosed)
     }
+
+    @Test("a later session cannot replace the enrolled platform-prefix authority")
+    func sessionPlatformPrefixChangeFailsClosed() async throws {
+        let signingKey = SigningKeyFixture()
+        let conflicting = try BrewMDMEnrollmentBinding(
+            origin: "https://brewmdm.uk",
+            instanceID: instanceID,
+            deviceID: deviceID,
+            keyID: keyID,
+            keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
+            deviceAuthorityVersion: 1,
+            expectedPolicyKeyEpoch: 1,
+            platform: "linux",
+            homebrewPrefix: "/home/linuxbrew/.linuxbrew"
+        )
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(conflicting),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        await #expect(throws: BrewMDMEnrollmentCustodyError.bindingConflict) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 0)
+    }
 }
 
 private let instanceID = "123e4567-e89b-42d3-a456-426614174000"
 private let deviceID = "123e4567-e89b-42d3-a456-426614174002"
 private let keyID = "123e4567-e89b-42d3-a456-426614174003"
+
+private let legacyV2BindingBase64 =
+    "Qk1CAgASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABpM0uiVR0+2Mrb7KiPpEaYzRUMq5U4i1gjlIuqiODIG8="
+
+private final class LegacyV2EnrollmentDirectoryFixture {
+    let directory: URL
+    let legacyURL: URL
+    let v3URL: URL
+    let store: DarwinBrewMDMEnrollmentBindingStore
+
+    init() throws {
+        let createdDirectory = URL(
+            filePath: "/private/tmp",
+            directoryHint: .isDirectory
+        ).appending(
+            path: "brewmdm-legacy-v2-enrollment-\(UUID().uuidString)",
+            directoryHint: .isDirectory
+        )
+        directory = createdDirectory
+        legacyURL = createdDirectory.appending(path: "enrollment-binding.v2")
+        v3URL = createdDirectory.appending(path: "enrollment-binding.v3")
+        try FileManager.default.createDirectory(
+            at: createdDirectory,
+            withIntermediateDirectories: false
+        )
+        guard chown(createdDirectory.path, geteuid(), getegid()) == 0,
+              chmod(createdDirectory.path, S_IRWXU) == 0
+        else {
+            throw BrewMDMEnrollmentBindingError.unsafeRecord
+        }
+        store = DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: createdDirectory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
 
 private func configuration() throws -> BrewMDMEnrollmentConfiguration {
     BrewMDMEnrollmentConfiguration(
@@ -939,7 +1050,9 @@ private func binding(signingKey: SigningKeyFixture) async throws -> BrewMDMEnrol
         keyID: keyID,
         keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
         deviceAuthorityVersion: 1,
-        expectedPolicyKeyEpoch: 1
+        expectedPolicyKeyEpoch: 1,
+        platform: "macos",
+        homebrewPrefix: "/opt/homebrew"
     )
 }
 
@@ -960,10 +1073,18 @@ private func issuedResult(
         expectedPolicyKeyEpoch: 1,
         enrolledAt: "2026-08-03T10:00:00.000Z"
     )
+    let platformPrefix = try EnrollmentPlatformPrefixBinding(
+        platform: "macos",
+        homebrewPrefix: "/opt/homebrew"
+    )
     if let sessionCredential {
-        return EnrollmentResult(receipt: receipt, sessionCredential: sessionCredential)
+        return EnrollmentResult(
+            receipt: receipt,
+            platformPrefix: platformPrefix,
+            sessionCredential: sessionCredential
+        )
     }
-    return EnrollmentResult(receipt: receipt)
+    return EnrollmentResult(receipt: receipt, platformPrefix: platformPrefix)
 }
 
 private func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
@@ -976,6 +1097,8 @@ private func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
 }
 
 private final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Sendable {
+    // Omits production root-helper IPC and System Keychain custody; preserves
+    // real P-256 signing so fingerprint behavior remains authoritative.
     let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
     private let key = P256.Signing.PrivateKey()
 
@@ -986,6 +1109,8 @@ private final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Send
 }
 
 private struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
+    // Omits production no-follow file metadata and strict-JSON checks. These
+    // custody tests consume an already validated configuration value.
     let configuration: BrewMDMEnrollmentConfiguration
     init(_ configuration: BrewMDMEnrollmentConfiguration) { self.configuration = configuration }
     func read() throws -> BrewMDMEnrollmentConfiguration { configuration }
@@ -1046,6 +1171,9 @@ private actor ConcurrentAcquisitionKeyProviderFixture: DeviceIdentityKeyProvider
 }
 
 private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unchecked Sendable {
+    // Omits the production store's descriptor safety, integrity framing,
+    // durability, and replay refusal. Tests using it assert orchestration only;
+    // replay and immutable rebinding are covered against the real store.
     private let lock = NSLock()
     private var stored: BrewMDMEnrollmentBinding?
 
@@ -1073,6 +1201,8 @@ private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unche
 private final class AmbiguousBindingStoreFixture: BrewMDMEnrollmentBindingStoring,
     @unchecked Sendable
 {
+    // Omits production filesystem enforcement and models only an exact value
+    // published before a durability error.
     private let lock = NSLock()
     private var stored: BrewMDMEnrollmentBinding?
     private var persists = 0
@@ -1098,6 +1228,8 @@ private final class AmbiguousBindingStoreFixture: BrewMDMEnrollmentBindingStorin
 private final class AbsentThenSuccessfulBindingStoreFixture: BrewMDMEnrollmentBindingStoring,
     @unchecked Sendable
 {
+    // Omits production filesystem enforcement and models only a pre-publication
+    // persistence failure followed by one successful create.
     private let lock = NSLock()
     private var stored: BrewMDMEnrollmentBinding?
     private var persists = 0
@@ -1123,6 +1255,8 @@ private final class AbsentThenSuccessfulBindingStoreFixture: BrewMDMEnrollmentBi
 private final class FailedPersistenceReadbackFixture: BrewMDMEnrollmentBindingStoring,
     @unchecked Sendable
 {
+    // Omits production filesystem enforcement and exposes only the configured
+    // post-failure read-back outcome.
     private let lock = NSLock()
     private let readback: Result<BrewMDMEnrollmentBinding, BrewMDMEnrollmentBindingError>
     private var persists = 0
@@ -1149,6 +1283,8 @@ private final class FailedPersistenceReadbackFixture: BrewMDMEnrollmentBindingSt
 private struct UnexpectedRetryError: Error {}
 
 private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchecked Sendable {
+    // Omits production HTTPS, proposal-topology, decoder, and signing rules.
+    // Completion values supplied here are treated as already verified.
     private let lock = NSLock()
     private var capabilities: [any BrewMDMPendingEnrollment]
     private var count = 0
@@ -1169,6 +1305,7 @@ private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchec
 }
 
 private struct FailingEnrollmentStarterFixture: BrewMDMEnrollmentStarting {
+    // Omits all production start rules and returns one fixed bounded failure.
     let error: EnrollmentTransportError
 
     init(_ error: EnrollmentTransportError) {
@@ -1184,6 +1321,8 @@ private struct FailingEnrollmentStarterFixture: BrewMDMEnrollmentStarting {
 }
 
 private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @unchecked Sendable {
+    // Omits production transport, decoder, topology, and signing enforcement;
+    // it scripts already verified public-interface outcomes for custody tests.
     let presentation: EnrollmentPresentation
     private let lock = NSLock()
     private var preapprovalResults: [Result<Void, Error>]
@@ -1228,6 +1367,8 @@ private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @uncheck
 }
 
 private final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
+    // Omits production HTTPS and device-authentication protocol enforcement.
+    // These tests assert only custodian session orchestration.
     private let lock = NSLock()
     private var results: [Result<DeviceSessionCredential, Error>]
     private var count = 0
@@ -1249,6 +1390,8 @@ private final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecke
 }
 
 private final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
+    // Omits production HTTPS and authentication, retaining only concurrency
+    // behavior needed to exercise the custodian's single-flight boundary.
     private struct State {
         var calls = 0
         var remintEntered = false

@@ -1,13 +1,13 @@
 import BrewMDMProtocol
 import Foundation
 
-public enum HomebrewInventorySourceError: String, Error, Equatable, Sendable {
+public enum HomebrewInventorySourceError: Error, Equatable, Sendable {
   case invalidUTF8
   case invalidJSON
   case duplicateKey
   case limitExceeded
   case invalidSource
-  case invalidProjectedContent
+  case invalidProjectedContent(HomebrewInventoryProtocolError)
   case invalidVersionOutput
 }
 
@@ -19,7 +19,7 @@ extension HomebrewInventorySourceError: CustomStringConvertible {
     case .duplicateKey: "Homebrew inventory source contains a duplicate object member"
     case .limitExceeded: "Homebrew inventory source exceeds a fixed limit"
     case .invalidSource: "Homebrew inventory source has invalid selected fields"
-    case .invalidProjectedContent: "Homebrew inventory source projects invalid protocol content"
+    case .invalidProjectedContent(let error): error.description
     case .invalidVersionOutput: "Homebrew version output is invalid"
     }
   }
@@ -40,7 +40,10 @@ public enum HomebrewInventorySourceV2 {
     let source = try decodeSource(data)
 
     let formulae = source.formulae.map { formula in
-      HomebrewInventoryFormulaV1(
+      let licenseTruncated = formula.license.map {
+        $0.utf8.count > HomebrewInventoryLimits.maximumLicenseExpressionUTF8Bytes
+      } ?? false
+      return HomebrewInventoryFormulaV1(
         identity: .init(kind: .formula, tap: formula.tap, token: formula.name),
         installed: formula.installed
           .map {
@@ -54,7 +57,8 @@ public enum HomebrewInventorySourceV2 {
         kegOnly: formula.kegOnly,
         pinned: formula.pinned,
         outdated: formula.outdated,
-        license: formula.license
+        license: licenseTruncated ? nil : formula.license,
+        licenseTruncated: licenseTruncated
       )
     }.sorted { compareIdentity($0.identity, $1.identity) < 0 }
 
@@ -77,8 +81,8 @@ public enum HomebrewInventorySourceV2 {
     )
     do {
       try HomebrewInventoryConformance.validate(content)
-    } catch {
-      throw HomebrewInventorySourceError.invalidProjectedContent
+    } catch let error as HomebrewInventoryProtocolError {
+      throw HomebrewInventorySourceError.invalidProjectedContent(error)
     }
     return content
   }
@@ -90,14 +94,15 @@ public enum HomebrewInventorySourceV2 {
   ) throws -> [HomebrewInventoryCatalogueMetadataEntryV2] {
     let source = try decodeSource(data)
 
-    let formulae = source.formulae.compactMap { formula in
+    let formulae = try source.formulae.compactMap { formula in
       catalogueMetadata(
         kind: .formula,
         identity: catalogueIdentity(tap: formula.tap, token: formula.name),
         displayName: formula.name,
         description: formula.description,
         homepage: formula.homepage,
-        availableVersion: formula.versions?.stable
+        availableVersion: formula.versions?.stable,
+        availability: try formulaAvailability(formula)
       )
     }
     let casks = source.casks.compactMap { cask in
@@ -107,7 +112,8 @@ public enum HomebrewInventorySourceV2 {
         displayName: cask.names.first ?? cask.token,
         description: cask.description,
         homepage: cask.homepage,
-        availableVersion: cask.version
+        availableVersion: cask.version,
+        availability: caskAvailability
       )
     }
 
@@ -183,8 +189,8 @@ public enum HomebrewInventorySourceV2 {
           catalogueMetadata: []
         )
       )
-    } catch {
-      throw HomebrewInventorySourceError.invalidProjectedContent
+    } catch let error as HomebrewInventoryProtocolError {
+      throw HomebrewInventorySourceError.invalidProjectedContent(error)
     }
     return projection
   }
@@ -199,7 +205,9 @@ public enum HomebrewInventorySourceV2 {
           || identity.tap.map { "\($0)/\(identity.token)" } == record.name
       }
       guard candidates.count == 1, let identity = candidates.first else {
-        throw HomebrewInventorySourceError.invalidProjectedContent
+        throw HomebrewInventorySourceError.invalidProjectedContent(
+          .init(.invalidContent, path: ["outdated", "identity"])
+        )
       }
       return HomebrewInventoryOutdatedRecordV2(
         identity: identity,
@@ -300,7 +308,8 @@ public enum HomebrewInventorySourceV2 {
     displayName: String,
     description: String?,
     homepage: String?,
-    availableVersion: String?
+    availableVersion: String?,
+    availability: HomebrewInventoryCatalogueAvailabilityV2
   ) -> HomebrewInventoryCatalogueMetadataEntryV2? {
     guard let identity else { return nil }
     return HomebrewInventoryCatalogueMetadataEntryV2(
@@ -309,9 +318,62 @@ public enum HomebrewInventorySourceV2 {
       displayName: displayName,
       description: description,
       homepage: homepage,
-      availableVersion: availableVersion
+      availableVersion: availableVersion,
+      availability: availability
     )
   }
+
+  private static func formulaAvailability(
+    _ formula: RawFormula
+  ) throws -> HomebrewInventoryCatalogueAvailabilityV2 {
+    let tags = (formula.bottle?.stable?.files ?? [:]).keys.sorted()
+    let hasBottle = formula.versions?.bottle ?? false
+    if hasBottle, tags.contains(catalogueTarget.bottleTag) {
+      return .init(
+        platform: catalogueTarget.platform,
+        architecture: catalogueTarget.architecture,
+        status: "bottle",
+        bottleTag: catalogueTarget.bottleTag
+      )
+    }
+    return .init(
+      platform: catalogueTarget.platform,
+      architecture: catalogueTarget.architecture,
+      status: "no-bottle",
+      bottleTag: nil
+    )
+  }
+
+  private static var caskAvailability: HomebrewInventoryCatalogueAvailabilityV2 {
+    .init(
+      platform: catalogueTarget.platform,
+      architecture: catalogueTarget.architecture,
+      status: catalogueTarget.platform == "linux" ? "hard-refused" : "no-bottle",
+      bottleTag: nil
+    )
+  }
+
+  private struct CatalogueTarget {
+    let platform: String
+    let architecture: String
+    let bottleTag: String
+  }
+
+  #if os(macOS) && arch(arm64)
+  private static let catalogueTarget = CatalogueTarget(
+    platform: "macos", architecture: "arm64", bottleTag: "arm64_tahoe")
+  #elseif os(macOS) && arch(x86_64)
+  private static let catalogueTarget = CatalogueTarget(
+    platform: "macos", architecture: "x86_64", bottleTag: "tahoe")
+  #elseif os(Linux) && arch(arm64)
+  private static let catalogueTarget = CatalogueTarget(
+    platform: "linux", architecture: "arm64", bottleTag: "arm64_linux")
+  #elseif os(Linux) && arch(x86_64)
+  private static let catalogueTarget = CatalogueTarget(
+    platform: "linux", architecture: "x86_64", bottleTag: "x86_64_linux")
+  #else
+  #error("Unsupported catalogue target")
+  #endif
 
   private static func preflightCounts(_ source: RawSource) throws {
     guard source.formulae.count <= HomebrewInventoryLimits.maximumPackageRecords,
@@ -398,6 +460,7 @@ private struct RawFormula: Decodable {
   let description: String?
   let homepage: String?
   let versions: RawFormulaVersions?
+  let bottle: RawFormulaBottle?
   let installed: [RawInstalledVersion]
   let linkedKeg: String?
   let kegOnly: Bool
@@ -412,6 +475,7 @@ private struct RawFormula: Decodable {
     case description = "desc"
     case homepage
     case versions
+    case bottle
     case installed
     case linkedKeg = "linked_keg"
     case kegOnly = "keg_only"
@@ -428,6 +492,7 @@ private struct RawFormula: Decodable {
     description = try values.decodeIfPresent(String.self, forKey: .description)
     homepage = try values.decodeIfPresent(String.self, forKey: .homepage)
     versions = try values.decodeIfPresent(RawFormulaVersions.self, forKey: .versions)
+    bottle = try values.decodeIfPresent(RawFormulaBottle.self, forKey: .bottle)
     installed = try values.decode([RawInstalledVersion].self, forKey: .installed)
     linkedKeg = try values.decode(String?.self, forKey: .linkedKeg)
     kegOnly = try values.decode(Bool.self, forKey: .kegOnly)
@@ -439,7 +504,18 @@ private struct RawFormula: Decodable {
 
 private struct RawFormulaVersions: Decodable {
   let stable: String?
+  let bottle: Bool?
 }
+
+private struct RawFormulaBottle: Decodable {
+  let stable: RawFormulaBottleStable?
+}
+
+private struct RawFormulaBottleStable: Decodable {
+  let files: [String: RawFormulaBottleFile]
+}
+
+private struct RawFormulaBottleFile: Decodable {}
 
 private struct RawCask: Decodable {
   let token: String

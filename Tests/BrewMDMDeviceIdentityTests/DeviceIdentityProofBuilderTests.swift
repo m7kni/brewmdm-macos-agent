@@ -139,6 +139,8 @@ func enrollmentCommitmentProofsUseEnrollmentCommitmentPurpose() async throws {
         keyId: "ffeeddcc-bbaa-9988-7766-554433221100",
         deviceAuthorityVersion: 1,
         expectedPolicyKeyEpoch: 1,
+        platform: "macos",
+        homebrewPrefix: "/opt/homebrew",
         issuedAt: 1_785_751_200,
         expiresAt: 1_785_751_500,
         bodyDigest: digest

@@ -80,36 +80,46 @@ public enum EnrollmentCredentialState: Equatable, Sendable {
 
 public struct EnrollmentResult: Equatable, Sendable {
   public let receipt: EnrollmentReceipt
+  public let platformPrefix: EnrollmentPlatformPrefixBinding
   public let credentialState: EnrollmentCredentialState
   public let sessionCredential: DeviceSessionCredential?
 
-  public init(receipt: EnrollmentReceipt) {
+  public init(
+    receipt: EnrollmentReceipt,
+    platformPrefix: EnrollmentPlatformPrefixBinding
+  ) {
     self.receipt = receipt
+    self.platformPrefix = platformPrefix
     credentialState = .notReissued
     sessionCredential = nil
   }
 
   public init(
     receipt: EnrollmentReceipt,
+    platformPrefix: EnrollmentPlatformPrefixBinding,
     sessionCredential: DeviceSessionCredential
   ) {
     self.receipt = receipt
+    self.platformPrefix = platformPrefix
     credentialState = .issued
     self.sessionCredential = sessionCredential
   }
 
   init(
     receipt: EnrollmentReceipt,
+    platformPrefix: EnrollmentPlatformPrefixBinding,
     credentialState: EnrollmentCredentialState,
     sessionCredential: DeviceSessionCredential?
   ) {
     self.receipt = receipt
+    self.platformPrefix = platformPrefix
     self.credentialState = credentialState
     self.sessionCredential = sessionCredential
   }
 
   public static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.receipt == rhs.receipt && lhs.credentialState == rhs.credentialState
+    lhs.receipt == rhs.receipt && lhs.platformPrefix == rhs.platformPrefix
+      && lhs.credentialState == rhs.credentialState
   }
 }
 
@@ -349,7 +359,8 @@ enum EnrollmentApplicationModels {
 
   static func decodeCompletion(
     _ data: Data,
-    expected: ExpectedEnrollmentReceipt
+    expected: ExpectedEnrollmentReceipt,
+    platformPrefix: EnrollmentPlatformPrefixBinding
   ) throws -> EnrollmentResult {
     do {
       let value = try object(data)
@@ -439,7 +450,8 @@ enum EnrollmentApplicationModels {
         deviceAuthorityVersion: deviceAuthorityVersion,
         expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
         enrolledAt: enrolledAt.text
-      ), credentialState: state == "issued" ? .issued : .notReissued,
+      ), platformPrefix: platformPrefix,
+        credentialState: state == "issued" ? .issued : .notReissued,
         sessionCredential: sessionCredential)
     } catch let error as EnrollmentTransportError {
       throw error

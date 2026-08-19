@@ -308,7 +308,13 @@ struct HomebrewMutationProcessBoundaryTests {
                     displayName: "Git",
                     description: nil,
                     homepage: nil,
-                    availableVersion: "2.45.0"
+                    availableVersion: "2.45.0",
+                    availability: .init(
+                        platform: "macos",
+                        architecture: "arm64",
+                        status: "bottle",
+                        bottleTag: "arm64_tahoe"
+                    )
                 ),
             ]
         )

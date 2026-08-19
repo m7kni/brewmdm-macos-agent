@@ -13,6 +13,8 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
     package let keyFingerprint: Data
     package let deviceAuthorityVersion: UInt64
     package let expectedPolicyKeyEpoch: UInt64?
+    package let platform: String
+    package let homebrewPrefix: String
 
     // The enrollment receipt fixes lower bounds, not perpetual equality. The
     // verified lifecycle and policy-trust state machines may advance their
@@ -25,8 +27,14 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
         keyID: String,
         keyFingerprint: Data,
         deviceAuthorityVersion: UInt64,
-        expectedPolicyKeyEpoch: UInt64?
+        expectedPolicyKeyEpoch: UInt64?,
+        platform: String,
+        homebrewPrefix: String
     ) throws {
+        let platformPrefixIsValid = (try? EnrollmentPlatformPrefixBinding(
+            platform: platform,
+            homebrewPrefix: homebrewPrefix
+        )) != nil
         guard let originURL = URL(string: origin),
               originURL.absoluteString == origin,
               (try? EnrollmentOrigin(originURL)) != nil,
@@ -39,7 +47,8 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
               (expectedPolicyKeyEpoch.map {
                 $0 >= DeviceEnrollmentCommitmentV1Limits.minimumPositiveInteger
                     && $0 <= DeviceEnrollmentCommitmentV1Limits.maximumSafeInteger
-              } ?? true)
+              } ?? true),
+              platformPrefixIsValid
         else {
             throw BrewMDMEnrollmentBindingError.invalid
         }
@@ -50,6 +59,19 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
         self.keyFingerprint = keyFingerprint
         self.deviceAuthorityVersion = deviceAuthorityVersion
         self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
+        self.platform = platform
+        self.homebrewPrefix = homebrewPrefix
+    }
+
+    package func validatedPlatformPrefix() throws -> EnrollmentPlatformPrefixBinding {
+        do {
+            return try EnrollmentPlatformPrefixBinding(
+                platform: platform,
+                homebrewPrefix: homebrewPrefix
+            )
+        } catch {
+            throw BrewMDMEnrollmentBindingError.invalid
+        }
     }
 
     package func policyBootstrapAuthority() throws -> PolicyBootstrapAuthority {
@@ -92,11 +114,13 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     @unchecked Sendable
 {
     private static let productionDirectory = "/private/var/db/brewmdm"
-    private static let bindingName = "enrollment-binding.v2"
-    private static let legacyBindingName = "enrollment-binding.v1"
-    private static let temporaryName = ".enrollment-binding.v2.tmp"
-    private static let lockName = ".enrollment-binding.v2.lock"
-    private static let magic = Data([0x42, 0x4d, 0x42, 0x02])
+    private static let bindingName = "enrollment-binding.v3"
+    private static let legacyV2BindingName = "enrollment-binding.v2"
+    private static let legacyV1BindingName = "enrollment-binding.v1"
+    private static let temporaryName = ".enrollment-binding.v3.tmp"
+    private static let lockName = ".enrollment-binding.v3.lock"
+    private static let magic = Data([0x42, 0x4d, 0x42, 0x03])
+    private static let legacyV2Magic = Data([0x42, 0x4d, 0x42, 0x02])
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -127,8 +151,14 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             )
             guard descriptor >= 0 else {
                 if errno == ENOENT {
-                    guard !Self.entryExists(Self.legacyBindingName, directory: directory) else {
+                    guard try !Self.entryExists(
+                        Self.legacyV1BindingName,
+                        directory: directory
+                    ) else {
                         throw BrewMDMEnrollmentBindingError.unsafeRecord
+                    }
+                    if try Self.entryExists(Self.legacyV2BindingName, directory: directory) {
+                        try validateLegacyV2(directory: directory)
                     }
                     throw BrewMDMEnrollmentBindingError.absent
                 }
@@ -167,11 +197,11 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     }
 
     package func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+        _ = try binding.validatedPlatformPrefix()
         try withExclusiveLock {
             do {
-                let current = try read()
-                guard current == binding else { throw BrewMDMEnrollmentBindingError.conflict }
-                return
+                _ = try read()
+                throw BrewMDMEnrollmentBindingError.conflict
             } catch BrewMDMEnrollmentBindingError.absent {
                 // The immutable binding may be created once below.
             }
@@ -257,6 +287,29 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         }
     }
 
+    private func validateLegacyV2(directory: Int32) throws {
+        let descriptor = openat(
+            directory,
+            Self.legacyV2BindingName,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else { throw BrewMDMEnrollmentBindingError.unsafeRecord }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              status.st_size > 0,
+              status.st_size <= DeviceAuthenticationV2Limits.authenticationIngressBytes
+        else {
+            throw BrewMDMEnrollmentBindingError.unsafeRecord
+        }
+        let data = try Self.readBoundedRecord(descriptor)
+        try Self.validateLegacyV2Encoding(data)
+    }
+
     private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
         let descriptor = open(
             directory,
@@ -290,6 +343,9 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         } else {
             try append(Data([0]), to: &body)
         }
+        let platformPrefix = try binding.validatedPlatformPrefix()
+        try append(platformPrefix.platform, to: &body)
+        try append(platformPrefix.homebrewPrefix, to: &body)
         var result = body
         result.append(contentsOf: SHA256.hash(data: body))
         return result
@@ -334,6 +390,16 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         default:
             throw BrewMDMEnrollmentBindingError.corrupt
         }
+        guard let platform = String(
+            data: try takeField(from: body, index: &index),
+            encoding: .utf8
+        ),
+        let homebrewPrefix = String(
+            data: try takeField(from: body, index: &index),
+            encoding: .utf8
+        ) else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
         guard index == body.count else { throw BrewMDMEnrollmentBindingError.corrupt }
         do {
             return try BrewMDMEnrollmentBinding(
@@ -343,11 +409,100 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 keyID: keyID,
                 keyFingerprint: fingerprint,
                 deviceAuthorityVersion: deviceAuthorityVersion,
-                expectedPolicyKeyEpoch: expectedPolicyKeyEpoch
+                expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
+                platform: platform,
+                homebrewPrefix: homebrewPrefix
             )
         } catch {
             throw BrewMDMEnrollmentBindingError.corrupt
         }
+    }
+
+    private static func validateLegacyV2Encoding(_ data: Data) throws {
+        guard data.count >= legacyV2Magic.count + DeviceAuthenticationV2Limits.digestBytes else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        let digestStart = data.count - DeviceAuthenticationV2Limits.digestBytes
+        let body = data.prefix(digestStart)
+        guard Data(SHA256.hash(data: body))
+            == data.suffix(DeviceAuthenticationV2Limits.digestBytes)
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        var index = 0
+        guard try take(legacyV2Magic.count, from: body, index: &index) == legacyV2Magic else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        guard let origin = String(
+            data: try takeField(from: body, index: &index),
+            encoding: .utf8
+        ),
+        let originURL = URL(string: origin),
+        originURL.absoluteString == origin,
+        (try? EnrollmentOrigin(originURL)) != nil,
+        let instanceID = String(
+            data: try takeField(from: body, index: &index),
+            encoding: .utf8
+        ),
+        let deviceID = String(
+            data: try takeField(from: body, index: &index),
+            encoding: .utf8
+        ),
+        let keyID = String(
+            data: try takeField(from: body, index: &index),
+            encoding: .utf8
+        ),
+        Self.isCanonicalUUID(instanceID),
+        Self.isCanonicalUUID(deviceID),
+        Self.isCanonicalUUID(keyID),
+        try takeField(from: body, index: &index).count
+            == DeviceAuthenticationV2Limits.digestBytes
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        try Self.validatePositiveSafeInteger(
+            takeIntegerField(from: body, index: &index)
+        )
+        switch try takeField(from: body, index: &index) {
+        case Data([0]): break
+        case Data([1]):
+            try Self.validatePositiveSafeInteger(
+                takeIntegerField(from: body, index: &index)
+            )
+        default: throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        guard index == body.count else { throw BrewMDMEnrollmentBindingError.corrupt }
+    }
+
+    private static func isCanonicalUUID(_ value: String) -> Bool {
+        UUID(uuidString: value)?.uuidString.lowercased() == value
+    }
+
+    private static func validatePositiveSafeInteger(_ value: UInt64) throws {
+        guard value >= DeviceEnrollmentCommitmentV1Limits.minimumPositiveInteger,
+              value <= DeviceEnrollmentCommitmentV1Limits.maximumSafeInteger
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+    }
+
+    private static func readBoundedRecord(_ descriptor: Int32) throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](
+            repeating: 0,
+            count: DeviceAuthenticationV2Limits.authenticationIngressBytes
+        )
+        while true {
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            guard count >= 0 else { throw BrewMDMEnrollmentBindingError.persistence }
+            if count == 0 { break }
+            guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes - count
+            else {
+                throw BrewMDMEnrollmentBindingError.corrupt
+            }
+            data.append(buffer, count: count)
+        }
+        return data
     }
 
     private static func append(_ value: String, to data: inout Data) throws {
@@ -394,9 +549,22 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         }
     }
 
-    private static func entryExists(_ name: String, directory: Int32) -> Bool {
+    private static func entryExists(_ name: String, directory: Int32) throws -> Bool {
         var status = stat()
-        return fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW) == 0
+        let result = fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW)
+        let lookupErrno = errno
+        return try interpretEntryLookup(result: result, failureErrno: lookupErrno)
+    }
+
+    static func interpretEntryLookup(
+        result: Int32,
+        failureErrno: Int32
+    ) throws -> Bool {
+        if result == 0 { return true }
+        guard result == -1, failureErrno == ENOENT else {
+            throw BrewMDMEnrollmentBindingError.unsafeRecord
+        }
+        return false
     }
 
     private static func take(

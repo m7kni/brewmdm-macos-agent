@@ -25,7 +25,7 @@ struct InteractiveDeviceEnrollmentClientTests {
       bodyDigest: digest(initiation),
       claimSecret: claimSecretBytes
     )
-    let challengeBody = Data("{}".utf8)
+    let challengeBody = canonicalMacOSProposal
     let completionChallenge = try challengeResponse(bodyDigest: digest(challengeBody))
     let transport = EnrollmentTestTransport(
       createClaim: { body in
@@ -73,6 +73,7 @@ struct InteractiveDeviceEnrollmentClientTests {
       origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
       signingKey: signingKey,
       transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
       unixSeconds: { 1_785_751_200 },
       idempotencyKey: {
         idempotencyCount.withLock { $0 += 1 }
@@ -110,8 +111,56 @@ struct InteractiveDeviceEnrollmentClientTests {
           expectedPolicyKeyEpoch: 1,
           enrolledAt: "2026-08-03T10:00:00.000Z"
         ))
+    #expect(result.platformPrefix == macOSPlatformPrefix)
     #expect(await transport.requestCounts() == [1, 1, 1, 1])
     #expect(idempotencyCount.withLock { $0 } == 1)
+  }
+
+  @Test(
+    "canonical proposal digest and exact signed pair gate commitment signing",
+    arguments: [
+      (digest(Data("{}".utf8)), "macos", "/opt/homebrew"),
+      (digest(canonicalMacOSProposal), "linux", "/home/linuxbrew/.linuxbrew"),
+    ]
+  )
+  func refusesMismatchedCommitmentAuthority(
+    bodyDigest: String,
+    platform: String,
+    homebrewPrefix: String
+  ) async throws {
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { body, _, _ in
+        #expect(body == canonicalMacOSProposal)
+        return EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try challengeResponse(
+            bodyDigest: bodyDigest,
+            platform: platform,
+            homebrewPrefix: homebrewPrefix
+          )
+        )
+      },
+      completeEnrollment: unexpectedCompletion
+    )
+    let pending = try await makePending(transport: transport)
+    try await pending.provePreapproval()
+
+    await #expect(throws: EnrollmentTransportError.terminal) {
+      _ = try await pending.complete()
+    }
+
+    #expect(await transport.requestCounts() == [1, 1, 1, 0])
   }
 
   @Test("preapproval retries only definitive non-mutating outcomes")
@@ -405,6 +454,9 @@ struct InteractiveDeviceEnrollmentClientTests {
 }
 
 private actor EnrollmentTestTransport: EnrollmentHTTPTransport {
+  // This transport double omits production HTTPS origin, redirect, header,
+  // byte-limit, and dispatch-state enforcement. Tests using it assert only
+  // client protocol behavior and never claim those omitted rules.
   typealias CreateClaim = @Sendable (Data) async throws -> EnrollmentHTTPResponse
   typealias ClaimAction =
     @Sendable (
@@ -470,6 +522,8 @@ private actor EnrollmentTestTransport: EnrollmentHTTPTransport {
 }
 
 private final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
+  // This signing double omits production root-helper IPC and System Keychain
+  // custody. It preserves the real signing-purpose and P-256 signature rules.
   let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
   private let key = P256.Signing.PrivateKey()
 
@@ -505,6 +559,7 @@ private func makePending(
     origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
     signingKey: EnrollmentTestSigningKey(),
     transport: transport,
+    platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
     unixSeconds: unixSeconds,
     idempotencyKey: idempotencyKey
   )
@@ -523,6 +578,7 @@ private func expectBeginFailure(
       origin: EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
       signingKey: EnrollmentTestSigningKey(),
       transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
       unixSeconds: { 1_785_751_200 },
       idempotencyKey: { "enrollment-operation-0001" }
     )
@@ -572,7 +628,11 @@ private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Da
     ], options: [.sortedKeys])
 }
 
-private func challengeResponse(bodyDigest: String) throws -> Data {
+private func challengeResponse(
+  bodyDigest: String,
+  platform: String = "macos",
+  homebrewPrefix: String = "/opt/homebrew"
+) throws -> Data {
   try JSONSerialization.data(
     withJSONObject: [
       "messageType": "enrollment-commitment-challenge",
@@ -585,6 +645,8 @@ private func challengeResponse(bodyDigest: String) throws -> Data {
       "keyId": testKeyId,
       "deviceAuthorityVersion": 1,
       "expectedPolicyKeyEpoch": 1,
+      "platform": platform,
+      "homebrewPrefix": homebrewPrefix,
       "method": "POST",
       "registeredRoute": "/agent/v1/enrollment/complete",
       "issuedAt": 1_785_751_200,
@@ -651,10 +713,36 @@ private func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmen
     keyId: testKeyId,
     deviceAuthorityVersion: 1,
     expectedPolicyKeyEpoch: 1,
+    platform: "macos",
+    homebrewPrefix: "/opt/homebrew",
     issuedAt: 1_785_751_200,
     expiresAt: 1_785_751_500,
     bodyDigest: bodyDigest
   )
+}
+
+private let macOSPlatformPrefix = try! EnrollmentPlatformPrefixBinding(
+  platform: "macos",
+  homebrewPrefix: "/opt/homebrew"
+)
+
+private let canonicalMacOSProposal = Data(
+  #"{"homebrewPrefix":"/opt/homebrew","platform":"macos"}"#.utf8
+)
+
+private struct TopologyOmittingPlatformPrefixValidator:
+  EnrollmentPlatformPrefixValidationProviding
+{
+  // This boundary double omits the production descriptor-relative no-follow
+  // walk and identity recheck. Topology behavior is covered only by tests of
+  // DarwinMacOSHomebrewPrefixTopology itself.
+  func beginValidation() throws -> EnrollmentPlatformPrefixValidation {
+    EnrollmentPlatformPrefixValidation(
+      binding: macOSPlatformPrefix,
+      canonicalProposal: canonicalMacOSProposal,
+      recheck: {}
+    )
+  }
 }
 
 private func assertCommitmentProof(
@@ -667,6 +755,7 @@ private func assertCommitmentProof(
     Set(value.keys) == [
       "messageType", "protocolVersion", "challenge", "challengeId", "deviceId", "keyId",
       "deviceAuthorityVersion", "expectedPolicyKeyEpoch", "bodyDigest", "signature",
+      "platform", "homebrewPrefix",
     ])
   #expect(value["messageType"] as? String == "enrollment-commitment-submission")
   #expect((value["protocolVersion"] as? NSNumber)?.uint64Value == DeviceEnrollmentCommitmentV1Limits.protocolVersion)
@@ -676,6 +765,8 @@ private func assertCommitmentProof(
   #expect(value["keyId"] as? String == expectedEnvelope.keyId)
   #expect((value["deviceAuthorityVersion"] as? NSNumber)?.uint64Value == expectedEnvelope.deviceAuthorityVersion)
   #expect((value["expectedPolicyKeyEpoch"] as? NSNumber)?.uint64Value == expectedEnvelope.expectedPolicyKeyEpoch)
+  #expect(value["platform"] as? String == expectedEnvelope.platform)
+  #expect(value["homebrewPrefix"] as? String == expectedEnvelope.homebrewPrefix)
   #expect(value["bodyDigest"] as? String == expectedEnvelope.bodyDigest)
   #expect(
     try DeviceEnrollmentCommitmentProtocolV1.verifySignature(
