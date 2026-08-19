@@ -4,7 +4,7 @@ title: Give the release-signing runner its own distinct label
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 10:30'
+updated_date: '2026-08-19 10:54'
 labels:
   - ci-infra
   - signing
@@ -50,8 +50,8 @@ Migrated from GitHub issue #61; full original at docs/history/issues/0061.md.
 - [ ] #1 Give the signing host a distinct label (e.g. brewmdm-signing) applied only to the mbp14 runners that actually carry the signing prerequisites.
 - [ ] #2 Pin release-package.yml's runs-on to that label. Leave every other workflow on macos-mbp14 so the mac minis keep absorbing ordinary CI.
 - [ ] #3 Decide deliberately whether the mac minis should ever sign; if yes, give them the same signing setup rather than inheriting it by scheduling.
-- [ ] #4 Remove the two stale offline runner registrations, 3207 and 3205.
-- [ ] #5 Correct the sourcebook's claim that the self-hosted macos-mbp14 runs as a dedicated _ghrunner service account with a signing keychain that never touches Rob's login keychain.
+- [x] #4 Remove the two stale offline runner registrations, 3207 and 3205.
+- [x] #5 Correct the sourcebook's claim that the self-hosted macos-mbp14 runs as a dedicated _ghrunner service account with a signing keychain that never touches Rob's login keychain.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -72,4 +72,27 @@ Note also that macos-host-mbp14 is an accident of the host-labelling scheme rath
 Priority raised for the next wave: this is no longer a latent risk.
 
 CORRECTION 2026-08-19, from Rob: the note above describes the gfmbp Tart VMs as 'a disposable CI VM'. THEY ARE NOT DISPOSABLE -- no macOS VM on these private repos is. They are persistent runner hosts, so signing residue on one is not bounded by a guest lifetime. Only the cleanup step and the test-variant split limited the two 2026-08-19 exposures.
+
+PICKED UP ON MAIN 2026-08-19 with an OpenBao token Rob supplied. Two criteria closed, one thing done that this task said was impossible, and three criteria left because they are one coupled decision for Rob.
+
+AC #4 DONE. The two registrations this task names, 3207 and 3205, are long gone. The stale set today was four offline gfmbpvm-* registrations -- 8827, 8822, 8828, 8829 -- each superseded by a live registration of the same name with a later epoch suffix, which is what JIT ephemeral runners do. All four deleted; offline registrations now zero, online count unchanged at 12.
+
+AC #5 DONE. The false claim had migrated into doc-0002 as 'The self-hosted runner is org-scoped and runs as a dedicated service account, so a signing keychain never touches a login keychain', in the singular. Corrected at agent-docs 7549324 and rendered to all six boards. The dedicated service account IS real on mbp14 -- /opt/brewmdm-ci is owned by _ghrunner, verified -- but three physical machines answer the macOS pool and only mbp14 carries the prerequisites.
+
+THIS TASK'S CLAIM THAT OPENBAO CANNOT HELP IS HALF WRONG, and the half that is wrong has been fixed. 'GitHub's OIDC claims carry no runner identity' is correct and no host binding is possible. But the role can bind the WORKFLOW, and it did not. Corrected facts, all read live rather than assumed:
+
+- The JWT mount is 'gha/', not 'jwt/'. A read against auth/jwt/role/... returns 404 and reads exactly like a missing role.
+- The roles bound MORE than this task recorded: ref, repository_id 1320320661, repository_owner_id 312016889 AND runner_environment. So the exposure was every workflow in THIS repository on main on any self-hosted runner, not every repository.
+- user_claim was already workflow_ref, so the claim was present in the token and merely unbound.
+- The exact literal was recovered from OpenBao's own identity aliases rather than guessed. Only two workflow_ref values have ever authenticated against these roles, both release-package.yml: the pre-rename brewmdm/macos-agent/... and the current m7kni/brewmdm-macos-agent/.github/workflows/release-package.yml@refs/heads/main. No ci.yml job has ever used them, so binding is a no-op for legitimate use.
+- PATCH is unsupported on the role endpoint (405), so both roles were rewritten in full from a captured backup. Read back afterwards: bound_claims gained workflow_ref and NO other field drifted.
+
+Both brewmdm-macos-agent and brewmdm-macos-agent-production now bind it. release-package.yml is the only workflow in the repo that references either role, verified. Rollback if ever needed is to write the role back without the workflow_ref claim; the failure mode is fail-closed at login, so a wrong literal costs a release, not a secret.
+
+WHAT REMAINS -- AC #1, #2 and #3 are one decision, not three. AC #2 is already satisfied in substance at 617c2e4: runs-on is macos-host-mbp14, carried only by the mbp14 slots. It is not satisfied in spirit, because that is a host label from the generic labelling scheme rather than a purpose-named one, and it would silently become correct-looking but wrong the moment a second host were given it. The purpose-named label AC #1 asks for is a one-line change:
+
+  /usr/local/etc/brewmdm-ci/config on mbp14, root-owned, currently
+  RUNNER_LABEL=macos-mbp14,macos-pool,macos-host-mbp14
+
+supervisor.sh sources that file and passes the list to generate-jitconfig, so adding brewmdm-signing takes effect on the next JIT registration with no rebuild. It is runner configuration on Rob's CI host and it interrupts in-flight jobs for other projects when the runners restart, and AC #3 -- whether the mac minis should ever sign -- decides whether the label goes on one host or two. Left for Rob.
 <!-- SECTION:NOTES:END -->
