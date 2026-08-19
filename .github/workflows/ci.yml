@@ -67,11 +67,69 @@ jobs:
           Scripts/check-license.sh
           git diff --check
 
+  linux-neutral:
+    name: Linux-neutral Swift build
+    runs-on: arc-arm64
+    container: swift:6.1@sha256:caaa284957e2366f9ff996ddfcc2996437324b82c6b2c44c915758bc46d30218
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out private protocol dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: m7kni/brewmdm-protocol
+          ref: 1b8999df67e7f45f3a2b829b042a6509a9a9949d
+          fetch-depth: 0
+          path: .private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d
+          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+
+      - name: Configure immutable protocol mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d" rev-parse HEAD)" = \
+            '1b8999df67e7f45f3a2b829b042a6509a9a9949d'
+          swift package config set-mirror \
+            --original 'https://github.com/brewmdm/protocol.git' \
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d"
+
+      - name: Build Linux-neutral Swift sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh
+
+      - name: Prove a Darwin import is rejected and restore the source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
+          original_path="$RUNNER_TEMP/SourceJSONPreflight.swift"
+          cp "$source_path" "$original_path"
+          restore_source() {
+            mv "$original_path" "$source_path"
+          }
+          trap restore_source EXIT
+          printf '\nimport Darwin\n' >> "$source_path"
+          if LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh; then
+            echo 'Darwin import unexpectedly compiled in the Linux-neutral source set' >&2
+            exit 1
+          fi
+          restore_source
+          trap - EXIT
+          LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh
+
   # DO NOT merge this job into `packaging` to reclaim a pool slot. Proposed twice and
   # rejected on 2026-08-18 (BMA-0035, closed). `packaging` carries the private protocol
-  # deploy key; this job carries no secret at all. Merging would hand that key to two
+  # deploy key; the `installer` job below carries no secret at all. Merging would hand that key to two
   # scripts that have no need of it, and check-ci-policy.sh counts this file's secret
-  # references (expecting exactly two) to stop precisely that drift.
+  # references (expecting the explicitly declared set) to stop precisely that drift.
   #
   # NOTE FOR ANYONE EDITING COMMENTS HERE: check-ci-policy.sh and its mutation suite
   # are plain substring/line matchers over this file, so a comment that merely NAMES a
@@ -94,6 +152,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Enforce SwiftLint baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftlint_output="$RUNNER_TEMP/swiftlint.json"
+          set +e
+          swiftlint lint --config .swiftlint.yml Sources Tests --reporter json > "$swiftlint_output"
+          swiftlint_status=$?
+          set -e
+          test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
+          violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$swiftlint_output")
+          test "$violations" -le 234
+          printf 'SwiftLint violations: %s (baseline: 234)\n' "$violations"
 
       - name: Run installer checks
         shell: bash

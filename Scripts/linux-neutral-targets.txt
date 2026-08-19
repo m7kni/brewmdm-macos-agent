@@ -1,0 +1,7 @@
+# This is the entire Linux-neutral Swift source boundary for BMA-0030.
+#
+# Each entry is a SwiftPM target whose complete Sources/ directory, plus its
+# declared dependencies, must compile on Linux. Adding a target is therefore a
+# deliberate source-boundary change, not an inference from its module name.
+BrewMDMBuild
+BrewMDMInventoryCore

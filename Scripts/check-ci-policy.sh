@@ -23,25 +23,33 @@ test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 3 || fail
-test "$(sed -n '/^  policy:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 4 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    container: swift:6.1@sha256:caaa284957e2366f9ff996ddfcc2996437324b82c6b2c44c915758bc46d30218')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fc 'LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh')" -eq 3 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          printf '\''\nimport Darwin\n'\'' >> "$source_path"')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          restore_source')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-pool')" -eq 1 || fail
 test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 10')" -eq 1 || fail
-test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 8 || fail
+test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 10 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 8 || fail
-test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 2 || fail
-test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 2 || fail
-test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 8 || fail
-test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 2 || fail
-test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 2 || fail
-test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 2 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail
+test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 3 || fail
+test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 3 || fail
+test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 10 || fail
+test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 3 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}')" -eq 1 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Resolve stable SwiftPM scratch path' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        id: swiftpm-scratch' "$workflow")" -eq 1 || fail
@@ -76,6 +84,8 @@ test "$(grep -Fxc '          Installer/test-brewmdm-uninstall.sh' "$workflow")" 
 test "$(grep -Fxc '          Installer/test-service-bootstrap.sh' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          Scripts/check-package-policy.test.sh' "$workflow")" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '          Scripts/check-package-policy.test.sh')" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '      - name: Enforce SwiftLint baseline')" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '          swiftlint lint --config .swiftlint.yml Sources Tests --reporter json > "$swiftlint_output"')" -eq 1 || fail
 
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail

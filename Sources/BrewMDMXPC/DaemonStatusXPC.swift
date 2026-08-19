@@ -64,7 +64,13 @@ public struct BrewMDMDaemonEndpointLogStreamStatus: Equatable, Sendable {
     self.lastAcknowledgedSequence = lastAcknowledgedSequence
   }
 
-  public static let disabled = try! Self(state: .disabled)
+  public static let disabled: Self = {
+    do {
+      return try Self(state: .disabled)
+    } catch {
+      preconditionFailure("the disabled daemon status must be valid: \(error)")
+    }
+  }()
 
   public var health: EndpointLogDeliveryHealthStateV1 { deliveryHealth }
 

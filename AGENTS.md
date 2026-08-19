@@ -7,8 +7,8 @@ The campaign model, standing constraints and wave procedures are the two board d
 
 ## Pinning the protocol — this repo holds the pins, and counting them wrong half-lands the repin
 
-`protocol` is the shared contract and this repo pins it by **full 40-character SHA**, currently in
-**14 files / 37 occurrences**. That figure has been stale before — it read "12 files" for several
+`protocol` is the shared contract and this repo pins it by **full 40-character SHA**, currently
+**14 files / 42 occurrences** at `1b8999d`. That figure has been stale before — it read "12 files" for several
 waves — so **count it, never trust a written number**:
 
 ```sh
@@ -73,6 +73,18 @@ resolve it through `Scripts/resolve-protocol-root.sh` rather than duplicating th
 
 SwiftPM builds are a resource mutex — one at a time. Concurrent lanes run focused tests and one owner
 runs the gate against the integrated tree.
+
+## Linux-neutral Swift source boundary
+
+`Scripts/linux-neutral-targets.txt` is the one explicit source boundary for the Linux compile job.
+It currently names `BrewMDMBuild` and `BrewMDMInventoryCore`, whose complete SwiftPM source sets and
+transitive protocol dependency compile under Linux. Adding a module is a deliberate decision: a
+macOS-sounding module name or an individual portable file is not evidence that its target is portable.
+
+`BrewMDMApp` (SwiftUI/AppKit presentation), `BrewMDMXPC` (NSXPC and code-signature peer
+authentication), and `BrewMDMRootHelper` (Keychain custody and the signing-only privilege boundary)
+are deliberately excluded. These are scope decisions, not extraction TODOs. Other targets that still
+import Darwin are also outside this initial source set until their whole target is made portable.
 
 ## Privilege boundaries — the ones that get proposed and must be refused
 

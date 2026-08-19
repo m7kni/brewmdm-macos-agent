@@ -492,7 +492,11 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
             let originalEntry = originalByPath[currentEntry.path]
             let retainsOriginalIdentity = originalEntry?.kind == currentEntry.kind
                 && originalEntry?.stableIdentity == currentEntry.stableIdentity
-            let ownerSource = retainsOriginalIdentity ? originalEntry! : originalRoot
+            let ownerSource = if retainsOriginalIdentity, let originalEntry {
+                originalEntry
+            } else {
+                originalRoot
+            }
             guard let sourceOwnerID = ownerSource.ownerID,
                   let sourceGroupID = ownerSource.groupID
             else {

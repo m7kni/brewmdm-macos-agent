@@ -2,8 +2,8 @@
 #
 # The point of this file is CodeRabbit: SwiftLint is one of its built-in
 # analysers, and without a config in the repo root it has nothing to apply, so
-# review carried no Swift linting at all. It is NOT yet wired into CI — see the
-# backlog task for that.
+# review carried no Swift linting at all. CI holds the current whole-tree count
+# as a regression baseline while this backlog is paid down.
 #
 # THRESHOLDS ARE SIZED TO THIS CODEBASE AS IT STANDS, deliberately loose. 239
 # Swift files, ~86k lines, never linted. Dropping in the thresholds used by
@@ -12,12 +12,14 @@
 # current p99 so only genuine outliers surface; tighten them as the codebase is
 # brought down to them, rather than the other way round.
 #
-# Measured when this file was written — Sources file length p50 226, p90 770,
-# p95 989, p99 1449, max 1876. Line length p95 85, p99 103, p999 176, max 632.
-# Against the tree as committed this config yields 213 violations, 54 of them
-# errors, down from 367 before the layout rules were disabled. Nothing enforces
-# that count yet: CodeRabbit only comments on changed lines, and CI does not run
-# SwiftLint at all. Treat a rising count as a regression once CI does.
+# Measured on 2026-08-19 — Sources file length p50 226, p90 770, p95 989, p99
+# 1449, max 1876. The four source outliers above 1,100 lines and the two types
+# above 1,100 body lines remain tracked as splitting work; until that happens,
+# the thresholds can only step down to 1,100/1,900 and 750/1,100 honestly.
+# Line length moves to 190/350: its current 632-character test fixture is an
+# explicit outlier, not a reason to leave the whole codebase at 200/400.
+# The 2026-08-19 baseline is 234 violations (71 errors) across Sources and
+# Tests; CI accepts no increase.
 
 excluded:
   - .build
@@ -28,6 +30,9 @@ excluded:
   - backlog
 
 disabled_rules:
+  # Formatter decision, 2026-08-19: do not adopt one in this change. It would
+  # reformat an unbounded existing backlog, so keep layout rules disabled until
+  # a formatter can be introduced with an intentional migration.
   # Whitespace and collection layout are not enforced here — there is no
   # formatter in CI, so these would fire constantly with nothing to fix them.
   - closure_parameter_position
@@ -45,18 +50,18 @@ disabled_rules:
   - multiple_closures_with_trailing_closure
 
 line_length:
-  warning: 200
-  error: 400
+  warning: 190
+  error: 350
   ignores_comments: true
   ignores_urls: true
 
 file_length:
-  warning: 1200
-  error: 2000
+  warning: 1100
+  error: 1900
 
 type_body_length:
-  warning: 800
-  error: 1200
+  warning: 750
+  error: 1100
 
 function_body_length:
   warning: 120
