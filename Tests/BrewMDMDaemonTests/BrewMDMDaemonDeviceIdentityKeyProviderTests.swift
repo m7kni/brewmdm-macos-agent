@@ -33,10 +33,10 @@ struct BrewMDMDaemonDeviceIdentityKeyProviderTests {
         let key = try await provider.loadOrCreateSigningKey()
         let message = Data("daemon-root-helper-boundary".utf8)
 
-        _ = try await key.sign(message, purpose: .endpointLogBatchV1)
+        _ = try await key.sign(message, purpose: .deviceEnrollmentCommitmentV1)
 
         #expect(signer.signedMessages == [message])
-        #expect(signer.purposes == [.endpointLogBatchV1])
+        #expect(signer.purposes == [.deviceEnrollmentCommitmentV1])
     }
 }
 

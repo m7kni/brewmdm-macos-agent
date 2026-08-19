@@ -3,11 +3,11 @@ id: BMA-0040
 title: >-
   Decide whether the immutable enrolment binding needs a keyed integrity tag
   rather than an unkeyed SHA-256
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-19 14:01'
-updated_date: '2026-08-19 15:30'
+updated_date: '2026-08-19 18:22'
 labels:
   - security
 dependencies: []
@@ -46,6 +46,8 @@ Wave 48 decision plan:
 1. Threat-model replacement of enrollment-binding.v3 by local root against the existing machine-authority comparison and root-helper signing-only boundary.
 2. Decide keyed versus unkeyed, recording the exact attacker capability the choice addresses.
 3. If unkeyed, document the deliberate corruption-only checksum in BrewMDMEnrollmentBindingStore.swift; if keyed would be required, record why implementation is not undertaken in this judgement lane and the real-endpoint migration ceremony it would require.
+
+Wave 49 implementation plan: add fail-first refusal tests for the v3 recomputed-unkeyed-SHA substitution, wrong key, malformed signature, replay and domain separation; implement a domain-separated v4 signed frame verified before field decode and machine-authority comparison using only the existing root-helper signing service and purpose; prove genuine v2-to-v4 and v3-to-v4 migration; run focused tests and leave the signed-package/two-endpoint ceremony parked as assistant-owned live work outside this wave.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -60,6 +62,8 @@ Threat model answered: defend against unauthorised same-UID state substitution w
 Decision: replace the unkeyed v3 corruption checksum with a domain-separated v4 signature verified before field decode and before the machine-authority comparison. Keep private-key custody in the existing root helper and reuse only the existing signing-only Mach service/purpose; add no Mach service, privilege path, signing purpose or Secure Enclave path.
 
 Not implemented in this judgement lane because the real change necessarily spans `Sources/BrewMDMDaemon/BrewMDMEnrollmentBindingStore.swift`, custodian/signing integration and tests beyond the lane's one-file ownership, plus a signed package, genuine v2/v3 migration proof and deliberate re-enrolment of both lab endpoints. Resume boundary: implement and test the v4 frame, including refusal of BMA-0038's recomputed-SHA forgery at decode, wrong-key/malformed-signature/replay/domain-separation cases and genuine v2/v3 migration; then package and perform the authorised live ceremony in a later run.
+
+Wave 49 implementation, 2026-08-19 — v4 keyed binding landed locally. The binding store now writes a domain-separated P-256 signed v4 frame and verifies the signature before field decode and before machine-authority comparison. Private-key custody remains in the existing root helper through the existing signing-only Mach service and deviceEnrollmentCommitmentV1 purpose; no new service, purpose, Keychain path, privilege path or Secure Enclave branch was added. Witnessed RED: the recomputed-unkeyed-SHA v3 substitution decoded before the change. GREEN after implementation and review repair: 91/91 tests across BrewMDMEnrollmentBindingStoreTests, BrewMDMEnrollmentCustodianTests, BrewMDMDaemonDeviceIdentityKeyProviderTests, DurableReadFIFOTests and HomebrewRemoteOperationCompositionTests. Refusals cover wrong key, malformed signature, replay over a changed body and domain mismatch; genuine v2-to-v4 and v3-to-v4 re-enrolment are proven in the production-shaped custodian tests. CodeRabbit used the m7kni plan and raised one major abstraction-boundary finding; the custodian now obtains the signing message through BrewMDMEnrollmentBindingStoring and reuses one derived public key, after which the same 91/91 suite passed. The signed-package and two-endpoint live ceremony remains deliberately unrun and is the assistant-owned resume boundary; no endpoint or production mutation occurred.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

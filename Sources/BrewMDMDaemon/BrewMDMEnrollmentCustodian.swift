@@ -514,7 +514,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             let fingerprint = try await Self.fingerprint(signingKey)
 
             do {
-                let binding = try bindingStore.read()
+                let binding = try bindingStore.read(
+                    verifyingWith: try await signingKey.publicKeyX963()
+                )
                 try Self.requireCurrentPlatformPrefix(binding)
                 guard binding.origin == configuration.origin.url.absoluteString,
                       binding.keyFingerprint == fingerprint
@@ -614,7 +616,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         do {
             let configuration = try configurationReader.read()
             let signingKey = try await keyProvider.loadOrCreateSigningKey()
-            let binding = try bindingStore.read()
+            let binding = try bindingStore.read(
+                verifyingWith: try await signingKey.publicKeyX963()
+            )
             try Self.requireCurrentPlatformPrefix(binding)
             guard binding.origin == configuration.origin.url.absoluteString,
                   binding.keyFingerprint == (try await Self.fingerprint(signingKey))
@@ -642,7 +646,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         do {
             let configuration = try configurationReader.read()
             let signingKey = try await keyProvider.loadOrCreateSigningKey()
-            let binding = try bindingStore.read()
+            let binding = try bindingStore.read(
+                verifyingWith: try await signingKey.publicKeyX963()
+            )
             try Self.requireCurrentPlatformPrefix(binding)
             guard binding.origin == configuration.origin.url.absoluteString,
                   binding.keyFingerprint == (try await Self.fingerprint(signingKey))
@@ -818,7 +824,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     platform: result.platformPrefix.platform,
                     homebrewPrefix: result.platformPrefix.homebrewPrefix
                 )
-                try await persistBinding(binding)
+                try await persistBinding(binding, signingKey: signingKey)
                 if let session = result.sessionCredential {
                     activeSession = session
                 } else {
@@ -833,16 +839,30 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private func persistBinding(_ binding: BrewMDMEnrollmentBinding) async throws {
+    private func persistBinding(
+        _ binding: BrewMDMEnrollmentBinding,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws {
+        let publicKey = try await signingKey.publicKeyX963()
         while true {
             do {
-                try bindingStore.persist(binding)
+                let signature = try await signingKey.sign(
+                    bindingStore.signingMessage(for: binding),
+                    purpose: .deviceEnrollmentCommitmentV1
+                )
+                try bindingStore.persist(
+                    binding,
+                    signature: signature,
+                    verifyingWith: publicKey
+                )
                 return
             } catch is CancellationError {
                 throw CancellationError()
             } catch BrewMDMEnrollmentBindingError.persistence {
                 do {
-                    let published = try bindingStore.read()
+                    let published = try bindingStore.read(
+                        verifyingWith: publicKey
+                    )
                     guard published == binding else {
                         throw BrewMDMEnrollmentBindingError.conflict
                     }

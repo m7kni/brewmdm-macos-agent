@@ -17,7 +17,9 @@ struct DurableReadFIFOTests {
             expectedGroupID: getegid()
         )
 
-        let result = try probeDaemonFIFO(fifo) { _ = try store.read() }
+        let result = try probeDaemonFIFO(fifo) {
+            _ = try store.read(verifyingWith: Data())
+        }
 
         expectDaemonFIFO(result, rejects: BrewMDMEnrollmentBindingError.unsafeRecord)
         try fixture.expectFIFO(at: fifo)

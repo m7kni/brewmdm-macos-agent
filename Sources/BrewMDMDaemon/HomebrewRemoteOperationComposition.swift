@@ -357,7 +357,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         let policyRefresher = HomebrewRemotePolicyRefresher(
             custodian: custodian,
             bindingStore: bindingStore,
-            store: policyStore
+            store: policyStore,
+            keyProvider: keyProvider
         )
         let adapter = HomebrewContainmentRemoteOperationAdapter(
             invocationGate: invocationGate,
@@ -793,9 +794,9 @@ package struct HomebrewRemoteTargetBindingProvider:
     package func currentTargetBinding() async throws
         -> HomebrewContainmentRemoteTargetBinding
     {
-        let binding = try bindingStore.read()
         let signingKey = try await keyProvider.loadOrCreateSigningKey()
         let publicKey = try await signingKey.publicKeyX963()
+        let binding = try bindingStore.read(verifyingWith: publicKey)
         guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               publicKey.first == 0x04,
               (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil
@@ -835,9 +836,9 @@ private struct HomebrewRemotePolicyProvider:
     }
 
     func enforcementContext() async throws -> PolicyEnforcementContext {
-        let binding = try bindingStore.read()
         let signingKey = try await keyProvider.loadOrCreateSigningKey()
         let publicKey = try await signingKey.publicKeyX963()
+        let binding = try bindingStore.read(verifyingWith: publicKey)
         guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               publicKey.first == 0x04,
               (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil,
@@ -857,13 +858,17 @@ private struct HomebrewRemotePolicyRefresher:
     let custodian: BrewMDMEnrollmentCustodian
     let bindingStore: any BrewMDMEnrollmentBindingStoring
     let store: DarwinAtomicPolicyTrustStore
+    let keyProvider: any DeviceIdentityKeyProvider
 
     func refresh() async throws {
         _ = try await refreshAndReturnAcceptance()
     }
 
     func refreshAndReturnAcceptance() async throws -> PolicyTrustAcceptance {
-        let binding = try bindingStore.read()
+        let signingKey = try await keyProvider.loadOrCreateSigningKey()
+        let binding = try bindingStore.read(
+            verifyingWith: try await signingKey.publicKeyX963()
+        )
         let origin = try await custodian.reportingOrigin()
         let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
         let acknowledgementReporter = PolicyApplicationAcknowledgementReporter(

@@ -106,21 +106,37 @@ package enum BrewMDMEnrollmentBindingError: Error, Equatable, Sendable {
 }
 
 package protocol BrewMDMEnrollmentBindingStoring: Sendable {
-    func read() throws -> BrewMDMEnrollmentBinding
-    func persist(_ binding: BrewMDMEnrollmentBinding) throws
+    func signingMessage(for binding: BrewMDMEnrollmentBinding) throws -> Data
+    func read(verifyingWith publicKeyX963: Data) throws -> BrewMDMEnrollmentBinding
+    func persist(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature: Data,
+        verifyingWith publicKeyX963: Data
+    ) throws
+}
+
+package extension BrewMDMEnrollmentBindingStoring {
+    func signingMessage(for binding: BrewMDMEnrollmentBinding) throws -> Data {
+        try DarwinBrewMDMEnrollmentBindingStore.signingMessage(for: binding)
+    }
 }
 
 package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindingStoring,
     @unchecked Sendable
 {
     private static let productionDirectory = "/private/var/db/brewmdm"
-    private static let bindingName = "enrollment-binding.v3"
+    private static let bindingName = "enrollment-binding.v4"
+    private static let legacyV3BindingName = "enrollment-binding.v3"
     private static let legacyV2BindingName = "enrollment-binding.v2"
     private static let legacyV1BindingName = "enrollment-binding.v1"
-    private static let temporaryName = ".enrollment-binding.v3.tmp"
-    private static let lockName = ".enrollment-binding.v3.lock"
-    private static let magic = Data([0x42, 0x4d, 0x42, 0x03])
+    private static let temporaryName = ".enrollment-binding.v4.tmp"
+    private static let lockName = ".enrollment-binding.v4.lock"
+    private static let magic = Data([0x42, 0x4d, 0x42, 0x04])
+    private static let legacyV3Magic = Data([0x42, 0x4d, 0x42, 0x03])
     private static let legacyV2Magic = Data([0x42, 0x4d, 0x42, 0x02])
+    private static let bindingSignatureDomain =
+        Data("brewmdm/enrollment-binding/v4".utf8) + Data([0])
+    private static let signatureBytes = DeviceAuthenticationV2Limits.signatureBytes
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -142,7 +158,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         self.expectedGroupID = expectedGroupID
     }
 
-    package func read() throws -> BrewMDMEnrollmentBinding {
+    package func read(verifyingWith publicKeyX963: Data) throws -> BrewMDMEnrollmentBinding {
         try withDirectory { directory in
             let descriptor = openat(
                 directory,
@@ -159,6 +175,9 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                     }
                     if try Self.entryExists(Self.legacyV2BindingName, directory: directory) {
                         try validateLegacyV2(directory: directory)
+                    }
+                    if try Self.entryExists(Self.legacyV3BindingName, directory: directory) {
+                        try validateLegacyV3(directory: directory)
                     }
                     throw BrewMDMEnrollmentBindingError.absent
                 }
@@ -192,21 +211,29 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 }
                 data.append(buffer, count: count)
             }
-            return try Self.decode(data)
+            return try Self.decode(data, verifyingWith: publicKeyX963)
         }
     }
 
-    package func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+    package func persist(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature: Data,
+        verifyingWith publicKeyX963: Data
+    ) throws {
         _ = try binding.validatedPlatformPrefix()
         try withExclusiveLock {
             do {
-                _ = try read()
+                _ = try read(verifyingWith: publicKeyX963)
                 throw BrewMDMEnrollmentBindingError.conflict
             } catch BrewMDMEnrollmentBindingError.absent {
                 // The immutable binding may be created once below.
             }
 
-            let data = try Self.encode(binding)
+            let data = try Self.encode(
+                binding,
+                signature: signature,
+                verifyingWith: publicKeyX963
+            )
             try withDirectory { directory in
                 let descriptor = openat(
                     directory,
@@ -254,7 +281,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 }
                 renamed = true
             }
-            guard try read() == binding else {
+            guard try read(verifyingWith: publicKeyX963) == binding else {
                 throw BrewMDMEnrollmentBindingError.persistence
             }
         }
@@ -310,6 +337,28 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         try Self.validateLegacyV2Encoding(data)
     }
 
+    private func validateLegacyV3(directory: Int32) throws {
+        let descriptor = openat(
+            directory,
+            Self.legacyV3BindingName,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else { throw BrewMDMEnrollmentBindingError.unsafeRecord }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == expectedOwnerID,
+              status.st_gid == expectedGroupID,
+              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+              status.st_size > 0,
+              status.st_size <= DeviceAuthenticationV2Limits.authenticationIngressBytes
+        else {
+            throw BrewMDMEnrollmentBindingError.unsafeRecord
+        }
+        try Self.validateLegacyV3Encoding(Self.readBoundedRecord(descriptor))
+    }
+
     private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
         let descriptor = open(
             directory,
@@ -329,7 +378,25 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         return try body(descriptor)
     }
 
-    private static func encode(_ binding: BrewMDMEnrollmentBinding) throws -> Data {
+    package static func signingMessage(for binding: BrewMDMEnrollmentBinding) throws -> Data {
+        bindingSignatureDomain + (try encodeBody(binding))
+    }
+
+    private static func encode(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature: Data,
+        verifyingWith publicKeyX963: Data
+    ) throws -> Data {
+        let body = try encodeBody(binding)
+        try verify(
+            signature: signature,
+            for: bindingSignatureDomain + body,
+            with: publicKeyX963
+        )
+        return body + signature
+    }
+
+    private static func encodeBody(_ binding: BrewMDMEnrollmentBinding) throws -> Data {
         var body = magic
         try append(binding.origin, to: &body)
         try append(binding.instanceID, to: &body)
@@ -346,21 +413,23 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         let platformPrefix = try binding.validatedPlatformPrefix()
         try append(platformPrefix.platform, to: &body)
         try append(platformPrefix.homebrewPrefix, to: &body)
-        var result = body
-        result.append(contentsOf: SHA256.hash(data: body))
-        return result
+        return body
     }
 
-    private static func decode(_ data: Data) throws -> BrewMDMEnrollmentBinding {
-        guard data.count >= magic.count + DeviceAuthenticationV2Limits.digestBytes else {
+    private static func decode(
+        _ data: Data,
+        verifyingWith publicKeyX963: Data
+    ) throws -> BrewMDMEnrollmentBinding {
+        guard data.count >= magic.count + signatureBytes else {
             throw BrewMDMEnrollmentBindingError.corrupt
         }
-        let digestStart = data.count - DeviceAuthenticationV2Limits.digestBytes
-        let body = data.prefix(digestStart)
-        let digest = data.suffix(DeviceAuthenticationV2Limits.digestBytes)
-        guard Data(SHA256.hash(data: body)) == digest else {
-            throw BrewMDMEnrollmentBindingError.corrupt
-        }
+        let signatureStart = data.count - signatureBytes
+        let body = data.prefix(signatureStart)
+        try verify(
+            signature: Data(data.suffix(signatureBytes)),
+            for: bindingSignatureDomain + body,
+            with: publicKeyX963
+        )
         var index = 0
         guard try take(magic.count, from: body, index: &index) == magic else {
             throw BrewMDMEnrollmentBindingError.corrupt
@@ -401,6 +470,75 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             throw BrewMDMEnrollmentBindingError.corrupt
         }
         guard index == body.count else { throw BrewMDMEnrollmentBindingError.corrupt }
+        do {
+            return try BrewMDMEnrollmentBinding(
+                origin: origin,
+                instanceID: instanceID,
+                deviceID: deviceID,
+                keyID: keyID,
+                keyFingerprint: fingerprint,
+                deviceAuthorityVersion: deviceAuthorityVersion,
+                expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
+                platform: platform,
+                homebrewPrefix: homebrewPrefix
+            )
+        } catch {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+    }
+
+    private static func verify(signature: Data, for message: Data, with publicKeyX963: Data) throws {
+        guard let publicKey = try? P256.Signing.PublicKey(x963Representation: publicKeyX963),
+              let signature = try? P256.Signing.ECDSASignature(rawRepresentation: signature),
+              publicKey.isValidSignature(signature, for: message)
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+    }
+
+    private static func validateLegacyV3Encoding(_ data: Data) throws {
+        guard data.count >= legacyV3Magic.count + DeviceAuthenticationV2Limits.digestBytes else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        let digestStart = data.count - DeviceAuthenticationV2Limits.digestBytes
+        let body = data.prefix(digestStart)
+        guard Data(SHA256.hash(data: body)) == data.suffix(DeviceAuthenticationV2Limits.digestBytes)
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        var index = 0
+        guard try take(legacyV3Magic.count, from: body, index: &index) == legacyV3Magic else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        _ = try decodeLegacyV3Body(body, index: &index)
+    }
+
+    private static func decodeLegacyV3Body(
+        _ body: Data.SubSequence,
+        index: inout Int
+    ) throws -> BrewMDMEnrollmentBinding {
+        guard let origin = String(data: try takeField(from: body, index: &index), encoding: .utf8),
+              let instanceID = String(data: try takeField(from: body, index: &index), encoding: .utf8),
+              let deviceID = String(data: try takeField(from: body, index: &index), encoding: .utf8),
+              let keyID = String(data: try takeField(from: body, index: &index), encoding: .utf8)
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        let fingerprint = try takeField(from: body, index: &index)
+        let deviceAuthorityVersion = try takeIntegerField(from: body, index: &index)
+        let epochPresence = try takeField(from: body, index: &index)
+        let expectedPolicyKeyEpoch: UInt64?
+        switch epochPresence {
+        case Data([0]): expectedPolicyKeyEpoch = nil
+        case Data([1]): expectedPolicyKeyEpoch = try takeIntegerField(from: body, index: &index)
+        default: throw BrewMDMEnrollmentBindingError.corrupt
+        }
+        guard let platform = String(data: try takeField(from: body, index: &index), encoding: .utf8),
+              let homebrewPrefix = String(data: try takeField(from: body, index: &index), encoding: .utf8),
+              index == body.count
+        else {
+            throw BrewMDMEnrollmentBindingError.corrupt
+        }
         do {
             return try BrewMDMEnrollmentBinding(
                 origin: origin,

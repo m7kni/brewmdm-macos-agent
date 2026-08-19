@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Darwin
 import Foundation
 import Testing
@@ -12,16 +13,16 @@ struct BrewMDMEnrollmentBindingStoreTests {
         let fixture = try BindingStoreFixture()
         let binding = try fixture.binding()
 
-        try fixture.store().persist(binding)
+        try fixture.persist(binding)
 
-        #expect(try fixture.store().read() == binding)
-        let persistedBinding = try fixture.store().read()
+        #expect(try fixture.read() == binding)
+        let persistedBinding = try fixture.read()
         let platform: String = persistedBinding.platform
         let homebrewPrefix: String = persistedBinding.homebrewPrefix
         #expect(platform == "macos")
         #expect(homebrewPrefix == "/opt/homebrew")
         let persisted = try Data(contentsOf: fixture.bindingURL)
-        #expect(persisted.prefix(4) == Data([0x42, 0x4d, 0x42, 0x03]))
+        #expect(persisted.prefix(4) == Data([0x42, 0x4d, 0x42, 0x04]))
         #expect(!persisted.isEmpty)
         #expect(!String(decoding: persisted, as: UTF8.self).contains("claim-secret"))
         #expect(!String(decoding: persisted, as: UTF8.self).contains("bearer-token"))
@@ -31,44 +32,41 @@ struct BrewMDMEnrollmentBindingStoreTests {
     func refusesBindingChanges() throws {
         let fixture = try BindingStoreFixture()
         let binding = try fixture.binding()
-        let store = fixture.store()
-        try store.persist(binding)
+        try fixture.persist(binding)
 
         #expect(throws: BrewMDMEnrollmentBindingError.conflict) {
-            try store.persist(binding)
+            try fixture.persist(binding)
         }
         #expect(throws: BrewMDMEnrollmentBindingError.conflict) {
-            try store.persist(fixture.binding(
+            try fixture.persist(fixture.binding(
                 platform: "linux",
                 homebrewPrefix: "/home/linuxbrew/.linuxbrew"
             ))
         }
-        #expect(try store.read() == binding)
+        #expect(try fixture.read() == binding)
     }
 
-    @Test("an exact pre-change v2 remains untouched while authenticated state creates v3")
-    func preservesLegacyV2AndCreatesV3() throws {
+    @Test("an exact pre-change v2 remains untouched while authenticated state creates v4")
+    func preservesLegacyV2AndCreatesV4() throws {
         let fixture = try BindingStoreFixture()
         let legacyURL = fixture.directory.appending(path: "enrollment-binding.v2")
-        let v3URL = fixture.directory.appending(path: "enrollment-binding.v3")
+        let v4URL = fixture.directory.appending(path: "enrollment-binding.v4")
         let legacy = try #require(Data(base64Encoded: preChangeV2BindingBase64))
         #expect(legacy.prefix(4) == Data([0x42, 0x4d, 0x42, 0x02]))
         try legacy.write(to: legacyURL)
         #expect(chmod(legacyURL.path, S_IRUSR | S_IWUSR) == 0)
-        let store = fixture.store()
-
         #expect(throws: BrewMDMEnrollmentBindingError.absent) {
-            _ = try store.read()
+            _ = try fixture.read()
         }
         #expect(try Data(contentsOf: legacyURL) == legacy)
 
         let authenticatedBinding = try fixture.binding()
-        try store.persist(authenticatedBinding)
+        try fixture.persist(authenticatedBinding)
 
-        #expect(try store.read() == authenticatedBinding)
+        #expect(try fixture.read() == authenticatedBinding)
         #expect(try Data(contentsOf: legacyURL) == legacy)
-        let v3 = try Data(contentsOf: v3URL)
-        #expect(v3.prefix(4) == Data([0x42, 0x4d, 0x42, 0x03]))
+        let v4 = try Data(contentsOf: v4URL)
+        #expect(v4.prefix(4) == Data([0x42, 0x4d, 0x42, 0x04]))
     }
 
     @Test("legacy lookup distinguishes confirmed absence from indeterminate failure")
@@ -94,34 +92,96 @@ struct BrewMDMEnrollmentBindingStoreTests {
     @Test("rejects content corruption trailing data and unsafe record metadata")
     func rejectsCorruptOrUnsafeBinding() throws {
         let fixture = try BindingStoreFixture()
-        let store = fixture.store()
-        try store.persist(fixture.binding())
+        try fixture.persist(fixture.binding())
 
         var data = try Data(contentsOf: fixture.bindingURL)
         data[data.startIndex] ^= 0xff
         try data.write(to: fixture.bindingURL)
         #expect(chmod(fixture.bindingURL.path, S_IRUSR | S_IWUSR) == 0)
-        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try store.read() }
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try fixture.read() }
 
         try FileManager.default.removeItem(at: fixture.bindingURL)
-        try store.persist(fixture.binding())
+        try fixture.persist(fixture.binding())
         var trailing = try Data(contentsOf: fixture.bindingURL)
         trailing.append(0)
         try trailing.write(to: fixture.bindingURL)
         #expect(chmod(fixture.bindingURL.path, S_IRUSR | S_IWUSR) == 0)
-        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try store.read() }
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try fixture.read() }
 
         try FileManager.default.removeItem(at: fixture.bindingURL)
-        try store.persist(fixture.binding())
+        try fixture.persist(fixture.binding())
         #expect(chmod(fixture.bindingURL.path, S_IRUSR | S_IWUSR | S_IRGRP) == 0)
-        #expect(throws: BrewMDMEnrollmentBindingError.unsafeRecord) { try store.read() }
+        #expect(throws: BrewMDMEnrollmentBindingError.unsafeRecord) { try fixture.read() }
+    }
+
+    @Test("refuses a v3 binding substitution with a recomputed unkeyed digest")
+    func refusesRecomputedUnkeyedV3Forgery() throws {
+        let fixture = try BindingStoreFixture()
+        var forged = try #require(Data(base64Encoded: legacyV3BindingBase64))
+        let digestStart = forged.count - DeviceAuthenticationV2Limits.digestBytes
+        let body = forged.prefix(digestStart)
+        let deviceID = try #require(body.range(of: Data("123e4567-e89b-42d3-a456-426614174002".utf8)))
+        forged.replaceSubrange(
+            deviceID,
+            with: Data("123e4567-e89b-42d3-a456-426614174099".utf8)
+        )
+        forged.replaceSubrange(
+            digestStart..<forged.endIndex,
+            with: Data(SHA256.hash(data: forged.prefix(digestStart)))
+        )
+        try forged.write(to: fixture.legacyV3URL)
+        #expect(chmod(fixture.legacyV3URL.path, S_IRUSR | S_IWUSR) == 0)
+
+        #expect(throws: BrewMDMEnrollmentBindingError.absent) { try fixture.read() }
+    }
+
+    @Test("refuses a v4 frame under a different root-helper identity")
+    func refusesWrongVerificationKey() throws {
+        let fixture = try BindingStoreFixture()
+        try fixture.persist(fixture.binding())
+        let wrongKey = P256.Signing.PrivateKey().publicKey.x963Representation
+
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) {
+            try fixture.store().read(verifyingWith: wrongKey)
+        }
+    }
+
+    @Test("refuses malformed signatures and signatures replayed over another binding")
+    func refusesMalformedAndReplayedSignatures() throws {
+        let fixture = try BindingStoreFixture()
+        let binding = try fixture.binding()
+        let signature = try fixture.signature(for: binding)
+        var malformed = try fixture.frame(for: binding, signature: signature)
+        malformed.removeLast()
+        try malformed.write(to: fixture.bindingURL)
+        #expect(chmod(fixture.bindingURL.path, S_IRUSR | S_IWUSR) == 0)
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try fixture.read() }
+
+        let substituted = try fixture.binding(deviceID: "123e4567-e89b-42d3-a456-426614174099")
+        try fixture.frame(for: substituted, signature: signature).write(to: fixture.bindingURL)
+        #expect(chmod(fixture.bindingURL.path, S_IRUSR | S_IWUSR) == 0)
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try fixture.read() }
+    }
+
+    @Test("refuses a signature made over a different binding frame domain")
+    func refusesDomainMismatch() throws {
+        let fixture = try BindingStoreFixture()
+        let binding = try fixture.binding()
+        let message = try DarwinBrewMDMEnrollmentBindingStore.signingMessage(for: binding)
+        let body = message.dropFirst(BindingStoreFixture.bindingSignatureDomain.count)
+        let signature = try fixture.sign(
+            Data("brewmdm/other-frame/v1".utf8) + Data([0]) + body
+        )
+        try (Data(body) + signature).write(to: fixture.bindingURL)
+        #expect(chmod(fixture.bindingURL.path, S_IRUSR | S_IWUSR) == 0)
+
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try fixture.read() }
     }
 
     @Test("rejects a symlink in place of the service-owned binding")
     func rejectsSymlink() throws {
         let fixture = try BindingStoreFixture()
-        let store = fixture.store()
-        try store.persist(fixture.binding())
+        try fixture.persist(fixture.binding())
         let replacement = fixture.directory.appending(path: "replacement")
         try FileManager.default.moveItem(at: fixture.bindingURL, to: replacement)
         try FileManager.default.createSymbolicLink(
@@ -129,7 +189,7 @@ struct BrewMDMEnrollmentBindingStoreTests {
             withDestinationURL: replacement
         )
 
-        #expect(throws: BrewMDMEnrollmentBindingError.unsafeRecord) { try store.read() }
+        #expect(throws: BrewMDMEnrollmentBindingError.unsafeRecord) { try fixture.read() }
     }
 
     @Test("binding fields require canonical HTTPS and protocol-sized immutable identities")
@@ -170,16 +230,24 @@ struct BrewMDMEnrollmentBindingStoreTests {
 private let preChangeV2BindingBase64 =
     "Qk1CAgASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABpM0uiVR0+2Mrb7KiPpEaYzRUMq5U4i1gjlIuqiODIG8="
 
+private let legacyV3BindingBase64 =
+    "Qk1CAwASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABAAVtYWNvcwANL29wdC9ob21lYnJld/tnZ7y5Q5beqwqv7fj7wg/W9LxLrzAHbGHaOrbXSYzf"
+
 private final class BindingStoreFixture {
+    static let bindingSignatureDomain =
+        Data("brewmdm/enrollment-binding/v4".utf8) + Data([0])
     let directory: URL
     let bindingURL: URL
+    let legacyV3URL: URL
+    private let signingKey = P256.Signing.PrivateKey()
 
     init() throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(
             path: "brewmdm-enrollment-binding-\(UUID().uuidString)",
             directoryHint: .isDirectory
         )
-        bindingURL = directory.appending(path: "enrollment-binding.v3")
+        bindingURL = directory.appending(path: "enrollment-binding.v4")
+        legacyV3URL = directory.appending(path: "enrollment-binding.v3")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         guard chown(directory.path, geteuid(), getegid()) == 0,
               chmod(directory.path, S_IRWXU) == 0
@@ -198,6 +266,31 @@ private final class BindingStoreFixture {
             expectedOwnerID: geteuid(),
             expectedGroupID: getegid()
         )
+    }
+
+    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+        try store().persist(
+            binding,
+            signature: try signature(for: binding),
+            verifyingWith: signingKey.publicKey.x963Representation
+        )
+    }
+
+    func signature(for binding: BrewMDMEnrollmentBinding) throws -> Data {
+        try sign(DarwinBrewMDMEnrollmentBindingStore.signingMessage(for: binding))
+    }
+
+    func sign(_ message: Data) throws -> Data {
+        try signingKey.signature(for: message).rawRepresentation
+    }
+
+    func frame(for binding: BrewMDMEnrollmentBinding, signature: Data) throws -> Data {
+        let message = try DarwinBrewMDMEnrollmentBindingStore.signingMessage(for: binding)
+        return Data(message.dropFirst(Self.bindingSignatureDomain.count)) + signature
+    }
+
+    func read() throws -> BrewMDMEnrollmentBinding {
+        try store().read(verifyingWith: signingKey.publicKey.x963Representation)
     }
 
     func binding(

@@ -1462,7 +1462,7 @@ private struct FixedInventoryClock: HomebrewInventoryClock {
 private final class CompositionBindingStore:
     BrewMDMEnrollmentBindingStoring, @unchecked Sendable
 {
-    // Omits production descriptor safety, integrity framing, durability,
+    // Omits production descriptor safety, v4 signature verification, durability,
     // immutable replay refusal, and platform-prefix validation. Composition
     // tests provide already validated bindings and assert read orchestration.
     private let lock = NSLock()
@@ -1475,7 +1475,7 @@ private final class CompositionBindingStore:
 
     var readCount: Int { lock.withLock { reads } }
 
-    func read() throws -> BrewMDMEnrollmentBinding {
+    func read(verifyingWith _: Data) throws -> BrewMDMEnrollmentBinding {
         try lock.withLock {
             guard !bindings.isEmpty else { throw BrewMDMEnrollmentBindingError.absent }
             reads += 1
@@ -1483,7 +1483,11 @@ private final class CompositionBindingStore:
         }
     }
 
-    func persist(_: BrewMDMEnrollmentBinding) throws {
+    func persist(
+        _: BrewMDMEnrollmentBinding,
+        signature _: Data,
+        verifyingWith _: Data
+    ) throws {
         throw BrewMDMEnrollmentBindingError.persistence
     }
 }

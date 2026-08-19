@@ -137,7 +137,10 @@ Task {
       transport: transport,
       journal: DarwinPolicyApplicationAcknowledgementJournal.shared
     )
-    let authority = try bindingStore.read().policyBootstrapAuthority()
+    let signingKey = try await deviceIdentityKeyProvider.loadOrCreateSigningKey()
+    let authority = try bindingStore.read(
+      verifyingWith: try await signingKey.publicKeyX963()
+    ).policyBootstrapAuthority()
     let policyRefresh = PolicyRefreshClient(
       sessionAcquirer: custodian,
       transport: transport,

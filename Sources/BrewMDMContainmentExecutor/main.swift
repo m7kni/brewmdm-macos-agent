@@ -237,10 +237,13 @@ enum BrewMDMContainmentExecutorMain {
     }
 
     private static func validatedIdentity() async throws -> ContainmentIdentity {
-        let binding = try DarwinBrewMDMEnrollmentBindingStore().read()
         let signingKey = try await DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
             .loadOrCreateSigningKey()
-        guard Data(SHA256.hash(data: try await signingKey.publicKeyX963()))
+        let publicKey = try await signingKey.publicKeyX963()
+        let binding = try DarwinBrewMDMEnrollmentBindingStore().read(
+            verifyingWith: publicKey
+        )
+        guard Data(SHA256.hash(data: publicKey))
             == binding.keyFingerprint
         else {
             throw ContainmentCompositionError.unavailable

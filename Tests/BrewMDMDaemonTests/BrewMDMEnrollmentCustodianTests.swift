@@ -70,19 +70,20 @@ struct BrewMDMEnrollmentCustodianTests {
         )))
     }
 
-    @Test("authenticated enrollment preserves legacy v2 and establishes v3 authority")
-    func reenrollsLegacyV2IntoV3() async throws {
+    @Test("authenticated enrollment preserves legacy v2 and establishes v4 authority")
+    func reenrollsLegacyV2IntoV4() async throws {
         let legacyFixture = try LegacyV2EnrollmentDirectoryFixture()
         let legacyBytes = try #require(Data(base64Encoded: legacyV2BindingBase64))
         try legacyBytes.write(to: legacyFixture.legacyURL)
         #expect(chmod(legacyFixture.legacyURL.path, S_IRUSR | S_IWUSR) == 0)
+        let signingKey = SigningKeyFixture()
         let pending = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP",
             completionResults: [.success(try issuedResult())]
         )
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(try configuration()),
-            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            keyProvider: KeyProviderFixture(signingKey),
             enrollmentStarter: EnrollmentStarterFixture([pending]),
             bindingStore: legacyFixture.store,
             sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
@@ -92,10 +93,41 @@ struct BrewMDMEnrollmentCustodianTests {
 
         try await custodian.establishSession()
 
-        #expect(try legacyFixture.store.read().platform == "macos")
-        #expect(try legacyFixture.store.read().homebrewPrefix == "/opt/homebrew")
+        let persisted = try legacyFixture.store.read(
+            verifyingWith: try await signingKey.publicKeyX963()
+        )
+        #expect(persisted.platform == "macos")
+        #expect(persisted.homebrewPrefix == "/opt/homebrew")
         #expect(try Data(contentsOf: legacyFixture.legacyURL) == legacyBytes)
-        #expect(FileManager.default.fileExists(atPath: legacyFixture.v3URL.path))
+        #expect(FileManager.default.fileExists(atPath: legacyFixture.v4URL.path))
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("authenticated enrollment preserves legacy v3 and establishes v4 authority")
+    func reenrollsLegacyV3IntoV4() async throws {
+        let legacyFixture = try LegacyV2EnrollmentDirectoryFixture()
+        let legacyBytes = try #require(Data(base64Encoded: legacyV3BindingBase64))
+        try legacyBytes.write(to: legacyFixture.legacyV3URL)
+        #expect(chmod(legacyFixture.legacyV3URL.path, S_IRUSR | S_IWUSR) == 0)
+        let signingKey = SigningKeyFixture()
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [.success(try issuedResult())]
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([pending]),
+            bindingStore: legacyFixture.store,
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(try Data(contentsOf: legacyFixture.legacyV3URL) == legacyBytes)
+        #expect(FileManager.default.fileExists(atPath: legacyFixture.v4URL.path))
         #expect(await custodian.hasActiveSession())
     }
 
@@ -996,10 +1028,14 @@ private let keyID = "123e4567-e89b-42d3-a456-426614174003"
 private let legacyV2BindingBase64 =
     "Qk1CAgASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABpM0uiVR0+2Mrb7KiPpEaYzRUMq5U4i1gjlIuqiODIG8="
 
+private let legacyV3BindingBase64 =
+    "Qk1CAwASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABAAVtYWNvcwANL29wdC9ob21lYnJld/tnZ7y5Q5beqwqv7fj7wg/W9LxLrzAHbGHaOrbXSYzf"
+
 private final class LegacyV2EnrollmentDirectoryFixture {
     let directory: URL
     let legacyURL: URL
-    let v3URL: URL
+    let legacyV3URL: URL
+    let v4URL: URL
     let store: DarwinBrewMDMEnrollmentBindingStore
 
     init() throws {
@@ -1012,7 +1048,8 @@ private final class LegacyV2EnrollmentDirectoryFixture {
         )
         directory = createdDirectory
         legacyURL = createdDirectory.appending(path: "enrollment-binding.v2")
-        v3URL = createdDirectory.appending(path: "enrollment-binding.v3")
+        legacyV3URL = createdDirectory.appending(path: "enrollment-binding.v3")
+        v4URL = createdDirectory.appending(path: "enrollment-binding.v4")
         try FileManager.default.createDirectory(
             at: createdDirectory,
             withIntermediateDirectories: false
@@ -1171,9 +1208,9 @@ private actor ConcurrentAcquisitionKeyProviderFixture: DeviceIdentityKeyProvider
 }
 
 private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unchecked Sendable {
-    // Omits the production store's descriptor safety, integrity framing,
+    // Omits the production store's descriptor safety, v4 signature verification,
     // durability, and replay refusal. Tests using it assert orchestration only;
-    // replay and immutable rebinding are covered against the real store.
+    // frame refusal and immutable rebinding are covered against the real store.
     private let lock = NSLock()
     private var stored: BrewMDMEnrollmentBinding?
 
@@ -1183,14 +1220,18 @@ private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unche
         lock.withLock { stored }
     }
 
-    func read() throws -> BrewMDMEnrollmentBinding {
+    func read(verifyingWith _: Data) throws -> BrewMDMEnrollmentBinding {
         try lock.withLock {
             guard let stored else { throw BrewMDMEnrollmentBindingError.absent }
             return stored
         }
     }
 
-    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+    func persist(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature _: Data,
+        verifyingWith _: Data
+    ) throws {
         try lock.withLock {
             if let stored, stored != binding { throw BrewMDMEnrollmentBindingError.conflict }
             stored = binding
@@ -1209,14 +1250,18 @@ private final class AmbiguousBindingStoreFixture: BrewMDMEnrollmentBindingStorin
 
     var persistCount: Int { lock.withLock { persists } }
 
-    func read() throws -> BrewMDMEnrollmentBinding {
+    func read(verifyingWith _: Data) throws -> BrewMDMEnrollmentBinding {
         try lock.withLock {
             guard let stored else { throw BrewMDMEnrollmentBindingError.absent }
             return stored
         }
     }
 
-    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+    func persist(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature _: Data,
+        verifyingWith _: Data
+    ) throws {
         lock.withLock {
             persists += 1
             stored = binding
@@ -1236,14 +1281,18 @@ private final class AbsentThenSuccessfulBindingStoreFixture: BrewMDMEnrollmentBi
 
     var persistCount: Int { lock.withLock { persists } }
 
-    func read() throws -> BrewMDMEnrollmentBinding {
+    func read(verifyingWith _: Data) throws -> BrewMDMEnrollmentBinding {
         try lock.withLock {
             guard let stored else { throw BrewMDMEnrollmentBindingError.absent }
             return stored
         }
     }
 
-    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+    func persist(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature _: Data,
+        verifyingWith _: Data
+    ) throws {
         try lock.withLock {
             persists += 1
             if persists == 1 { throw BrewMDMEnrollmentBindingError.persistence }
@@ -1267,14 +1316,18 @@ private final class FailedPersistenceReadbackFixture: BrewMDMEnrollmentBindingSt
 
     var persistCount: Int { lock.withLock { persists } }
 
-    func read() throws -> BrewMDMEnrollmentBinding {
+    func read(verifyingWith _: Data) throws -> BrewMDMEnrollmentBinding {
         try lock.withLock {
             guard persists > 0 else { throw BrewMDMEnrollmentBindingError.absent }
             return try readback.get()
         }
     }
 
-    func persist(_ binding: BrewMDMEnrollmentBinding) throws {
+    func persist(
+        _ binding: BrewMDMEnrollmentBinding,
+        signature _: Data,
+        verifyingWith _: Data
+    ) throws {
         lock.withLock { persists += 1 }
         throw BrewMDMEnrollmentBindingError.persistence
     }
