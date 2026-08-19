@@ -26,7 +26,7 @@ Packaging/test-package-skeleton-protocol-root.test.sh
 Scripts/test-brew-command-path-shim.sh
 Installer/test-brewmdm-uninstall.sh
 Installer/test-service-bootstrap.sh
-swift test --no-parallel
+Scripts/run-swift-test-with-progress.sh swift test --no-parallel
 swift build -c release
 # Against the built article, not the manifest: the compiled binary is the only
 # thing that knows which variant branch it actually took (macos-agent#47, #48).
