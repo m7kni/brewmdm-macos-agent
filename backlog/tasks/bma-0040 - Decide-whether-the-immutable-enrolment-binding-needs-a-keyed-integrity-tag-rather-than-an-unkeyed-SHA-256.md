@@ -3,11 +3,11 @@ id: BMA-0040
 title: >-
   Decide whether the immutable enrolment binding needs a keyed integrity tag
   rather than an unkeyed SHA-256
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-19 14:01'
-updated_date: '2026-08-19 18:22'
+updated_date: '2026-08-19 18:37'
 labels:
   - security
 dependencies: []
@@ -30,13 +30,13 @@ Do not treat the live forgery as an exploit report. It was a deliberate test of 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A written decision records whether the binding's integrity tag stays unkeyed or becomes keyed, and states which threat model that choice answers
-- [ ] #2 If keyed: the key is held by the root helper within its existing signing-only boundary, no new mach service or privilege path is added, and a test proves a binding forged with a recomputed unkeyed digest is refused at decode rather than at the platform/prefix comparison
+- [x] #2 If keyed: the key is held by the root helper within its existing signing-only boundary, no new mach service or privilege path is added, and a test proves a binding forged with a recomputed unkeyed digest is refused at decode rather than at the platform/prefix comparison
 - [ ] #3 If unkeyed is kept: the reasoning is recorded in the store's own source so the next reader does not re-open it, and BMA-0038's live finding is cited
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -64,10 +64,14 @@ Decision: replace the unkeyed v3 corruption checksum with a domain-separated v4 
 Not implemented in this judgement lane because the real change necessarily spans `Sources/BrewMDMDaemon/BrewMDMEnrollmentBindingStore.swift`, custodian/signing integration and tests beyond the lane's one-file ownership, plus a signed package, genuine v2/v3 migration proof and deliberate re-enrolment of both lab endpoints. Resume boundary: implement and test the v4 frame, including refusal of BMA-0038's recomputed-SHA forgery at decode, wrong-key/malformed-signature/replay/domain-separation cases and genuine v2/v3 migration; then package and perform the authorised live ceremony in a later run.
 
 Wave 49 implementation, 2026-08-19 — v4 keyed binding landed locally. The binding store now writes a domain-separated P-256 signed v4 frame and verifies the signature before field decode and before machine-authority comparison. Private-key custody remains in the existing root helper through the existing signing-only Mach service and deviceEnrollmentCommitmentV1 purpose; no new service, purpose, Keychain path, privilege path or Secure Enclave branch was added. Witnessed RED: the recomputed-unkeyed-SHA v3 substitution decoded before the change. GREEN after implementation and review repair: 91/91 tests across BrewMDMEnrollmentBindingStoreTests, BrewMDMEnrollmentCustodianTests, BrewMDMDaemonDeviceIdentityKeyProviderTests, DurableReadFIFOTests and HomebrewRemoteOperationCompositionTests. Refusals cover wrong key, malformed signature, replay over a changed body and domain mismatch; genuine v2-to-v4 and v3-to-v4 re-enrolment are proven in the production-shaped custodian tests. CodeRabbit used the m7kni plan and raised one major abstraction-boundary finding; the custodian now obtains the signing message through BrewMDMEnrollmentBindingStoring and reuses one derived public key, after which the same 91/91 suite passed. The signed-package and two-endpoint live ceremony remains deliberately unrun and is the assistant-owned resume boundary; no endpoint or production mutation occurred.
+
+Exact-commit local gate: Scripts/check.sh ran from a clean detached worktree at 37ec67c with a real temporary protocol checkout at pinned revision 1b8999df67e7f45f3a2b829b042a6509a9a9949d; complete repository gate passed with EXIT=0. The first two invocations exposed dependency-shape preconditions only (no cached protocol checkout, then an archive without git identity); neither was claimed as a product pass.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 48 decision: KEYED for the same-UID substitution threat. The prior local-root-only premise was WRONG: the immediate service home and binding are owned by brewmdm, so same-UID code can replace the record without controlling signed binaries or the root helper. AC #1 is complete. AC #2 remains open because a v4 domain-separated signed frame, custodian/signing integration, refusal tests, genuine v2/v3 migration, protected packaging and deliberate two-endpoint re-enrolment were intentionally not implemented in this judgement lane. Resume from the detailed implementation note; add no Mach service, privilege path, signing purpose or Secure Enclave path.
+
+Wave 49 supersedes the Wave 48 implementation boundary: v4 is implemented and AC #2 is now complete. Source proof: domain-separated P-256 verification precedes field decode and all production consumers use the existing root-helper-held public key; no new Mach service, signing purpose, privilege path, Keychain path or Secure Enclave branch exists. Test proof: witnessed recomputed-SHA RED, then 91/91 focused GREEN including wrong-key, malformed-signature, replay, domain and v2/v3 migration cases. Gate proof: clean exact-commit Scripts/check.sh passed at 37ec67c433a261b234ff6bcdb3afb28f40252e1c with EXIT=0. CI proof: run 32287085635 completed successfully at that exact SHA. Live proof remains intentionally absent: no package was installed and neither endpoint was re-enrolled; resume with the separately authorised signed-package/two-endpoint ceremony.
 <!-- SECTION:FINAL_SUMMARY:END -->
