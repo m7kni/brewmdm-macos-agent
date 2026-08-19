@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-18 23:01'
+updated_date: '2026-08-19 08:10'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `1acb154`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `9c20734`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -134,10 +134,23 @@ safety.
   needed. Before committing anything unrelated in such a tree, unstage deliberately or use an explicit
   pathspec (`git commit -m '...' -- <path>`), then re-check `git status`. Prefer leaving parked WIP
   unstaged for exactly this reason, and say in the report which state you left it in.
-- Host fence: do not touch any host that is not the two lab VMs, the staging host or the signing Mac.
-  **Never the operator's second Mac** — it hosts nothing in this system and reaching it is always a
-  mistake. The aliases are in the ssh config; they are kept here because a fence written as "the
-  operator's other laptop" cannot be obeyed.
+- Host fence, **expressed as an allowlist of ssh aliases — corrected 2026-08-19**. Touch only
+  `macos26`, `macos27`, the staging host, and `mbp14`. Any other host, including any other Mac, is
+  out of scope; widening the fence takes an explicit authorisation naming the alias.
+  - **`mbp14` is permitted and is three things at once**: the signing Mac, the `macos-mbp14`
+    self-hosted CI runner host, and the UTM/Virtualization host for both lab VMs. The lab VMs live
+    **only** on its internal network, so `ProxyJump mbp14` is the *only* route to them — the ssh
+    config says so at the `macos26`/`macos27` blocks. A fence that reads as forbidding it makes the
+    lab guests unreachable.
+  - **This bullet previously read "Never the operator's second Mac — it hosts nothing in this
+    system", and that phrasing does not resolve to a host.** There are at least three Macs
+    (`mbp16`, `mbp14`, `gfmbp`); `mbp14` is load-bearing as above, and `gfmbp` is the named subject
+    of the `environments` task "Add two Tart macOS VM runner slots on gfmbp", so it does not host
+    nothing either. The old wording therefore pointed at no verifiable alias while sitting next to a
+    permitted host it could easily be mistaken for. An allowlist cannot have that failure mode,
+    which is why the fence is now written as one. The doc's own reasoning already said a fence
+    written as "the operator's other laptop" cannot be obeyed; the fix is to stop writing the
+    prohibition and write the permission.
 - **Never claim a result the run did not prove.** Separate proven from not proven, explicitly, every
   time.
 
@@ -149,6 +162,22 @@ A lane that tries these burns hours or builds something thrown away.
   signs, notarises and staples on the self-hosted runner reading from the secret store. It is
   `workflow_dispatch` gated on the actor, so a codex lane cannot trigger it. The *assistant* can, and
   each dispatch notarises a real package with Apple — so ask first.
+
+  **An empty dispatch always returns HTTP 422 and creates no run, and that is not evidence the
+  release inputs are unknowable — corrected 2026-08-19.** `release-package.yml` declares eight
+  inputs and every one is `required: true`: `version`, `minimum_agent_version`,
+  `maximum_agent_version`, `minimum_macos_version`, `maximum_macos_version`, `channel`,
+  `rollback_floor`, `build_variant`. Seven are derivable from `macos-agent` with no operator input —
+  the version convention is `X.Y.Z-waveN.<sha>` and `docs/endpoint-update-release.md` works the
+  compatibility window through, including the trap that a bare `X.Y.Z` floor sorts **above** every
+  prerelease build of that version. Wave 47 parked a lane on the 422 having read it as missing
+  authority. The real reason this is assistant work is the `github.actor` gate, nothing else.
+
+  **`rollback_floor` is the only genuinely operator-owned input, and until 2026-08-19 it had no
+  durable record anywhere** — not on a board, not in either consumer, not in any doc. It is a
+  monotonic counter whose only home was per-endpoint state that re-enrolment deletes, so the
+  programme-wide value was reconstructible from nothing. It is now a table in
+  `macos-agent/docs/endpoint-update-release.md`; **append every dispatched value to it.**
 - **Anything requiring a GUI click.** The SSH/osascript path has no Accessibility or TCC authority,
   and querying the companion's accessibility tree hangs rather than failing.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
@@ -439,6 +468,17 @@ enrolling into a policy-less instance wedges both endpoints on `policy-trust-una
 daemon is restarted after a baseline exists. A drop orphans the previous endpoint IDs, so any endpoint
 ID from an earlier wave's notes is stale.
 
+**An abandoned re-enrolment leaves the endpoint worse than untouched, and "no new binding" is not the
+same as "clean" — 2026-08-19.** Wave 47 dropped the stage database and did not finish re-enrolling,
+reporting that neither guest had `enrollment-binding.v3`. True, and it read as a clean slate. What
+both guests actually held was a **stale `enrollment-binding.v2` from before the drop**, with the
+daemon still running (`runs = 1`, never exited) against a database that no longer knows either
+endpoint, and `policy-trust-state.v2` already gone. Check for the *legacy* binding names as well as
+the current one: `BrewMDMEnrollmentBindingStore` writes `enrollment-binding.v3` and knows
+`enrollment-binding.v2` and `.v1` as legacy, so an absent v3 says nothing about v2. If a run cannot
+finish a re-enrolment, remove the binding and trust state anyway so the next run starts from nothing
+rather than from a binding that points at dropped rows.
+
 ## Things already true here that get re-derived otherwise
 
 - `device_homebrew_inventory_current_packages.facts` is jsonb holding the whole package record —
@@ -475,6 +515,18 @@ ID from an earlier wave's notes is stale.
 - Staging is one host over direct SSH, with the control plane and PostgreSQL in containers and the
   database `brewmdm_internal`. Aliases are in the ssh config.
 - **The lab VMs run US Pacific local time**, so log timestamps are UTC-7. Not a clock fault.
+- **On `oli`, Proxmox shares ONE id space between containers and VMs.** A `pct create` for an id
+  already held by a VM is refused before any mutation, and the refusal reads like a quota or
+  template fault rather than a collision. Wave 47 lost a container slot to this: it tried CT 110
+  while VM 110 (`opnsense-nightly-peer`) already existed. Take the next free id from **both**
+  `pct list` and `qm list`, never from `pct list` alone.
+- **Do not pin a lab guest's IP address anywhere.** They are DHCP-assigned on `mbp14`'s internal
+  network and they move: `macos26`/`macos27` were `192.168.64.5`/`.4` and are now `.6`/`.7`. Four
+  `control-plane` runbooks pinned the old pair and `docs/runbooks/device-smoke-loop.sh` was
+  *actively broken* by it, dialling an address that is no longer the guest. Resolve the address with
+  `ssh -G <alias>` — the ssh config is the source of truth — and let `HostKeyAlias` be the anchor,
+  since it is the half of the pair that cannot rot and it makes a wrong host fail closed. Fixed in
+  `control-plane` 7bc1b3c.
 - Signing material and CI secrets are referenced **by path** only, and the secret store is
   tailnet-only. Policy and role always share a name; roles bind the self-hosted runner environment and
   `refs/heads/main`, so a GitHub-hosted job is rejected **at login**.

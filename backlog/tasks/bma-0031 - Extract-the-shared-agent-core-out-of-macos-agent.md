@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-19 07:28'
+updated_date: '2026-08-19 08:06'
 labels:
   - v2
 milestone: m-2
@@ -63,6 +63,18 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 47 fallback eligibility was met because BMA-0030 landed and remained exact-head green. The required real release-package workflow dispatch could not be honestly constructed: an empty workflow_dispatch returned HTTP 422 and created no run, while the workflow requires exact release/signing inputs that the task and wave do not specify. Those inputs were not invented and no source moved. CodeRabbit was skipped because no code changed. Resume with an approved exact test release version/build variant and every required signing/notarisation input, then freeze the core pinning relationship, move only the Linux-CI-proven modules, run the full Swift gate, and complete a real release-package dispatch.
+
+Wave 47 close-out correction (2026-08-19, assistant main thread): the park reason -- "an empty manual dispatch returned HTTP 422 and created no run; required release/signing inputs were not invented" -- was RIGHT about the 422 and WRONG about the inputs being unavailable.
+
+release-package.yml declares EIGHT inputs, every one `required: true`: version, minimum_agent_version, maximum_agent_version, minimum_macos_version, maximum_macos_version, channel, rollback_floor, build_variant. An empty workflow_dispatch therefore ALWAYS returns HTTP 422 and creates no run. The 422 is a schema refusal, not a signal that the release inputs are operator-only secrets.
+
+Seven of the eight are derivable from this repository with no operator input at all: the version convention is `X.Y.Z-waveN.<sha>` and the compatibility window is worked through in docs/endpoint-update-release.md, including the trap that a bare `X.Y.Z` floor excludes every prerelease build of that version and must be written as `X.Y.Z` so the normaliser makes it `X.Y.Z-0`. Only rollback_floor is genuinely operator-owned, and it had no durable record anywhere -- see the note added to docs/endpoint-update-release.md.
+
+Dispatched successfully at 2026-08-19T08:02:16Z as run 32230650008 against main (head d7347136ada95f93a401ffdae48e5a5fde1f6919) with: version=0.3.32-wave47.d734713, minimum_agent_version=0.3.31, maximum_agent_version=0.3.32, minimum_macos_version=26.0, maximum_macos_version=27.9, channel=beta, rollback_floor=400, build_variant=test.
+
+The workflow is gated `github.actor == 'rknightion'`, so a codex lane cannot dispatch it whatever inputs it supplies. That gate -- not the inputs -- is the real reason this is assistant work. A future wave should ask for the dispatch rather than park on the 422.
+
+This does not unpark BMA-0031's own extraction criteria, which remain untouched.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
