@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-18 23:03'
-updated_date: '2026-08-19 08:18'
+updated_date: '2026-08-19 11:50'
 labels:
   - v2
   - security
@@ -84,6 +84,30 @@ Neither guest holds enrollment-binding.v3 -- and that is not the same as a clean
 BrewMDMEnrollmentBindingStore writes enrollment-binding.v3 and treats enrollment-binding.v2 and .v1 as legacy names, so ABSENCE OF V3 SAYS NOTHING ABOUT V2. A checker that looks only for the current name reports clean while a legacy binding sits there. The legacy-migration path is therefore also unproven against a real v2 file on a real endpoint, which is exactly the state both guests are in and exactly the case worth proving.
 
 Blocked on BMA-0039: a test-variant release dispatch was attempted twice on 2026-08-19 (runs 32230650008 and 32231653070) and the signed package could not be produced, so the agent carrying this work cannot be installed. Resume boundary for the live half: once a signed package exists, install on both guests, remove the stale v2 binding and the trust-state locks, bootstrap, approve the newest claim by createdAt, activate the policy BEFORE expecting convergence, and prove the platform/prefix commitment is read from the signed record on a live endpoint rather than from a test double.
+
+PACKAGE READY FOR THE LIVE PROOF, 2026-08-19. Do not rebuild it -- re-download it.
+
+  gh run download 32242925176 -R m7kni/brewmdm-macos-agent
+
+  artifact  brewmdm-macos-agent-test-dfe996d3a4db28e6158d7a50385c115130e59c41
+  file      BrewMDM-0.3.32-wave47.dfe996d-test.pkg  (16 MB, identifier uk.brewmdm.agent.test)
+  sha256    d59bd7d7ff925b0f9ca7e95c28bf0669e5e958620f9b6298f51543e63f0816f7
+  built at  dfe996d3a4db28e6158d7a50385c115130e59c41, which CONTAINS this task's implementation
+            (eb5ef50a91ab8a1df9b99de4c576aa202fad6614 is an ancestor)
+
+Verified locally already: declared and actual sha256 match, 'xcrun stapler validate' passes, pkgutil reports 'signed by a developer certificate issued by Apple for distribution' and 'trusted by the Apple notary service' under Developer ID Installer: M7KNI Ltd (YU65KTP3N8). Re-verify the digest after download; do not re-verify by rebuilding, which costs an Apple notarisation.
+
+The endpoints run 0.3.31-wave44.181d09e-test, so this is a genuine forward upgrade. Both still hold the stale enrollment-binding.v2 described above, and the daemon is running against a database that no longer knows them.
+
+REMAINING SEQUENCE, per doc-0002's re-enrolment specifics:
+1. Copy the .pkg to each guest and 'installer -pkg ... -target /' as root. Hand-install; do NOT try to exercise the endpoint-update path, which would need the manifest and a server-side release.
+2. Bootout the daemon, remove enrollment-binding.v2 AND v3 AND v1 plus policy-trust-state.v2 and every .tmp/.lock sibling in /var/db/brewmdm, then bootstrap.
+3. Approve the NEWEST claim by createdAt -- claims expire in 10 minutes and a restart mints a new one.
+4. ACTIVATE THE POLICY BEFORE EXPECTING CONVERGENCE. Enrolling into a policy-less instance wedges both endpoints on policy-trust-unavailable until the daemon is restarted after a baseline exists. Policy activation requires the 'required' array or it returns a bare invalid-request.
+5. Owner API header contracts, each returning a bare 400/401 with no explanation: double-submit X-CSRF-Token equal to the __Host-brewmdm-csrf cookie INCLUDING on GET; the enrolment claim LIST route rejects any Content-Type header at all; enrolment routes need Idempotency-Key of at least 16 characters while owner endpoint-update routes REJECT it.
+6. The proof this task actually needs: that the platform and Homebrew-prefix commitment is read from the SIGNED RECORD on a live endpoint, not from literals and not from a test double. Record the endpoint ids -- a drop orphaned every earlier one, so any id in older notes is stale.
+
+Stage is at control-plane 7ead1ca3a9792327a255cd535d125f71b5195587 and verifies clean; it already carries the control-plane half of this contract.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
