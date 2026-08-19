@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 07:26'
+updated_date: '2026-08-19 15:31'
 labels:
   - design-approved
   - diagnostics
@@ -137,6 +137,8 @@ Finding 4, medium: the design requires projection/directive enrollmentGeneration
 The canonical full root-state/revoked-set finding and producer-recovery-without-root-state finding are closed. Fences remained intact: no effective-policy, root-helper, Mach service, implementation, package, host, endpoint, production, or protocol change. Per the Wave 40 gate, this third BLOCK parks the task and cancels Cut 2.
 
 Wave 47 dependency reconciliation encoded the same-board prerequisite recorded in the resume history: the signed endpoint-log stream foundation in BMA-0003 must exist before the privileged persistence implementation can consume its authority contract.
+
+Wave 48 fallback disposition: NOT STARTED. The task remains Parked after its third adversarial design BLOCK, whose resume boundary requires new authority before correcting clock rollback, advertisement renewal, crash-safe binding rotation and the nonexistent directive-generation comparison, followed by a fresh PASS before any protocol cut. Its explicit same-board dependency BMA-0003 is also Parked by this wave at BLOCK C0/H5/M1/L0. No design revision, protocol, source, package, host or endpoint work ran.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -4,7 +4,7 @@ title: Bootstrap Homebrew via the official installer when absent
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-15 10:31'
+updated_date: '2026-08-19 15:31'
 labels:
   - homebrew-bootstrap
   - backlog
@@ -70,6 +70,8 @@ Wave 36 decision boundary: implement bootstrap, if resumed, as a distinct opt-in
 
 <!-- SECTION:NOTES:BEGIN -->
 Read-only Wave 36 assessment. Prefix ownership and execution identity remain brewmdm; root and console-user ownership are rejected because both daemon and containment execution run as brewmdm. The opt-in mechanism is a distinct bootstrap artifact and receipt, not a preference that changes the normal package. Use the official Homebrew .pkg and its documented HOMEBREW_PKG_USER plist seam, not install.sh executed as root. Recovery requires a root-only lock and atomic phase journal, identity-bounded cleanup of a newly created empty prefix, strict material digest/size/kind verification, and closed progress events with elapsed heartbeats. No code, package, network request, host mutation, signing, notarisation or live install was performed. Unproved: official-pkg behavior without Command Line Tools, tolerance of a pre-created empty prefix, material delivery/authentication, signed packaging and fresh-image behavior.
+
+Wave 48 fallback disposition: NOT STARTED. Live re-check confirmed BMC-0003 remains Parked and explicitly says it is far-future, not startable from a backlog sweep, and must begin with a Rob-prioritised research/scoping brainstorm. That task still owns the authenticated pinned installer-asset metadata and first-install delivery/trust route required by this implementation. BMA-0009 therefore remains Parked at its existing concrete resume boundary; no source, package, network, host or endpoint work ran.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
