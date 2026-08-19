@@ -88,7 +88,7 @@ expect_failure reintroduced-repository-secret "$temporary_root/workflow.yml" "$p
 # The OpenBao role binds runner_environment=self-hosted; a hosted runner is
 # rejected at login, so drifting back to one must fail the gate first.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/runs-on: macos-pool/runs-on: macos-26/' "$temporary_root/workflow.yml"
+perl -0pi -e 's/runs-on: macos-host-mbp14/runs-on: macos-26/' "$temporary_root/workflow.yml"
 expect_failure hosted-runner "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"

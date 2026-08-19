@@ -45,10 +45,25 @@ if grep -Eq '^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)$' "$workf
     fail
 fi
 test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'rknightion'" "$workflow")" -eq 1 || fail
-# Self-hosted. The OpenBao role binds runner_environment=self-hosted, so a
-# hosted runner would be rejected at login; pinning it here fails faster and
-# stops the runner silently changing under the custody model.
-test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 1 || fail
+# Self-hosted AND host-specific. The OpenBao role binds only
+# runner_environment=self-hosted and refs/heads/main, neither of which
+# identifies a machine, so the broker cannot tell one self-hosted runner from
+# another and hands the signing material to whichever answers.
+#
+# THE LABEL MUST THEREFORE NAME ONE HOST, NOT A POOL. This pin read
+# `macos-pool` until 2026-08-19 and that was wrong in a way a pin cannot catch:
+# pinning the label string does not pin WHICH MACHINES ANSWER IT. Four gfmbp
+# Tart VM slots joined macos-pool on 2026-08-17-18 and two release dispatches
+# then decrypted the Developer ID Application certificate and its private key
+# onto a disposable CI VM before failing at codesign. Only the `test` variant
+# split and the cleanup step limited it. See BMA-0008.
+#
+# macos-host-mbp14 is carried only by the mbp14 slots, which is the machine the
+# signing design assumes: a dedicated service account with the Apple G2
+# intermediate in that host's System keychain. macos-mbp14 is NOT a substitute
+# -- it is also carried by macmini, which BMA-0008 records as out of the threat
+# model for exactly this reason.
+test "$(grep -Fxc '    runs-on: macos-host-mbp14' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
