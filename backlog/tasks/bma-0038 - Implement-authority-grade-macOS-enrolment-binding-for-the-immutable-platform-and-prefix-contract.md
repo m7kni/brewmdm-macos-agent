@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-18 23:03'
-updated_date: '2026-08-19 01:52'
+updated_date: '2026-08-19 08:18'
 labels:
   - v2
   - security
@@ -71,6 +71,20 @@ Wave 47 execution plan (2026-08-19):
 4. Obtain a fresh adversarial security review of the accumulated Tier 1 implementation; correct and re-review if required.
 5. Only after PASS, integrate the counted protocol repin and BMA-0032, verify Package.resolved identity by eye and against HEAD, push, dispatch both normal and manual CI, and record read-versus-compiled proof.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Live-endpoint state, verified on both guests 2026-08-19 by the assistant main thread:
+
+Both macos26 and macos27 run package uk.brewmdm.agent.test version 0.3.31-wave44.181d09e-test, which predates this task's implementation (landed eb5ef50a91ab8a1df9b99de4c576aa202fad6614). So every claim about this work is currently proven by tests and by the served contract, and NONE of it is proven on a live endpoint.
+
+Neither guest holds enrollment-binding.v3 -- and that is not the same as a clean slate, which is how wave 47's report reads. Both actually hold a STALE enrollment-binding.v2, dated 18 Aug 05:01, from before the stage database was dropped. /var/db/brewmdm on both also holds .enrollment-binding.v3.lock and .policy-trust-state.v2.lock with no v2 trust-state data file, and uk.brewmdm.daemon is running on both (state = running, runs = 1, last exit code = never exited) against a database that no longer knows either endpoint.
+
+BrewMDMEnrollmentBindingStore writes enrollment-binding.v3 and treats enrollment-binding.v2 and .v1 as legacy names, so ABSENCE OF V3 SAYS NOTHING ABOUT V2. A checker that looks only for the current name reports clean while a legacy binding sits there. The legacy-migration path is therefore also unproven against a real v2 file on a real endpoint, which is exactly the state both guests are in and exactly the case worth proving.
+
+Blocked on BMA-0039: a test-variant release dispatch was attempted twice on 2026-08-19 (runs 32230650008 and 32231653070) and the signed package could not be produced, so the agent carrying this work cannot be installed. Resume boundary for the live half: once a signed package exists, install on both guests, remove the stale v2 binding and the trust-state locks, bootstrap, approve the newest claim by createdAt, activate the policy BEFORE expecting convergence, and prove the platform/prefix commitment is read from the signed record on a live endpoint rather than from a test double.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

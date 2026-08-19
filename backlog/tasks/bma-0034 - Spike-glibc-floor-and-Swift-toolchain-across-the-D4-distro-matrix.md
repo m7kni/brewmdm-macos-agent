@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-19 01:48'
+updated_date: '2026-08-19 08:18'
 labels:
   - v2
   - scoping
@@ -74,6 +74,14 @@ Unattended dependency decision: this spike gates protocol BMP-0010 and BMP-0012;
 PARKED at the requested clean pause. Concrete resume boundary: use native x86_64 and arm64 RHEL 10.2/Fedora 44 hosts (not QEMU for RHEL), establish Swift toolchain builds on both families, choose RHEL 10 glibc 2.39 as the candidate floor, build one --static-swift-stdlib probe per architecture there, record binary hashes and readelf/GLIBC requirements, and execute those exact binaries on all eight latest-major cells. Then state the distro-major rollover policy and whether ci-tools needs a new multi-architecture image plus corresponding rkps-awsinfra runner pins.
 
 Wave 47 matrix evidence. Rung 4, local OrbStack: native arm64 probe SHA-256 be612ab2d2e41af804d4305e6d4f01037f5d732c17f3363762b343488c57d473 executed in Ubuntu 26, Debian 13, RHEL UBI 10.2 and Fedora 44 containers; maximum required GLIBC was 2.38. Emulated x86 probe SHA-256 a1d0043b2d95a1dbe67d7a78db873d869d15d85b4754b713c1468ed81505e8d6 executed in Ubuntu, Debian and Fedora; RHEL UBI refused the emulated CPU for lacking x86-64-v3, so this is explicitly weaker emulation evidence. Rung 1, oli native x86_64 LXCs: created CT 107 AlmaLinux 10, CT 108 Fedora 44, CT 109 Debian 13 and CT 131 Ubuntu 26. Exact probe SHA-256 145931b19ef53b687911d110925541ba25b64c126fc11861874caf7bf94e3e09, maximum required GLIBC 2.38, executed with networking down in all four. All four CTs were destroyed. CT 110 creation was refused before mutation because that ID belongs to an unrelated VM. CT 130 stayed untouched. AlmaLinux 10 is RHEL-family evidence, not exact RHEL 10.2 branded evidence. Enterprise Linux protocol/static-stdlib build passed; Fedora regular protocol build passed, while Fedora static build failed loading the static standard library. The existing self-hosted runner estate remains arm64-only; a multi-architecture build needs a new ci-tools image digest and a corresponding rkps-awsinfra pin, neither authorised here. The second BMP-0012/BMP-0010 protocol cut did not run because exact native eight-cell evidence was not completed.
+
+Container-slot loss explained (assistant main thread, 2026-08-19). Wave 47 reported 'CT 110 creation refused before mutation' without the cause. Verified live on oli: PROXMOX SHARES ONE ID SPACE BETWEEN CONTAINERS AND VMS, and VM 110 (opnsense-nightly-peer) already exists. 'pct list' alone shows no 110, so the id looks free and the refusal reads like a template or quota fault rather than a collision.
+
+Take the next free id from BOTH 'pct list' and 'qm list'. Live at 2026-08-19: containers 105, 113, 130; VMs 100, 101, 102, 103, 104, 106, 110, 111, 112, 120, 121. So 107, 108, 109 and 131 -- the four wave 47 used and destroyed -- are free again, and 114 upward is clear of both lists.
+
+Side effects confirmed destroyed: CT 107 (AlmaLinux 10), 108 (Fedora 44), 109 (Debian 13), 131 (Ubuntu 26) are all absent. CT 130 (brewmdm-spike) is untouched and still running, and VMs 120/121 are still running. Counted against live 'pct list'/'qm list', not recalled.
+
+Standing requirement for the matrix when this resumes: SAY WHICH RUNG OF THE HOST LADDER PRODUCED EACH CELL. An OrbStack-emulated x86 result is a weaker claim than a native oli LXC one, and an emulated result has already misled a wave here. A cell whose evidence came from emulation is not exact native matrix evidence, which is what this task parked on.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
