@@ -61,12 +61,20 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # Only the `test` variant
 # split and the cleanup step limited it. See BMA-0008.
 #
-# macos-host-mbp14 is carried only by the mbp14 slots, which is the machine the
-# signing design assumes: a dedicated service account with the Apple G2
-# intermediate in that host's System keychain. macos-mbp14 is NOT a substitute
-# -- it is also carried by macmini, which BMA-0008 records as out of the threat
-# model for exactly this reason.
-test "$(grep -Fxc '    runs-on: macos-host-mbp14' "$workflow")" -eq 1 || fail
+# brewmdm-signing is a PURPOSE-NAMED label carried only by hosts that actually
+# have the signing prerequisites: the _ghrunner service account and the Apple G2
+# intermediate in the System keychain. On 2026-08-19 that is mbp14 and macmini,
+# both verified equivalent -- same uid 470 _ghrunner, same G2 count, byte-identical
+# supervisor.sh. The gfmbp Tart VM has the G2 intermediate but NO _ghrunner account
+# (its runner runs as admin) and is macOS 26.6.1 rather than 27.0, and it is where
+# both 2026-08-19 release failures ran.
+#
+# It replaced macos-host-mbp14, which worked but only by accident of the generic
+# host-labelling scheme and would have gone silently wrong the moment a second host
+# was given it. A purpose-named label cannot drift that way. macos-mbp14 is NOT a
+# substitute for either: despite the name it is a pool label that macmini answers
+# too, so it says nothing about signing capability.
+test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 1 || fail
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
