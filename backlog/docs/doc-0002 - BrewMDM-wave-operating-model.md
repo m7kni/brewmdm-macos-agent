@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-19 09:20'
+updated_date: '2026-08-19 10:33'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `3285e45`. This copy is authoritative for `brewmdm/macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `257d2c5`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -350,24 +350,31 @@ Naming these is the highest-value thing any goal does. Every one has already bit
 - **A CI failure before checkout is not a verdict on the commit.** A pre-checkout `HTTP 429` from
   codeload leaves the head **unproven**, not failing. Never bank it as either — and never let a local
   gate pass be written up as CI-green while it stands in for one.
-- **And the inverse: a red local gate is not a red `main`.** Three ways `control-plane`'s
-  `make check` fails on a tree that is fine, all live on 2026-08-19:
-  - **`PROTOCOL_CONTEXT` must point at the PINNED revision, not at `protocol`'s `main`.** The
-    `build-container` target asserts `git -C $PROTOCOL_CONTEXT rev-parse --short=12 HEAD` equals the
-    `go.mod` pseudo-version suffix. Any commit on `protocol`'s `main` past the pin breaks that
-    assertion — **including a tracker-only commit**, which is exactly what happened — so
-    `make check PROTOCOL_CONTEXT=../protocol` fails in *every* checkout while CI stays green,
-    because CI checks out `protocol` at the pinned SHA. Use `PROTOCOL_CONTEXT=/private/tmp/protocol`,
-    the detached worktree parked at the pin; that is what it is for. A lane reading this failure as a
-    broken pin will "fix" something that is not wrong.
-  - **Running the gate with unlanded schema WIP present REWRITES `db/schema/schema.sha256`** in the
-    working tree, so the digest then references untracked schema files. That is the mutation that once
-    broke CI for five commits, and it is reproducible on demand. Revert it with `git checkout --` and
-    run the gate in a clean detached worktree instead.
-  - **The `test` target is flaky under full-suite parallelism**, from testcontainers Postgres
-    contention rather than from any defect: two `internal/command` tests failed in the full suite and
-    both passed in isolation, with the whole package green on its own. Re-run the named package before
-    believing a failure.
+- **And the inverse: a red local gate is not a red `main`.** `control-plane`'s `make check` had three
+  ways to fail on a tree that was fine. **All three were fixed on 2026-08-19 in `e00bb8c`; the
+  behaviour below is what the gate does NOW.**
+  - **The gate resolves `protocol` itself. Run plain `make check` and pass nothing.** It reads the
+    pinned revision from `go.mod` and materialises exactly that tree with `git archive`. It previously
+    asserted that a sibling checkout's `HEAD` equalled the pin, which broke in *every* checkout the
+    moment `protocol`'s `main` moved past it — **including for a tracker-only commit** — while CI
+    stayed green, because CI checks `protocol` out AT the pin. All 34 task DoDs said
+    `make check PROTOCOL_CONTEXT=../protocol` and none of them could pass; they now say `make check`,
+    and so does `backlog/config.yml`'s `definition_of_done`, which was seeding every new task with the
+    broken form. If you see a `PROTOCOL_CONTEXT=` anywhere outside an implementation note recording
+    what some past wave ran, it is stale.
+  - **`check-generated` now refuses BEFORE generating if `db/schema/` holds an untracked or ignored
+    `.sql`.** It used to run `go generate` first, so the digest silently started describing
+    unversioned content and, on failure, **the mutation was left behind in the working tree** — the
+    thing that once broke CI for five commits, and it recurred on 2026-08-19. Ignored files are
+    checked too, because an ignored `.sql` is invisible to `git status` and corrupts the digest just
+    the same.
+  - **`make test` bounds package parallelism via `GATE_TEST_P` (default 4), which bounds concurrent
+    PostgreSQL containers.** Two `internal/command` tests failed in a full suite and both passed in
+    isolation, the whole package green on its own. **Do not "optimise" this by sharing one container
+    across packages.** `internal/testdb` boots one per test binary and serialises within it using
+    `testing.T.Setenv`, which panics in a parallel test — that is the interlock. It only holds inside
+    a process, so two package binaries would `Reset` the same cluster at the same moment. CI runs
+    `go test` directly and is unaffected.
 
 ---
 
@@ -531,6 +538,13 @@ rather than from a binding that points at dropped rows.
 - Policy activation requires the `required` array; omitting it returns a bare
   `{"error":"invalid-request"}`.
 - Guessing a column name has cost time twice. Introspect `information_schema.columns` instead.
+- **Local checkout directories were renamed to match their GitHub repository names on 2026-08-19.**
+  `~/repos/brewmdm/brewmdm-control-plane`, `-macos-agent`, `-protocol`, `-environments`, `-website`.
+  The long-standing warning that the directory name is NOT the repository name is retired; the obvious
+  inference is now correct. **`dot-github/` is the deliberate exception** — `.github/` locally would be
+  hidden from `ls` and skipped by `rg`'s default dot-directory exclusion — so do not "finish the job".
+  Unlike the org rename, a stale short path now fails loudly rather than silently redirecting, because
+  the directory is simply absent.
 - **A plain stop/start of a staging VM does NOT rotate its SSH host key — proven 2026-08-19**, twice
   in a row on VM 120. What rotates the key is `cc_ssh` deleting and regenerating `/etc/ssh/ssh_host_*`
   when cloud-init decides it is looking at a **new instance**; the restart was never the trigger. The
