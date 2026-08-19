@@ -4,7 +4,7 @@ title: Give the release-signing runner its own distinct label
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 10:04'
+updated_date: '2026-08-19 10:30'
 labels:
   - ci-infra
   - signing
@@ -70,4 +70,6 @@ INTERIM FIX APPLIED at 617c2e4: runs-on is now macos-host-mbp14, carried only by
 Note also that macos-host-mbp14 is an accident of the host-labelling scheme rather than a signing label. It is correct today because it happens to name the right machine, and it would silently become wrong if a second signing-capable host were ever given that label. A purpose-named label cannot drift that way, which is this task's whole point.
 
 Priority raised for the next wave: this is no longer a latent risk.
+
+CORRECTION 2026-08-19, from Rob: the note above describes the gfmbp Tart VMs as 'a disposable CI VM'. THEY ARE NOT DISPOSABLE -- no macOS VM on these private repos is. They are persistent runner hosts, so signing residue on one is not bounded by a guest lifetime. Only the cleanup step and the test-variant split limited the two 2026-08-19 exposures.
 <!-- SECTION:NOTES:END -->

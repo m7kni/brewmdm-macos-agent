@@ -55,7 +55,10 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # pinning the label string does not pin WHICH MACHINES ANSWER IT. Four gfmbp
 # Tart VM slots joined macos-pool on 2026-08-17-18 and two release dispatches
 # then decrypted the Developer ID Application certificate and its private key
-# onto a disposable CI VM before failing at codesign. Only the `test` variant
+# onto a gfmbp Tart VM before failing at codesign. Those VMs are NOT disposable
+# -- they are persistent macOS runner hosts -- so residue would have survived
+# the job; the cleanup step, not the machine's lifetime, is what limited it.
+# Only the `test` variant
 # split and the cleanup step limited it. See BMA-0008.
 #
 # macos-host-mbp14 is carried only by the mbp14 slots, which is the machine the

@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-19 08:17'
-updated_date: '2026-08-19 10:03'
+updated_date: '2026-08-19 10:30'
 labels:
   - bug
 dependencies:
@@ -100,4 +100,8 @@ SECURITY CONSEQUENCE, twice today. OpenBao's signing role binds only runner_envi
 FIX APPLIED at 617c2e4: runs-on is now macos-host-mbp14, carried only by the mbp14 slots -- the machine whose dedicated service account and System-keychain Apple G2 intermediate the signing design actually assumes. macos-mbp14 is NOT a substitute because macmini also carries it and BMA-0008 records macmini as out of the threat model; the 16 and 18 August successes on macmini-1 are luck, not evidence it is correct. check-release-workflow-policy.sh pinned the label string, which cannot catch this -- PINNING A LABEL DOES NOT PIN WHICH MACHINES ANSWER IT -- and its comment now says so. CodeRabbit reviewed the three files on the m7kni plan with zero findings; the policy self-test passes; the protocol pin baseline is unchanged at 42/14.
 
 AC #2 remains open pending Rob's go-ahead to re-dispatch. AC #4's review of the existing mitigations is answered: the two in-step keychain re-assertions were written for a flaky session and are not implicated, so they stay untouched rather than being added to.
+
+CORRECTION 2026-08-19, from Rob: THE GFMBP TART VMS ARE NOT DISPOSABLE. The note above calls the machine 'a disposable CI VM cloned from a Forgejo registry image', and that is wrong -- no macOS VM on these private repos is disposable; they are persistent runner hosts.
+
+It makes the exposure slightly worse rather than better, and it removes a mitigation I implied. Residue on a disposable guest is bounded by the guest's lifetime; on a persistent one it is not. What actually limited this was the 'Remove signing material' step running successfully in both runs, plus the test-variant split keeping the production release key out -- the machine's lifetime contributed nothing. Do not repeat the disposability framing; it is the kind of reassurance that reads as analysis.
 <!-- SECTION:NOTES:END -->
