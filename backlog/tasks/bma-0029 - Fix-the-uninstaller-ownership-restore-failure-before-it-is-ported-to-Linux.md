@@ -4,7 +4,7 @@ title: Design immutable per-device prefix provenance and a shared ownership core
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:15'
-updated_date: '2026-08-18 23:03'
+updated_date: '2026-08-19 02:19'
 labels:
   - v2
   - bug
@@ -117,6 +117,14 @@ Unattended decisions: reject device facts as authority; do not make the provenan
 Concrete resume boundary: commission the signed immutable platform/prefix enrollment contract, then select a root transition principal that preserves the signing-only root-helper invariant (or explicitly amend that invariant in its own authorized security design). Revise the design with exact root-prepare/enrollment/finalize states, staged abort, a teardown journal spanning the lifecycle and real shell, and non-traversing quarantine/abandon under a new device identity; obtain a fresh adversarial PASS before source implementation. Only after implementation has an exact signed notarised build may AC #1 and #3 be proven on populated macOS 26 and 27 endpoints.
 
 Wave 46 landed the BMP-0009 protocol contract at 1b8999d but did not satisfy this task's root-transition prerequisite. The macOS consumer security review BLOCKED C0/H2/M1/L0: enrollment still digests literal {}, performs no descriptor-relative no-follow prefix validation/recheck, and discards platform/prefix instead of persisting immutable local binding state. Unattended decision 3(b) was taken: preserve the signing-only root-helper invariant; do not widen the helper or make the provenance store service-writable. No BMA-0029 source or live endpoint work started. Concrete resume boundary: first land a reviewed macOS enrollment implementation with canonical proposal bytes, stable root identity/recheck and immutable replay equality; then revise the root prepare/finalize, abort, teardown-journal and quarantine design around a compliant principal, obtain a fresh adversarial PASS, and only then implement/package/live-prove populated uninstall/reinstall.
+
+## Wave 47 widened-root design and fresh adversarial review — BLOCK
+
+Wave 47 explicitly authorised widening the existing root helper for this lane only under four conditions: documented, no cross-boundary leak, functionally secure under a fresh review, and narrowest sufficient. A real design document was drafted at docs/immutable-prefix-provenance-root-transitions.md. It reuses the existing named helper and an anonymous daemon-exact one-use listener; keeps containment unable to connect; keeps prefix, network routes and lifecycle transitions root-owned and closed; persists exact completion bytes and idempotency identity before dispatch; and keeps teardown/abandon out of XPC. Secure Enclave was not used, the companion stayed read-only, and no general command, path, filesystem or network surface was added.
+
+The third fresh adversarial review explicitly included the widened privilege boundary and returned BLOCK C0/H2/M2/L0. High: the durable completion replay omits the one-use claim credential required by the current Authorization contract, so daemon-plus-helper restart after ambiguous dispatch cannot replay. High: staged publication does not durably distinguish never-dispatched from may-have-dispatched, so abort can diverge from a server commit. Medium: unused anonymous listeners are not bounded by count/replacement/lifetime. Medium: conclusively expired abort is not defined across restart or clock rollback. Review condition result: documented NOT MET, no cross-boundary leak MET, functionally secure NOT MET, narrowest sufficient MET. Root-only teardown/abandon, no general execution surface and lost-XPC-reply replay without persisting a session bearer were separately verified.
+
+Narrowest reversible decision: do not implement or land the widened helper. The Wave 47 privilege licence expires at run end. Preserve the reviewed design as uncommitted WIP and return the standing signing-only rule for the next wave. Concrete resume boundary: obtain renewed authority; decide whether bounded root-only persistence of the one-use claim credential until terminal completion is acceptable; add a monotonic dispatchMayHaveOccurred fence before network handoff; bound anonymous listener count/replacement/lifetime; define authenticated or reboot-safe expiry proof with fail-closed abort; then obtain a fresh security PASS explicitly covering the privilege change before source implementation.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -125,4 +133,6 @@ Wave 46 landed the BMP-0009 protocol contract at 1b8999d but did not satisfy thi
 Parked in Wave 44 at a corrected design boundary. The exit-70/reinstall wedge and real-script failure harness were already fixed under BMA-0020, so no duplicate source change was made. Resume only after the per-device pinned-prefix provenance and shared ownership-core contract is commissioned; then require a signed exact-SHA package and populated-endpoint uninstall/reinstall proof before checking the remaining ACs.
 
 Wave 45 corrected the task body, wrote the immutable prefix-provenance/shared-core design, and obtained a fresh adversarial review. The review BLOCKED with 5 Medium findings around enrollment authority, the missing root transition principal, staged abort, cross-store/full-script teardown recovery, and vanished-root quarantine. No source or package change landed. Resume at the signed enrollment/root-principal authority freeze and the exact recovery state machines recorded in the notes; package proof remains Parked until reviewed implementation exists.
+
+Wave 47 reached a reviewed root-helper widening design but did not pass its mandatory security gate. Fresh verdict: BLOCK C0/H2/M2/L0; only the no-cross-boundary-leak and narrowest-sufficient conditions were met, while documentation completeness and functional security were not. No source implementation, package, live endpoint mutation or acceptance criterion was attempted. The temporary Wave 47 privilege licence expired without landing. Resume only at the four bounded repairs and a fresh privilege-scoped PASS recorded in the notes.
 <!-- SECTION:FINAL_SUMMARY:END -->
