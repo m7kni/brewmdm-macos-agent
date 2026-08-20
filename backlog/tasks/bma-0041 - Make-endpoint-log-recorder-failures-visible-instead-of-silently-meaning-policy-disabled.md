@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-20 22:44'
+updated_date: '2026-08-20 22:52'
 labels:
   - endpoint
   - containment
@@ -36,13 +36,13 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
-- [x] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
-- [x] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
+- [ ] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
+- [ ] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
+- [ ] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
 - [x] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
-- [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
+- [ ] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [x] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
+- [ ] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
 - [x] #8 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
 - [ ] #9 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
 - [ ] #10 Exact-head CI is green at the landing commit with the run id quoted
@@ -103,6 +103,8 @@ WAVE 54 IMPLEMENTATION LANDED. Daemon construction now uses at most 3 attempts a
 RED evidence: bounded construction expected 3 attempts and 10ms/20ms delays but old code ran through the third failure to a fourth success; multi-window flush produced 1 operation rather than 2 and omitted the terminal window; immutable-window witness observed firstObservedAt 2 rather than 3 on the second operation. After CodeRabbit invocation 1/16 found a major unbounded single-attempt deadline, the new suspended-construction witness first failed to compile because attemptTimeout was absent; after repair it returned in 25-27ms and recorded one persistent fault.
 
 Final evidence: endpoint-log aggregate passed 82 tests (47 streaming, 20 daemon composition, 2 XPC, 11 logging, 2 presentation). CodeRabbit invocation 3/16 completed with zero findings. Final Scripts/check.sh exited 0 with complete repository gate passed; its full test/build matrix, production build, package skeleton, release metadata and endpoint-update manifest signer checks passed. Criterion 9 awaits the fresh independent SECURITY verdict against the landed source; criterion 10 awaits exact-head CI.
+
+WAVE 54 FRESH INDEPENDENT SECURITY VERDICT AGAINST LANDED 76ced7f: BLOCK C0/H1/M2/L0. High: the structured task-group timeout still waits for the cancelled production operation child, while the root-helper identity XPC checked continuation has no cancellation handler. A never-replying request exceeds the 5-second attempt and 20-second overall budgets and never reaches persistentFailure; a late reply can continue through recorder installation before the wrapper discards the late outbox, producing an orphaned installed recorder and then retry/fault publication. The cooperative Task.sleep witness does not model production. Medium: ContainmentEndpointLogBuffer starts a fresh 250ms budget per selected window, so N windows can consume N times the declared operation bound. Medium: flushCutoff releases the lock before beginFlush; concurrent overflow can extend a loss window beyond the captured cutoff, causing the entire already-present window to be skipped by the fixed-cutoff loop. Criteria 1-3, 5 and 7 are reopened. Criterion 4 documentation, criterion 6 immutable selection, criterion 8 final gate and the DoD remain satisfied. Criterion 9 is unsatisfied because the fresh verdict is BLOCK; criterion 10 remains pending CI. Precise resume: make the real XPC-backed construction attempt complete/cancel within bounds and prohibit post-timeout recorder installation; apply one shared 250ms deadline across the complete multi-window flush; atomically capture/select against concurrent window extension; add non-cooperative late-construction, aggregate-wall-time and cutoff-race witnesses; then obtain a fresh independent review. Executor, protocol and new XPC/privilege surfaces remain out of scope. The declared BMA-0041 test release is unused because the security gate blocked it and it is not reallocated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -111,4 +113,6 @@ Final evidence: endpoint-log aggregate passed 82 tests (47 streaming, 20 daemon 
 Wave 52 parked before implementation because the frozen owned files cannot satisfy the production construction and control-plane visibility criteria. No source changed, no test or CodeRabbit review ran. A fresh independent SECURITY verdict at f94a3fc is PARK (C0/H2/M1/L0). Resume with explicit ownership of the containment-executor call site and an agreed status/XPC fault-publication vocabulary, then repair all three defects with witnessed-RED tests.
 
 Wave 53 parked cleanly with no source change. Fresh independent SECURITY verdict at 8b0f0b1 is PARK C0/H4/M1/L0. The blocker is an unresolved authorized reporting contract from the separate containment executable to the control plane; the only direct XPC bridge would violate the frozen no-new-privilege-path rule. Resume at contract and ownership design, then implement all five criteria together.
+
+Wave 54 landed the daemon/reporting and flush-window repair at 76ced7f with CodeRabbit clean and Scripts/check.sh green, but the mandatory fresh SECURITY review BLOCKED C0/H1/M2/L0 on the non-cooperative production XPC timeout, per-window rather than aggregate flush budget, and non-atomic cutoff selection. Parked at those exact boundaries; no test release was dispatched.
 <!-- SECTION:FINAL_SUMMARY:END -->
