@@ -1,0 +1,51 @@
+---
+id: BMA-0041
+title: >-
+  Make endpoint-log recorder failures visible instead of silently meaning
+  policy-disabled
+status: To Do
+assignee: []
+created_date: '2026-08-20 07:06'
+labels:
+  - endpoint
+  - containment
+  - security
+dependencies: []
+priority: high
+type: bug
+ordinal: 43000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Three defects found by the wave 51 SECURITY verdict against 7e6173d. They are NOT continuations of BMA-0003.02, which is permanently parked at its sixth BLOCK/PARK, and they must not be worked as one. BMA-0003.02's park exists because its CRITERIA were defective twice over - they named an implementation mechanism where they meant a property, first for marker conservation and then for the sequence allocator. These three findings survived the amended contract and were confirmed against landed source, so they are real defects in shipped code rather than artefacts of a retired contract.
+
+This task is deliberately written as properties, not mechanisms. A criterion here says what must be observably true, never which structure achieves it. If a reviewer finds a criterion that names a data structure, that is a spec defect to report, not a design to implement.
+
+**FINDING 1 (High) - production nil means two different things and one of them is a lie.** `endpointLogRecorder()` converts ANY eager outbox-construction failure to `nil`. A startup lock refusal, a persistence failure and a corrupt state file all become indistinguishable from the control plane having disabled streaming by policy. Nothing retries the real constructor, so an endpoint that failed to build its outbox at boot reports itself as policy-disabled for the rest of the process lifetime and the control plane sees an expected absence rather than a fault. This is the most serious of the three: it is a permanent silent failure in production that is INVISIBLE by construction, and it defeats the second detection channel the Seam 1 ruling explicitly relied on.
+
+**FINDING 2 (High) - a one-shot operation loses every window but the first.** A production-shaped one-shot operation whose started and terminal records are more than 250 ms apart flushes only the first window, then exits with the already-present terminal record still in memory and no marker. The terminal record is exactly the one an operator most needs, and a containment operation that spans more than 250 ms is the normal case, not the edge case.
+
+**FINDING 3 (Medium) - an emitted window can be mutated after emission.** Overflow arriving while a selected window persists can mutate that window and reuse its interval on the next flush, so two flushes can claim the same observation interval with different contents.
+
+FROZEN, and a lane proposing any of these has misread the task: do NOT add a counter, sidecar, ledger, queue, second allocator or retained retry owner. The Seam 1 ruling of 2026-08-20 prohibits external ownership machinery and that prohibition is unchanged here. Do NOT reopen marker conservation or exactly-once for records or markers. Do NOT reopen the accepted unattributable residual on the lock-refused discard path - that is BMA-0003.02 criterion #10 and it is settled. Finding 1 is about correctly REPORTING a failure, not about recovering the lost records.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Production recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
+- [ ] #2 A construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
+- [ ] #3 A construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence
+- [ ] #4 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
+- [ ] #5 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
+- [ ] #6 Each of the five criteria above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
+- [ ] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
+- [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
+- [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+<!-- DOD:END -->
