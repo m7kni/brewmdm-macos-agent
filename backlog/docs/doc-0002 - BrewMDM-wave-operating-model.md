@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-19 17:23'
+updated_date: '2026-08-20 06:54'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `fbfa235`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `0739310`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -162,10 +162,24 @@ safety.
 
 A lane that tries these burns hours or builds something thrown away.
 
-- **Anything needing a signed, notarised or stapled package.** The protected release workflow builds,
-  signs, notarises and staples on the self-hosted runner reading from the secret store. It is
-  `workflow_dispatch` gated on the actor, so a codex lane cannot trigger it. The *assistant* can, and
-  each dispatch notarises a real package with Apple — so ask first.
+- **Production signed releases.** The protected release workflow builds, signs, notarises and staples
+  on the self-hosted runner reading from the secret store. It is `workflow_dispatch` gated on the
+  actor, so a codex lane can never trigger it; only the *assistant* can. A **production** dispatch —
+  any `build_variant` other than `test`, or anything intended for real endpoints — stays Rob's
+  ceremony and is asked for every time.
+
+  **A `test`-variant release is standing-authorised, at most ONE per wave (Rob, 2026-08-20.)** A wave
+  may opt into building, notarising and hand-installing one test-variant package on the lab endpoints
+  whenever the assistant judges it useful — to prove a change on real hardware, to close a live-proof
+  acceptance criterion, or to unblock a lane. No confirmation is needed and it is not conditional on
+  something being blocked.
+
+  Two constraints make this workable rather than noisy. It is a **wave-level opt-in, declared in the
+  goal file before lanes start** — never a per-commit or per-lane reflex, and never a second dispatch
+  later in the same wave because the first one missed something. And each dispatch notarises a real
+  package with Apple, so the wave picks its moment: dispatch once, at the point the wave's landed
+  bytes are worth proving on hardware. A wave that does not need one simply does not opt in. Record
+  the dispatch in `macos-agent/docs/endpoint-update-release.md` exactly as a production one would be.
 
   **An empty dispatch always returns HTTP 422 and creates no run, and that is not evidence the
   release inputs are unknowable — corrected 2026-08-19.** `release-package.yml` declares eight
