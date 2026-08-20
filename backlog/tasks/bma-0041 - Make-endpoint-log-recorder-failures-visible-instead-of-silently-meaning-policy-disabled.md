@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-20 17:11'
+updated_date: '2026-08-20 19:30'
 labels:
   - endpoint
   - containment
@@ -56,6 +56,8 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 52: add witnessed-RED tests for all five observable properties, implement bounded construction retry and fault reporting plus complete deadline flushing and immutable emitted windows within the owned endpoint-log files, run focused aggregate and Scripts/check.sh, then root reviews, lands, and requests an independent SECURITY verdict.
+
+Wave 53: own all four verified production surfaces together; add witnessed-RED tests for criteria 1-5; implement bounded construction retry and control-plane-visible fault reporting without external ownership machinery; make operation-deadline flushes complete and selected windows immutable; run focused aggregate plus Scripts/check.sh; root reviews, commits, pushes, and requests a fresh independent SECURITY verdict.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -76,10 +78,14 @@ SURFACES VERIFIED TO EXIST, 2026-08-20 — every path below was checked on disk 
 All four are owned together in wave 53. A lane owning only the streaming module cannot satisfy criterion #1 or #3 no matter how it is routed.
 
 Still frozen and unchanged: no counter, sidecar, ledger, queue, second allocator or retained retry owner; no reopening marker conservation or exactly-once; the unattributable residual on the lock-refused path stays settled. The next reviewer gets this task and the diff, and NOT BMA-0003.02's history.
+
+Wave 53 parked before source mutation on a frozen architecture conflict, not file ownership. The containment executor is a separate process: recorder construction errors become nil at Sources/BrewMDMContainmentExecutor/main.swift:51-61, while the only endpoint-log health publisher is daemon-local and the typed containment report has no endpoint-log fault field. Lane 1 requested the existing daemon-status XPC/status files, tests, and Package.swift; root denied that request because authorizing containment as a status mutator would add the privilege path Wave 53 explicitly forbids. Existing transportRetrying/terminalRefusal vocabulary does not create a legal process-to-daemon channel. No RED test, Swift build, Scripts/check.sh, or CodeRabbit review ran; owned source diff is empty. Fresh independent SECURITY verdict at landed 8b0f0b1: PARK, C0/H4/M1/L0, with High findings against criteria 1-4 and Medium against criterion 5. Resume only after architecture selects an authorized control-plane-visible reporting contract for containment recorder-construction failure and grants its protocol/control-plane/test owners without adding prohibited sidecar, ledger, queue, allocator, retry owner, Mach service, or privilege path; then repair all five properties with witnessed-RED tests and obtain another fresh verdict.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 52 parked before implementation because the frozen owned files cannot satisfy the production construction and control-plane visibility criteria. No source changed, no test or CodeRabbit review ran. A fresh independent SECURITY verdict at f94a3fc is PARK (C0/H2/M1/L0). Resume with explicit ownership of the containment-executor call site and an agreed status/XPC fault-publication vocabulary, then repair all three defects with witnessed-RED tests.
+
+Wave 53 parked cleanly with no source change. Fresh independent SECURITY verdict at 8b0f0b1 is PARK C0/H4/M1/L0. The blocker is an unresolved authorized reporting contract from the separate containment executable to the control plane; the only direct XPC bridge would violate the frozen no-new-privilege-path rule. Resume at contract and ownership design, then implement all five criteria together.
 <!-- SECTION:FINAL_SUMMARY:END -->
