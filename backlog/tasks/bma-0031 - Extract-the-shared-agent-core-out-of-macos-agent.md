@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-20 21:10'
+updated_date: '2026-08-20 22:48'
 labels:
   - v2
 milestone: m-2
@@ -83,10 +83,14 @@ The 422 was never missing authority. `release-package.yml` declares eight inputs
 Authority now exists: doc-0002 carries a standing authorisation for test-variant releases, and Rob raised the cap to TWO for a mega-wave on 2026-08-20. **This task holds one of wave 54's two dispatches.**
 
 **A CODEX LANE STILL CANNOT DISPATCH IT.** The lane does the extraction and its gates; the assistant dispatches, hand-installs and proves on the lab endpoints afterwards. A lane must not attempt the dispatch and must not park waiting for it.
+
+WAVE 54 ARCHITECTURE/PINNING PARK BEFORE WRITES. The test-release boundary is removed and was not treated as a blocker. Live mapping found the Linux-proven neutral targets are Sources/BrewMDMBuild and Sources/BrewMDMInventoryCore, but there is no shared-core repository/package in the workspace; brewmdm-linux-agent remains a one-file repository whose BMC-0044.01 bootstrap is itself parked on confirming the two-level protocol/core pinning design. Creating a local subpackage inside macos-agent would make macos-agent its own path source and would not establish how Linux consumes an immutable core, so it would violate AC5 rather than satisfy it. No file was requested, created, modified or moved; no SwiftPM build/test, CodeRabbit, dispatch or external mutation occurred. Resume after Rob approves the shared-core repository/package location and the immutable macOS-to-core-to-Linux repin/update order; then return the exact path list before code movement. Wave 54 declared BMA-0031 release is unused because the implementation parked; it is not reallocated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked before code movement because the mandatory real signing/notarisation dispatch has unspecified required inputs; an empty dispatch returned HTTP 422 and no run. BMA-0030 is green, so the precise resume boundary is approved exact test-release inputs plus authority to execute that dispatch.
+
+Wave 54 removed the test-release blocker but parked before code movement on the still-unresolved shared-core package location and immutable two-product pin order. No files or builds occurred; the reserved test release is unused.
 <!-- SECTION:FINAL_SUMMARY:END -->
