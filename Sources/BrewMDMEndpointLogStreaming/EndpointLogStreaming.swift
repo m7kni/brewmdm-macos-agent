@@ -21,6 +21,60 @@ package enum EndpointLogStreamError: Error, Equatable, Sendable {
     case signingUnavailable
 }
 
+package struct ContainmentEndpointLogLoss: Equatable, Sendable {
+    package let source: BrewMDMEndpointLogRecord
+    package let count: UInt64
+
+    package init(source: BrewMDMEndpointLogRecord, count: UInt64) {
+        self.source = source
+        self.count = count
+    }
+}
+
+package struct ContainmentEndpointLogDiscardMarker: Codable, Equatable, Sendable {
+    package let operationID: UUID
+    package let recordCount: UInt64
+    package let firstObservedAtUnixNanoseconds: UInt64
+    package let lastObservedAtUnixNanoseconds: UInt64
+}
+
+package struct ContainmentEndpointLogOperation: Equatable, Sendable {
+    package let id: UUID
+    package let records: [BrewMDMEndpointLogRecord]
+    package let losses: [ContainmentEndpointLogLoss]
+    package let firstObservedAtUnixNanoseconds: UInt64
+    package let lastObservedAtUnixNanoseconds: UInt64
+
+    package init(
+        id: UUID,
+        records: [BrewMDMEndpointLogRecord],
+        losses: [ContainmentEndpointLogLoss],
+        firstObservedAtUnixNanoseconds: UInt64,
+        lastObservedAtUnixNanoseconds: UInt64
+    ) {
+        self.id = id
+        self.records = records
+        self.losses = losses
+        self.firstObservedAtUnixNanoseconds = firstObservedAtUnixNanoseconds
+        self.lastObservedAtUnixNanoseconds = lastObservedAtUnixNanoseconds
+    }
+
+    package var discardMarker: ContainmentEndpointLogDiscardMarker {
+        let overflow = losses.reduce(UInt64(0)) { partial, loss in
+            partial.addingReportingOverflow(loss.count).overflow
+                ? UInt64.max
+                : partial + loss.count
+        }
+        let recordCount = UInt64(records.count).addingReportingOverflow(overflow)
+        return .init(
+            operationID: id,
+            recordCount: recordCount.overflow ? UInt64.max : recordCount.partialValue,
+            firstObservedAtUnixNanoseconds: firstObservedAtUnixNanoseconds,
+            lastObservedAtUnixNanoseconds: lastObservedAtUnixNanoseconds
+        )
+    }
+}
+
 /// Narrow file-operation seams used by the persistence tests. Production
 /// construction supplies the descriptor-relative Darwin operations below;
 /// tests can fail one operation before an atomic publish without weakening the
@@ -80,6 +134,35 @@ package protocol EndpointLogStreamRecording: Sendable {
     func record(_ source: BrewMDMEndpointLogRecord) async throws
     func recordLoss(_ source: BrewMDMEndpointLogRecord) async throws
     func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) async throws
+    /// Records a containment operation. Durable marker-first admission is a
+    /// contract of `EndpointLogStreamRecorder`, not of every conforming test
+    /// double or this generic recording seam.
+    func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws
+    func recordContainment(
+        _ operation: ContainmentEndpointLogOperation,
+        markerInstalled: @escaping @Sendable () -> Void
+    ) async throws
+}
+
+package extension EndpointLogStreamRecording {
+    /// Non-durable convenience for test doubles that have no containment
+    /// transaction. It records the operation sequentially and does not make
+    /// a marker-first durability promise.
+    func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws {
+        for record in operation.records { try await self.record(record) }
+        for loss in operation.losses {
+            try await recordLoss(loss.source, count: loss.count)
+        }
+    }
+
+    func recordContainment(
+        _ operation: ContainmentEndpointLogOperation,
+        markerInstalled: @escaping @Sendable () -> Void
+    ) async throws {
+        try await recordContainment(operation)
+        markerInstalled()
+    }
+
 }
 
 package struct EndpointLogStreamRecorder: EndpointLogStreamRecording, Sendable {
@@ -111,6 +194,26 @@ package struct EndpointLogStreamRecorder: EndpointLogStreamRecording, Sendable {
     ) async throws {
         try await outbox.recordLoss(source.level, count: count, now: now())
     }
+
+    package func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws {
+        try await recordContainment(operation, markerInstalled: {})
+    }
+
+    /// Atomically installs `operation.discardMarker` before cancellable record
+    /// replacement. A return means either the records or that marker is
+    /// durable; a throw after admission leaves the marker durable.
+    package func recordContainment(
+        _ operation: ContainmentEndpointLogOperation,
+        markerInstalled: @escaping @Sendable () -> Void
+    ) async throws {
+        try await outbox.recordContainment(
+            operation,
+            markerInstalled: markerInstalled,
+            atUnixNanoseconds: unixNanoseconds(),
+            now: now()
+        )
+    }
+
 }
 
 package actor EndpointLogStreamOutbox {
@@ -124,6 +227,38 @@ package actor EndpointLogStreamOutbox {
     private struct StoredLoss: Codable, Sendable, Equatable {
         var identifier: UUID
         var interval: EndpointLogLossIntervalV1
+        var containmentOperationID: UUID? = nil
+    }
+
+    private struct StoredContainmentOperation: Codable, Sendable, Equatable {
+        enum Representation: String, Codable, Sendable {
+            case loss
+            case records
+        }
+
+        var identifier: UUID
+        var representation: Representation
+        var firstSequence: UInt64
+        var recordCount: UInt64
+        var bufferedRecordCount: UInt64
+        var payloadSha256: String? = nil
+        var firstObservedAtUnixNanoseconds: UInt64
+        var lastObservedAtUnixNanoseconds: UInt64
+    }
+
+    private struct ContainmentOperationPayload: Encodable {
+        struct Record: Encodable {
+            let severity: EndpointLogSeverityV1
+            let attributes: [EndpointLogAttributeV1]
+        }
+
+        struct Loss: Encodable {
+            let severity: EndpointLogSeverityV1
+            let count: UInt64
+        }
+
+        let records: [Record]
+        let losses: [Loss]
     }
 
     private struct StoredBatch: Codable, Sendable {
@@ -165,6 +300,10 @@ package actor EndpointLogStreamOutbox {
         var lastAcknowledgedBatch: AcknowledgedBatch?
         var lastAcknowledgedSequence: UInt64 = 0
         var health: EndpointLogDeliveryHealthStateV1 = .healthy
+        // Optional keeps stores written before bounded containment admission
+        // decode-compatible. Loss operations remain until their loss interval
+        // is acknowledged; record receipts are a short idempotency window.
+        var containmentOperations: [StoredContainmentOperation]?
     }
 
     private let location: URL
@@ -292,7 +431,11 @@ package actor EndpointLogStreamOutbox {
         now: @escaping @Sendable () -> UInt64,
         unixNanoseconds: @escaping @Sendable () -> UInt64
     ) -> any EndpointLogStreamRecording {
-        EndpointLogStreamRecorder(outbox: self, now: now, unixNanoseconds: unixNanoseconds)
+        return EndpointLogStreamRecorder(
+            outbox: self,
+            now: now,
+            unixNanoseconds: unixNanoseconds
+        )
     }
 
     package func status(now: UInt64) throws -> EndpointLogStreamStatus {
@@ -364,6 +507,238 @@ package actor EndpointLogStreamOutbox {
             state.health = .backpressure
             compactLossLedger(&state)
         }
+    }
+
+    /// Atomically chooses one durable representation for a containment flush.
+    /// The first commit reserves the whole sequence range as a structured loss
+    /// marker. The second commit replaces that marker with records plus the
+    /// already-counted overflow. If replacement is interrupted, reload sees
+    /// exactly one side of the rename and the stable operation id reconciles it.
+    package func recordContainment(
+        _ operation: ContainmentEndpointLogOperation,
+        markerInstalled: @escaping @Sendable () -> Void = {},
+        atUnixNanoseconds time: UInt64,
+        now: UInt64
+    ) throws {
+        // A rename made visible by reload is not a durability acknowledgement:
+        // the directory fsync can still have failed. A later retry may reload
+        // the marker, but it must complete a new persist before acknowledging.
+        try prepareContainmentMarker(operation, now: now)
+        markerInstalled()
+        try Task.checkCancellation()
+
+        do {
+            try commitContainmentRecords(operation, atUnixNanoseconds: time, now: now)
+        } catch {
+            guard let stored = try storedContainmentOperation(operation.id),
+                  stored.representation == .records,
+                  containmentOperation(stored, matches: operation)
+            else { throw error }
+        }
+    }
+
+    package func containmentDiscardMarkers() throws -> [ContainmentEndpointLogDiscardMarker] {
+        let primary: [ContainmentEndpointLogDiscardMarker] = try inspect { state in
+            (state.containmentOperations ?? []).compactMap { operation in
+                guard operation.representation == .loss else { return nil }
+                return .init(
+                    operationID: operation.identifier,
+                    recordCount: operation.recordCount,
+                    firstObservedAtUnixNanoseconds: operation.firstObservedAtUnixNanoseconds,
+                    lastObservedAtUnixNanoseconds: operation.lastObservedAtUnixNanoseconds
+                )
+            }
+        }
+        return primary
+    }
+
+    private func prepareContainmentMarker(
+        _ operation: ContainmentEndpointLogOperation,
+        now: UInt64
+    ) throws {
+        try mutate { state in
+            guard active(state.configuration, now: now) else {
+                throw EndpointLogStreamError.persistence
+            }
+            if let existing = (state.containmentOperations ?? []).first(where: {
+                $0.identifier == operation.id
+            }) {
+                guard containmentOperation(existing, matches: operation) else {
+                    throw EndpointLogStreamError.persistence
+                }
+                return
+            }
+
+            var counts = [UInt64](repeating: 0, count: 3)
+            for record in operation.records {
+                let index = containmentSeverityIndex(record.level)
+                let next = counts[index].addingReportingOverflow(1)
+                guard !next.overflow else { throw EndpointLogStreamError.persistence }
+                counts[index] = next.partialValue
+            }
+            for loss in operation.losses {
+                guard loss.count > 0 else { continue }
+                let index = containmentSeverityIndex(loss.source.level)
+                let next = counts[index].addingReportingOverflow(loss.count)
+                guard !next.overflow else { throw EndpointLogStreamError.persistence }
+                counts[index] = next.partialValue
+            }
+            let total = counts.reduce(UInt64(0)) { partial, count in
+                let next = partial.addingReportingOverflow(count)
+                return next.overflow ? UInt64.max : next.partialValue
+            }
+            guard total > 0, total != UInt64.max else {
+                throw EndpointLogStreamError.persistence
+            }
+            let nextSequence = state.nextSequence.addingReportingOverflow(total)
+            guard !nextSequence.overflow else { throw EndpointLogStreamError.persistence }
+
+            let requiredEntries = counts.filter { $0 > 0 }.count
+            while state.losses.count + requiredEntries > EndpointLogStreamLimitsV1.lossLedgerEntries {
+                guard mergeTwoMutableLosses(&state) else {
+                    throw EndpointLogStreamError.persistence
+                }
+            }
+
+            var sequence = state.nextSequence
+            for (index, count) in counts.enumerated() where count > 0 {
+                let last = sequence + count - 1
+                state.losses.append(.init(
+                    identifier: UUID(),
+                    interval: .init(
+                        firstSequence: String(sequence),
+                        lastSequence: String(last),
+                        severity: containmentSeverity(index),
+                        reason: .bufferPressure
+                    ),
+                    containmentOperationID: operation.id
+                ))
+                sequence = last + 1
+            }
+            state.nextSequence = nextSequence.partialValue
+            var operations = state.containmentOperations ?? []
+            operations.append(.init(
+                identifier: operation.id,
+                representation: .loss,
+                firstSequence: state.nextSequence - total,
+                recordCount: total,
+                bufferedRecordCount: UInt64(operation.records.count),
+                payloadSha256: try containmentOperationDigest(operation),
+                firstObservedAtUnixNanoseconds: operation.firstObservedAtUnixNanoseconds,
+                lastObservedAtUnixNanoseconds: operation.lastObservedAtUnixNanoseconds
+            ))
+            state.containmentOperations = operations
+            state.health = .backpressure
+        }
+    }
+
+    private func commitContainmentRecords(
+        _ operation: ContainmentEndpointLogOperation,
+        atUnixNanoseconds time: UInt64,
+        now: UInt64
+    ) throws {
+        try mutate { state in
+            guard var operations = state.containmentOperations,
+                  let operationIndex = operations.firstIndex(where: { $0.identifier == operation.id })
+            else { return }
+            guard containmentOperation(operations[operationIndex], matches: operation) else {
+                throw EndpointLogStreamError.persistence
+            }
+            guard operations[operationIndex].representation == .loss else { return }
+            let operationLosses = state.losses.filter {
+                $0.containmentOperationID == operation.id
+            }
+            let frozen = transportFrozenLossIdentifiers(state)
+            guard operationLosses.allSatisfy({ !frozen.contains($0.identifier) }) else {
+                return
+            }
+
+            let firstSequence = operations[operationIndex].firstSequence
+            state.losses.removeAll { $0.containmentOperationID == operation.id }
+            for (offset, source) in operation.records.enumerated() {
+                let sequence = firstSequence + UInt64(offset)
+                let item = StoredRecord(
+                    sequence: sequence,
+                    severity: severity(source.level),
+                    record: EndpointLogRecordV1(
+                        timeUnixNano: String(time),
+                        severityNumber: severityNumber(source.level),
+                        severityText: severityText(source.level),
+                        attributes: attributes(source)
+                    ),
+                    acceptedAt: now
+                )
+                if try encoded(item).count > EndpointLogStreamLimitsV1.batchBytes {
+                    appendLoss(for: item, reason: .recordOversize, to: &state)
+                } else {
+                    let insertion = state.records.firstIndex {
+                        $0.sequence >= item.sequence
+                    } ?? state.records.endIndex
+                    state.records.insert(item, at: insertion)
+                }
+            }
+
+            var overflowSequence = firstSequence + UInt64(operation.records.count)
+            for loss in operation.losses where loss.count > 0 {
+                let last = overflowSequence + loss.count - 1
+                appendLoss(
+                    firstSequence: overflowSequence,
+                    lastSequence: last,
+                    severity: severity(loss.source.level),
+                    reason: .bufferPressure,
+                    to: &state
+                )
+                overflowSequence = last + 1
+            }
+            if evictUntilWithinLimits(&state) { state.health = .backpressure }
+            operations[operationIndex].representation = .records
+            while operations.filter({ $0.representation == .records }).count > 16,
+                  let removable = operations.firstIndex(where: { $0.representation == .records })
+            {
+                operations.remove(at: removable)
+            }
+            state.containmentOperations = operations
+            compactLossLedger(&state)
+        }
+    }
+
+    private func storedContainmentOperation(
+        _ identifier: UUID
+    ) throws -> StoredContainmentOperation? {
+        try inspect { state in
+            (state.containmentOperations ?? []).first(where: { $0.identifier == identifier })
+        }
+    }
+
+    private func containmentOperation(
+        _ stored: StoredContainmentOperation,
+        matches operation: ContainmentEndpointLogOperation
+    ) -> Bool {
+        let marker = operation.discardMarker
+        guard let storedDigest = stored.payloadSha256,
+              let operationDigest = try? containmentOperationDigest(operation)
+        else { return false }
+        return storedDigest == operationDigest
+            && stored.recordCount == marker.recordCount
+            && stored.bufferedRecordCount == UInt64(operation.records.count)
+            && stored.firstObservedAtUnixNanoseconds
+                == marker.firstObservedAtUnixNanoseconds
+            && stored.lastObservedAtUnixNanoseconds
+                == marker.lastObservedAtUnixNanoseconds
+    }
+
+    private func containmentOperationDigest(
+        _ operation: ContainmentEndpointLogOperation
+    ) throws -> String {
+        let payload = ContainmentOperationPayload(
+            records: operation.records.map { source in
+                .init(severity: severity(source.level), attributes: attributes(source))
+            },
+            losses: operation.losses.map { loss in
+                .init(severity: severity(loss.source.level), count: loss.count)
+            }
+        )
+        return base64URL(Data(SHA256.hash(data: try endpointLogCanonicalJSONV1(payload))))
     }
 
     /// Returns a persisted gzip body byte-for-byte unchanged on every retry.
@@ -857,6 +1232,17 @@ package actor EndpointLogStreamOutbox {
             }
             state.deferredLosses = compacted
         }
+
+        let liveContainmentOperations = Set(
+            state.losses.compactMap(\.containmentOperationID)
+                + (state.deferredLosses ?? []).compactMap(\.containmentOperationID)
+                + (state.batch?.lossSnapshot ?? []).compactMap(\.containmentOperationID)
+                + (state.signing?.lossSnapshot ?? []).compactMap(\.containmentOperationID)
+        )
+        state.containmentOperations?.removeAll { operation in
+            operation.representation == .loss
+                && !liveContainmentOperations.contains(operation.identifier)
+        }
     }
 
     @discardableResult
@@ -899,6 +1285,13 @@ package actor EndpointLogStreamOutbox {
     }
 
     private func frozenLossIdentifiers(_ state: State) -> Set<UUID> {
+        transportFrozenLossIdentifiers(state)
+            .union(state.losses.compactMap { loss in
+                loss.containmentOperationID == nil ? nil : loss.identifier
+            })
+    }
+
+    private func transportFrozenLossIdentifiers(_ state: State) -> Set<UUID> {
         Set((state.batch?.lossSnapshot ?? []).map(\.identifier))
             .union((state.signing?.lossSnapshot ?? []).map(\.identifier))
     }
@@ -1152,6 +1545,18 @@ package actor EndpointLogStreamOutbox {
                 else { return false }
                 return first > 0 && first <= last
             }
+            && (state.containmentOperations?.count ?? 0)
+                <= EndpointLogStreamLimitsV1.lossLedgerEntries + 16
+            && Set((state.containmentOperations ?? []).map(\.identifier)).count
+                == (state.containmentOperations?.count ?? 0)
+            && (state.containmentOperations ?? []).allSatisfy { operation in
+                operation.firstSequence > 0
+                    && operation.firstSequence < state.nextSequence
+                    && operation.recordCount > 0
+                    && operation.bufferedRecordCount <= operation.recordCount
+                    && operation.firstObservedAtUnixNanoseconds
+                        <= operation.lastObservedAtUnixNanoseconds
+            }
             && state.signing.map { signing in
                 guard state.batch == nil,
                       signing.firstSequence > 0,
@@ -1219,6 +1624,14 @@ private func writeEndpointLogData(_ data: Data, to descriptor: Int32) throws {
 }
 
 private extension EndpointLogStreamOutbox {
+    func containmentSeverityIndex(_ level: BrewMDMEndpointLogLevel) -> Int {
+        switch level { case .debug: 0; case .info: 1; case .error: 2 }
+    }
+
+    func containmentSeverity(_ index: Int) -> EndpointLogSeverityV1 {
+        switch index { case 0: .debug; case 1: .info; default: .error }
+    }
+
     func attributes(_ record: BrewMDMEndpointLogRecord) -> [EndpointLogAttributeV1] {
         var result = [attribute("brewmdm.component", record.component.rawValue), attribute("brewmdm.event", record.event.rawValue)]
         if let stage = record.stage { result.append(attribute("brewmdm.stage", stage.rawValue)) }

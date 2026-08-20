@@ -692,6 +692,93 @@ func directorySyncFailureIsReported() async throws {
     #expect(calls.count == 2)
 }
 
+@Test("post-rename directory-sync ambiguity resolves to one containment representation")
+func containmentPostRenameAmbiguityDoesNotDuplicateOrMarkRecordedDataLost() async throws {
+    let directory = try temporaryDirectory()
+    let location = directory.appendingPathComponent("outbox.json")
+    let calls = ContainmentPostRenameFailureOperations(failingRenameOrdinal: 3)
+    let box = try EndpointLogStreamOutbox(
+        location: location,
+        signingKey: TestKey(),
+        fileOperations: calls.operations
+    )
+    try await box.apply(configuration: enabled(), now: 1)
+    let operation = ContainmentEndpointLogOperation(
+        id: UUID(),
+        records: [record(.containmentStarted)],
+        losses: [],
+        firstObservedAtUnixNanoseconds: 10,
+        lastObservedAtUnixNanoseconds: 20
+    )
+
+    try await box.recordContainment(operation, atUnixNanoseconds: 20, now: 1)
+    try await box.recordContainment(operation, atUnixNanoseconds: 20, now: 1)
+
+    #expect(calls.didInjectFailure)
+    #expect(try await box.retainedRecordCount() == 1)
+    #expect(try await box.losses().isEmpty)
+    #expect(try await box.containmentDiscardMarkers().isEmpty)
+}
+
+@Test("an initial marker rename ambiguity is not acknowledged from reload visibility")
+func containmentInitialMarkerAmbiguityDoesNotAcknowledgeDurability() async throws {
+    let directory = try temporaryDirectory()
+    let location = directory.appendingPathComponent("outbox.json")
+    let calls = ContainmentPostRenameFailureOperations(failingRenameOrdinal: 2)
+    let box = try EndpointLogStreamOutbox(
+        location: location,
+        signingKey: TestKey(),
+        fileOperations: calls.operations
+    )
+    try await box.apply(configuration: enabled(), now: 1)
+    let operation = ContainmentEndpointLogOperation(
+        id: UUID(),
+        records: [record(.containmentStarted)],
+        losses: [],
+        firstObservedAtUnixNanoseconds: 10,
+        lastObservedAtUnixNanoseconds: 20
+    )
+    let acknowledgement = ContainmentMarkerAcknowledgement()
+
+    await #expect(throws: EndpointLogStreamError.persistence) {
+        try await box.recordContainment(operation, markerInstalled: {
+            acknowledgement.markInstalled()
+        }, atUnixNanoseconds: 20, now: 1)
+    }
+
+    #expect(calls.didInjectFailure)
+    #expect(!acknowledgement.wasInstalled)
+}
+
+@Test("containment operation identity cannot be reused for different content")
+func containmentOperationIdentityRejectsDifferentContent() async throws {
+    let box = try outbox()
+    try await box.apply(configuration: enabled(), now: 1)
+    let identifier = UUID()
+    let first = ContainmentEndpointLogOperation(
+        id: identifier,
+        records: [record(.containmentStarted)],
+        losses: [],
+        firstObservedAtUnixNanoseconds: 10,
+        lastObservedAtUnixNanoseconds: 20
+    )
+    let different = ContainmentEndpointLogOperation(
+        id: identifier,
+        records: [record(.containmentTerminal)],
+        losses: [],
+        firstObservedAtUnixNanoseconds: 10,
+        lastObservedAtUnixNanoseconds: 20
+    )
+    try await box.recordContainment(first, atUnixNanoseconds: 20, now: 1)
+
+    await #expect(throws: EndpointLogStreamError.persistence) {
+        try await box.recordContainment(different, atUnixNanoseconds: 20, now: 1)
+    }
+
+    #expect(try await box.retainedRecordCount() == 1)
+    #expect(try await box.containmentDiscardMarkers().isEmpty)
+}
+
 @Test("loss-ledger overflow deterministically widens coverage instead of forgetting intervals")
 func lossLedgerOverflowWidensCoverage() async throws {
     let entries = (0..<EndpointLogStreamLimitsV1.lossLedgerEntries).map { offset in
@@ -947,6 +1034,58 @@ private final class EndpointLogFsyncCalls: @unchecked Sendable {
     func failNext() {
         lock.withLock { failingAt = calls + 1 }
     }
+}
+
+private final class ContainmentPostRenameFailureOperations: @unchecked Sendable {
+    private let lock = NSLock()
+    private let failingRenameOrdinal: Int
+    private var renameCount = 0
+    private var pendingDirectoryFailure = false
+    private(set) var didInjectFailure = false
+
+    init(failingRenameOrdinal: Int) {
+        self.failingRenameOrdinal = failingRenameOrdinal
+    }
+
+    var operations: EndpointLogStreamFileOperations {
+        .init(
+            write: { data, descriptor in try writeTestData(data, to: descriptor) },
+            rename: { [self] fromDirectory, fromName, toDirectory, toName in
+                let result = renameat(fromDirectory, fromName, toDirectory, toName)
+                if result == 0 {
+                    lock.withLock {
+                        renameCount += 1
+                        pendingDirectoryFailure = renameCount == failingRenameOrdinal
+                    }
+                }
+                return result
+            },
+            lock: { flock($0, LOCK_EX | LOCK_NB) },
+            fsync: { [self] descriptor in
+                var status = stat()
+                let isDirectory = fstat(descriptor, &status) == 0
+                    && (status.st_mode & S_IFMT) == S_IFDIR
+                if isDirectory {
+                    let fail = lock.withLock {
+                        guard pendingDirectoryFailure else { return false }
+                        pendingDirectoryFailure = false
+                        didInjectFailure = true
+                        return true
+                    }
+                    if fail { return -1 }
+                }
+                return Darwin.fsync(descriptor)
+            }
+        )
+    }
+}
+
+private final class ContainmentMarkerAcknowledgement: @unchecked Sendable {
+    private let lock = NSLock()
+    private var installed = false
+
+    var wasInstalled: Bool { lock.withLock { installed } }
+    func markInstalled() { lock.withLock { installed = true } }
 }
 
 private func boundaryFileOperations(bodySize: Int) -> EndpointLogStreamFileOperations {
