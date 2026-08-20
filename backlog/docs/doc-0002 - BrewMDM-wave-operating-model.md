@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-20 07:04'
+updated_date: '2026-08-20 21:09'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `9daf7b0`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `fcc382e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -183,6 +183,12 @@ A lane that tries these burns hours or builds something thrown away.
   whenever the assistant judges it useful — to prove a change on real hardware, to close a live-proof
   acceptance criterion, or to unblock a lane. No confirmation is needed and it is not conditional on
   something being blocked.
+
+  **A mega-wave may declare TWO — Rob, 2026-08-20.** A wave carrying roughly a dozen lanes across both
+  repositories is not the case the one-per-wave cap was written for; that cap exists to stop a
+  per-commit reflex, not to ration a run that spans a whole night. Two is the ceiling and it is not
+  negotiable upward mid-run. Both must be declared in the goal file before lanes start, each naming the
+  task it proves, and a wave that has not declared two cannot acquire a second later.
 
   Two constraints make this workable rather than noisy. It is a **wave-level opt-in, declared in the
   goal file before lanes start** — never a per-commit or per-lane reflex, and never a second dispatch
