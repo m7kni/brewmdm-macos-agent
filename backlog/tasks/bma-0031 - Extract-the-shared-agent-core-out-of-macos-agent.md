@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-19 08:06'
+updated_date: '2026-08-20 21:10'
 labels:
   - v2
 milestone: m-2
@@ -75,6 +75,14 @@ Dispatched successfully at 2026-08-19T08:02:16Z as run 32230650008 against main 
 The workflow is gated `github.actor == 'rknightion'`, so a codex lane cannot dispatch it whatever inputs it supplies. That gate -- not the inputs -- is the real reason this is assistant work. A future wave should ask for the dispatch rather than park on the 422.
 
 This does not unpark BMA-0031's own extraction criteria, which remain untouched.
+
+TEST-RELEASE BOUNDARY REMOVED — Rob, 2026-08-20. This task parked because 'the mandatory real signing/notarisation dispatch has unspecified required inputs; an empty dispatch returned HTTP 422 and no run', recording the resume boundary as 'approved exact test-release inputs plus authority to execute that dispatch'. Both halves of that boundary are now gone.
+
+The 422 was never missing authority. `release-package.yml` declares eight inputs, all `required: true`, and seven are derivable from macos-agent with no operator input — the version convention is `X.Y.Z-waveN.<sha>` and `docs/endpoint-update-release.md` works the compatibility window through, including the trap that a bare `X.Y.Z` floor sorts ABOVE every prerelease build of that version. `rollback_floor` is the only genuinely operator-owned input and it now has a durable table in that same document. The real reason the dispatch is assistant work is the `github.actor` gate, nothing else.
+
+Authority now exists: doc-0002 carries a standing authorisation for test-variant releases, and Rob raised the cap to TWO for a mega-wave on 2026-08-20. **This task holds one of wave 54's two dispatches.**
+
+**A CODEX LANE STILL CANNOT DISPATCH IT.** The lane does the extraction and its gates; the assistant dispatches, hand-installs and proves on the lab endpoints afterwards. A lane must not attempt the dispatch and must not park waiting for it.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

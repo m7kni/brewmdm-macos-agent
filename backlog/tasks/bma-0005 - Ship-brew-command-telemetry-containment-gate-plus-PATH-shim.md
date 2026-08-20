@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-15 10:14'
+updated_date: '2026-08-20 21:10'
 labels:
   - telemetry
   - path-shim
@@ -103,6 +103,14 @@ Wave 36 resumed after Rob explicitly lifted the emergency pause. Continue depth-
 Wave 36 landed safe partial `8b4e310a5ccd019aa1db7ce7041803c5dc615d55`; exact-SHA CI run 31878689538 completed successfully. Proven locally by `swift test --no-parallel` and `BREWMDM_PROTOCOL_ROOT=../protocol Scripts/check.sh`: four-byte datagrams are rejected, the observation socket is close-on-exec, drain/purge is serialized, durable purge retry keeps the receiver closed, tokenized acknowledgement preserves observations recorded while a report is in flight, optional shim reconciliation cannot roll back the core install, and an empty nonblocking socket ends draining immediately. Production composition remains deliberately absent.
 
 Parked at the authorised boundary: production activation still requires packaged-observer designated-requirement verification, which would touch verification/signing and is forbidden this wave. Also unproved are runtime-directory/socket-path identity hardening, concrete collision probing, native version-probe composition, full uninstall cleanup, and signed/on-device behavior. Resume only after the signing/verification boundary is authorised; then harden runtime identity and collision probing before composing `main.swift`. Protocol pins, signing, verification, taps, and `effectivePolicySignedFrames` were not changed.
+
+SIGNING/VERIFICATION BOUNDARY PARTIALLY AUTHORISED — Rob, 2026-08-20. This task parked on 'packaged-observer designated-requirement verification, a forbidden signing/verification boundary'. That prohibition is about MINTING signatures, not about reading one.
+
+**AUTHORISED: verifying a code-signing designated requirement at runtime**, so the containment gate can decide whether to trust a calling process. Reading a signature to authenticate a caller is exactly what a containment gate is for.
+
+**STILL FORBIDDEN, and this is not softened in any way:** signing anything; changing the production trust root; signing manifests; transporting a key through repository secrets; building a self-hosted signing workaround; touching the OpenBao signing path; any Secure Enclave use. The root helper still does signing only. If the implementation finds it needs to CREATE a signature rather than check one, that is outside this grant — park and report it.
+
+Resume at the recorded boundary: resolve Package.swift target routing, then the Unix socket bind/drain lifecycle, detached 300-second user-origin reporting and status heartbeat through the two frozen authenticated transport endpoints, lifecycle collision and external-manager handling, Owner-control convergence, and launcher parity.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
