@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-20 19:30'
+updated_date: '2026-08-20 20:57'
 labels:
   - endpoint
   - containment
@@ -36,15 +36,16 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Production recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
-- [ ] #2 A construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
-- [ ] #3 A construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence
-- [ ] #4 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
-- [ ] #5 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [ ] #6 Each of the five criteria above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
-- [ ] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
-- [x] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
-- [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
+- [ ] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
+- [ ] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
+- [ ] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
+- [ ] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
+- [ ] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
+- [ ] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
+- [ ] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
+- [ ] #8 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
+- [ ] #9 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
+- [ ] #10 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
@@ -80,6 +81,20 @@ All four are owned together in wave 53. A lane owning only the streaming module 
 Still frozen and unchanged: no counter, sidecar, ledger, queue, second allocator or retained retry owner; no reopening marker conservation or exactly-once; the unattributable residual on the lock-refused path stays settled. The next reviewer gets this task and the diff, and NOT BMA-0003.02's history.
 
 Wave 53 parked before source mutation on a frozen architecture conflict, not file ownership. The containment executor is a separate process: recorder construction errors become nil at Sources/BrewMDMContainmentExecutor/main.swift:51-61, while the only endpoint-log health publisher is daemon-local and the typed containment report has no endpoint-log fault field. Lane 1 requested the existing daemon-status XPC/status files, tests, and Package.swift; root denied that request because authorizing containment as a status mutator would add the privilege path Wave 53 explicitly forbids. Existing transportRetrying/terminalRefusal vocabulary does not create a legal process-to-daemon channel. No RED test, Swift build, Scripts/check.sh, or CodeRabbit review ran; owned source diff is empty. Fresh independent SECURITY verdict at landed 8b0f0b1: PARK, C0/H4/M1/L0, with High findings against criteria 1-4 and Medium against criterion 5. Resume only after architecture selects an authorized control-plane-visible reporting contract for containment recorder-construction failure and grants its protocol/control-plane/test owners without adding prohibited sidecar, ledger, queue, allocator, retry owner, Mach service, or privilege path; then repair all five properties with witnessed-RED tests and obtain another fresh verdict.
+
+FINDING 1 IS SPLIT — Rob, 2026-08-20. Wave 53's lane parked without changing source and it was RIGHT to. It asked for XPC and daemon-status mutation surfaces so the containment executor could report a construction fault; the root denied that because it implies exactly the privilege path the wave contract prohibits. The park was a correct refusal, not a failure to try.
+
+WHAT THE INVESTIGATION FOUND, verified in source 2026-08-20. Finding 1 was written as one problem and is two, in structurally different processes.
+
+**The daemon can report and must.** `BrewMDMEndpointLogStreamRecorderCell` (`BrewMDMDaemonEndpointLogStreamComposition.swift:195`) is long-lived, holds an admission buffer that retains records until a recorder is installed, and the daemon has an authenticated control-plane channel it already uses. Nothing new is needed. This is also the case that MATTERS most: in a long-lived process a swallowed construction failure persists for the entire process lifetime, which is precisely the permanent silent failure the finding describes.
+
+**The containment executor structurally cannot.** `brewmdm-containment` is a separate short-lived process in its own `.app` bundle, launched by a protocol-cadenced LaunchDaemon. Nothing reads its stdout or its exit status programmatically; its only durable output channel IS the endpoint log stream. So on the failure path, the one channel that could report the failure is the channel that failed. That is the same circularity as the Seam 1 contradiction, and it is not fixable by trying harder.
+
+THE RULING. Fix the daemon side now, under amended criteria #1-#3, which are explicitly DAEMON-scoped. Document the executor residual under new criterion #4. **No protocol change is authorised**, no new Mach service, no XPC surface, no daemon-status mutation from the executor, and no external ownership machinery — every one of those prohibitions stands unchanged.
+
+WHY ACCEPTING THE EXECUTOR RESIDUAL IS CORRECT, and a future reviewer must not re-litigate it. This is the same reasoning that settled Seam 1, and it holds here for the same reason. The control plane knows it issued a containment command, so silence where a report was expected is itself a signal, and device log streaming can be enabled after the fact to investigate. BrewMDM does not claim complete observability on user-controlled machines and must not imply it; it claims a documented best effort with the tools available. Extending the typed containment report to carry a fault code was considered and rejected: it would require protocol write authority that every wave since 39 has withheld, a three-language cut and consumer repins, for one fault code on the less consequential of the two paths.
+
+Criterion #8 is checked: wave 53's independent verdict against unchanged source f94a3fc was PARK C0/H4/M1/L0, confirming the swallowed construction failure, absent retry, missing control-plane fault route, incomplete multi-window flush and mutable/reused loss intervals. A fresh verdict is still required against the LANDED source once #1-#6 are implemented, so the criterion re-opens for wave 54.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
