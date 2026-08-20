@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 18:42'
-updated_date: '2026-08-14 19:38'
+updated_date: '2026-08-20 21:59'
 labels:
   - tap
   - containment
@@ -70,6 +70,15 @@ Wave 34 sixth repair: close the four endpoint findings at the real failure momen
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 34 L6 mandatory adversarial security review — VERDICT: BLOCK (sixth consecutive block). Commit 04507ce repairs the final validator's empty-label handling and adds a direct a..b regression, but does not close the integrated contract. (1) Final policy and target checks still precede multiple suspension and detached-task boundaries before real posix_spawn, with no authority permit reaching the spawner. (2) The production-composition server double still returns targetState=succeeded for policy and target refusals that the real store terminalises as failed. (3) Crash matrices still call runThrowing and drainThrowing, reconstruct only the tap worker, and reuse coordinator, policy, binding, transport, and latch state rather than driving production worker cycles and full restart reconstruction. (4) The authoritative shared remote corpus remains unchanged and omits the empty-label vector, so the named fixture half remains open. Server dispatch routing remains unset. Resume in a later wave at these four exact boundaries; do not make a seventh repair attempt in Wave 34.
+
+WAVE 54 CRITERIA AUDIT, read-only. Verdict: the criteria are not sound for the mechanism-versus-property defect. AC1 mandates red-first testing rather than the safe integrated behavior; AC3 names routing state although its no-dispatch clause is observable. Proposed property-only replacements:
+
+1. In the integrated production composition: (a) invalidated final policy or target authority cannot result in tap launch; (b) no-launch and unknown outcomes never report success and record their correct terminal result; (c) a fresh restart reconstructs all state necessary to reach the same valid terminal outcome as uninterrupted processing; and (d) every remote accepted at the final executor and runner boundary satisfies the authoritative host corpus, while rejected remotes cause no external action.
+2. The mandatory adversarial security review runs against the integrated result and its verdict is recorded on this task.
+3. Attempts from any environment to dispatch a tap offer produce no dispatch while this work remains unapproved for enablement.
+4. For every introduced or modified test double, the accompanying brief identifies each relevant production rule that the double does not enforce.
+
+No source, tests, task criteria or status changed by the audit, and no seventh repair was attempted.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
