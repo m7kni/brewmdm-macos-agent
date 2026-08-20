@@ -227,7 +227,7 @@ package actor EndpointLogStreamOutbox {
     private struct StoredLoss: Codable, Sendable, Equatable {
         var identifier: UUID
         var interval: EndpointLogLossIntervalV1
-        var containmentOperationID: UUID? = nil
+        var containmentOperationID: UUID?
     }
 
     private struct StoredContainmentOperation: Codable, Sendable, Equatable {
@@ -241,7 +241,7 @@ package actor EndpointLogStreamOutbox {
         var firstSequence: UInt64
         var recordCount: UInt64
         var bufferedRecordCount: UInt64
-        var payloadSha256: String? = nil
+        var payloadSha256: String?
         var firstObservedAtUnixNanoseconds: UInt64
         var lastObservedAtUnixNanoseconds: UInt64
     }

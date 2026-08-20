@@ -177,7 +177,6 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             switch result {
             case .completed:
                 completed = true
-                break
             case .failed, .timedOut:
                 break
             }
@@ -284,7 +283,13 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         _ marker: ContainmentEndpointLogDiscardMarker
     ) {
         lossLogger.error(
-            "event=containment-endpoint-log-loss operation_id=\(marker.operationID.uuidString, privacy: .public) record_count=\(marker.recordCount, privacy: .public) first_observed_unix_nano=\(marker.firstObservedAtUnixNanoseconds, privacy: .public) last_observed_unix_nano=\(marker.lastObservedAtUnixNanoseconds, privacy: .public)"
+            """
+            event=containment-endpoint-log-loss \
+            operation_id=\(marker.operationID.uuidString, privacy: .public) \
+            record_count=\(marker.recordCount, privacy: .public) \
+            first_observed_unix_nano=\(marker.firstObservedAtUnixNanoseconds, privacy: .public) \
+            last_observed_unix_nano=\(marker.lastObservedAtUnixNanoseconds, privacy: .public)
+            """
         )
     }
 
