@@ -4,7 +4,7 @@ title: Design immutable per-device prefix provenance and a shared ownership core
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:15'
-updated_date: '2026-08-19 02:19'
+updated_date: '2026-08-20 12:52'
 labels:
   - v2
   - bug
@@ -125,6 +125,10 @@ Wave 47 explicitly authorised widening the existing root helper for this lane on
 The third fresh adversarial review explicitly included the widened privilege boundary and returned BLOCK C0/H2/M2/L0. High: the durable completion replay omits the one-use claim credential required by the current Authorization contract, so daemon-plus-helper restart after ambiguous dispatch cannot replay. High: staged publication does not durably distinguish never-dispatched from may-have-dispatched, so abort can diverge from a server commit. Medium: unused anonymous listeners are not bounded by count/replacement/lifetime. Medium: conclusively expired abort is not defined across restart or clock rollback. Review condition result: documented NOT MET, no cross-boundary leak MET, functionally secure NOT MET, narrowest sufficient MET. Root-only teardown/abandon, no general execution surface and lost-XPC-reply replay without persisting a session bearer were separately verified.
 
 Narrowest reversible decision: do not implement or land the widened helper. The Wave 47 privilege licence expires at run end. Preserve the reviewed design as uncommitted WIP and return the standing signing-only rule for the next wave. Concrete resume boundary: obtain renewed authority; decide whether bounded root-only persistence of the one-use claim credential until terminal completion is acceptable; add a monotonic dispatchMayHaveOccurred fence before network handoff; bound anonymous listener count/replacement/lifetime; define authenticated or reboot-safe expiry proof with fail-closed abort; then obtain a fresh security PASS explicitly covering the privilege change before source implementation.
+
+DESIGN DOCUMENT RELOCATED TO A BRANCH, 2026-08-20 — nothing was landed and nothing was lost. `docs/immutable-prefix-provenance-root-transitions.md`, the 291-line frozen design fenced by waves 50-52, is now committed on the pushed branch `wip/bma-0029-prefix-provenance-design` and `main` is clean. Restore it with `git checkout wip/bma-0029-prefix-provenance-design -- docs/immutable-prefix-provenance-root-transitions.md`.
+
+It moved because it existed only as an untracked file with no backup anywhere. The park is unchanged: the document itself states that implementation requires its own owned lane, tests, a fresh security review and exact-package evidence.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
