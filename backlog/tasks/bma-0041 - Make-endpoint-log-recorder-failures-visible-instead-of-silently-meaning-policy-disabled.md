@@ -3,9 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-20 07:06'
+updated_date: '2026-08-20 13:38'
 labels:
   - endpoint
   - containment
@@ -41,7 +43,7 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 - [ ] #5 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
 - [ ] #6 Each of the five criteria above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
 - [ ] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
-- [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
+- [x] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
 - [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
@@ -49,3 +51,23 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 52: add witnessed-RED tests for all five observable properties, implement bounded construction retry and fault reporting plus complete deadline flushing and immutable emitted windows within the owned endpoint-log files, run focused aggregate and Scripts/check.sh, then root reviews, lands, and requests an independent SECURITY verdict.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 52 lane 1 parked before mutation. The goal freezes implementation ownership to EndpointLogStreaming.swift, ContainmentEndpointLogBuffer.swift, and their tests, but current landed source catches every recorder-construction error in Sources/BrewMDMContainmentExecutor/main.swift:51-61 and returns nil before those owned types can distinguish failure from policy disablement. Persistent construction failure also has no current control-plane-visible delivery-health representation within the owned surface. No source file changed, no RED test or Swift build ran, and CodeRabbit was not invoked. Resume only after a new goal explicitly owns the containment-executor construction call site and the status/XPC publication vocabulary (plus a protocol revision if the chosen contract requires it); then witness all five criteria RED before repair.
+
+Fresh independent SECURITY verdict against landed f94a3fc: PARK, Critical 0 / High 2 / Medium 1 / Low 0. High: criteria 1-3 need containment-executor construction ownership and a named control-plane-visible fault-publication vocabulary; no retry bounds exist and nil remains ambiguous. High: one production flush selects only the first 250 ms window, so criterion 4 fails. Medium: the selected loss window remains mutable and can reuse its interval, so criterion 5 fails. The review was read-only and ran no tests.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 52 parked before implementation because the frozen owned files cannot satisfy the production construction and control-plane visibility criteria. No source changed, no test or CodeRabbit review ran. A fresh independent SECURITY verdict at f94a3fc is PARK (C0/H2/M1/L0). Resume with explicit ownership of the containment-executor call site and an agreed status/XPC fault-publication vocabulary, then repair all three defects with witnessed-RED tests.
+<!-- SECTION:FINAL_SUMMARY:END -->
