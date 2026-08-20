@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-20 06:54'
+updated_date: '2026-08-20 07:04'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `0739310`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `9daf7b0`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -120,6 +120,16 @@ safety.
   prose. One pre-existing exception stays and is **not extended**: external-manager detection keeps
   its concrete name in the protocol schema, the `workbrew_version` column, OpenAPI output and the
   device-detail badge.
+  - **An integration point is not a competing product — Rob, 2026-08-19.** A vendor BrewMDM
+    *integrates with* is named plainly, in the task, the code and the console: BMC-0007 is
+    "the Intune/Graph external device-metadata provider seam" and stays that way. The constraint is
+    about naming a **rival** in prose a reader is meant to compare BrewMDM against, not about
+    refusing to name a system whose API you are calling. A provider seam that will not say which
+    provider it is cannot be documented, configured or supported.
+  - This is a **carve-out, not a widening of the pre-existing exception above.** The test is whether
+    the name identifies something BrewMDM talks to, or something a reader is meant to weigh it
+    against. A lane euphemising an API it calls has the rule backwards; a lane naming a rival to draw
+    a comparison is still forbidden.
 - The root commits and pushes **straight to `main`**. Never a PR, never rewritten history, never a
   force-push. Children do neither unless their lane delegates that exact action.
   - **`dot-github` rejects a push roughly every time, and it is release-please, not a conflict you
