@@ -128,10 +128,25 @@ Task {
   let dependencyEdgesReporter: HomebrewDependencyEdgesReportClient
   let customAttributeReporter: CustomAttributeReportClient
   let deviceFactsReporter: DeviceFactsReportClient
+  let userOriginRecorder = BrewCommandTelemetryRecorder.userOrigin(
+    directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+  )
+  let userOriginStatus: BrewCommandUserOriginStatus
+  do {
+    userOriginStatus = try DarwinBrewCommandPathShimFileSystem().userOriginStatus()
+  } catch {
+    userOriginStatus = .shimInvalid
+  }
+  let userOriginReporter: BrewCommandUserOriginReportClient
   let policyStore = DarwinAtomicPolicyTrustStore()
   do {
     let origin = try await custodian.reportingOrigin()
     let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+    userOriginReporter = BrewCommandUserOriginReportClient(
+      recorder: userOriginRecorder,
+      sessionAcquirer: custodian,
+      transport: transport
+    )
     let policyApplicationAcknowledgementReporter = PolicyApplicationAcknowledgementReporter(
       sessionAcquirer: custodian,
       transport: transport,
@@ -246,6 +261,14 @@ Task {
     publisher: inventoryPublisher,
     logger: endpointLogger
   )
+  let userOriginObservationTask = Task {
+    await BrewCommandObservationRuntime(
+      makeReceiver: { (try? BrewCommandObservationSocket())?.makeReceiver() },
+      recorder: userOriginRecorder,
+      status: userOriginStatus,
+      report: { status in await userOriginReporter.reportBestEffort(status: status) }
+    ).run()
+  }
   await inventoryChangeMonitor.publishStartupInventory()
   let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
   let deviceFactsTask = Task { await publishDeviceFacts(deviceFactsReporter) }
@@ -288,6 +311,8 @@ Task {
   await deviceFactsTask.value
   inventoryChangeTask.cancel()
   await inventoryChangeTask.value
+  userOriginObservationTask.cancel()
+  await userOriginObservationTask.value
 }
 withExtendedLifetime(
   (statusListener, statusStore, custodian, catalogueSubmitter, inventoryCollector)

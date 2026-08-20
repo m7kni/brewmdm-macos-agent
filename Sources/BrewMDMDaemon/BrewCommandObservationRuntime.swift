@@ -45,6 +45,11 @@ package final class BrewCommandObservationSocket: @unchecked Sendable {
       close()
       throw error
     }
+    guard chmod(path, 0o666) == 0 else {
+      let error = POSIXError(.init(rawValue: errno) ?? .EIO)
+      close()
+      throw error
+    }
     let flags = fcntl(descriptor, F_GETFL)
     guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
       let error = POSIXError(.init(rawValue: errno) ?? .EIO)

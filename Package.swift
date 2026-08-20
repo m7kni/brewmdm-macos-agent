@@ -153,6 +153,7 @@ let package = Package(
                 "BrewMDMDeviceIdentity",
                 "BrewMDMEnrollmentTransport",
                 "BrewMDMInventoryCollector",
+                "BrewMDMInventoryCore",
                 "BrewMDMMacOSProcess",
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",

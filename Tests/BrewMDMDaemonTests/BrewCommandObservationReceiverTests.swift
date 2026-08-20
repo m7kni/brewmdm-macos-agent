@@ -95,6 +95,17 @@ struct BrewCommandObservationReceiverTests {
     #expect(socket.makeReceiver().drain().isEmpty)
   }
 
+  @Test("fixed socket allows unprivileged observation without directory mutation")
+  func fixedSocketAllowsUnprivilegedObservation() throws {
+    let path = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString).path
+    let socket = try BrewCommandObservationSocket(path: path)
+    defer { socket.close() }
+    var metadata = stat()
+    #expect(lstat(path, &metadata) == 0)
+    #expect(metadata.st_mode & 0o777 == 0o666)
+  }
+
   @Test("retained runtime records independently of offers and closes on cancellation")
   func runtimeRecordsAndClosesOnCancellation() async throws {
     let directory = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -150,6 +161,34 @@ struct BrewCommandObservationReceiverTests {
     for _ in 0..<10 { await Task.yield() }
     task.cancel()
     await task.value
+  }
+
+  @Test("unavailable lifecycle status reports without binding a receiver")
+  func unavailableLifecycleStatusDoesNotBind() async {
+    let state = RuntimeState()
+    let runtime = BrewCommandObservationRuntime(
+      makeReceiver: {
+        state.markClosed()
+        return nil
+      },
+      recorder: BrewCommandTelemetryRecorder.userOrigin(
+        directory: URL(fileURLWithPath: NSTemporaryDirectory())
+      ),
+      status: .externalManagerPresent,
+      report: { status in
+        state.record(status: status)
+        return nil
+      },
+      sleep: { _ in try await Task.sleep(for: .milliseconds(2)) }
+    )
+
+    let task = Task { await runtime.run() }
+    for _ in 0..<10 { await Task.yield() }
+    task.cancel()
+    await task.value
+
+    #expect(!state.didClose)
+    #expect(state.statuses.contains(.externalManagerPresent))
   }
 
   @Test("cancellation removes the fixed receiver socket")

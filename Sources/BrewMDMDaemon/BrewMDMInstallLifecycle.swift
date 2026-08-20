@@ -1,6 +1,9 @@
 import BrewMDMBuild
 import BrewMDMHomebrewOwnership
+import BrewMDMInventoryCore
+import BrewMDMReportingTransport
 import BrewMDMServiceLifecycle
+import BrewMDMXPC
 import Darwin
 import Foundation
 import Security
@@ -44,6 +47,16 @@ package enum BrewCommandPathShimCollision: Equatable, Sendable {
     case unavailable
 }
 
+private enum BrewCommandPathShimActivation {
+    static var bytes: Data {
+        let launcherDirectory = URL(fileURLWithPath: BrewCommandPathShimAssets.launcherPath)
+            .deletingLastPathComponent().path
+        let nativeDirectory = URL(fileURLWithPath: BrewCommandPathShimAssets.nativeBrewPath)
+            .deletingLastPathComponent().path
+        return Data("\(launcherDirectory)\n\(nativeDirectory)\n".utf8)
+    }
+}
+
 /// Fixed-path, capability-free seam for PATH-shim reconciliation. Concrete
 /// implementations must use descriptor-relative no-follow atomic writes and
 /// read back their exact metadata before returning success.
@@ -56,6 +69,208 @@ package protocol BrewCommandPathShimProbe: Sendable {
     func collision() throws -> BrewCommandPathShimCollision
 }
 
+/// Fixed-path compatibility probe. It only reads the package observer's
+/// existing signature and the native command's fixed version output; it never
+/// signs code, accepts a caller-provided path, or executes user input.
+package final class DarwinBrewCommandPathShimProbe:
+    BrewCommandPathShimProbe,
+    @unchecked Sendable
+{
+    package typealias ObserverVerifier = @Sendable (URL, BrewMDMCodeSigningIdentity) -> Bool
+    package typealias VersionOutput = @Sendable () throws -> Data
+    package typealias ExternalManagerDetector = @Sendable (Data) throws -> Bool
+
+    private static let versionOutputLimit = 64 * 1024
+    private static let versionProbeTimeout = DispatchTimeInterval.seconds(15)
+
+    private let signingInfo: any BrewMDMSelfSigningInfoProviding
+    private let observerURL: URL
+    private let verifyObserver: ObserverVerifier
+    private let versionOutput: VersionOutput
+    private let detectsExternalManager: ExternalManagerDetector
+
+    package convenience init() {
+        self.init(
+            signingInfo: BrewMDMSecuritySelfSigningInfoProvider(),
+            observerURL: URL(fileURLWithPath: BrewCommandPathShimAssets.observerPath),
+            verifyObserver: Self.verify,
+            versionOutput: Self.fixedNativeVersionOutput,
+            detectsExternalManager: { output in
+                try HomebrewInventorySourceV2.parseVersions(output).workbrewVersion != nil
+            }
+        )
+    }
+
+    package init(
+        signingInfo: any BrewMDMSelfSigningInfoProviding,
+        observerURL: URL,
+        verifyObserver: @escaping ObserverVerifier,
+        versionOutput: @escaping VersionOutput,
+        detectsExternalManager: @escaping ExternalManagerDetector
+    ) {
+        self.signingInfo = signingInfo
+        self.observerURL = observerURL
+        self.verifyObserver = verifyObserver
+        self.versionOutput = versionOutput
+        self.detectsExternalManager = detectsExternalManager
+    }
+
+    package func collision() throws -> BrewCommandPathShimCollision {
+        let selfIdentity = try signingInfo.selfSigningInfo()
+        guard selfIdentity.bundleIdentifier
+            == "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).install-lifecycle"
+        else { return .unavailable }
+        let observerIdentity = try BrewMDMCodeSigningIdentity(
+            teamIdentifier: selfIdentity.teamIdentifier,
+            bundleIdentifier: BrewCommandPathShimAssets.observerBundleIdentifier
+        )
+        guard verifyObserver(observerURL, observerIdentity) else { return .unavailable }
+        return try detectsExternalManager(versionOutput())
+            ? .externalManagerPresent
+            : .absent
+    }
+
+    private static func verify(
+        observerURL: URL,
+        identity: BrewMDMCodeSigningIdentity
+    ) -> Bool {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(observerURL as CFURL, SecCSFlags(), &staticCode)
+                == errSecSuccess,
+              let staticCode
+        else { return false }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(
+                identity.designatedRequirement as CFString,
+                SecCSFlags(),
+                &requirement
+              ) == errSecSuccess,
+              let requirement
+        else { return false }
+        return SecStaticCodeCheckValidity(staticCode, SecCSFlags(), requirement) == errSecSuccess
+    }
+
+    private static func fixedNativeVersionOutput() throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: BrewCommandPathShimAssets.nativeBrewPath)
+        process.arguments = ["--version"]
+        process.environment = [:]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return try boundedOutput(
+            from: process,
+            maximumBytes: versionOutputLimit,
+            timeout: versionProbeTimeout
+        )
+    }
+
+    /// The production caller fixes the executable and argv before this helper
+    /// runs. It drains concurrently so a bounded-output probe cannot deadlock
+    /// on a full pipe, and it retains no bytes beyond `maximumBytes`.
+    package static func boundedOutput(
+        from process: Process,
+        maximumBytes: Int,
+        timeout: DispatchTimeInterval
+    ) throws -> Data {
+        guard maximumBytes > 0 else { throw POSIXError(.EINVAL) }
+        let output = Pipe()
+        let completed = DispatchSemaphore(value: 0)
+        let readerCompleted = DispatchSemaphore(value: 0)
+        let state = BoundedProcessOutputState()
+        let reader = output.fileHandleForReading
+        process.standardOutput = output
+        process.terminationHandler = { _ in completed.signal() }
+        DispatchQueue.global(qos: .utility).async {
+            defer { readerCompleted.signal() }
+            while true {
+                do {
+                    guard let chunk = try reader.read(upToCount: 4096), !chunk.isEmpty else { return }
+                    if state.append(chunk, maximumBytes: maximumBytes) {
+                        process.terminate()
+                    }
+                } catch {
+                    state.recordReadFailure()
+                    return
+                }
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            try? output.fileHandleForWriting.close()
+            _ = readerCompleted.wait(timeout: .now() + .seconds(1))
+            throw error
+        }
+        try? output.fileHandleForWriting.close()
+
+        var timedOut = false
+        if completed.wait(timeout: .now() + timeout) != .success {
+            timedOut = true
+            process.terminate()
+            if completed.wait(timeout: .now() + timeout) != .success {
+                _ = kill(process.processIdentifier, SIGKILL)
+                guard completed.wait(timeout: .now() + .seconds(1)) == .success else {
+                    try? reader.close()
+                    throw POSIXError(.ETIMEDOUT)
+                }
+            }
+        }
+        guard readerCompleted.wait(timeout: .now() + .seconds(1)) == .success else {
+            try? reader.close()
+            throw POSIXError(.ETIMEDOUT)
+        }
+        if timedOut { throw POSIXError(.ETIMEDOUT) }
+        if state.didOverflow { throw POSIXError(.EFBIG) }
+        guard !state.didFailRead, process.terminationStatus == 0 else {
+            throw POSIXError(.EIO)
+        }
+        return state.bytes
+    }
+}
+
+private final class BoundedProcessOutputState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var output = Data()
+    private var overflow = false
+    private var readFailure = false
+
+    func append(_ bytes: Data, maximumBytes: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !overflow else { return false }
+        guard output.count + bytes.count <= maximumBytes else {
+            overflow = true
+            return true
+        }
+        output.append(bytes)
+        return false
+    }
+
+    func recordReadFailure() {
+        lock.lock()
+        readFailure = true
+        lock.unlock()
+    }
+
+    var bytes: Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return output
+    }
+
+    var didOverflow: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return overflow
+    }
+
+    var didFailRead: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return readFailure
+    }
+}
+
 /// Every method is fixed-path and must be implemented descriptor-relatively
 /// with O_NOFOLLOW, fsync, rename and independent metadata read-back.
 package protocol BrewCommandPathShimFileSystem: Sendable {
@@ -63,6 +278,7 @@ package protocol BrewCommandPathShimFileSystem: Sendable {
     func validateObserverAndTemplate() throws -> Data
     func atomicallyInstallLauncher(_ bytes: Data) throws
     func atomicallyWriteMarker(_ bytes: Data) throws
+    func reconcileHandoffRuntimeDirectory() throws
     func atomicallyActivatePath(_ bytes: Data) throws
     func uninstallToForwardingTombstone() throws
 }
@@ -81,17 +297,20 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     private let rootDescriptor: Int32
     private let expectedUserID: uid_t
     private let expectedGroupID: gid_t
+    private let runtimeGroupID: gid_t
 
     package init(
         root: URL = URL(fileURLWithPath: "/", isDirectory: true),
         expectedUserID: uid_t = 0,
-        expectedGroupID: gid_t = 0
+        expectedGroupID: gid_t = 0,
+        runtimeGroupID: gid_t? = nil
     ) throws {
         let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw Self.posixError() }
         rootDescriptor = descriptor
         self.expectedUserID = expectedUserID
         self.expectedGroupID = expectedGroupID
+        self.runtimeGroupID = try runtimeGroupID ?? Self.serviceGroupID()
     }
 
     deinit { Darwin.close(rootDescriptor) }
@@ -109,8 +328,76 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     }
     package func atomicallyInstallLauncher(_ bytes: Data) throws { try atomic(bytes, at: "opt/brewmdm/bin/brew", mode: 0o755) }
     package func atomicallyWriteMarker(_ bytes: Data) throws { try atomic(bytes, at: "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1", mode: 0o644) }
+    package func reconcileHandoffRuntimeDirectory() throws {
+        try withParentDescriptor(of: "private/var/run/brewmdm") { parent, leaf in
+            var metadata = stat()
+            if fstatat(parent, leaf, &metadata, AT_SYMLINK_NOFOLLOW) != 0 {
+                guard errno == ENOENT, mkdirat(parent, leaf, 0o771) == 0
+                else { throw Self.posixError() }
+            }
+            let directory = openat(parent, leaf, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard directory >= 0 else { throw Self.posixError() }
+            defer { Darwin.close(directory) }
+            guard fchown(directory, expectedUserID, runtimeGroupID) == 0,
+                  fchmod(directory, 0o771) == 0,
+                  fsync(directory) == 0,
+                  fstat(directory, &metadata) == 0,
+                  (metadata.st_mode & S_IFMT) == S_IFDIR,
+                  metadata.st_uid == expectedUserID,
+                  metadata.st_gid == runtimeGroupID,
+                  (metadata.st_mode & 0o6000) == 0,
+                  (metadata.st_mode & 0o777) == 0o771,
+                  fsync(parent) == 0
+            else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+        }
+    }
     package func atomicallyActivatePath(_ bytes: Data) throws { try atomic(bytes, at: "private/etc/paths.d/00-brewmdm", mode: 0o644) }
     package func uninstallToForwardingTombstone() throws { try atomic(Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8), at: "opt/brewmdm/bin/brew", mode: 0o755) }
+
+    /// Reads the lifecycle's fixed state only after validating every asset
+    /// required for an active user-origin handoff. A marker is never enough to
+    /// declare availability: missing, substituted, or mispermissioned assets
+    /// make the stream explicitly unavailable instead of binding a socket.
+    package func userOriginStatus() -> BrewCommandUserOriginStatus {
+        let marker: Data
+        do {
+            marker = try validatedBytes(
+                at: "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1",
+                mode: 0o644
+            )
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .shimAbsent
+        } catch {
+            return .shimInvalid
+        }
+        if marker == BrewCommandPathShimStatus.externalManagerPresent.markerBytes {
+            return .externalManagerPresent
+        }
+        if marker == BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes {
+            return .collisionCheckUnavailable
+        }
+        guard marker == BrewCommandPathShimStatus.available.markerBytes else {
+            return .shimInvalid
+        }
+        do {
+            _ = try validatedBytes(
+                at: "Library/Application Support/BrewMDM/brewmdm-command-observer",
+                mode: 0o755
+            )
+            let template = try validatedBytes(
+                at: "Library/Application Support/BrewMDM/brew-command-launcher",
+                mode: 0o755
+            )
+            let installed = try validatedBytes(at: "opt/brewmdm/bin/brew", mode: 0o755)
+            guard installed == template else { return .shimInvalid }
+            let activation = try validatedBytes(at: "private/etc/paths.d/00-brewmdm", mode: 0o644)
+            guard activation == BrewCommandPathShimActivation.bytes else { return .shimInvalid }
+            try validateHandoffRuntimeDirectory()
+            return .available
+        } catch {
+            return .shimInvalid
+        }
+    }
 
     private func validatedBytes(at relative: String, mode: mode_t) throws -> Data {
         try withParentDescriptor(of: relative) { parent, leaf in
@@ -131,6 +418,22 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
               (metadata.st_mode & 0o6000) == 0,
               (metadata.st_mode & 0o777) == mode
         else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+    }
+
+    private func validateHandoffRuntimeDirectory() throws {
+        try withParentDescriptor(of: "private/var/run/brewmdm") { parent, leaf in
+            let directory = openat(parent, leaf, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard directory >= 0 else { throw Self.posixError() }
+            defer { Darwin.close(directory) }
+            var metadata = stat()
+            guard fstat(directory, &metadata) == 0,
+                  (metadata.st_mode & S_IFMT) == S_IFDIR,
+                  metadata.st_uid == expectedUserID,
+                  metadata.st_gid == runtimeGroupID,
+                  (metadata.st_mode & 0o6000) == 0,
+                  (metadata.st_mode & 0o777) == 0o771
+            else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+        }
     }
 
     private func atomic(_ bytes: Data, at relative: String, mode: mode_t) throws {
@@ -281,6 +584,11 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     private static func posixError() -> POSIXError {
         POSIXError(.init(rawValue: errno) ?? .EIO)
     }
+
+    private static func serviceGroupID() throws -> gid_t {
+        guard let group = getgrnam("brewmdm") else { throw posixError() }
+        return group.pointee.gr_gid
+    }
 }
 
 package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sendable {
@@ -309,9 +617,8 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             let launcher = try files.validateObserverAndTemplate()
             try files.atomicallyInstallLauncher(launcher)
             try files.atomicallyWriteMarker(status.markerBytes)
-            let launcherDirectory = URL(fileURLWithPath: BrewCommandPathShimAssets.launcherPath)
-                .deletingLastPathComponent().path
-            try files.atomicallyActivatePath(Data("\(launcherDirectory)\n\(BrewCommandPathShimAssets.nativeBrewPath)\n".utf8))
+            try files.reconcileHandoffRuntimeDirectory()
+            try files.atomicallyActivatePath(BrewCommandPathShimActivation.bytes)
             return status
         } catch {
             try? files.deactivateActivation()

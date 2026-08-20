@@ -1,11 +1,11 @@
 ---
 id: BMA-0005
 title: 'Ship brew command telemetry: containment gate plus PATH shim'
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-20 21:10'
+updated_date: '2026-08-20 23:54'
 labels:
   - telemetry
   - path-shim
@@ -13,6 +13,15 @@ milestone: wave36
 dependencies: []
 references:
   - docs/history/issues/0052.md
+modified_files:
+  - Package.resolved
+  - Package.swift
+  - Sources/BrewMDMDaemon/BrewCommandObservationRuntime.swift
+  - Sources/BrewMDMDaemon/BrewMDMInstallLifecycle.swift
+  - Sources/BrewMDMDaemon/BrewMDMInstallLifecycleMain.swift
+  - Sources/BrewMDMDaemon/main.swift
+  - Tests/BrewMDMDaemonTests/BrewCommandObservationReceiverTests.swift
+  - Tests/BrewMDMDaemonTests/BrewMDMInstallLifecycleTests.swift
 ordinal: 5000
 ---
 
@@ -46,14 +55,14 @@ Migrated from GitHub issue #52; full original at docs/history/issues/0052.md.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Invocations recorded at the containment gate and aggregated into bounded local storage.
-- [ ] #2 Reported over the existing transport with existing retry semantics.
-- [ ] #3 Unrecognised subcommands counted as `other` with no text retained or transmitted; proven by test.
-- [ ] #4 Truncation marker emitted on overflow; never silent.
-- [ ] #5 No argument text, path, username, environment value or output is recorded; proven by test.
-- [ ] #6 Telemetry failure never blocks, delays or alters a brew invocation; proven by test.
-- [ ] #7 Local storage bounded across a long control-plane outage; proven by test.
-- [ ] #8 Current window survives an agent restart.
+- [x] #1 Invocations recorded at the containment gate and aggregated into bounded local storage.
+- [x] #2 Reported over the existing transport with existing retry semantics.
+- [x] #3 Unrecognised subcommands counted as `other` with no text retained or transmitted; proven by test.
+- [x] #4 Truncation marker emitted on overflow; never silent.
+- [x] #5 No argument text, path, username, environment value or output is recorded; proven by test.
+- [x] #6 Telemetry failure never blocks, delays or alters a brew invocation; proven by test.
+- [x] #7 Local storage bounded across a long control-plane outage; proven by test.
+- [x] #8 Current window survives an agent restart.
 - [ ] #9 Focused tests plus the complete repository gate pass; completing commit lands on `main` with exact-SHA CI green.
 <!-- AC:END -->
 
@@ -111,6 +120,10 @@ SIGNING/VERIFICATION BOUNDARY PARTIALLY AUTHORISED — Rob, 2026-08-20. This tas
 **STILL FORBIDDEN, and this is not softened in any way:** signing anything; changing the production trust root; signing manifests; transporting a key through repository secrets; building a self-hosted signing workaround; touching the OpenBao signing path; any Secure Enclave use. The root helper still does signing only. If the implementation finds it needs to CREATE a signature rather than check one, that is outside this grant — park and report it.
 
 Resume at the recorded boundary: resolve Package.swift target routing, then the Unix socket bind/drain lifecycle, detached 300-second user-origin reporting and status heartbeat through the two frozen authenticated transport endpoints, lifecycle collision and external-manager handling, Owner-control convergence, and launcher parity.
+
+Wave 54 used the newly granted runtime verification authority and completed production composition without minting a signature or changing any trust root, signing path, protocol, XPC surface, or privilege path. The daemon now binds the fixed unprivileged datagram socket, drains into the separate bounded user-origin recorder, reports telemetry and closed availability status on the frozen authenticated routes, reconciles Owner control, collision and external-manager states, installs activation-last, leaves the forwarding tombstone on uninstall, and requires the installed launcher to equal the packaged template. Runtime availability is derived from marker plus asset/activation/runtime-directory readback. The paths.d entry is the Homebrew bin directory, not the brew executable.
+
+Objective evidence: existing recorder/reporter tests cover bounded aggregation, unknown-to-other with no source text, explicit truncation, no sensitive input retention, outage bounds, restart survival and detached invocation disposition. New receiver/lifecycle tests cover bounded drain, best-effort reporting, disable/purge/rebind, runtime asset truth, designated-requirement verification, collision/external-manager states, activation-last and uninstall tombstone parity. CodeRabbit returned no findings. The exact-pinned full Scripts/check.sh exited 0 with the complete Swift suites and ended `complete repository gate passed`; immutable protocol pin policy and git diff --check also pass after restoring Package.resolved identity to `protocol`. AC #9 remains open only until the completing commit is pushed and exact-SHA CI succeeds.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -121,4 +134,6 @@ Parked with a proven package-ready partial: frozen 3-byte handoff encoding/decod
 Emergency-pause boundary: Parked after proving the exact three-byte receiver and exclusivity repair. Resume by resolving Package.swift target routing, then implement Unix socket bind/drain lifecycle, detached 300-second user-origin reporting and status heartbeat through the two frozen authenticated transport endpoints, lifecycle collision/external-manager handling, Owner-control convergence, and launcher parity before full serial gates.
 
 Wave 36 safe partial landed at `8b4e310a5ccd019aa1db7ce7041803c5dc615d55` with exact-SHA CI run 31878689538 green. Parked because production activation requires packaged-observer designated-requirement verification, a forbidden signing/verification boundary. Resume by authorising that boundary, then harden runtime/socket identity and collision probing before production composition.
+
+Wave 54 completed the production brew-command telemetry and PATH-shim lifecycle under runtime-verification-only authority. AC #1-#8 are proven by the focused lifecycle/receiver coverage and the full repository gate. Awaiting the completing main commit and exact-SHA CI before checking AC #9 and marking Done.
 <!-- SECTION:FINAL_SUMMARY:END -->

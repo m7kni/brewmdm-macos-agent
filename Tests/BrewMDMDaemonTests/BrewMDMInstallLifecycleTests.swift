@@ -4,6 +4,7 @@ import Testing
 @testable import BrewMDMDaemon
 @testable import BrewMDMHomebrewOwnership
 @testable import BrewMDMServiceLifecycle
+import BrewMDMXPC
 
 @Suite("BrewMDM resumable install lifecycle")
 struct BrewMDMInstallLifecycleTests {
@@ -268,7 +269,7 @@ struct BrewMDMInstallLifecycleTests {
             probe: ShimProbeFixture(collision: .absent),
             files: availableFiles
         ).reconcile() == .available)
-        #expect(availableFiles.events == ["validate", "launcher", "marker:available", "activate"])
+        #expect(availableFiles.events == ["validate", "launcher", "marker:available", "runtime-directory", "activate"])
 
         let collisionFiles = ShimFileSystemFixture()
         #expect(try BrewCommandPathShimLifecycle(
@@ -276,6 +277,86 @@ struct BrewMDMInstallLifecycleTests {
             files: collisionFiles
         ).reconcile() == .externalManagerPresent)
         #expect(collisionFiles.events == ["deactivate", "marker:external-manager-present"])
+    }
+
+    @Test("shim probe verifies the packaged observer before applying the existing collision detector")
+    func shimProbeRequiresVerifiedObserverAndUsesExistingDetector() throws {
+        let signing = ShimSigningInfoFixture()
+        let unavailable = DarwinBrewCommandPathShimProbe(
+            signingInfo: signing,
+            observerURL: URL(fileURLWithPath: "/fixed/observer"),
+            verifyObserver: { _, _ in false },
+            versionOutput: { throw LifecycleFixtureError.shim },
+            detectsExternalManager: { _ in false }
+        )
+        #expect(try unavailable.collision() == .unavailable)
+
+        let absent = DarwinBrewCommandPathShimProbe(
+            signingInfo: signing,
+            observerURL: URL(fileURLWithPath: "/fixed/observer"),
+            verifyObserver: { _, identity in
+                identity.teamIdentifier == "TEAMID"
+                    && identity.bundleIdentifier == "app.brewmdm.command-observer"
+            },
+            versionOutput: { Data([0x01]) },
+            detectsExternalManager: { _ in false }
+        )
+        #expect(try absent.collision() == .absent)
+
+        let externalManager = DarwinBrewCommandPathShimProbe(
+            signingInfo: signing,
+            observerURL: URL(fileURLWithPath: "/fixed/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: { Data([0x01]) },
+            detectsExternalManager: { _ in true }
+        )
+        #expect(try externalManager.collision() == .externalManagerPresent)
+    }
+
+    @Test("shim runtime status requires the fixed marker and every active asset")
+    func shimRuntimeStatusReadsBackFixedAssets() throws {
+        let fixture = try ShimRootFixture()
+        let launcher = Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8)
+        try fixture.write("Library/Application Support/BrewMDM/brew-command-launcher", launcher, mode: 0o755)
+        try fixture.write("Library/Application Support/BrewMDM/brewmdm-command-observer", Data("observer".utf8), mode: 0o755)
+        let files = try fixture.fileSystem()
+        try files.atomicallyInstallLauncher(launcher)
+        try files.atomicallyWriteMarker(BrewCommandPathShimStatus.available.markerBytes)
+        try files.reconcileHandoffRuntimeDirectory()
+        try files.atomicallyActivatePath(Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8))
+
+        #expect(try fixture.read("Library/Application Support/BrewMDM/brew-command-path-shim-state.v1") == BrewCommandPathShimStatus.available.markerBytes)
+        #expect(try files.validateObserverAndTemplate() == launcher)
+        #expect(try fixture.read("opt/brewmdm/bin/brew") == launcher)
+        #expect(try fixture.read("private/etc/paths.d/00-brewmdm") == Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8))
+        #expect(try fixture.mode("private/var/run/brewmdm") == 0o771)
+        #expect(try fixture.owner("private/var/run/brewmdm") == getuid())
+        #expect(try fixture.group("private/var/run/brewmdm") == getgid())
+        #expect(files.userOriginStatus() == .available)
+
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("opt/brewmdm/bin/brew"))
+        #expect(files.userOriginStatus() == .shimInvalid)
+
+        try files.atomicallyWriteMarker(BrewCommandPathShimStatus.externalManagerPresent.markerBytes)
+        #expect(files.userOriginStatus() == .externalManagerPresent)
+    }
+
+    @Test("bounded version output drains an oversized pipe without retaining it")
+    func boundedVersionOutputDrainsOverflow() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "head -c 131072 /dev/zero"]
+        process.environment = [:]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+
+        #expect(throws: POSIXError.self) {
+            try DarwinBrewCommandPathShimProbe.boundedOutput(
+                from: process,
+                maximumBytes: 64 * 1024,
+                timeout: .seconds(2)
+            )
+        }
     }
 
     @Test("optional shim failure cannot roll back the committed core install")
@@ -312,6 +393,7 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try files.validateObserverAndTemplate() == launcher)
         try files.atomicallyInstallLauncher(launcher)
         try files.atomicallyWriteMarker(BrewCommandPathShimStatus.available.markerBytes)
+        try files.reconcileHandoffRuntimeDirectory()
         let pathBytes = Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8)
         try files.atomicallyActivatePath(pathBytes)
 
@@ -322,6 +404,9 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try fixture.mode("private/etc/paths.d/00-brewmdm") == 0o644)
         #expect(try fixture.owner("opt/brewmdm/bin/brew") == getuid())
         #expect(try fixture.group("opt/brewmdm/bin/brew") == getgid())
+        #expect(try fixture.mode("private/var/run/brewmdm") == 0o771)
+        #expect(try fixture.owner("private/var/run/brewmdm") == getuid())
+        #expect(try fixture.group("private/var/run/brewmdm") == getgid())
     }
 
     @Test("shim validation rejects set-ID assets")
@@ -373,6 +458,15 @@ private struct ShimProbeFixture: BrewCommandPathShimProbe {
     func collision() throws -> BrewCommandPathShimCollision { result }
 }
 
+private struct ShimSigningInfoFixture: BrewMDMSelfSigningInfoProviding {
+    func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
+        BrewMDMSelfSigningInfo(
+            teamIdentifier: "TEAMID",
+            bundleIdentifier: "app.brewmdm.install-lifecycle"
+        )
+    }
+}
+
 private final class ShimFileSystemFixture: BrewCommandPathShimFileSystem, @unchecked Sendable {
     var events: [String] = []
     func deactivateActivation() throws { events.append("deactivate") }
@@ -385,6 +479,7 @@ private final class ShimFileSystemFixture: BrewCommandPathShimFileSystem, @unche
         let status = BrewCommandPathShimStatus.allCasesForTests.first { $0.markerBytes == bytes }
         events.append("marker:\(status?.rawValue ?? "invalid")")
     }
+    func reconcileHandoffRuntimeDirectory() throws { events.append("runtime-directory") }
     func atomicallyActivatePath(_: Data) throws { events.append("activate") }
     func uninstallToForwardingTombstone() throws { events.append("tombstone") }
 }
@@ -411,6 +506,8 @@ private final class ShimRootFixture {
             "private",
             "private/etc",
             "private/etc/paths.d",
+            "private/var",
+            "private/var/run",
         ] {
             let url = root.appendingPathComponent(relative, isDirectory: true)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
@@ -424,7 +521,8 @@ private final class ShimRootFixture {
         try DarwinBrewCommandPathShimFileSystem(
             root: root,
             expectedUserID: getuid(),
-            expectedGroupID: getgid()
+            expectedGroupID: getgid(),
+            runtimeGroupID: getgid()
         )
     }
 
