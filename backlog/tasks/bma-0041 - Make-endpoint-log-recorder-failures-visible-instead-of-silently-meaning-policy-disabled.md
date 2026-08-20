@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-20 13:38'
+updated_date: '2026-08-20 17:11'
 labels:
   - endpoint
   - containment
@@ -64,6 +64,18 @@ Wave 52: add witnessed-RED tests for all five observable properties, implement b
 Wave 52 lane 1 parked before mutation. The goal freezes implementation ownership to EndpointLogStreaming.swift, ContainmentEndpointLogBuffer.swift, and their tests, but current landed source catches every recorder-construction error in Sources/BrewMDMContainmentExecutor/main.swift:51-61 and returns nil before those owned types can distinguish failure from policy disablement. Persistent construction failure also has no current control-plane-visible delivery-health representation within the owned surface. No source file changed, no RED test or Swift build ran, and CodeRabbit was not invoked. Resume only after a new goal explicitly owns the containment-executor construction call site and the status/XPC publication vocabulary (plus a protocol revision if the chosen contract requires it); then witness all five criteria RED before repair.
 
 Fresh independent SECURITY verdict against landed f94a3fc: PARK, Critical 0 / High 2 / Medium 1 / Low 0. High: criteria 1-3 need containment-executor construction ownership and a named control-plane-visible fault-publication vocabulary; no retry bounds exist and nil remains ambiguous. High: one production flush selects only the first 250 ms window, so criterion 4 fails. Medium: the selected loss window remains mutable and can reuse its interval, so criterion 5 fails. The review was read-only and ran no tests.
+
+WAVE 52 PARK CAUSE AND WAVE 53 RE-SCOPE, 2026-08-20. Lane 1 parked without changing any source because its frozen ownership excluded the sites the findings are actually about. The goal file gave it `Sources/BrewMDMEndpointLogStreaming/` only, while finding 1 — the one that matters — is about a construction call site in a different target entirely. Authoring defect in the goal file, not a lane failure. Lane 2's independent verdict against unchanged source f94a3fc was PARK C0/H2/M1/L0, which is consistent with no source having changed.
+
+SURFACES VERIFIED TO EXIST, 2026-08-20 — every path below was checked on disk and for the symbol named:
+- `Sources/BrewMDMContainmentExecutor/main.swift` — `endpointLogRecorder()` is DEFINED at :51 and called at :21. **This is finding 1's actual home and it was never owned by any lane.**
+- `Sources/BrewMDMDaemon/BrewMDMDaemonEndpointLogStreamComposition.swift:195` — `package final class BrewMDMEndpointLogStreamRecorderCell`, the daemon-side composition and status-publication surface.
+- `Sources/BrewMDMDaemon/main.swift` — constructs the cell at :45 and passes it at :52 and :256.
+- `Sources/BrewMDMEndpointLogStreaming/` — findings 2 and 3.
+
+All four are owned together in wave 53. A lane owning only the streaming module cannot satisfy criterion #1 or #3 no matter how it is routed.
+
+Still frozen and unchanged: no counter, sidecar, ledger, queue, second allocator or retained retry owner; no reopening marker conservation or exactly-once; the unattributable residual on the lock-refused path stays settled. The next reviewer gets this task and the diff, and NOT BMA-0003.02's history.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
