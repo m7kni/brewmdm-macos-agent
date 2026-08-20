@@ -295,12 +295,12 @@ withExtendedLifetime(
   dispatchMain()
 }
 
-private func currentUnixSeconds() -> UInt64 {
+@Sendable private func currentUnixSeconds() -> UInt64 {
   let seconds = Date().timeIntervalSince1970
   return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
 }
 
-private func currentUnixNanoseconds() -> UInt64 {
+@Sendable private func currentUnixNanoseconds() -> UInt64 {
   let nanoseconds = Date().timeIntervalSince1970 * 1_000_000_000
   return nanoseconds >= 0 && nanoseconds <= Double(UInt64.max)
     ? UInt64(nanoseconds.rounded(.down)) : 0
@@ -312,7 +312,7 @@ private func runEndpointLogStream(
   custodian: BrewMDMEnrollmentCustodian,
   statusStore: BrewMDMDaemonStatusStore
 ) async {
-  await runOptionalEndpointLogStream {
+  guard let outbox = await constructOptionalEndpointLogStream({
     let signingKey = try await keyProvider.loadOrCreateSigningKey()
     let outbox = try EndpointLogStreamOutbox(
       location: BrewMDMEndpointLogStreamStore.location,
@@ -324,16 +324,37 @@ private func runEndpointLogStream(
         unixNanoseconds: currentUnixNanoseconds
       )
     )
-    let origin = try await endpointLogReportingOrigin(custodian)
-    let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-    await BrewMDMDaemonEndpointLogStreamComposition(
-      outbox: outbox,
-      sessionAcquirer: custodian,
-      transport: transport,
-      statusStore: statusStore,
-      now: currentUnixSeconds
-    ).run()
+    return outbox
+  }, persistentFailure: {
+    // Policy disablement is authenticated configuration published by the
+    // constructed outbox. Construction exhaustion instead remains visible on
+    // the daemon's established status channel as a delivery fault.
+    guard let fault = try? BrewMDMDaemonEndpointLogStreamStatus(
+      state: .disabled,
+      deliveryHealth: .transportRetrying
+    ) else { return }
+    try? statusStore.recordEndpointLogStream(fault)
+  }) else { return }
+  let origin: URL
+  do {
+    origin = try await endpointLogReportingOrigin(custodian)
+  } catch {
+    return
   }
+  let transport: URLSessionAgentHTTPTransport
+  do {
+    transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+  } catch {
+    return
+  }
+  let composition = BrewMDMDaemonEndpointLogStreamComposition(
+    outbox: outbox,
+    sessionAcquirer: custodian,
+    transport: transport,
+    statusStore: statusStore,
+    now: currentUnixSeconds
+  )
+  await composition.run()
 }
 
 private func endpointLogReportingOrigin(

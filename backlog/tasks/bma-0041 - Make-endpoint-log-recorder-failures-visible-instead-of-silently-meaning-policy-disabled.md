@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-20 20:57'
+updated_date: '2026-08-20 22:44'
 labels:
   - endpoint
   - containment
@@ -36,21 +36,21 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
-- [ ] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
-- [ ] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
-- [ ] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
-- [ ] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
-- [ ] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [ ] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
-- [ ] #8 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
+- [x] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
+- [x] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
+- [x] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
+- [x] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
+- [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
+- [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
+- [x] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
+- [x] #8 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
 - [ ] #9 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
 - [ ] #10 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -59,6 +59,8 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 Wave 52: add witnessed-RED tests for all five observable properties, implement bounded construction retry and fault reporting plus complete deadline flushing and immutable emitted windows within the owned endpoint-log files, run focused aggregate and Scripts/check.sh, then root reviews, lands, and requests an independent SECURITY verdict.
 
 Wave 53: own all four verified production surfaces together; add witnessed-RED tests for criteria 1-5; implement bounded construction retry and control-plane-visible fault reporting without external ownership machinery; make operation-deadline flushes complete and selected windows immutable; run focused aggregate plus Scripts/check.sh; root reviews, commits, pushes, and requests a fresh independent SECURITY verdict.
+
+Wave 54: implement the daemon-scoped criteria 1-3 plus endpoint-log criteria 5-6 with witnessed-RED tests, document rather than implement the containment-executor residual for criterion 4, run the focused aggregate and Scripts/check.sh under the single SwiftPM build mutex, then land only after CodeRabbit and a fresh independent SECURITY verdict.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -95,6 +97,12 @@ THE RULING. Fix the daemon side now, under amended criteria #1-#3, which are exp
 WHY ACCEPTING THE EXECUTOR RESIDUAL IS CORRECT, and a future reviewer must not re-litigate it. This is the same reasoning that settled Seam 1, and it holds here for the same reason. The control plane knows it issued a containment command, so silence where a report was expected is itself a signal, and device log streaming can be enabled after the fact to investigate. BrewMDM does not claim complete observability on user-controlled machines and must not imply it; it claims a documented best effort with the tools available. Extending the typed containment report to carry a fault code was considered and rejected: it would require protocol write authority that every wave since 39 has withheld, a three-language cut and consumer repins, for one fault code on the less consequential of the two paths.
 
 Criterion #8 is checked: wave 53's independent verdict against unchanged source f94a3fc was PARK C0/H4/M1/L0, confirming the swallowed construction failure, absent retry, missing control-plane fault route, incomplete multi-window flush and mutable/reused loss intervals. A fresh verdict is still required against the LANDED source once #1-#6 are implemented, so the criterion re-opens for wave 54.
+
+WAVE 54 IMPLEMENTATION LANDED. Daemon construction now uses at most 3 attempts across a stated 20-second wall-clock budget, with each attempt bounded to 5 seconds and exponential 1s/2s backoff. A structured timeout race rejects late cancellation-cooperative results and joins the cancelled child so no constructor escapes as unowned work. Persistent exhaustion publishes existing authenticated daemon status as state disabled plus deliveryHealth transportRetrying; authenticated policy disablement remains distinguishable because it is applied only after outbox construction. The separate containment executor residual is documented in docs/containment-endpoint-log-recorder-construction-residual.md; no executor source, protocol, Mach service, XPC surface or privilege path changed. Flush now emits every selected observation window including terminal records, and selected loss state is detached before persistence so it cannot mutate or reuse an interval.
+
+RED evidence: bounded construction expected 3 attempts and 10ms/20ms delays but old code ran through the third failure to a fourth success; multi-window flush produced 1 operation rather than 2 and omitted the terminal window; immutable-window witness observed firstObservedAt 2 rather than 3 on the second operation. After CodeRabbit invocation 1/16 found a major unbounded single-attempt deadline, the new suspended-construction witness first failed to compile because attemptTimeout was absent; after repair it returned in 25-27ms and recorded one persistent fault.
+
+Final evidence: endpoint-log aggregate passed 82 tests (47 streaming, 20 daemon composition, 2 XPC, 11 logging, 2 presentation). CodeRabbit invocation 3/16 completed with zero findings. Final Scripts/check.sh exited 0 with complete repository gate passed; its full test/build matrix, production build, package skeleton, release metadata and endpoint-update manifest signer checks passed. Criterion 9 awaits the fresh independent SECURITY verdict against the landed source; criterion 10 awaits exact-head CI.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

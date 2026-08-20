@@ -79,7 +79,6 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
 
     private struct FlushWork: Sendable {
         let operation: ContainmentEndpointLogOperation
-        let recordCount: Int
         let losses: [LossWork]
     }
 
@@ -161,7 +160,13 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     }
 
     package func flush() async {
-        guard let work = beginFlush() else { return }
+        guard let cutoff = flushCutoff() else { return }
+        while let work = beginFlush(through: cutoff) {
+            await flush(work)
+        }
+    }
+
+    private func flush(_ work: FlushWork) async {
         let clock = ContinuousClock()
         let started = clock.now
         var attempts = 0
@@ -195,26 +200,45 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         if !completed {
             fallbackLossMarker(work.operation.discardMarker)
         }
-        finish(work)
+        finish()
     }
 
-    private func beginFlush() -> FlushWork? {
+    private func flushCutoff() -> UInt64? {
+        lock.withLock {
+            let observed = pending.map(\.observedAtUnixNanoseconds)
+                + lossWindows.flatMap { $0.map(\.lastObservedAtUnixNanoseconds) }
+            return observed.max()
+        }
+    }
+
+    private func beginFlush(through cutoff: UInt64) -> FlushWork? {
         lock.withLock {
             guard !flushInProgress else { return nil }
+            let pendingFirstObserved = pending.first.flatMap { pending in
+                pending.observedAtUnixNanoseconds <= cutoff
+                    ? pending.observedAtUnixNanoseconds : nil
+            }
             let firstObserved = (
-                pending.first.map { [$0.observedAtUnixNanoseconds] } ?? []
-            ) + lossWindows.compactMap { $0.first?.firstObservedAtUnixNanoseconds }
+                pendingFirstObserved.map { [$0] } ?? []
+            ) + lossWindows.compactMap { windows in
+                windows.first.flatMap { window in
+                    window.firstObservedAtUnixNanoseconds <= cutoff
+                        ? window.firstObservedAtUnixNanoseconds : nil
+                }
+            }
             guard let windowStart = firstObserved.min() else { return nil }
             let windowEnd = windowStart + Self.maximumObservationIntervalNanoseconds
             let selectedPending = pending.prefix { pending in
                 pending.observedAtUnixNanoseconds >= windowStart
                     && pending.observedAtUnixNanoseconds <= windowEnd
+                    && pending.observedAtUnixNanoseconds <= cutoff
             }.map { $0 }
             let losses = lossWindows.enumerated().flatMap { index, windows in
                 guard let exemplar = lossExemplars[index] else { return [LossWork]() }
                 return windows.prefix {
                     $0.firstObservedAtUnixNanoseconds >= windowStart
                         && $0.lastObservedAtUnixNanoseconds <= windowEnd
+                        && $0.lastObservedAtUnixNanoseconds <= cutoff
                 }.map { window in
                     LossWork(
                         id: window.id,
@@ -241,10 +265,23 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                 firstObservedAtUnixNanoseconds: min(operationFirstObserved, operationLastObserved),
                 lastObservedAtUnixNanoseconds: max(operationFirstObserved, operationLastObserved)
             )
+            // Detach selected state before awaiting persistence. Later
+            // overflow must start a distinct window, never change this
+            // emitted operation or reuse its observation interval.
+            pending.removeFirst(selectedPending.count)
+            for loss in losses {
+                guard let severity = lossWindows.indices.first(where: { index in
+                    lossWindows[index].contains { $0.id == loss.id }
+                }), let index = lossWindows[severity].firstIndex(where: { $0.id == loss.id })
+                else { preconditionFailure("selected loss window vanished before emission") }
+                lossWindows[severity].remove(at: index)
+                if lossWindows[severity].isEmpty {
+                    lossExemplars[severity] = nil
+                }
+            }
             flushInProgress = true
             return .init(
                 operation: operation,
-                recordCount: selectedPending.count,
                 losses: losses
             )
         }
@@ -293,24 +330,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         )
     }
 
-    private func finish(_ work: FlushWork) {
+    private func finish() {
         lock.withLock {
-            precondition(pending.count >= work.recordCount)
-            pending.removeFirst(work.recordCount)
-            for loss in work.losses {
-                guard let severity = lossWindows.indices.first(where: { index in
-                    lossWindows[index].contains { $0.id == loss.id }
-                }), let index = lossWindows[severity].firstIndex(where: { $0.id == loss.id })
-                else { preconditionFailure("loss window vanished before its flush completed") }
-                precondition(lossWindows[severity][index].count >= loss.count)
-                lossWindows[severity][index].count -= loss.count
-                if lossWindows[severity][index].count == 0 {
-                    lossWindows[severity].remove(at: index)
-                    if lossWindows[severity].isEmpty {
-                        lossExemplars[severity] = nil
-                    }
-                }
-            }
             flushInProgress = false
         }
     }

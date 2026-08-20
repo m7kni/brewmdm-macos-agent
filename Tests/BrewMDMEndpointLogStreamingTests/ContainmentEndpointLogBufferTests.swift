@@ -97,8 +97,8 @@ func containmentConcurrentArrivalsPreserveOrderAndBounds() async {
     let operations = await recorder.operations
     #expect(operations.count == 2)
     #expect(operations[0].records.map(\.digest) == ["one", "two"])
-    #expect(operations[1].records.isEmpty)
-    #expect(operations[1].losses.map(\.count) == [4])
+    #expect(operations[1].records.map(\.digest) == ["three", "four"])
+    #expect(operations[1].losses.map(\.count) == [2])
 }
 
 @Test("retry exhaustion makes one best-effort structured marker attempt for the complete discard")
@@ -140,16 +140,20 @@ func containmentRealLockContentionIsRetried() async throws {
         recorder: recorder,
         capacity: 1,
         retryPolicy: .testing(
-            maximumAttempts: 5,
+            // The wall-clock deadline remains the contract. More short
+            // attempts keep this real-lock test from exhausting its attempt
+            // count while unrelated endpoint-log cases occupy the executor.
+            maximumAttempts: 100,
             wallClockBudget: .milliseconds(500),
             retryDelay: .milliseconds(25)
         )
     )
     buffer.record(containmentRecord("one"))
     buffer.record(containmentRecord("two"))
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(60)) {
+        _ = flock(descriptor, LOCK_UN)
+    }
     let flushing = Task { await buffer.flush() }
-    try await Task.sleep(for: .milliseconds(60))
-    _ = flock(descriptor, LOCK_UN)
     await flushing.value
 
     #expect(try await outbox.retainedRecordCount() == 1)
@@ -397,6 +401,62 @@ func containmentSameSeverityOverflowUsesBoundedWindows() async {
         $0.lastObservedAtUnixNanoseconds - $0.firstObservedAtUnixNanoseconds
             <= 250_000_000
     })
+}
+
+@Test("one containment flush persists every observation window including its terminal record")
+func containmentFlushesEveryObservationWindow() async {
+    let recorder = TransactionRecorder()
+    let times = LockedContainmentClock([1, 250_000_002])
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 2,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { times.next() }
+    )
+    buffer.record(containmentRecord("started"))
+    buffer.record(containmentRecord("terminal"))
+
+    await buffer.flush()
+
+    let operations = await recorder.operations
+    #expect(operations.count == 2)
+    #expect(operations.flatMap(\.records).map(\.digest) == ["started", "terminal"])
+    #expect(operations.map(\.firstObservedAtUnixNanoseconds) == [1, 250_000_002])
+    #expect(operations.map(\.lastObservedAtUnixNanoseconds) == [1, 250_000_002])
+}
+
+@Test("a selected loss window is detached before later overflow can change its interval")
+func containmentSelectedLossWindowIsImmutable() async {
+    let recorder = SlowTransactionRecorder()
+    let times = LockedContainmentClock([1, 2, 3, 4])
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 1,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { times.next() }
+    )
+    buffer.record(containmentRecord("retained"))
+    buffer.record(containmentRecord("selected-overflow"))
+
+    let firstFlush = Task { await buffer.flush() }
+    await recorder.waitUntilFirstAttempt()
+    buffer.record(containmentRecord("queued-after-selection"))
+    buffer.record(containmentRecord("later-overflow"))
+    await recorder.releaseFirstAttempt()
+    await firstFlush.value
+    await buffer.flush()
+
+    let operations = await recorder.operations
+    #expect(operations.count == 2)
+    #expect(operations[0].losses.map(\.count) == [1])
+    #expect(operations[0].firstObservedAtUnixNanoseconds == 1)
+    #expect(operations[0].lastObservedAtUnixNanoseconds == 2)
+    #expect(operations[1].losses.map(\.count) == [1])
+    #expect(operations[1].records.map(\.digest) == ["queued-after-selection"])
+    #expect(operations[1].firstObservedAtUnixNanoseconds == 3)
+    #expect(operations[1].lastObservedAtUnixNanoseconds == 4)
 }
 
 @Test("production commit exhaustion leaves the complete structured loss marker")

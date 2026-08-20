@@ -568,10 +568,12 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
     func setupFailureIsOutOfBand() async {
         let setup = OptionalEndpointLogOperationProbe(failures: 1)
         let primaryWork = EndpointLogPrimaryWorkProbe()
-        await runOptionalEndpointLogStream(
+        _ = await constructOptionalEndpointLogStream(
             {
                 try await setup.attempt()
+                return ()
             },
+            retryPolicy: .testing(maximumAttempts: 2, wallClockBudget: .seconds(1)),
             sleep: { _ in }
         )
         await primaryWork.run()
@@ -581,23 +583,55 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
 
     @Test("optional endpoint-log failures retry with capped exponential backoff")
     func optionalEndpointLogFailuresRetryWithCappedBackoff() async {
-        let operation = OptionalEndpointLogOperationProbe(failures: 8)
+        let operation = OptionalEndpointLogOperationProbe(failures: 3)
         let sleep = OptionalEndpointLogSleepProbe()
+        let faults = OptionalEndpointLogFaultProbe()
 
-        await runOptionalEndpointLogStream(
+        let result: Int? = await constructOptionalEndpointLogStream(
+            {
+                try await operation.attempt()
+                return 1
+            },
+            retryPolicy: .testing(
+                maximumAttempts: 3,
+                wallClockBudget: .seconds(2),
+                initialRetryDelay: .milliseconds(10)
+            ),
+            sleep: { delay in
+                await sleep.record(delay)
+            },
+            persistentFailure: { await faults.record() }
+        )
+
+        let expected: [Duration] = [.milliseconds(10), .milliseconds(20)]
+        #expect(result == nil)
+        #expect(await operation.attempts() == 3)
+        #expect(await sleep.delays() == expected)
+        #expect(await faults.count() == 1)
+    }
+
+    @Test("a suspended construction attempt reaches its wall-clock fault boundary")
+    func suspendedConstructionAttemptTimesOut() async {
+        let operation = OptionalEndpointLogSuspendedOperationProbe()
+        let faults = OptionalEndpointLogFaultProbe()
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        let result: Int? = await constructOptionalEndpointLogStream(
             {
                 try await operation.attempt()
             },
-            sleep: { delay in
-                await sleep.record(delay)
-            }
+            retryPolicy: .testing(
+                maximumAttempts: 1,
+                wallClockBudget: .milliseconds(25),
+                attemptTimeout: .milliseconds(25)
+            ),
+            persistentFailure: { await faults.record() }
         )
 
-        let expected = [5, 10, 20, 40, 80, 160, 300, 300].map {
-            Duration.seconds(Int64($0))
-        }
-        #expect(await operation.attempts() == 9)
-        #expect(await sleep.delays() == expected)
+        #expect(result == nil)
+        #expect(await faults.count() == 1)
+        #expect(started.duration(to: clock.now) < .seconds(1))
     }
 
     @Test("optional endpoint-log retry returns when cancellation interrupts backoff")
@@ -605,10 +639,12 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         let operation = OptionalEndpointLogOperationProbe(failures: Int.max)
         let sleep = OptionalEndpointLogCancellationSleepProbe()
         let task = Task {
-            await runOptionalEndpointLogStream(
+            _ = await constructOptionalEndpointLogStream(
                 {
                     try await operation.attempt()
+                    return ()
                 },
+                retryPolicy: .testing(maximumAttempts: 3, wallClockBudget: .seconds(1)),
                 sleep: { delay in
                     try await sleep.wait(delay)
                 }
@@ -657,6 +693,20 @@ private actor OptionalEndpointLogSleepProbe {
     }
 
     func delays() -> [Duration] { recordedDelays }
+}
+
+private actor OptionalEndpointLogFaultProbe {
+    private var faults = 0
+
+    func record() { faults += 1 }
+    func count() -> Int { faults }
+}
+
+private actor OptionalEndpointLogSuspendedOperationProbe {
+    func attempt() async throws -> Int {
+        try await Task.sleep(for: .seconds(30))
+        return 1
+    }
 }
 
 private final class OptionalEndpointLogCancellationSleepProbe: @unchecked Sendable {

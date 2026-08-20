@@ -12,39 +12,133 @@ package enum BrewMDMEndpointLogStreamStore {
     )
 }
 
-/// Runs the diagnostic stream behind a failure boundary so setup or runtime
-/// failures cannot escape into enrolment, inventory, containment, or updates.
-package func runOptionalEndpointLogStream(
-    _ operation: @escaping () async throws -> Void,
+/// Daemon-side endpoint-log construction gets at most three attempts across a
+/// twenty-second wall-clock budget.
+/// The long-lived admission cell remains the sole owner of retained records.
+package struct EndpointLogStreamConstructionRetryPolicy: Sendable {
+    package let maximumAttempts: Int
+    package let wallClockBudget: Duration
+    package let attemptTimeout: Duration
+    package let initialRetryDelay: Duration
+
+    package static let production = Self(
+        maximumAttempts: 3,
+        wallClockBudget: .seconds(20),
+        attemptTimeout: .seconds(5),
+        initialRetryDelay: .seconds(1)
+    )
+
+    package static func testing(
+        maximumAttempts: Int,
+        wallClockBudget: Duration,
+        attemptTimeout: Duration = .seconds(5),
+        initialRetryDelay: Duration = .seconds(1)
+    ) -> Self {
+        .init(
+            maximumAttempts: maximumAttempts,
+            wallClockBudget: wallClockBudget,
+            attemptTimeout: attemptTimeout,
+            initialRetryDelay: initialRetryDelay
+        )
+    }
+}
+
+/// Constructs the daemon-side stream without delaying primary daemon work.
+/// Verified policy disablement is published only after construction succeeds;
+/// exhausted construction instead invokes the daemon's existing fault path.
+package func constructOptionalEndpointLogStream<Value: Sendable>(
+    _ operation: @escaping @Sendable () async throws -> Value,
+    retryPolicy: EndpointLogStreamConstructionRetryPolicy = .production,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { duration in
         try await Task.sleep(for: duration)
-    }
-) async {
-    var retrySeconds = UInt64(EndpointLogStreamLimitsV1.retryInitialDelaySeconds)
-    let maximumRetrySeconds = UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds)
-    while !Task.isCancelled {
-        do {
-            try await operation()
-            return
-        } catch is CancellationError {
-            return
-        } catch {
-            // Streaming is optional diagnostic work and cannot gate daemon
-            // work. Setup and runtime failures retry in this isolated task.
-            guard !Task.isCancelled else { return }
+    },
+    persistentFailure: @escaping @Sendable () async -> Void = {}
+) async -> Value? {
+    precondition(retryPolicy.maximumAttempts > 0)
+    precondition(retryPolicy.attemptTimeout > .zero)
+    let clock = ContinuousClock()
+    let started = clock.now
+    var attempts = 0
+    var retryDelay = retryPolicy.initialRetryDelay
+
+    while !Task.isCancelled,
+          attempts < retryPolicy.maximumAttempts,
+          started.duration(to: clock.now) < retryPolicy.wallClockBudget
+    {
+        attempts += 1
+        let elapsed = started.duration(to: clock.now)
+        let remaining = retryPolicy.wallClockBudget - elapsed
+        let result = await endpointLogStreamConstructionAttempt(
+            operation,
+            timeout: min(retryPolicy.attemptTimeout, remaining)
+        )
+        switch result {
+        case let .succeeded(value):
+            return value
+        case .cancelled:
+            return nil
+        case .failed, .timedOut:
+            // Construction remains isolated from primary daemon work. The
+            // bounded retry loop below decides whether it becomes a fault.
+            break
         }
 
-        let delay = retrySeconds
-        let doubled = retrySeconds.multipliedReportingOverflow(by: 2)
-        retrySeconds = min(
-            doubled.overflow ? .max : doubled.partialValue,
-            maximumRetrySeconds
-        )
+        guard !Task.isCancelled, attempts < retryPolicy.maximumAttempts else { break }
+        let afterAttempt = started.duration(to: clock.now)
+        guard afterAttempt < retryPolicy.wallClockBudget else { break }
+        let delay = min(retryDelay, retryPolicy.wallClockBudget - afterAttempt)
         do {
-            try await sleep(.seconds(Int64(delay)))
+            try await sleep(delay)
         } catch {
-            return
+            return nil
         }
+        retryDelay = min(retryDelay + retryDelay, retryPolicy.wallClockBudget)
+    }
+
+    guard !Task.isCancelled else { return nil }
+    await persistentFailure()
+    return nil
+}
+
+private enum EndpointLogStreamConstructionAttemptResult<Value: Sendable>: Sendable {
+    case succeeded(Value)
+    case failed
+    case timedOut
+    case cancelled
+}
+
+/// Races a construction attempt against its deadline in structured
+/// concurrency. Leaving this scope waits for cancellation-cooperative work,
+/// so a timed-out operation cannot escape as unowned background work.
+private func endpointLogStreamConstructionAttempt<Value: Sendable>(
+    _ operation: @escaping @Sendable () async throws -> Value,
+    timeout: Duration
+) async -> EndpointLogStreamConstructionAttemptResult<Value> {
+    await withTaskGroup(
+        of: EndpointLogStreamConstructionAttemptResult<Value>.self,
+        returning: EndpointLogStreamConstructionAttemptResult<Value>.self
+    ) { group in
+        group.addTask {
+            do {
+                return .succeeded(try await operation())
+            } catch is CancellationError {
+                return .cancelled
+            } catch {
+                return .failed
+            }
+        }
+        group.addTask {
+            do {
+                try await Task.sleep(for: timeout)
+                return .timedOut
+            } catch {
+                return .cancelled
+            }
+        }
+
+        let result = await group.next() ?? .cancelled
+        group.cancelAll()
+        return result
     }
 }
 
