@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 19:01'
+updated_date: '2026-08-21 19:21'
 labels:
   - v2
 milestone: m-2
@@ -121,6 +121,8 @@ WAVE 56 AC5 DOCUMENT LANDED; EXTRACTION PARKED. Agent-core commit aa8dbc8 adds d
 Everything the wave 56 document froze stands unchanged: the order is protocol -> agent-core -> both products; products RETAIN their direct protocol pins for non-core imports; and each product's direct protocol pin must EQUAL the protocol revision embedded in the selected core release. A product must never select a core release and a different direct protocol revision.
 
 Still prohibited: a local path dependency as a substitute for the immutable package relationship, and any Linux-agent package or release path inferred from the pinning document.
+
+WAVE 57 OWNERSHIP-FIRST PARK. The Linux-neutral moving set was re-proven from the live CI boundary before any write: BrewMDMBuild and BrewMDMInventoryCore contain exactly four source files, three test files, and one fixture. The current direct protocol revision remains unchanged and has 42 occurrences across 14 paths using the required `rg --hidden -io -F ... -g !backlog/** -g !docs/history/** | wc -l` count. Exact extraction ownership also includes the two package manifests/resolutions, CI and release workflows, package/check policy scripts and tests, package-skeleton resolver paths, and maintained architecture prose; proposed core creation includes Package.swift, Package.resolved, CI, gate/policy scripts, the moved sources/tests/fixture, and a macOS core-root resolver. No source, manifest, workflow, tracker state, build, tag, release, or external credential changed. The extraction is PARKED before writes because the new private agent-core checkout needs a reviewed credential mechanism: the existing single BREWMDM_PROTOCOL_DEPLOY_KEY is repository-scoped, the release policy permits exactly one repository secret, and neither GitHub default token access nor a second credential/broker scope is authorised or durably specified. Resume after freezing and provisioning a no-broader read-only checkout credential for m7kni/brewmdm-agent-core in macOS CI/release and a private-protocol checkout credential for core CI; then grant the exact path ledger, extract and build core, tag the extraction commit v0.1.0, and repin macOS with the equality lock. The declared BMA-0031 test release is unused because no extractable release bytes exist.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
