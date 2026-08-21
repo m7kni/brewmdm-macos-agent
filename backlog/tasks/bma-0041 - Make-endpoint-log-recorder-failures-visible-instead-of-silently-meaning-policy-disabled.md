@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 16:07'
+updated_date: '2026-08-21 16:08'
 labels:
   - endpoint
   - containment
@@ -36,16 +36,15 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
+- [ ] #1 A caller can distinguish verified policy disablement, a never-yet-configured endpoint, and a local failure to construct the outbox, without reading logs and without a first run being reported as disablement; proven against the production path rather than a seam, an injected reply or a cooperative sleep
 - [x] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
-- [ ] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
+- [ ] #3 A construction failure that persists past those bounds is discoverable by the control plane rather than presenting as expected absence, using a channel that already reaches it; where no existing channel carries daemon health, the residual is documented with its compensating detection named, as criterion 4 already does for the executor; proven against the production path rather than a seam, an injected reply or a cooperative sleep
 - [x] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
 - [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [ ] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
-- [x] #8 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
-- [ ] #9 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
-- [ ] #10 Exact-head CI is green at the landing commit with the run id quoted
+- [x] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
+- [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
+- [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
@@ -133,6 +132,10 @@ PROPOSED REPLACEMENTS, property-shaped, with proof strength folded in:
 7. REMOVED as a standalone criterion. Each property above is instead proven against the PRODUCTION path -- a real request, a real cancellation, a forced interleaving -- and not against a seam, an injected reply or a cooperative sleep.
 
 **A REWRITTEN CRITERION IS NOT A PASSING REVIEW.** Whatever is adopted still faces a fresh independent verdict against landed source, from a reviewer not given BMA-0003.02 history.
+
+AUDIT APPLIED, 2026-08-21. The criteria above are the audited set. Three changes: criterion 1 now names the never-yet-configured state explicitly, so a first run cannot be reported as disablement; criterion 3 drops the phrase 'over the authenticated channel the daemon already holds' -- a mechanism that does not exist -- and states the discoverability PROPERTY with the documented-residual escape criterion 4 already uses; and the standalone red-first criterion is REMOVED, with its proof strength folded into criteria 1 and 3 as 'against the production path rather than a seam, an injected reply or a cooperative sleep'. Old numbering 8/9/10 is now 7/8/9. Criteria 2, 4, 5, 6 and 7 are satisfied and carried forward checked, matching the wave 55 verdict's 'properties 2, 4, 5, 6 and 8 remain satisfied'.
+
+Red-first testing is still expected of any repair; it is simply no longer a criterion a reviewer can block on independently of behaviour.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
