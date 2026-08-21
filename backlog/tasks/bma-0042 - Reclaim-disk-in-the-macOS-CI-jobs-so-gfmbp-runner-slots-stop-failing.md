@@ -70,6 +70,42 @@ Wave 56: add named in-job macOS runner reclamation with before/after capacity lo
 
 <!-- SECTION:NOTES:BEGIN -->
 WAVE 56 LANDED AND PROVEN. Implementation commit 4ff6fe5 adds named slot-local SwiftPM reclamation to every macOS CI job, logs capacity before and after cleanup, and fails explicitly when less than 5 GiB remains. No timeout, threshold, test, scan configuration or assertion changed. Binding Scripts/check.sh passed against detached protocol revision 1b8999d, including 269 macOS-process tests and the package skeleton/signing checks. Exact-head CI run 32508640258 at 8da83bb succeeded: Swift tests (test) ran on gfmbpvm-2-1787332728 and passed, while Swift tests (production) ran on mbp14-2-1787327543 and passed. The gfmbp-scheduled green job closes the runner-specific proof gap.
+
+## Host-side capacity work, 2026-08-21 (assistant, main thread, at Rob's request)
+
+Separate from the in-repo fix in 4ff6fe5 and complementary to it. Recorded because the numbers are not re-derivable once the caches regrow.
+
+### Measured cause, inside the gfmbp Tart VM
+
+The VM is `brewmdm-runner-1` on gfmbp (`tart`, no launchd supervision, PPID 1, relaunch with `nohup tart run --no-graphics brewmdm-runner-1`). All four gfmbpvm-* slots are actions-runner instances INSIDE that one VM, homed at /opt/brewmdm-ci/runner-{1,2,3,4}. Stopping the VM takes all four slots offline at once.
+
+Before any change the guest container had **135 MiB free of 130 GiB (99% full)**. Consumers:
+
+| Path | Size |
+|---|---|
+| `.brewmdm-swiftpm/trusted-main` x4 | 36.2 GiB |
+| `Library/Developer/XcodeBuildMCP` x4 | 23.2 GiB |
+| `/opt/portie-archives` (unrelated project) | 15.8 GiB |
+| `.brewmdm-swiftpm/isolated-32209159327-1` | 1.0 GiB orphan |
+| `_work` checkouts | 0 |
+
+`_work` being empty matters: the workflow already cleans checkouts. The leak was entirely the persistent caches, which is what 4ff6fe5 targets.
+
+### Disk grown 140 GB -> 160 GB
+
+`tart set brewmdm-runner-1 --disk-size 160`, then in-guest `diskutil apfs resizeContainer disk0s2 159000000000`. Guest now **148 GiB with 71 GiB free (15% used)**. Host gfmbp went from 108 GiB to 155 GiB free, because the image de-materialised from 130 GiB to 84 GiB.
+
+**Trap for anyone repeating this.** `resizeContainer disk0s2 0` does NOT work here and fails with `-69743: The new size must be different than the existing size`. diskutil reads the container's size as its physical-store partition's size, and the partition auto-grows on the first (failing) attempt while the container ceiling stays behind. The sequence that works: grow the disk, boot once so the kernel re-reads the partition map, then pass an explicit byte count slightly BELOW the partition maximum so diskutil sees a difference. That path is scored as a shrink, so it needs free space inside the container first - it failed by 76 MB at 399 MB free before the reclaim ran.
+
+### Caches deleted, authorised by Rob 2026-08-21
+
+Four `Library/Developer/XcodeBuildMCP` trees (23.2 GiB) and the empty `isolated-32209159327-1` directory. The XcodeBuildMCP trees were **last written 17-18 August and untouched by the green run of that day**, so they were dead rather than warm and no first-build penalty was incurred. 4ff6fe5 does not prune them; if they regrow they are the next leak. Run 32209159327 completed as a failure on 2026-08-19, which is why its isolated cache was never cleaned up by its own job.
+
+### AC5 evidence, and a warning about future evidence
+
+Run **32508640258** at head 8da83bb went fully green, and its runner placement was: Swift tests (test) **gfmbpvm-2** PASS, Packaging checks **gfmbpvm-3** PASS, Installer service-bootstrap **gfmbpvm-1** PASS, Swift tests (production) mbp14-2 PASS. So one of the two Swift test jobs, plus two other macOS jobs, executed on gfmbp slots and passed. AC5 is left unticked deliberately: it asks for Swift test jobs plural on gfmbpvm-*, and only one of the two landed there.
+
+**That run is the last uncontaminated evidence.** It completed BEFORE the container was grown, so the reclaim alone carried the VM from 99% full to green. Every gfmbp run from now on benefits from 71 GiB of headroom as well, so a future green gfmbp run no longer isolates the reclaim's contribution. Judge AC5 on 32508640258, or on measured before/after free space per AC2, not on a later run going green.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
