@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 14:18'
+updated_date: '2026-08-21 15:46'
 labels:
   - v2
 milestone: m-2
@@ -103,6 +103,12 @@ There is no local checkout and no board, so this repo has NO task prefix. Do not
 The hard blocker recorded in the wave 54 park -- 'there is no shared-core repository/package in the workspace' -- is therefore gone. AC5's written-down three-deep repin order (protocol -> agent-core -> both agent products) is now the binding FIRST step before any code moves.
 
 WAVE 55 READ-ONLY AC5/PATH MAPPING. No file was created or moved. Proposed first-step document path is brewmdm-agent-core/docs/dependency-pinning.md, but creation was not granted because the frozen three-deep wording leaves a material graph decision open. Re-proven Linux CI moving boundary is exactly BrewMDMBuild (BrewMDMAgentBuild.swift, BrewCommandPathShimAssets.swift) and BrewMDMInventoryCore (HomebrewInventorySourceV2.swift, SourceJSONPreflight.swift), with their three test files and krb5-macos-arm64.json fixture. Successful run 32481894916 at 3014f97 built both targets in swift:6.1 Linux and its Darwin negative control failed as intended before both targets rebuilt. Current protocol SHA occurrence count is 42 in macos-agent using the required rg --hidden -io -F command; linux-agent has 0; agent-core is remote-only with .coderabbit.yaml and no command-measured local baseline. Exact extraction ownership also includes macos-agent Package.swift, Package.resolved, .github/workflows/ci.yml, Scripts/build-linux-neutral.sh, Scripts/linux-neutral-targets.txt, Scripts/check-ci-policy.sh, Scripts/check-ci-policy.test.sh and docs/architecture.md, plus the corresponding new core manifest, resolution, CI, scripts, sources and tests. PARK boundary: non-core macOS targets still import BrewMDMProtocol directly. Decide whether products may retain equality-locked direct protocol pins alongside their immutable core tag, or whether all direct imports/pins must be removed through a broader API/re-export migration. Linux product paths also remain owned by BMC-0044.01 bootstrap and were not invented here. Resume by deciding that graph, granting creation of docs/dependency-pinning.md and the exact listed paths, writing the pin order before code moves, then extracting and gating. The declared BMA-0031 release is unused because no code moved and is not reallocated.
+
+SHARED-CORE PROTOCOL GRAPH DECIDED -- Rob, 2026-08-21: option A. Products RETAIN direct protocol pins for non-core imports, equality-locked to the protocol revision embedded in the selected core release. The lock is the point: one revision across the whole graph, enforced, rather than three independently drifting pins.
+
+Option B -- removing every product-to-protocol import through a broader re-export/API migration -- was REJECTED because it converts a bounded mechanical move into a large API migration, which is the same reason D3 rejected extending macos-agent with conditionals. Do not re-propose it.
+
+This resolves the last open design question on this task. AC5's written pin order (protocol -> agent-core -> both products) remains the binding FIRST step before any code moves, and it must now also state the equality lock between each product's direct protocol pin and the revision embedded in its chosen core release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
