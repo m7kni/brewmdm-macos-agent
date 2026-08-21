@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-20 23:54'
+updated_date: '2026-08-21 00:03'
 labels:
   - telemetry
   - path-shim
@@ -124,6 +124,8 @@ Resume at the recorded boundary: resolve Package.swift target routing, then the 
 Wave 54 used the newly granted runtime verification authority and completed production composition without minting a signature or changing any trust root, signing path, protocol, XPC surface, or privilege path. The daemon now binds the fixed unprivileged datagram socket, drains into the separate bounded user-origin recorder, reports telemetry and closed availability status on the frozen authenticated routes, reconciles Owner control, collision and external-manager states, installs activation-last, leaves the forwarding tombstone on uninstall, and requires the installed launcher to equal the packaged template. Runtime availability is derived from marker plus asset/activation/runtime-directory readback. The paths.d entry is the Homebrew bin directory, not the brew executable.
 
 Objective evidence: existing recorder/reporter tests cover bounded aggregation, unknown-to-other with no source text, explicit truncation, no sensitive input retention, outage bounds, restart survival and detached invocation disposition. New receiver/lifecycle tests cover bounded drain, best-effort reporting, disable/purge/rebind, runtime asset truth, designated-requirement verification, collision/external-manager states, activation-last and uninstall tombstone parity. CodeRabbit returned no findings. The exact-pinned full Scripts/check.sh exited 0 with the complete Swift suites and ended `complete repository gate passed`; immutable protocol pin policy and git diff --check also pass after restoring Package.resolved identity to `protocol`. AC #9 remains open only until the completing commit is pushed and exact-SHA CI succeeds.
+
+Exact-head CI run 32430624524 passed seven of eight jobs and failed only the test-variant Swift matrix. The failing probe fixture hard-coded production bundle identifiers, so its two assertions returned `.unavailable` under the test variant even though production Swift tests and packaging were green. The fixture now derives both install-lifecycle and observer identifiers from BrewMDMAgentBuild.variant.productIdentifierPrefix. Witnessed RED under BREWMDM_BUILD_VARIANT=test, then focused GREEN: 1 test in 1 suite passed. This is test-fixture correction only; production source is unchanged. AC #9 remains open pending exact-head CI on the follow-up commit.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

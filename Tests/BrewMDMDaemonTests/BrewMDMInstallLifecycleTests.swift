@@ -1,10 +1,11 @@
+import BrewMDMBuild
+import BrewMDMXPC
 import Darwin
 import Foundation
 import Testing
 @testable import BrewMDMDaemon
 @testable import BrewMDMHomebrewOwnership
 @testable import BrewMDMServiceLifecycle
-import BrewMDMXPC
 
 @Suite("BrewMDM resumable install lifecycle")
 struct BrewMDMInstallLifecycleTests {
@@ -296,7 +297,8 @@ struct BrewMDMInstallLifecycleTests {
             observerURL: URL(fileURLWithPath: "/fixed/observer"),
             verifyObserver: { _, identity in
                 identity.teamIdentifier == "TEAMID"
-                    && identity.bundleIdentifier == "app.brewmdm.command-observer"
+                    && identity.bundleIdentifier
+                        == "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).command-observer"
             },
             versionOutput: { Data([0x01]) },
             detectsExternalManager: { _ in false }
@@ -462,7 +464,7 @@ private struct ShimSigningInfoFixture: BrewMDMSelfSigningInfoProviding {
     func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
         BrewMDMSelfSigningInfo(
             teamIdentifier: "TEAMID",
-            bundleIdentifier: "app.brewmdm.install-lifecycle"
+            bundleIdentifier: "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).install-lifecycle"
         )
     }
 }
