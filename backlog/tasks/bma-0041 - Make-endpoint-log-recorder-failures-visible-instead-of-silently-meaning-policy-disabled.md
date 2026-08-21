@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 18:36'
+updated_date: '2026-08-21 18:42'
 labels:
   - endpoint
   - containment
@@ -44,7 +44,7 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
 - [x] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
 - [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
-- [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
+- [x] #9 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
@@ -138,6 +138,8 @@ AUDIT APPLIED, 2026-08-21. The criteria above are the audited set. Three changes
 Red-first testing is still expected of any repair; it is simply no longer a criterion a reviewer can block on independently of behaviour.
 
 WAVE 56 IMPLEMENTATION LANDED AT c4267bc; FRESH INDEPENDENT SECURITY VERDICT BLOCK C0/H1/M1/L1. The documented-residual control-plane route is truthful and accepted; no new reporting surface is required. High: persistent construction failure and never-yet-configured refresh failure still publish the same local disabled plus transportRetrying state, so criterion 1 remains ambiguous. Medium: a thrown hasVerifiedConfiguration read, including lock contention, is converted to false and can overwrite a previously verified enabled, disabled or expired status. Low: criterion 3 lacks a production-wiring test that drives actual construction failure through main.swift rather than a substituted constructor/probe. Resume by (1) giving construction failure a distinct existing-surface local representation from never-configured failure, (2) retaining the last verified status when the verification read errors, with lock-contention proof, and (3) adding a production-path witness through main.swift; then run the focused and binding gates and obtain a new independent security verdict. The declared BMA-0041 test release is unused because the verdict BLOCKed and is not reallocated.
+
+EXACT-HEAD PRODUCT CI. Run 32512102070 completed success at landing commit c4267bc. Criterion 9 is satisfied independently; criteria 1, 3 and 8 remain open under the C0/H1/M1/L1 security BLOCK, so the task remains Parked and the test release remains unused.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
