@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-21 10:48'
+updated_date: '2026-08-21 12:26'
 labels:
   - v2
   - scoping
@@ -103,6 +103,18 @@ TWO THINGS THE LANE MUST NOT MISREAD.
 1. **Rocky Linux 10.0 is a RHEL 10 ABI rebuild, not RHEL itself.** Proxmox publishes no RHEL template and RHEL needs a subscription. Rocky is the standard stand-in and is binary-compatible, but say 'Rocky Linux 10.0' in the deliverable and never write 'RHEL 10.2 verified' -- this task has already been burned once by evidence that was weaker than its description.
 
 2. **THERE IS NO arm64 LINUX HOST IN THE ESTATE. Verified 2026-08-21: oli, camden and jules are all x86_64.** The arm64 half of the eight-cell matrix cannot run on any of them, so AC1's 'both architectures' and AC4's forced-arm64 question must be answered from the arc-arm64 self-hosted CI runners or a Mac-hosted arm64 Linux guest. Do NOT emulate it and present the result as native -- that is exactly what failed in wave 47. If no arm64 rung can be named, park on that boundary and say so; half a matrix honestly reported is worth more than eight cells of mixed provenance.
+
+INCIDENTAL FINDINGS FROM AN INFRASTRUCTURE SIZING PROBE -- assistant, 2026-08-21. These came out of checking how much RAM the cells need, NOT out of doing this task's work. **NONE OF IT IS AC2 EVIDENCE**: AC2 requires toolchain availability established BY BUILDING on RHEL and Fedora hosts, and no build completed here. Treat every line below as a starting hint that still has to be proven by building.
+
+1. **The Ubuntu 24.04 Swift toolchain does NOT work on Ubuntu 26.04 (CT131).** swift-6.1-RELEASE-ubuntu24.04 extracts and 'swift --version' reports 6.1 correctly, but 'swift build' dies immediately: swift-build needs libxml2.so.2 while Ubuntu 26.04 ships only libxml2.so.16, and apt has no libxml2 candidate at all (only -doc, -utils, -source). A soname bump, so a symlink is not a fix. Either a 26.04-targeted toolchain is needed or the Ubuntu cell drops to 24.04 -- which collides with D4's 'latest major releases only'. **Worth resolving early: it decides whether Ubuntu 26.04 is even a viable cell.**
+
+2. **Which RPM-family toolchains download.swift.org actually publishes**, probed by HTTP HEAD: fedora39 and ubi9, each at 6.1, 6.2 and 6.3. **No fedora44, no ubi10, no rhel10.** So the Fedora 44 and Rocky 10 cells will need the fedora39 or ubi9 build respectively and must PROVE it runs there -- that is exactly AC2's question and exactly why the criterion says 'by building, not by reading support matrices'. The Ubuntu results in that probe are inconclusive rather than negative: Ubuntu filenames carry a dot ('ubuntu24.04') and the probe pattern did not, so it produced false 404s for Ubuntu only.
+
+3. **Rocky Linux 10 default template has no 'tar'.** Install it before unpacking anything.
+
+LEFTOVER ARTEFACTS IN THE CELLS, from the probe, safe to reuse or delete: CT131 has /root/swift.tar.gz (840 MB) and an extracted Swift 6.1 at /root/swift, plus the Swift runtime apt dependencies installed. CT133 has a partial /root/s.tar.gz and its dnf build dependencies. A pre-extracted toolchain does not satisfy AC2 -- the lane still has to build.
+
+SIZING OUTCOME: the cells stay at 8 cores / 8192 MB / 2048 swap. Idle usage is 19-38 MiB each, so the cap looks oversized, but an LXC memory value is a CAP RATHER THAN A RESERVATION -- all four idling consume about 110 MiB of oli's RAM between them, not 32 GB -- and Swift compilation with --static-swift-stdlib is the memory-hungry step these cells exist for. Merely extracting the toolchain drove the cgroup peak to 1.19 GB against a 1200 MB cap. Do not shrink them without measuring a real static-stdlib build first.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
