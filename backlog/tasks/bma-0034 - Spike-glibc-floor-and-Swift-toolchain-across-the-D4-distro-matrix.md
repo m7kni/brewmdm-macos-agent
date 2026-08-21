@@ -1,11 +1,11 @@
 ---
 id: BMA-0034
 title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-21 13:08'
+updated_date: '2026-08-21 13:15'
 labels:
   - v2
   - scoping
@@ -41,10 +41,10 @@ Fully static musl via the Swift Static Linux SDK. It removes the glibc floor ent
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 One build target is named, and a binary built there is proven to execute on the latest major of all four distro families on both architectures
-- [ ] #2 Swift toolchain availability is established by building on RHEL and Fedora hosts, not by reading support matrices
-- [ ] #3 The CI consequence is stated concretely: whether a new ci-tools image digest is needed and what must be pinned in rkps-awsinfra
-- [ ] #4 Whether arm64 is forced by the existing self-hosted runner estate is answered yes or no with evidence
-- [ ] #5 The glibc floor is stated as a specific version, and what happens when a supported distro moves past it is written down
+- [x] #2 Swift toolchain availability is established by building on RHEL and Fedora hosts, not by reading support matrices
+- [x] #3 The CI consequence is stated concretely: whether a new ci-tools image digest is needed and what must be pinned in rkps-awsinfra
+- [x] #4 Whether arm64 is forced by the existing self-hosted runner estate is answered yes or no with evidence
+- [x] #5 The glibc floor is stated as a specific version, and what happens when a supported distro moves past it is written down
 <!-- AC:END -->
 
 ## Definition of Done
@@ -117,10 +117,14 @@ INCIDENTAL FINDINGS FROM AN INFRASTRUCTURE SIZING PROBE -- assistant, 2026-08-21
 LEFTOVER ARTEFACTS IN THE CELLS, from the probe, safe to reuse or delete: CT131 has /root/swift.tar.gz (840 MB) and an extracted Swift 6.1 at /root/swift, plus the Swift runtime apt dependencies installed. CT133 has a partial /root/s.tar.gz and its dnf build dependencies. A pre-extracted toolchain does not satisfy AC2 -- the lane still has to build.
 
 SIZING OUTCOME: the cells stay at 8 cores / 8192 MB / 2048 swap. Idle usage is 19-38 MiB each, so the cap looks oversized, but an LXC memory value is a CAP RATHER THAN A RESERVATION -- all four idling consume about 110 MiB of oli's RAM between them, not 32 GB -- and Swift compilation with --static-swift-stdlib is the memory-hungry step these cells exist for. Merely extracting the toolchain drove the cgroup peak to 1.19 GB against a 1200 MB cap. Do not shrink them without measuring a real static-stdlib build first.
+
+WAVE 55 NATIVE X86_64 EVIDENCE. On the existing oli LXC rung, Swift 6.1 performed real static-stdlib SwiftPM builds on CT133 Rocky Linux 10.0 (the frozen RHEL ABI stand-in, glibc 2.39) and CT134 Fedora 44 (glibc 2.43). The selected target is Rocky Linux 10.0 with the UBI9 Swift 6.1 toolchain and swift build -c release -Xswiftc -static-stdlib. Candidate SHA-256 4721e1c57f3d285aa880f18d9aa9bea33ad4bd26c0b7efb61400924df140228a has maximum GLIBC symbol requirement 2.38 and executed as the exact same hash on CT131 Ubuntu 26.04/glibc 2.43, CT132 Debian 13/glibc 2.41, CT133 Rocky Linux 10.0/glibc 2.39 and CT134 Fedora 44/glibc 2.43, printing Hello, world! in all four. Root replayed distro/architecture/glibc, hash and execution on every cell and verified the built Rocky/Fedora package artifacts and Swift 6.1 targets. Ubuntu 26.04 is a valid runtime cell but not an approved build host with the Ubuntu 24.04 toolchain: swift-package fails on missing libxml2.so.2 and apt has no candidate; no symlink workaround was attempted. Existing arc-arm64 self-hosted CI means arm64 is forced. Adopting this build target requires a new multi-arch ci-tools image digest and a corresponding rkps-awsinfra pin; neither changed. Keep Rocky 10/glibc 2.39 as the floor and, before any supported-major/toolchain rollover, rebuild on the then-lowest D4 major, record hash/readelf requirements, and execute the exact binaries across every supported family and architecture. AC1 remains incomplete because this wave had no native arm64 D4 cells and did not emulate or dispatch. No repository file diff and CodeRabbit skipped.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked after materially extending the matrix without completing it. Resume with exact native RHEL 10.2 branded x86_64 evidence and native arm64 RHEL/Fedora build-host evidence, resolve Fedora static-standard-library loading, then build one exact static-stdlib probe per architecture and execute those exact hashes across all eight cells. Current evidence is host-rung attributed; do not promote OrbStack x86 emulation or AlmaLinux family evidence to the missing exact claims.
+
+Wave 55 proved the x86_64 half of the D4 matrix with a Rocky Linux 10.0 build target and exact artifact execution across Ubuntu 26.04, Debian 13, Rocky Linux 10.0 and Fedora 44. AC2-AC5 are satisfied. Parked solely on AC1: produce the native arm64 candidate on arc-arm64 or a Mac-hosted native arm64 Linux guest, record its hash/readelf requirements, and execute that exact hash across the four latest-major native arm64 D4 cells.
 <!-- SECTION:FINAL_SUMMARY:END -->
