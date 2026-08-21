@@ -149,7 +149,7 @@ jobs:
         #
         # A failure here is infrastructure - camden down, OpenBao sealed, or the
         # tailnet - not the commit.
-        uses: rknightion/.github/.github/actions/bao-secret@0104f5892b5ad5414c98bfdc213430dce083ad80
+        uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
         with:
           role: brewmdm-macos-agent
           path: brewmdm/macos-agent
@@ -166,7 +166,7 @@ jobs:
       # the key selection below, because the variable is then unset under set -u.
       - name: Read the production endpoint-update release key from OpenBao
         if: inputs.build_variant == 'production'
-        uses: rknightion/.github/.github/actions/bao-secret@0104f5892b5ad5414c98bfdc213430dce083ad80
+        uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
         with:
           role: brewmdm-macos-agent-production
           path: brewmdm/macos-agent-production

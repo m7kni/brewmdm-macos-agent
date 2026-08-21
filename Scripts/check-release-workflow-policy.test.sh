@@ -105,7 +105,7 @@ expect_failure extra-action "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's#bao-secret\@0104f5892b5ad5414c98bfdc213430dce083ad80#bao-secret\@main#' \
+    's#bao-secret\@06d6727487515cd6628e01696af6f886f1421e04#bao-secret\@main#' \
     "$temporary_root/workflow.yml"
 expect_failure mutable-bao-action "$temporary_root/workflow.yml" "$packager"
 
