@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 15:46'
+updated_date: '2026-08-21 17:54'
 labels:
   - v2
 milestone: m-2
@@ -50,7 +50,7 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 - [ ] #2 No conditional compilation appears anywhere in the macOS signing, packaging or notarisation path
 - [ ] #3 The macOS product builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run
 - [ ] #4 Scripts/check.sh passes, and the protocol pin count is re-counted with the documented command rather than carried forward from this description
-- [ ] #5 The pinning relationship between the core and both products is written down before code moves, including who repins whom and in what order
+- [x] #5 The pinning relationship between the core and both products is written down before code moves, including who repins whom and in what order
 - [ ] #6 A rarely-dispatched workflow is dispatched at least once after the path changes, since release-package.yml has silently rotted after a checkout-path change before
 <!-- AC:END -->
 
@@ -109,6 +109,8 @@ SHARED-CORE PROTOCOL GRAPH DECIDED -- Rob, 2026-08-21: option A. Products RETAIN
 Option B -- removing every product-to-protocol import through a broader re-export/API migration -- was REJECTED because it converts a bounded mechanical move into a large API migration, which is the same reason D3 rejected extending macos-agent with conditionals. Do not re-propose it.
 
 This resolves the last open design question on this task. AC5's written pin order (protocol -> agent-core -> both products) remains the binding FIRST step before any code moves, and it must now also state the equality lock between each product's direct protocol pin and the revision embedded in its chosen core release.
+
+WAVE 56 AC5 DOCUMENT LANDED; EXTRACTION PARKED. Agent-core commit aa8dbc8 adds docs/dependency-pinning.md before any code movement. It freezes protocol -> agent-core -> both product releases, names repin ownership and order, retains direct product protocol pins for non-core imports, and equality-locks each product pin to the revision embedded in its selected immutable core release. The current macOS protocol inventory is 42 occurrences across 14 paths using the required hidden, case-insensitive match count. No package manifest, source move, product pin, tag, release, workflow dispatch or Swift build was created by this lane. The core remote has only main and no tags; the exact immutable core tag/version and authority for root to create and push it are not frozen. Resume after Rob supplies that exact tag/version and grants tag publication authority, then re-prove the Linux-CI moving set, move only that set, gate both package surfaces, repin the macOS product with the equality lock, and perform the declared real test release. The BMA-0031 release is unused and not reallocated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -119,4 +121,6 @@ Parked before code movement because the mandatory real signing/notarisation disp
 Wave 54 removed the test-release blocker but parked before code movement on the still-unresolved shared-core package location and immutable two-product pin order. No files or builds occurred; the reserved test release is unused.
 
 Wave 55 re-proved the exact Linux-neutral moving set and 42 protocol occurrences, but parked before the mandatory AC5 document or any code movement because current non-core macOS targets retain direct protocol imports and the frozen pin graph does not say whether equality-locked direct pins are allowed. No files or builds occurred; the declared release is unused.
+
+Wave 56 completed the mandatory documentation-first step at agent-core aa8dbc8, then parked before source movement because no immutable core tag/version or tag-publication authority is specified. AC1-AC4 and AC6 remain unproven; the declared BMA-0031 test release is unused.
 <!-- SECTION:FINAL_SUMMARY:END -->
