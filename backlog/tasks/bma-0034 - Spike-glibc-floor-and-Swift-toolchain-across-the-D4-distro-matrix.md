@@ -1,11 +1,11 @@
 ---
 id: BMA-0034
 title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-21 12:26'
+updated_date: '2026-08-21 13:08'
 labels:
   - v2
   - scoping
@@ -62,6 +62,8 @@ Wave 47 completion plan (2026-08-19):
 4. Record SHA-256 hashes and readelf GLIBC requirements, then execute those exact binaries on Ubuntu, Debian, RHEL, and Fedora latest-major cells for both architectures, recording the host rung per cell.
 5. State the distro rollover policy, arm64 runner consequence, required ci-tools image change, and rkps-awsinfra pin consequence without mutating either.
 6. Tear down every disposable resource created and return complete commands/evidence for root to persist and finalize.
+
+Wave 55 evidence pass: use the four pre-provisioned native x86_64 oli LXCs without creating or destroying cells; establish Swift by real builds on Rocky Linux 10.0 and Fedora 44, build the glibc-2.39 candidate static-stdlib target and execute the exact binary on all four x86_64 families. Name a native arm64 rung from arc-arm64 CI or a Mac-hosted guest; if none is available, park AC1/AC4 honestly at that boundary. Record exact distro names, build target, hashes, GLIBC requirements, ci-tools/rkps-awsinfra consequences and rollover policy.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
