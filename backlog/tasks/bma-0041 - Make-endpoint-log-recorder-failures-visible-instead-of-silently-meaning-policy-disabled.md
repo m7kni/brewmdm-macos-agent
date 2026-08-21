@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 18:42'
+updated_date: '2026-08-21 19:47'
 labels:
   - endpoint
   - containment
@@ -140,6 +140,12 @@ Red-first testing is still expected of any repair; it is simply no longer a crit
 WAVE 56 IMPLEMENTATION LANDED AT c4267bc; FRESH INDEPENDENT SECURITY VERDICT BLOCK C0/H1/M1/L1. The documented-residual control-plane route is truthful and accepted; no new reporting surface is required. High: persistent construction failure and never-yet-configured refresh failure still publish the same local disabled plus transportRetrying state, so criterion 1 remains ambiguous. Medium: a thrown hasVerifiedConfiguration read, including lock contention, is converted to false and can overwrite a previously verified enabled, disabled or expired status. Low: criterion 3 lacks a production-wiring test that drives actual construction failure through main.swift rather than a substituted constructor/probe. Resume by (1) giving construction failure a distinct existing-surface local representation from never-configured failure, (2) retaining the last verified status when the verification read errors, with lock-contention proof, and (3) adding a production-path witness through main.swift; then run the focused and binding gates and obtain a new independent security verdict. The declared BMA-0041 test release is unused because the verdict BLOCKed and is not reallocated.
 
 EXACT-HEAD PRODUCT CI. Run 32512102070 completed success at landing commit c4267bc. Criterion 9 is satisfied independently; criteria 1, 3 and 8 remain open under the C0/H1/M1/L1 security BLOCK, so the task remains Parked and the test release remains unused.
+
+WAVE 57 IMPLEMENTATION LANDED AT 67e7a7c; FIFTH FRESH INDEPENDENT SECURITY VERDICT BLOCK C0/H1/M1/L1. RED-first evidence captured four failed expectations before repair. Focused composition bundle passed 24/24 and the complete Scripts/check.sh repository gate exited 0. Construction exhaustion now uses the existing local disabled + signingUnavailable representation; never-configured refresh remains disabled + transportRetrying; thrown verification reads preserve an already-populated last verified enabled, disabled, or expired status; and the executable target is directly exercised. CodeRabbit invocation 1/14 completed with zero findings.
+
+The fresh reviewer still found the same three boundaries: High, disabled + signingUnavailable can also arise after enabled -> signing failure -> verified disablement, so criterion 1 remains ambiguous for that history; Medium, after restart the ephemeral status store begins disabled/healthy, so a first thrown verification read preserves the default rather than reconstructing a persisted enabled or expired status; Low, the production witness can fail while loading the root-helper key before the actual outbox constructor and asserts only aggregate nil. The documented-residual route for criterion 3 remains accepted; no new reporting surface is required. Trajectory is unchanged from wave 56: C0/H1/M1/L1 -> C0/H1/M1/L1. Under the wave 57 stop rule, a fifth verdict on the same three boundaries reopens the criterion-versus-lane question; no sixth repair was attempted.
+
+EXACT-HEAD CI. Run 32519418667 at 67e7a7c failed on attempt 1 only in both Swift jobs because the pre-existing EndpointApply FIFO promptness witness took about 0.33s while still returning persistence. Disk was healthy: test runner available_kib 65288204 before / 67499616 after; production 65288204 before / 67493188 after. One unchanged failed-job rerun passed both Swift matrices, making attempt 2 and the overall exact-head run successful. The BMA-0041 test release remains unused because the fresh SECURITY verdict BLOCKed. Criteria 1, 3 and 8 remain open; criterion 9 remains satisfied.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -154,4 +160,6 @@ Wave 54 landed the daemon/reporting and flush-window repair at 76ced7f with Code
 Wave 55 landed the bounded XPC, shared-deadline and atomic-cutoff repair at 9ef7fe8 with focused and full local gates green, but the fresh independent verdict BLOCKED C0/H1/M2/L1. Parked on authenticated control-plane fault visibility, truthful initial-refresh status, a real XPC non-reply witness, and a forced cutoff/overflow interleaving. The declared release is unused.
 
 Wave 56 landed the audited-criteria implementation at c4267bc but the fresh independent review BLOCKed C0/H1/M1/L1. The approved documented-residual route remains valid; the park is on construction-versus-never-configured ambiguity, fallible verified-status preservation, and missing production-wiring proof. No test release was dispatched.
+
+Wave 57 landed the three-boundary repair at 67e7a7c with witnessed RED, focused 24/24, complete local gate green, CodeRabbit clean, and exact-head CI 32519418667 successful after one unchanged rerun of a pre-existing FIFO promptness timing failure. The fifth fresh independent verdict nevertheless BLOCKED at the unchanged C0/H1/M1/L1 trajectory on the same construction-state collision, restart-state restoration, and production-witness boundaries. Per the wave stop rule, no sixth repair was attempted; the task remains Parked pending a criterion-versus-lane decision. No test release was dispatched.
 <!-- SECTION:FINAL_SUMMARY:END -->
