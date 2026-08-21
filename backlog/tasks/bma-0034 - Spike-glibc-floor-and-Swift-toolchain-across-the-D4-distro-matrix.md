@@ -1,11 +1,11 @@
 ---
 id: BMA-0034
 title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-21 17:30'
+updated_date: '2026-08-21 17:31'
 labels:
   - v2
   - scoping
@@ -49,7 +49,7 @@ Fully static musl via the Swift Static Linux SDK. It removes the glibc floor ent
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -156,4 +156,6 @@ Wave 55 proved the x86_64 half of the D4 matrix with a Rocky Linux 10.0 build ta
 WAVE 56 COMPLETION CORRECTION. The x86_64 rung from wave 55 and the native arm64 rung from this wave both pass. The arm64 proof ran in Linux containers on OrbStack's aarch64 Linux VM on Apple Silicon, built with Swift 6.1.2 on Rocky Linux 10.2 / glibc 2.39 using static Swift stdlib, produced AArch64 artifact SHA-256 96bc0ba49846be1950a434ce1ebf0e147b3350e42982d73a5a0ac89bca93b885 with maximum GLIBC requirement 2.38, and ran the exact artifact successfully on Ubuntu 26.04, Debian 13, Rocky Linux 10.2, and Fedora 44. This proves the macOS-agent package's Linux-neutral targets across the declared x86_64 and arm64 container matrix; it does not claim a bare-metal arm64 rung or the future Linux product package. All five acceptance criteria are satisfied. The binding Scripts/check.sh gate passed at the wave 56 source tree using the protocol revision pinned by Package.resolved. This correction supersedes the older parked statements above.
 
 SCOPE CORRECTION. The sentence above saying the macOS-agent package's Linux-neutral targets were proved is too broad. The matrix proves the static-Swift-stdlib probe and toolchain/artifact compatibility contract on both architectures; it does not prove the complete macOS-agent package or its Linux-neutral targets across all eight runtime cells. The AC1 build target and exact-artifact execution requirement is nevertheless satisfied.
+
+Completed in wave 56. The tracker evidence and binding gate result landed at 4ff6fe5; Scripts/check.sh passed against the protocol revision pinned by Package.resolved.
 <!-- SECTION:FINAL_SUMMARY:END -->
