@@ -160,23 +160,23 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     }
 
     package func flush() async {
-        guard let cutoff = flushCutoff() else { return }
-        while let work = beginFlush(through: cutoff) {
-            await flush(work)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: retryPolicy.wallClockBudget)
+        var cutoff: UInt64?
+        while let work = beginFlush(cutoff: &cutoff) {
+            await flush(work, deadline: deadline)
         }
     }
 
-    private func flush(_ work: FlushWork) async {
+    private func flush(_ work: FlushWork, deadline: ContinuousClock.Instant) async {
         let clock = ContinuousClock()
-        let started = clock.now
         var attempts = 0
         var completed = false
         while attempts < retryPolicy.maximumAttempts,
-              started.duration(to: clock.now) < retryPolicy.wallClockBudget
+              clock.now < deadline
         {
             attempts += 1
-            let elapsed = started.duration(to: clock.now)
-            let remaining = retryPolicy.wallClockBudget - elapsed
+            let remaining = clock.now.duration(to: deadline)
             let timeout = min(retryPolicy.attemptTimeout, remaining)
             let result = await attempt(work.operation, timeout: timeout)
             switch result {
@@ -187,9 +187,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             }
             if completed { break }
             guard attempts < retryPolicy.maximumAttempts else { break }
-            let afterAttempt = started.duration(to: clock.now)
-            guard afterAttempt < retryPolicy.wallClockBudget else { break }
-            let delay = min(retryPolicy.retryDelay, retryPolicy.wallClockBudget - afterAttempt)
+            guard clock.now < deadline else { break }
+            let delay = min(retryPolicy.retryDelay, clock.now.duration(to: deadline))
             try? await Task.sleep(for: delay)
         }
 
@@ -203,17 +202,15 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         finish()
     }
 
-    private func flushCutoff() -> UInt64? {
-        lock.withLock {
-            let observed = pending.map(\.observedAtUnixNanoseconds)
-                + lossWindows.flatMap { $0.map(\.lastObservedAtUnixNanoseconds) }
-            return observed.max()
-        }
-    }
-
-    private func beginFlush(through cutoff: UInt64) -> FlushWork? {
+    private func beginFlush(cutoff: inout UInt64?) -> FlushWork? {
         lock.withLock {
             guard !flushInProgress else { return nil }
+            if cutoff == nil {
+                let observed = pending.map(\.observedAtUnixNanoseconds)
+                    + lossWindows.flatMap { $0.map(\.lastObservedAtUnixNanoseconds) }
+                cutoff = observed.max()
+            }
+            guard let cutoff else { return nil }
             let pendingFirstObserved = pending.first.flatMap { pending in
                 pending.observedAtUnixNanoseconds <= cutoff
                     ? pending.observedAtUnixNanoseconds : nil

@@ -426,6 +426,68 @@ func containmentFlushesEveryObservationWindow() async {
     #expect(operations.map(\.lastObservedAtUnixNanoseconds) == [1, 250_000_002])
 }
 
+@Test("one containment flush shares its deadline across every selected observation window")
+func containmentFlushSharesDeadlineAcrossObservationWindows() async {
+    let recorder = DelayedTransactionRecorder(delay: .milliseconds(90))
+    let windowCount = 200
+    let times = LockedContainmentClock(
+        (0..<windowCount).map { UInt64($0) * 250_000_001 + 1 }
+    )
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: windowCount,
+        retryPolicy: .testing(
+            maximumAttempts: 1,
+            wallClockBudget: .seconds(2),
+            attemptTimeout: .seconds(1)
+        ),
+        unixNanoseconds: { times.next() }
+    )
+    for index in 0..<windowCount {
+        buffer.record(containmentRecord("window-\(index)"))
+    }
+    let clock = ContinuousClock()
+    let started = clock.now
+
+    await buffer.flush()
+
+    #expect(started.duration(to: clock.now) < .seconds(10))
+    #expect(await recorder.attempts < windowCount)
+}
+
+@Test("a cutoff cannot skip an overflow window extended while flush selection starts")
+func containmentCutoffSelectsAgainstConcurrentOverflowAtomically() async {
+    var skippedSelectedWindow = false
+
+    for _ in 0..<100 {
+        let recorder = TransactionRecorder()
+        let times = LockedContainmentClock([1, 2, 3])
+        let buffer = ContainmentEndpointLogBuffer(
+            base: BrewMDMDiscardingEndpointLogger(),
+            recorder: recorder,
+            capacity: 1,
+            retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+            unixNanoseconds: { times.next() }
+        )
+        buffer.record(containmentRecord("retained"))
+        buffer.record(containmentRecord("selected-overflow"))
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await buffer.flush() }
+            group.addTask { buffer.record(containmentRecord("concurrent-overflow")) }
+        }
+
+        let firstOperation = await recorder.operations.first
+        if firstOperation?.losses.isEmpty == true {
+            skippedSelectedWindow = true
+            break
+        }
+    }
+
+    #expect(!skippedSelectedWindow)
+}
+
 @Test("a selected loss window is detached before later overflow can change its interval")
 func containmentSelectedLossWindowIsImmutable() async {
     let recorder = SlowTransactionRecorder()
@@ -547,6 +609,22 @@ private actor NeverReturningTransactionRecorder: EndpointLogStreamRecording {
     }
 
     func release() { continuation?.resume(); continuation = nil }
+    func record(_ source: BrewMDMEndpointLogRecord) throws {}
+    func recordLoss(_ source: BrewMDMEndpointLogRecord) throws {}
+    func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) throws {}
+}
+
+private actor DelayedTransactionRecorder: EndpointLogStreamRecording {
+    let delay: Duration
+    private(set) var attempts = 0
+
+    init(delay: Duration) { self.delay = delay }
+
+    func recordContainment(_: ContainmentEndpointLogOperation) async throws {
+        attempts += 1
+        try await Task.sleep(for: delay)
+    }
+
     func record(_ source: BrewMDMEndpointLogRecord) throws {}
     func recordLoss(_ source: BrewMDMEndpointLogRecord) throws {}
     func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) throws {}

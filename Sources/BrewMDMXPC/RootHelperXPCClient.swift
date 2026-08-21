@@ -137,11 +137,10 @@ public final class BrewMDMRootHelperDeviceIdentityClient:
         )
         connection.setCodeSigningRequirement(rootHelperIdentity.designatedRequirement)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let resolver = BrewMDMRootHelperDeviceIdentityContinuationResolver(
-                continuation,
-                connection: connection
-            )
+        let resolver = BrewMDMRootHelperDeviceIdentityContinuationResolver<Value>(
+            connection: connection
+        )
+        return try await resolver.waitForReply {
             connection.interruptionHandler = {
                 resolver.resume(.failure(.connectionUnavailable))
             }
@@ -192,7 +191,7 @@ private final class BrewMDMRootHelperContinuationResolver<Value: Sendable>: @unc
     }
 }
 
-private final class BrewMDMRootHelperDeviceIdentityContinuationResolver<Value: Sendable>:
+final class BrewMDMRootHelperDeviceIdentityContinuationResolver<Value: Sendable>:
     @unchecked Sendable
 {
     private let resolution = BrewMDMRootHelperSingleResolution()
@@ -200,13 +199,45 @@ private final class BrewMDMRootHelperDeviceIdentityContinuationResolver<Value: S
     private var connection: NSXPCConnection?
     private let lock = NSLock()
 
-    init(_ continuation: CheckedContinuation<Value, Error>, connection: NSXPCConnection) {
-        self.continuation = continuation
+    init(connection: NSXPCConnection) {
         self.connection = connection
+    }
+
+    func waitForReply(
+        _ sendRequest: @escaping () -> Void
+    ) async throws -> Value {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard install(continuation) else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                sendRequest()
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func install(_ continuation: CheckedContinuation<Value, Error>) -> Bool {
+        lock.withLock {
+            guard self.continuation == nil, connection != nil else { return false }
+            self.continuation = continuation
+            return true
+        }
     }
 
     func resume(_ result: Result<Value, BrewMDMRootHelperDeviceIdentityClientError>) {
         guard resolution.claim() else { return }
+        finish(result.mapError { $0 as Error })
+    }
+
+    func cancel() {
+        guard resolution.claim() else { return }
+        finish(.failure(CancellationError()))
+    }
+
+    private func finish(_ result: Result<Value, Error>) {
         lock.lock()
         let continuation = continuation
         let connection = connection

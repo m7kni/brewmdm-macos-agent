@@ -154,6 +154,37 @@ struct BrewMDMXPCTests {
 
 @Suite("root-helper device-identity XPC contract")
 struct BrewMDMRootHelperDeviceIdentityXPCTests {
+    @Test("a cancelled root-helper identity request resolves without a reply and rejects a late reply")
+    func cancellationResolvesNeverReplyingRequestAndRejectsLateReply() async {
+        let resolver = BrewMDMRootHelperDeviceIdentityContinuationResolver<Int>(
+            connection: NSXPCConnection(machServiceName: "uk.brewmdm.test.root-helper")
+        )
+        let request = NeverReplyingIdentityRequest()
+        let outcome = IdentityRequestOutcome()
+        let task = Task {
+            do {
+                let value = try await resolver.waitForReply {
+                    request.recordRequest()
+                }
+                await outcome.recordInstallation(value)
+            } catch is CancellationError {
+                await outcome.recordCancellation()
+            } catch {
+                await outcome.recordUnexpectedError()
+            }
+        }
+
+        await request.waitUntilRequested()
+        task.cancel()
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(await outcome.cancelled)
+        #expect(await outcome.installations == 0)
+
+        resolver.resume(.success(7))
+        await task.value
+        #expect(await outcome.installations == 0)
+    }
+
     @Test("device identity exposes exactly the two closed operations")
     func operationsAreClosed() {
         #expect(BrewMDMRootHelperDeviceIdentityOperation.identity.rawValue == "identity")
@@ -361,4 +392,29 @@ private final class ResolutionOutcomes: @unchecked Sendable {
         values.append(value)
         lock.unlock()
     }
+}
+
+private final class NeverReplyingIdentityRequest: @unchecked Sendable {
+    private let requested = DispatchSemaphore(value: 0)
+
+    func recordRequest() { requested.signal() }
+
+    func waitUntilRequested() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { [requested] in
+                requested.wait()
+                continuation.resume()
+            }
+        }
+    }
+}
+
+private actor IdentityRequestOutcome {
+    private(set) var cancelled = false
+    private(set) var installations = 0
+    private(set) var unexpectedErrors = 0
+
+    func recordCancellation() { cancelled = true }
+    func recordInstallation(_: Int) { installations += 1 }
+    func recordUnexpectedError() { unexpectedErrors += 1 }
 }
