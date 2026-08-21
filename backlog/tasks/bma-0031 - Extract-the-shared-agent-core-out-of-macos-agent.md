@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 19:21'
+updated_date: '2026-08-21 19:59'
 labels:
   - v2
 milestone: m-2
@@ -123,6 +123,28 @@ Everything the wave 56 document froze stands unchanged: the order is protocol ->
 Still prohibited: a local path dependency as a substitute for the immutable package relationship, and any Linux-agent package or release path inferred from the pinning document.
 
 WAVE 57 OWNERSHIP-FIRST PARK. The Linux-neutral moving set was re-proven from the live CI boundary before any write: BrewMDMBuild and BrewMDMInventoryCore contain exactly four source files, three test files, and one fixture. The current direct protocol revision remains unchanged and has 42 occurrences across 14 paths using the required `rg --hidden -io -F ... -g !backlog/** -g !docs/history/** | wc -l` count. Exact extraction ownership also includes the two package manifests/resolutions, CI and release workflows, package/check policy scripts and tests, package-skeleton resolver paths, and maintained architecture prose; proposed core creation includes Package.swift, Package.resolved, CI, gate/policy scripts, the moved sources/tests/fixture, and a macOS core-root resolver. No source, manifest, workflow, tracker state, build, tag, release, or external credential changed. The extraction is PARKED before writes because the new private agent-core checkout needs a reviewed credential mechanism: the existing single BREWMDM_PROTOCOL_DEPLOY_KEY is repository-scoped, the release policy permits exactly one repository secret, and neither GitHub default token access nor a second credential/broker scope is authorised or durably specified. Resume after freezing and provisioning a no-broader read-only checkout credential for m7kni/brewmdm-agent-core in macOS CI/release and a private-protocol checkout credential for core CI; then grant the exact path ledger, extract and build core, tag the extraction commit v0.1.0, and repin macOS with the equality lock. The declared BMA-0031 test release is unused because no extractable release bytes exist.
+
+## CREDENTIAL BLOCK CLEARED, 2026-08-21 - and the wave 57 premise was wrong
+
+Wave 57 parked stating that 'no reviewed credential mechanism exists for the new private repository checkouts'. **A reviewed mechanism does exist, is in production in this repo, and is the answer.** It was missed because it does not look like a credential mechanism from Package.swift.
+
+**How macos-agent already consumes a PRIVATE SwiftPM dependency.** `Package.swift:47` declares `.package(url: "https://github.com/brewmdm/protocol.git", revision: protocolRevision)`, and CI never lets SwiftPM resolve that over the network. Three jobs do this instead (`ci.yml` around :88-101, :223-234, :269-278):
+
+1. `actions/checkout` with `ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}` into `.private-dependencies/protocol-<full-40-char-sha>`.
+2. Assert `git rev-parse HEAD` equals the pinned revision - the immutable-mirror assertion.
+3. `swift package config set-mirror` pointing the dependency URL at `file://$GITHUB_WORKSPACE/.private-dependencies/protocol-<sha>`.
+
+**No credential ever reaches SwiftPM.** The deploy key authenticates one git checkout; resolution is then purely local. That is why this is safer than a token broker here, not merely equivalent.
+
+**Provisioned for agent-core, 2026-08-21:** a read-only deploy key on `m7kni/brewmdm-agent-core` (id 160947339, `read_only=true`), with its private half set as `BREWMDM_AGENT_CORE_DEPLOY_KEY` on `m7kni/brewmdm-macos-agent`. **Scope verified live**, with the local ssh-agent disabled so the test could not be contaminated: GitHub answers `Hi m7kni/brewmdm-agent-core!` and `git ls-remote` against `brewmdm-macos-agent` with the same key is DENIED. The private key is not retained on disk; deploy keys are disposable, so regenerate rather than hunt for a copy.
+
+**Two traps for the lane that wires this.**
+
+`Scripts/check-ci-policy.sh` counts this workflow's secret references against an explicitly declared set, precisely to stop a key drifting into a job that does not need it. **Adding a second deploy key requires updating that expected set**, and the mutation suite must still fail as designed afterwards.
+
+The policy matchers are plain substring/line matchers over `ci.yml`, so **a COMMENT that merely names a pinned token breaks the gate** - spelling out a secret-reference literal once pushed the count from 2 to 3, and naming the deploy-key variable made the suite's first-occurrence-only substitution hit the comment instead of the real reference, silently disabling `changed-secret-authority`. **Describe tokens, never quote them.**
+
+Also note the mirror path embeds the FULL 40-character revision in the workflow, so an agent-core repin edits every occurrence - count with `rg --hidden -io`, never `-c`.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

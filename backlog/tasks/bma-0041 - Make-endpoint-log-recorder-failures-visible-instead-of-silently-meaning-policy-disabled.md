@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 19:47'
+updated_date: '2026-08-21 19:59'
 labels:
   - endpoint
   - containment
@@ -146,6 +146,35 @@ WAVE 57 IMPLEMENTATION LANDED AT 67e7a7c; FIFTH FRESH INDEPENDENT SECURITY VERDI
 The fresh reviewer still found the same three boundaries: High, disabled + signingUnavailable can also arise after enabled -> signing failure -> verified disablement, so criterion 1 remains ambiguous for that history; Medium, after restart the ephemeral status store begins disabled/healthy, so a first thrown verification read preserves the default rather than reconstructing a persisted enabled or expired status; Low, the production witness can fail while loading the root-helper key before the actual outbox constructor and asserts only aggregate nil. The documented-residual route for criterion 3 remains accepted; no new reporting surface is required. Trajectory is unchanged from wave 56: C0/H1/M1/L1 -> C0/H1/M1/L1. Under the wave 57 stop rule, a fifth verdict on the same three boundaries reopens the criterion-versus-lane question; no sixth repair was attempted.
 
 EXACT-HEAD CI. Run 32519418667 at 67e7a7c failed on attempt 1 only in both Swift jobs because the pre-existing EndpointApply FIFO promptness witness took about 0.33s while still returning persistence. Disk was healthy: test runner available_kib 65288204 before / 67499616 after; production 65288204 before / 67493188 after. One unchanged failed-job rerun passed both Swift matrices, making attempt 2 and the overall exact-head run successful. The BMA-0041 test release remains unused because the fresh SECURITY verdict BLOCKed. Criteria 1, 3 and 8 remain open; criterion 9 remains satisfied.
+
+## FIFTH VERDICT: Rob authorised a CRITERION STATE-SPACE AUDIT, not a sixth repair - 2026-08-21
+
+Wave 57 landed a repair at 67e7a7c that targeted wave 56's three named boundaries exactly, with witnessed RED, focused 24/24, full local gate green and CodeRabbit clean. The fifth independent verdict returned **C0/H1/M1/L1 on the same three boundaries** - the second consecutive identical trajectory.
+
+**The findings are not repeats; they are the ADJACENT case each time. That is the diagnosis.**
+
+| | Wave 56 finding | Wave 57 finding after the repair |
+|---|---|---|
+| High | construction failure and never-configured both publish `disabled` + `transportRetrying` | `disabled` + `signingUnavailable` also arises after enabled -> signing failure -> verified disablement |
+| Medium | a thrown `hasVerifiedConfiguration()` overwrites a verified status | after restart the ephemeral store begins disabled/healthy, so a first thrown read preserves the default instead of reconstructing persisted state |
+| Low | no production-wiring witness at all | the witness can fail loading the root-helper key BEFORE the outbox constructor, and asserts only aggregate nil |
+
+Each repair collapsed the named collision and the reviewer found the next one **on the same criterion**. That is not a lane failing to try; it is the signature of a criterion whose demand exceeds what the permitted surface can express.
+
+**THE HYPOTHESIS TO TEST FIRST, before writing any code.** Criterion 1 requires a caller to separate a set of HISTORIES - verified disablement, never-configured, construction failure, signing failure followed by verified disablement, and now post-restart-unknown. The existing local surface has a finite vocabulary of representable states, and no new reporting surface is permitted. **If the number of histories that must be distinguishable exceeds the number of distinct states the surface can represent, criterion 1 is unsatisfiable by construction** and every further repair will keep trading one collision for another.
+
+So the audit's job is a counting exercise before it is a design exercise: enumerate every history the criterion must separate, enumerate every state the existing surface can actually represent, and put them side by side. Three outcomes, each a decision rather than a repair:
+- they fit, and the collisions are genuine implementation defects worth a sixth repair;
+- they do not fit, and criterion 1 must be narrowed to the distinctions that carry operational weight;
+- they fit only with a new state, which is a NEW SURFACE and therefore Rob's scope decision, not a lane's.
+
+**THE MEDIUM MAY BE STRUCTURALLY UNSATISFIABLE AND MUST BE CALLED OUT IF SO.** Wave 57's Medium asks that a first thrown verification read after restart reconstruct a persisted enabled or expired status. The status store is **ephemeral by design**, and the frozen constraints forbid a counter, sidecar, ledger, queue, second allocator and retained retry owner - that is, they forbid the persistence such reconstruction requires. **Reconstructing state that was never persisted is not a defect the lane can fix.** Either persistence is authorised, which is a real scope expansion on a security-gated task and Rob's call, or the criterion must accept the ephemeral default after restart and say so explicitly.
+
+**THE LOW IS A GENUINE, NARROW TEST DEFECT** and is not part of the audit question. The production witness can fail while loading the root-helper key before reaching the outbox constructor, and asserts only an aggregate nil, so it does not prove what it claims. Fix it whatever the audit concludes.
+
+**What is NOT in question and must not be re-litigated.** The documented-residual route for criterion 3 is accepted by two consecutive independent reviewers. No new reporting surface is required for it. The containment-executor residual under criterion 4 is settled. Criteria 2, 4, 5, 6 and 7 remain satisfied.
+
+**This is the same method that cleared the wave 54-55 deadlock**, where criterion 3 named an authenticated control-plane channel that did not exist. That audit was right, and the proof is that the structural blocker has not reappeared in either verdict since. Apply it to criterion 1's state space now rather than after a seventh.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
