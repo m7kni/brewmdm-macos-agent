@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-20 22:52'
+updated_date: '2026-08-21 12:54'
 labels:
   - endpoint
   - containment
@@ -61,6 +61,8 @@ Wave 52: add witnessed-RED tests for all five observable properties, implement b
 Wave 53: own all four verified production surfaces together; add witnessed-RED tests for criteria 1-5; implement bounded construction retry and control-plane-visible fault reporting without external ownership machinery; make operation-deadline flushes complete and selected windows immutable; run focused aggregate plus Scripts/check.sh; root reviews, commits, pushes, and requests a fresh independent SECURITY verdict.
 
 Wave 54: implement the daemon-scoped criteria 1-3 plus endpoint-log criteria 5-6 with witnessed-RED tests, document rather than implement the containment-executor residual for criterion 4, run the focused aggregate and Scripts/check.sh under the single SwiftPM build mutex, then land only after CodeRabbit and a fresh independent SECURITY verdict.
+
+Wave 55 third attempt: witness the three named landed defects RED first (non-cooperative late construction, aggregate multi-window wall time, and cutoff/overflow race); repair only daemon construction/XPC cancellation and endpoint-log buffer deadline/cutoff behavior within the frozen no-protocol/no-new-XPC/no-privilege boundary; run the endpoint-log aggregate and Scripts/check.sh under the SwiftPM mutex; root reviews and lands before a fresh independent SECURITY verdict.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
