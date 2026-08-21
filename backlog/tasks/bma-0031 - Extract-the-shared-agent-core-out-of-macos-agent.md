@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 19:59'
+updated_date: '2026-08-21 20:47'
 labels:
   - v2
 milestone: m-2
@@ -145,6 +145,8 @@ Wave 57 parked stating that 'no reviewed credential mechanism exists for the new
 The policy matchers are plain substring/line matchers over `ci.yml`, so **a COMMENT that merely names a pinned token breaks the gate** - spelling out a secret-reference literal once pushed the count from 2 to 3, and naming the deploy-key variable made the suite's first-occurrence-only substitution hit the comment instead of the real reference, silently disabling `changed-secret-authority`. **Describe tokens, never quote them.**
 
 Also note the mirror path embeds the FULL 40-character revision in the workflow, so an agent-core repin edits every occurrence - count with `rg --hidden -io`, never `-c`.
+
+WAVE 58 PARTIAL: agent-core extraction landed and was pushed at 9b9acf8; annotated v0.1.0 points exactly to that extraction commit. The core gate passed with 25 inventory tests, 4 build-variant tests, Linux-neutral target builds and production build. Three CodeRabbit reviews completed; valid portability/false-pass findings were fixed. macos-agent remains clean and unrepinned after the implementation lane twice stopped making observable progress. Resume with the already-granted macOS path ledger from the Wave 58 goal: add immutable v0.1.0 agent-core dependency while retaining the direct protocol pin, reproduce the deploy-key checkout/HEAD assertion/file mirror in all required workflows, update CI secret-count mutation policy without naming token literals in comments, remove the extracted local source/test/fixture/scripts, prove the direct protocol revision equals the revision embedded in v0.1.0, recount 42 occurrences, run Scripts/check.sh, CodeRabbit, push, and obtain exact-head green CI. BMA-0031 test release was unused because no macOS product bytes changed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
