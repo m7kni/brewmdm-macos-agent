@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 12:54'
+updated_date: '2026-08-21 13:41'
 labels:
   - endpoint
   - containment
@@ -36,13 +36,13 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
-- [ ] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
-- [ ] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
+- [x] #1 DAEMON recorder construction distinguishes verified policy disablement from every failure mode; a caller can tell "the control plane turned this off" apart from "this endpoint could not build its outbox" without reading logs
+- [x] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
+- [x] #3 A daemon-side construction failure that persists past those bounds is observable to the control plane as a fault rather than as expected absence, over the authenticated channel the daemon already holds
 - [x] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
-- [ ] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
+- [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [ ] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
+- [x] #7 Each implemented criterion above is proven by a test witnessed RED against the current landed source before it is made green, and the RED output is quoted
 - [x] #8 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
 - [ ] #9 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
 - [ ] #10 Exact-head CI is green at the landing commit with the run id quoted
@@ -107,6 +107,8 @@ RED evidence: bounded construction expected 3 attempts and 10ms/20ms delays but 
 Final evidence: endpoint-log aggregate passed 82 tests (47 streaming, 20 daemon composition, 2 XPC, 11 logging, 2 presentation). CodeRabbit invocation 3/16 completed with zero findings. Final Scripts/check.sh exited 0 with complete repository gate passed; its full test/build matrix, production build, package skeleton, release metadata and endpoint-update manifest signer checks passed. Criterion 9 awaits the fresh independent SECURITY verdict against the landed source; criterion 10 awaits exact-head CI.
 
 WAVE 54 FRESH INDEPENDENT SECURITY VERDICT AGAINST LANDED 76ced7f: BLOCK C0/H1/M2/L0. High: the structured task-group timeout still waits for the cancelled production operation child, while the root-helper identity XPC checked continuation has no cancellation handler. A never-replying request exceeds the 5-second attempt and 20-second overall budgets and never reaches persistentFailure; a late reply can continue through recorder installation before the wrapper discards the late outbox, producing an orphaned installed recorder and then retry/fault publication. The cooperative Task.sleep witness does not model production. Medium: ContainmentEndpointLogBuffer starts a fresh 250ms budget per selected window, so N windows can consume N times the declared operation bound. Medium: flushCutoff releases the lock before beginFlush; concurrent overflow can extend a loss window beyond the captured cutoff, causing the entire already-present window to be skipped by the fixed-cutoff loop. Criteria 1-3, 5 and 7 are reopened. Criterion 4 documentation, criterion 6 immutable selection, criterion 8 final gate and the DoD remain satisfied. Criterion 9 is unsatisfied because the fresh verdict is BLOCK; criterion 10 remains pending CI. Precise resume: make the real XPC-backed construction attempt complete/cancel within bounds and prohibit post-timeout recorder installation; apply one shared 250ms deadline across the complete multi-window flush; atomically capture/select against concurrent window extension; add non-cooperative late-construction, aggregate-wall-time and cutoff-race witnesses; then obtain a fresh independent review. Executor, protocol and new XPC/privilege surfaces remain out of scope. The declared BMA-0041 test release is unused because the security gate blocked it and it is not reallocated.
+
+WAVE 55 DAEMON REPAIR LANDED AT 9ef7fe8. Three required RED witnesses were captured against the pre-repair landed behavior: the genuinely never-replying XPC request failed `outcome.cancelled` and `installations == 0` after cancellation and accepted a late success; the 200-window flush took 19.2275s against a 10s bound; and the cutoff/overflow race skipped the selected loss window. The repair makes the production root-helper identity resolver cancellation-aware with a single resolution gate so cancellation invalidates the connection and a late reply cannot install a recorder; shares one deadline across the complete multi-window flush; and captures the cutoff and first selection under one lock. Focused GREEN: BrewMDMRootHelperDeviceIdentityXPCTests 10/10 and BrewMDMEndpointLogStreamingTests 49/49. Full `BREWMDM_PROTOCOL_ROOT=/Users/rob/repos/brewmdm/.wave55-protocol-1b8999d Scripts/check.sh` exited 0 at the landing bytes, including production build, package skeleton, release metadata, endpoint-update manifest signer, and `complete repository gate passed`. CodeRabbit corrected-diff review completed with one minor suggestion to await the never-replying task directly; dismissed because that would hang forever against pre-fix behavior and erase the bounded RED witness. Criterion 9 now awaits the fresh independent SECURITY verdict against landed 9ef7fe8; criterion 10 awaits exact-head CI.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
