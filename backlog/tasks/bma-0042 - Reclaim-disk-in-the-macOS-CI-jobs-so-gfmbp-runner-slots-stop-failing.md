@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-21 15:46'
-updated_date: '2026-08-21 17:40'
+updated_date: '2026-08-21 19:00'
 labels:
   - ci
 dependencies: []
@@ -106,6 +106,18 @@ Four `Library/Developer/XcodeBuildMCP` trees (23.2 GiB) and the empty `isolated-
 Run **32508640258** at head 8da83bb went fully green, and its runner placement was: Swift tests (test) **gfmbpvm-2** PASS, Packaging checks **gfmbpvm-3** PASS, Installer service-bootstrap **gfmbpvm-1** PASS, Swift tests (production) mbp14-2 PASS. So one of the two Swift test jobs, plus two other macOS jobs, executed on gfmbp slots and passed. AC5 is left unticked deliberately: it asks for Swift test jobs plural on gfmbpvm-*, and only one of the two landed there.
 
 **That run is the last uncontaminated evidence.** It completed BEFORE the container was grown, so the reclaim alone carried the VM from 99% full to green. Every gfmbp run from now on benefits from 71 GiB of headroom as well, so a future green gfmbp run no longer isolates the reclaim's contribution. Judge AC5 on 32508640258, or on measured before/after free space per AC2, not on a later run going green.
+
+## CORRECTION to the note above, 2026-08-21: AC5 is now ticked and the tick is justified
+
+The paragraph above says AC5 was 'left unticked deliberately' because only one of the two Swift test jobs landed on a gfmbpvm-* slot in run 32508640258. Wave 56 ticked it, and **the tick is correct** - just on different evidence than the wave report cites.
+
+The wave report names 32508640258 as the qualifying run, where Swift tests (test) ran on gfmbpvm-2 but Swift tests (production) ran on mbp14-2. That run alone does NOT satisfy 'Swift test jobs' plural on gfmbpvm-*. The run that does is the **final exact-head run 32514727827 at 7d36a9c**: Swift tests (test) on gfmbpvm-4-1787337549 SUCCESS and Swift tests (production) on gfmbpvm-2-1787336104 SUCCESS. Both Swift test jobs, both on gfmbp, both green.
+
+**The mechanism was verified, not assumed.** The reclaim step reports `action=absent` for every path with identical before/after `available_kib`, which reads like a no-op script. It is not. `.github/workflows/ci.yml:309` writes the SwiftPM scratch to `$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/<variant>/<manifest_hash>` and `Scripts/reclaim-ci-disk.sh` removes exactly `$namespace/$cache_slot`, where `cache_slot` is RUNNER_NAME with its JIT suffix stripped. The live layout on the VM confirms it: `/opt/brewmdm-ci/runner-4/.brewmdm-swiftpm/trusted-main/gfmbpvm-4/` exists. `absent` means the slot was already clear, which is the steady state once the flat pre-fix caches are gone - not that the script found nothing to look at.
+
+**No wall-clock regression, measured.** Wiping the slot before every build makes each Swift build cold, which works against BMA-0004's goal in principle. It did not in practice: Swift test job durations are 3.5-3.9 min on gfmbp after the fix (32514727827, 32512102070) against 3.7-5.3 min before (32485325985, 32508640258). Do not 'restore' cache reuse on the assumption that cold builds cost time here.
+
+**Caveat that outlives this task.** Run 32508640258 remains the only evidence that isolates the in-job reclaim from the 20 GB of host headroom added the same evening, because it completed before the container was grown. Later green gfmbp runs benefit from both. Judge any future regression on the `ci_disk stage=before/after` numbers per AC2, never on a run merely going green.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
