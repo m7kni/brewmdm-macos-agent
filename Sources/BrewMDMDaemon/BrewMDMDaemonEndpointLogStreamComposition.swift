@@ -101,7 +101,9 @@ package func constructOptionalEndpointLogStream<Value: Sendable>(
 }
 
 /// Records exhausted outbox construction on the existing read-only daemon
-/// status surface. This is deliberately distinct from an authenticated policy
+/// status surface. `signingUnavailable` means no signing-capable outbox was
+/// constructed; it does not attribute the local construction failure to the
+/// signing key. This is deliberately distinct from an authenticated policy
 /// disablement, which is published only by a constructed outbox after it has
 /// applied a verified configuration.
 package func publishEndpointLogStreamConstructionFailure(
@@ -109,7 +111,7 @@ package func publishEndpointLogStreamConstructionFailure(
 ) {
     guard let fault = try? BrewMDMDaemonEndpointLogStreamStatus(
         state: .disabled,
-        deliveryHealth: .transportRetrying
+        deliveryHealth: .signingUnavailable
     ) else { return }
     try? statusStore.recordEndpointLogStream(fault)
 }
@@ -490,14 +492,20 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
         case .applied:
             break
         case .retrying:
-            if (try? await outbox.hasVerifiedConfiguration()) == true {
-                await publishStatus()
-            } else {
-                // The absence of a first authenticated configuration is not
-                // an authenticated disabled policy. Publish retrying rather
-                // than the outbox's default disabled/healthy status so a
-                // local caller does not read it as verified disablement.
-                publishConfigurationRefreshFailure()
+            do {
+                if try await outbox.hasVerifiedConfiguration() {
+                    await publishStatus()
+                } else {
+                    // The absence of a first authenticated configuration is not
+                    // an authenticated disabled policy. Publish retrying rather
+                    // than the outbox's default disabled/healthy status so a
+                    // local caller does not read it as verified disablement.
+                    publishConfigurationRefreshFailure()
+                }
+            } catch {
+                // Verification is fallible because it reads the same durable
+                // outbox state as every other operation. A failed read cannot
+                // disprove the last verified policy, so preserve its status.
             }
             return .retrying
         case .cancelled:

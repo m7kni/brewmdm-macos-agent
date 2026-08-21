@@ -410,6 +410,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMBuild",
                 "BrewMDMDaemon",
+                "BrewMDMDaemonExecutable",
                 "BrewMDMEndpointLogStreaming",
                 "BrewMDMEndpointUpdate",
                 "BrewMDMServiceLifecycle",

@@ -3,12 +3,14 @@ import BrewMDMEndpointLogStreaming
 import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
+import BrewMDMXPC
 import CryptoKit
 import Darwin
 import Foundation
 import Testing
 
 @testable import BrewMDMDaemon
+@testable import BrewMDMDaemonExecutable
 
 @Suite("Daemon endpoint log stream composition", .serialized)
 struct BrewMDMDaemonEndpointLogStreamCompositionTests {
@@ -265,6 +267,24 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .transportRetrying)
     }
 
+    @Test("production endpoint-log construction failure has a distinct local status")
+    func productionConstructionFailureIsDistinctFromNeverConfiguredRefresh() async throws {
+        let status = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let keyProvider = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider(
+            signingInfo: EndpointLogProductionDaemonSigningInfo()
+        )
+
+        let result = await constructEndpointLogStream(
+            recorder: BrewMDMEndpointLogStreamRecorderCell(),
+            keyProvider: keyProvider,
+            statusStore: status
+        )
+
+        #expect(result == nil)
+        #expect(status.daemonStatus().endpointLogStream.state == .disabled)
+        #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .signingUnavailable)
+    }
+
     @Test("a refresh failure retains an already verified endpoint-log status")
     func refreshFailureRetainsVerifiedEndpointLogStatus() async throws {
         let outbox = try EndpointLogStreamOutbox(
@@ -288,6 +308,52 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(status.daemonStatus().endpointLogStream.state == .enabled)
         #expect(status.daemonStatus().endpointLogStream.expiresAt == 100)
         #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .healthy)
+    }
+
+    @Test("a contended verification read retains the last verified endpoint-log status")
+    func contendedVerificationReadRetainsVerifiedEndpointLogStatus() async throws {
+        let cases: [(EndpointLogStreamConfigurationV1, BrewMDMDaemonEndpointLogStreamStatus)] = [
+            (configuration(), try .init(state: .enabled, expiresAt: 100, deliveryHealth: .healthy)),
+            (
+                .init(state: .disabled, issuedAt: 1, expiresAt: 100, retentionClass: .diagnostic),
+                try .init(state: .disabled, deliveryHealth: .healthy)
+            ),
+            (
+                .init(state: .enabled, issuedAt: 1, expiresAt: 5, retentionClass: .diagnostic),
+                try .init(state: .expired, expiresAt: 5, deliveryHealth: .healthy)
+            ),
+        ]
+
+        for (configuration, expected) in cases {
+            let directory = try temporaryDirectory()
+            let location = directory.appendingPathComponent("outbox.json")
+            let outbox = try EndpointLogStreamOutbox(
+                location: location,
+                signingKey: EndpointLogCompositionTestKey()
+            )
+            try await outbox.apply(configuration: configuration, now: 10)
+            let status = BrewMDMDaemonStatusStore(operationProjection: { nil })
+            try status.recordEndpointLogStream(expected)
+            let composition = BrewMDMDaemonEndpointLogStreamComposition(
+                outbox: outbox,
+                sessionAcquirer: EndpointLogCompositionTestSessions(),
+                transport: EndpointLogCompositionTestTransport(
+                    configurations: [.failure(.transportFailed)],
+                    batches: []
+                ),
+                statusStore: status,
+                now: { 10 }
+            )
+            let lock = directory.appendingPathComponent(".outbox.json.lock")
+            let descriptor = open(lock.path, O_RDWR | O_CLOEXEC)
+            guard descriptor >= 0 else { throw POSIXError(.EIO) }
+            defer { _ = close(descriptor) }
+            guard flock(descriptor, LOCK_EX) == 0 else { throw POSIXError(.EIO) }
+            defer { _ = flock(descriptor, LOCK_UN) }
+
+            #expect(await composition.runOnce() == .retrying)
+            #expect(status.daemonStatus().endpointLogStream == expected)
+        }
     }
 
     @Test("transient HTTP responses keep the immutable batch for retry")
@@ -704,6 +770,15 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         await task.value
         #expect(await operation.attempts() == 1)
         #expect(sleep.callCount() == 1)
+    }
+}
+
+private struct EndpointLogProductionDaemonSigningInfo: BrewMDMSelfSigningInfoProviding {
+    func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
+        .init(
+            teamIdentifier: "TESTTEAMID",
+            bundleIdentifier: BrewMDMExecutableContract.daemonBundleIdentifier
+        )
     }
 }
 

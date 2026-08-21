@@ -337,22 +337,11 @@ private func runEndpointLogStream(
   custodian: BrewMDMEnrollmentCustodian,
   statusStore: BrewMDMDaemonStatusStore
 ) async {
-  guard let outbox = await constructOptionalEndpointLogStream({
-    let signingKey = try await keyProvider.loadOrCreateSigningKey()
-    let outbox = try EndpointLogStreamOutbox(
-      location: BrewMDMEndpointLogStreamStore.location,
-      signingKey: signingKey
-    )
-    await recorder.install(
-      await outbox.makeRecorder(
-        now: currentUnixSeconds,
-        unixNanoseconds: currentUnixNanoseconds
-      )
-    )
-    return outbox
-  }, persistentFailure: {
-    publishEndpointLogStreamConstructionFailure(to: statusStore)
-  }) else { return }
+  guard let outbox = await constructEndpointLogStream(
+    recorder: recorder,
+    keyProvider: keyProvider,
+    statusStore: statusStore
+  ) else { return }
   let origin: URL
   do {
     origin = try await endpointLogReportingOrigin(custodian)
@@ -373,6 +362,29 @@ private func runEndpointLogStream(
     now: currentUnixSeconds
   )
   await composition.run()
+}
+
+func constructEndpointLogStream(
+  recorder: BrewMDMEndpointLogStreamRecorderCell,
+  keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider,
+  statusStore: BrewMDMDaemonStatusStore
+) async -> EndpointLogStreamOutbox? {
+  await constructOptionalEndpointLogStream({
+    let signingKey = try await keyProvider.loadOrCreateSigningKey()
+    let outbox = try EndpointLogStreamOutbox(
+      location: BrewMDMEndpointLogStreamStore.location,
+      signingKey: signingKey
+    )
+    await recorder.install(
+      await outbox.makeRecorder(
+        now: currentUnixSeconds,
+        unixNanoseconds: currentUnixNanoseconds
+      )
+    )
+    return outbox
+  }, persistentFailure: {
+    publishEndpointLogStreamConstructionFailure(to: statusStore)
+  })
 }
 
 private func endpointLogReportingOrigin(
