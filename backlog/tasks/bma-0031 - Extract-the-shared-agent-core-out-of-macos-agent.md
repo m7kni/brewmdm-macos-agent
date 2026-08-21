@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 17:54'
+updated_date: '2026-08-21 19:01'
 labels:
   - v2
 milestone: m-2
@@ -111,6 +111,16 @@ Option B -- removing every product-to-protocol import through a broader re-expor
 This resolves the last open design question on this task. AC5's written pin order (protocol -> agent-core -> both products) remains the binding FIRST step before any code moves, and it must now also state the equality lock between each product's direct protocol pin and the revision embedded in its chosen core release.
 
 WAVE 56 AC5 DOCUMENT LANDED; EXTRACTION PARKED. Agent-core commit aa8dbc8 adds docs/dependency-pinning.md before any code movement. It freezes protocol -> agent-core -> both product releases, names repin ownership and order, retains direct product protocol pins for non-core imports, and equality-locks each product pin to the revision embedded in its selected immutable core release. The current macOS protocol inventory is 42 occurrences across 14 paths using the required hidden, case-insensitive match count. No package manifest, source move, product pin, tag, release, workflow dispatch or Swift build was created by this lane. The core remote has only main and no tags; the exact immutable core tag/version and authority for root to create and push it are not frozen. Resume after Rob supplies that exact tag/version and grants tag publication authority, then re-prove the Linux-CI moving set, move only that set, gate both package surfaces, repin the macOS product with the equality lock, and perform the declared real test release. The BMA-0031 release is unused and not reallocated.
+
+## TAG AUTHORITY GRANTED - Rob, 2026-08-21
+
+**The release coordinate is `v0.1.0`, and root may create and push it.** This is the block wave 56's lane parked on, and it is now cleared.
+
+**The tag goes on the extraction commit, never on `aa8dbc8`.** The seed carries only `.coderabbit.yaml` and `docs/dependency-pinning.md` - tagging it would publish an immutable core release containing no core, and the equality lock has nothing to bind to because no protocol revision is embedded in it. The first pre-v1 immutable-package convention is established on the commit that actually contains the extracted source.
+
+Everything the wave 56 document froze stands unchanged: the order is protocol -> agent-core -> both products; products RETAIN their direct protocol pins for non-core imports; and each product's direct protocol pin must EQUAL the protocol revision embedded in the selected core release. A product must never select a core release and a different direct protocol revision.
+
+Still prohibited: a local path dependency as a substitute for the immutable package relationship, and any Linux-agent package or release path inferred from the pinning document.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
