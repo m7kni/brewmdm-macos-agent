@@ -13,6 +13,7 @@ test -f "$workflow" || fail
 revision='1b8999df67e7f45f3a2b829b042a6509a9a9949d'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
+reclaim_disk_step='        run: Scripts/reclaim-ci-disk.sh'
 package_skeleton=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
@@ -25,6 +26,7 @@ test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflo
 test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 4 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '          Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    container: swift:6.1@sha256:caaa284957e2366f9ff996ddfcc2996437324b82c6b2c44c915758bc46d30218')" -eq 1 || fail
@@ -52,6 +54,8 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}')" -eq 1 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Resolve stable SwiftPM scratch path' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      - name: Reclaim named runner disk and preflight capacity' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "$reclaim_disk_step" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '        id: swiftpm-scratch' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          cache_slot=${RUNNER_NAME%-*}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            "$cache_slot"-[0-9]*) ;;' "$workflow")" -eq 1 || fail
@@ -101,6 +105,22 @@ test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$prot
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
 if grep -F '.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json' "$package_skeleton" >/dev/null; then fail; fi
 test "$(grep -Fxc "          BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" Packaging/test-release-metadata.sh" "$workflow")" -eq 1 || fail
+
+assert_reclaim_before() {
+  section_start=$1
+  section_end=$2
+  later_marker=$3
+  section=$(sed -n "/^  ${section_start}:/,${section_end}p" "$workflow")
+  reclaim_line=$(printf '%s\n' "$section" | grep -nF "$reclaim_disk_step" | head -n 1 | cut -d: -f1)
+  later_line=$(printf '%s\n' "$section" | grep -nF "$later_marker" | head -n 1 | cut -d: -f1)
+  test -n "$reclaim_line" || fail
+  test -n "$later_line" || fail
+  test "$reclaim_line" -lt "$later_line" || fail
+}
+
+assert_reclaim_before installer '/^  installer-uninstall:/' '      - name: Enforce SwiftLint baseline'
+assert_reclaim_before packaging '/^  swift-test:/' '      - name: Check out private protocol dependency'
+assert_reclaim_before swift-test '$' '      - name: Check out private protocol dependency'
 
 if grep -Eq 'macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)' "$workflow"; then fail; fi
 

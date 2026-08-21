@@ -48,6 +48,14 @@ perl -0pi -e 's/variant: \[production, test\]/variant: [production]/' "$temporar
 expect_failure dropped-test-build-variant "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^        run: Scripts\/reclaim-ci-disk\.sh$/        run: true/m' "$temporary_root/ci.yml"
+expect_failure missing-disk-reclamation "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^          Scripts\/reclaim-ci-disk\.test\.sh\n//m' "$temporary_root/ci.yml"
+expect_failure missing-disk-reclamation-test "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
 expect_failure shared-swiftpm-dependency-cache "$temporary_root/ci.yml"
 

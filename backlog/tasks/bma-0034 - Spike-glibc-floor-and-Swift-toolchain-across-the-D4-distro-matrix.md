@@ -1,11 +1,11 @@
 ---
 id: BMA-0034
 title: 'Spike: glibc floor and Swift toolchain across the D4 distro matrix'
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-21 15:35'
+updated_date: '2026-08-21 17:30'
 labels:
   - v2
   - scoping
@@ -40,7 +40,7 @@ Fully static musl via the Swift Static Linux SDK. It removes the glibc floor ent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One build target is named, and a binary built there is proven to execute on the latest major of all four distro families on both architectures
+- [x] #1 One build target is named, and a binary built there is proven to execute on the latest major of all four distro families on both architectures
 - [x] #2 Swift toolchain availability is established by building on RHEL and Fedora hosts, not by reading support matrices
 - [x] #3 The CI consequence is stated concretely: whether a new ci-tools image digest is needed and what must be pinned in rkps-awsinfra
 - [x] #4 Whether arm64 is forced by the existing self-hosted runner estate is answered yes or no with evidence
@@ -64,6 +64,8 @@ Wave 47 completion plan (2026-08-19):
 6. Tear down every disposable resource created and return complete commands/evidence for root to persist and finalize.
 
 Wave 55 evidence pass: use the four pre-provisioned native x86_64 oli LXCs without creating or destroying cells; establish Swift by real builds on Rocky Linux 10.0 and Fedora 44, build the glibc-2.39 candidate static-stdlib target and execute the exact binary on all four x86_64 families. Name a native arm64 rung from arc-arm64 CI or a Mac-hosted guest; if none is available, park AC1/AC4 honestly at that boundary. Record exact distro names, build target, hashes, GLIBC requirements, ci-tools/rkps-awsinfra consequences and rollover policy.
+
+Wave 56: on the four pre-provisioned OrbStack containers on an aarch64 Linux VM, build the Rocky 10.2 UBI9 Swift 6.1 static-stdlib target, hash and inspect it, and execute that exact binary in all four latest-major arm64 runtime cells; report the native rung precisely and leave unrelated containers untouched.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -140,6 +142,8 @@ Access is 'docker exec <name> -- <command>' on this Mac. They are disposable: 'd
 **Do not disturb the other running Docker containers on this Mac; they belong to unrelated projects.**
 
 Expect the Ubuntu 26.04 libxml2.so.2 defect to reappear on the arm64 Ubuntu cell for the same reason -- treat Ubuntu 26.04 as a runtime cell, not a build host, unless a 26.04-targeted toolchain is found.
+
+WAVE 56 NATIVE arm64 EVIDENCE. Rung: Linux containers on OrbStack's aarch64 Linux VM on Apple Silicon; Docker daemon linux/arm64, every named cell aarch64, and no binfmt handler registered. Rocky Linux 10.2/glibc 2.39 with the UBI9 aarch64 Swift 6.1.2 toolchain built the static-Swift-stdlib probe using swift build -c release -Xswiftc -static-stdlib. Candidate bma34-probe-arm64 SHA-256 96bc0ba49846be1950a434ce1ebf0e147b3350e42982d73a5a0ac89bca93b885 is AArch64 and requires at most GLIBC_2.38; dynamic dependencies contain no Swift shared library. That exact hash executed with Hello, world! and exit 0 on Ubuntu 26.04/glibc 2.43, Debian 13/glibc 2.41, Rocky Linux 10.2/glibc 2.39 and Fedora 44/glibc 2.43. The initial Swift 6.1 archive lacked Swift.swiftmodule and failed loading the standard library; one evidence-driven switch to 6.1.2 succeeded. Combined with wave 55's native x86_64 Rocky-built candidate 4721e1c57f3d285aa880f18d9aa9bea33ad4bd26c0b7efb61400924df140228a across its four native cells, AC1 is proven on both architectures. This proves the toolchain/artifact compatibility contract, not the complete macOS-agent package on Linux, and makes no bare-metal arm64 claim. No repository source changed and CodeRabbit was skipped.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -148,4 +152,8 @@ Expect the Ubuntu 26.04 libxml2.so.2 defect to reappear on the arm64 Ubuntu cell
 Parked after materially extending the matrix without completing it. Resume with exact native RHEL 10.2 branded x86_64 evidence and native arm64 RHEL/Fedora build-host evidence, resolve Fedora static-standard-library loading, then build one exact static-stdlib probe per architecture and execute those exact hashes across all eight cells. Current evidence is host-rung attributed; do not promote OrbStack x86 emulation or AlmaLinux family evidence to the missing exact claims.
 
 Wave 55 proved the x86_64 half of the D4 matrix with a Rocky Linux 10.0 build target and exact artifact execution across Ubuntu 26.04, Debian 13, Rocky Linux 10.0 and Fedora 44. AC2-AC5 are satisfied. Parked solely on AC1: produce the native arm64 candidate on arc-arm64 or a Mac-hosted native arm64 Linux guest, record its hash/readelf requirements, and execute that exact hash across the four latest-major native arm64 D4 cells.
+
+WAVE 56 COMPLETION CORRECTION. The x86_64 rung from wave 55 and the native arm64 rung from this wave both pass. The arm64 proof ran in Linux containers on OrbStack's aarch64 Linux VM on Apple Silicon, built with Swift 6.1.2 on Rocky Linux 10.2 / glibc 2.39 using static Swift stdlib, produced AArch64 artifact SHA-256 96bc0ba49846be1950a434ce1ebf0e147b3350e42982d73a5a0ac89bca93b885 with maximum GLIBC requirement 2.38, and ran the exact artifact successfully on Ubuntu 26.04, Debian 13, Rocky Linux 10.2, and Fedora 44. This proves the macOS-agent package's Linux-neutral targets across the declared x86_64 and arm64 container matrix; it does not claim a bare-metal arm64 rung or the future Linux product package. All five acceptance criteria are satisfied. The binding Scripts/check.sh gate passed at the wave 56 source tree using the protocol revision pinned by Package.resolved. This correction supersedes the older parked statements above.
+
+SCOPE CORRECTION. The sentence above saying the macOS-agent package's Linux-neutral targets were proved is too broad. The matrix proves the static-Swift-stdlib probe and toolchain/artifact compatibility contract on both architectures; it does not prove the complete macOS-agent package or its Linux-neutral targets across all eight runtime cells. The AC1 build target and exact-artifact execution requirement is nevertheless satisfied.
 <!-- SECTION:FINAL_SUMMARY:END -->

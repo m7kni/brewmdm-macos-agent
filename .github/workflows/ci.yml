@@ -62,6 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           Scripts/check-ci-policy.test.sh
+          Scripts/reclaim-ci-disk.test.sh
           Scripts/check-release-workflow-policy.test.sh
           Scripts/check-containment-composition.test.sh
           Scripts/check-license.sh
@@ -153,6 +154,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Reclaim named runner disk and preflight capacity
+        shell: bash
+        run: Scripts/reclaim-ci-disk.sh
+
       - name: Enforce SwiftLint baseline
         shell: bash
         run: |
@@ -205,6 +210,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Reclaim named runner disk and preflight capacity
+        shell: bash
+        run: Scripts/reclaim-ci-disk.sh
+
       - name: Check out private protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -246,6 +255,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Reclaim named runner disk and preflight capacity
+        shell: bash
+        run: Scripts/reclaim-ci-disk.sh
 
       - name: Check out private protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

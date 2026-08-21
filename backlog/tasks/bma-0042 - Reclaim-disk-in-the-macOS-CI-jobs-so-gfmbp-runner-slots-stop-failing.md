@@ -1,10 +1,11 @@
 ---
 id: BMA-0042
 title: Reclaim disk in the macOS CI jobs so gfmbp runner slots stop failing
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-21 15:46'
-updated_date: '2026-08-21 15:46'
+updated_date: '2026-08-21 16:37'
 labels:
   - ci
 dependencies: []
@@ -58,3 +59,9 @@ Retries are NOT a workaround: gfmbp holds 4 of 7 pool slots, so a re-run lands t
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 56: add named in-job macOS runner reclamation with before/after capacity logging and an explicit capacity preflight; validate the CI policy without changing any timeout, threshold, test, scan or assertion; root reviews, commits, pushes and requires a green gfmbpvm-scheduled exact-head run.
+<!-- SECTION:PLAN:END -->
