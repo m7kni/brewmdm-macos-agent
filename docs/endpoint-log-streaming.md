@@ -184,6 +184,32 @@ shown through local status and sent in the next normal authenticated agent
 report when one exists.  It must never emit another endpoint log event, create
 an unbounded retry log, or feed a failed batch back into itself.
 
+### Construction and configuration discovery
+
+The read-only daemon status surface deliberately distinguishes a verified
+policy disablement from a failed first configuration refresh: an authenticated
+disabled configuration is `disabled` with healthy delivery, while an initial
+refresh that did not yield a verified configuration is `disabled` with
+`transport-retrying` delivery.  The latter is not a claim that the Owner
+disabled streaming.
+
+Outbox construction has the same local `transport-retrying` indication after
+its bounded construction attempts exhaust.  The control plane does not read
+daemon status over its device transport and this design adds no such surface.
+Instead, its existing configuration record is the compensating detection:
+
+| Control-plane configuration record | Endpoint observation | Interpretation |
+| --- | --- | --- |
+| No stream configuration issued | No stream is expected | Never-yet-configured endpoint |
+| Verified disabled configuration | No stream is expected | Policy disablement |
+| Verified enabled configuration, then no batch or receipt after the endpoint's bounded startup window | Configured-but-silent | Construction failure is discoverable for investigation |
+
+The final row is a documented residual, not a retry owner or a new reporting
+channel.  It preserves the existing bounded attempts and local status while
+letting the control plane distinguish configured silence from expected
+absence using configuration data it already holds.  It does not infer a
+construction fault from silence where no enabled configuration was issued.
+
 ## Integrity, receipts and retries
 
 Every batch is signed with the endpoint's existing device-identity P-256

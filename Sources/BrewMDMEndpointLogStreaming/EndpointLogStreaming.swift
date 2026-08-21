@@ -450,6 +450,14 @@ package actor EndpointLogStreamOutbox {
         }
     }
 
+    /// A configuration becomes verified only after the outbox persists the
+    /// authenticated document. This lets the daemon keep its known status on
+    /// a later refresh failure without treating a first failed refresh as a
+    /// verified policy disablement.
+    package func hasVerifiedConfiguration() throws -> Bool {
+        try inspect { $0.configuration != nil }
+    }
+
     /// Copies only the frozen closed vocabulary. Rich local-only fields never
     /// reach persisted state or the request body.
     package func record(

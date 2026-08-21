@@ -242,6 +242,54 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         }
     }
 
+    @Test("a first configuration refresh failure is not published as verified disablement")
+    func firstConfigurationRefreshFailureIsNotVerifiedDisablement() async throws {
+        let outbox = try EndpointLogStreamOutbox(
+            location: try temporaryDirectory().appendingPathComponent("outbox.json"),
+            signingKey: EndpointLogCompositionTestKey()
+        )
+        let status = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let composition = BrewMDMDaemonEndpointLogStreamComposition(
+            outbox: outbox,
+            sessionAcquirer: EndpointLogCompositionTestSessions(),
+            transport: EndpointLogCompositionTestTransport(
+                configurations: [.failure(.transportFailed)],
+                batches: []
+            ),
+            statusStore: status,
+            now: { 10 }
+        )
+
+        #expect(await composition.runOnce() == .retrying)
+        #expect(status.daemonStatus().endpointLogStream.state == .disabled)
+        #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .transportRetrying)
+    }
+
+    @Test("a refresh failure retains an already verified endpoint-log status")
+    func refreshFailureRetainsVerifiedEndpointLogStatus() async throws {
+        let outbox = try EndpointLogStreamOutbox(
+            location: try temporaryDirectory().appendingPathComponent("outbox.json"),
+            signingKey: EndpointLogCompositionTestKey()
+        )
+        try await outbox.apply(configuration: configuration(), now: 10)
+        let status = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let composition = BrewMDMDaemonEndpointLogStreamComposition(
+            outbox: outbox,
+            sessionAcquirer: EndpointLogCompositionTestSessions(),
+            transport: EndpointLogCompositionTestTransport(
+                configurations: [.failure(.transportFailed)],
+                batches: []
+            ),
+            statusStore: status,
+            now: { 10 }
+        )
+
+        #expect(await composition.runOnce() == .retrying)
+        #expect(status.daemonStatus().endpointLogStream.state == .enabled)
+        #expect(status.daemonStatus().endpointLogStream.expiresAt == 100)
+        #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .healthy)
+    }
+
     @Test("transient HTTP responses keep the immutable batch for retry")
     func dependencyFailureRetriesWithoutDataLoss() async throws {
         for statusCode in [408, 425, 429, 500, 503] {

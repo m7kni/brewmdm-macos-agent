@@ -100,6 +100,20 @@ package func constructOptionalEndpointLogStream<Value: Sendable>(
     return nil
 }
 
+/// Records exhausted outbox construction on the existing read-only daemon
+/// status surface. This is deliberately distinct from an authenticated policy
+/// disablement, which is published only by a constructed outbox after it has
+/// applied a verified configuration.
+package func publishEndpointLogStreamConstructionFailure(
+    to statusStore: BrewMDMDaemonStatusStore
+) {
+    guard let fault = try? BrewMDMDaemonEndpointLogStreamStatus(
+        state: .disabled,
+        deliveryHealth: .transportRetrying
+    ) else { return }
+    try? statusStore.recordEndpointLogStream(fault)
+}
+
 private enum EndpointLogStreamConstructionAttemptResult<Value: Sendable>: Sendable {
     case succeeded(Value)
     case failed
@@ -476,7 +490,15 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
         case .applied:
             break
         case .retrying:
-            await publishStatus()
+            if (try? await outbox.hasVerifiedConfiguration()) == true {
+                await publishStatus()
+            } else {
+                // The absence of a first authenticated configuration is not
+                // an authenticated disabled policy. Publish retrying rather
+                // than the outbox's default disabled/healthy status so a
+                // local caller does not read it as verified disablement.
+                publishConfigurationRefreshFailure()
+            }
             return .retrying
         case .cancelled:
             return .cancelled
@@ -611,6 +633,14 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
         if let status {
             try? statusStore.recordEndpointLogStream(status)
         }
+    }
+
+    private func publishConfigurationRefreshFailure() {
+        guard let status = try? BrewMDMDaemonEndpointLogStreamStatus(
+            state: .disabled,
+            deliveryHealth: .transportRetrying
+        ) else { return }
+        try? statusStore.recordEndpointLogStream(status)
     }
 
     private static func configuration(_ data: Data) -> EndpointLogStreamConfigurationV1? {

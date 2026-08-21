@@ -351,14 +351,7 @@ private func runEndpointLogStream(
     )
     return outbox
   }, persistentFailure: {
-    // Policy disablement is authenticated configuration published by the
-    // constructed outbox. Construction exhaustion instead remains visible on
-    // the daemon's established status channel as a delivery fault.
-    guard let fault = try? BrewMDMDaemonEndpointLogStreamStatus(
-      state: .disabled,
-      deliveryHealth: .transportRetrying
-    ) else { return }
-    try? statusStore.recordEndpointLogStream(fault)
+    publishEndpointLogStreamConstructionFailure(to: statusStore)
   }) else { return }
   let origin: URL
   do {
