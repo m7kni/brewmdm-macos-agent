@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 18:42'
-updated_date: '2026-08-20 21:59'
+updated_date: '2026-08-21 07:02'
 labels:
   - tap
   - containment
@@ -49,10 +49,10 @@ The wave 29 and wave 30 endpoint attempts were stashed and are now git tags rath
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each of the four review findings is closed with a red-first test at the real failure moment, and the test is shown failing before it passes
-- [ ] #2 The mandatory adversarial security review runs against the integrated result and is recorded on this task with its verdict
-- [ ] #3 operationtransport routing remains unset and no tap offer is dispatched from any environment
-- [ ] #4 For every test double introduced or touched, the brief states which production rule it does not enforce
+- [ ] #1 In the integrated production composition: (a) invalidated final policy or target authority cannot result in tap launch; (b) no-launch and unknown outcomes never report success and record their correct terminal result; (c) a fresh restart reconstructs all state necessary to reach the same valid terminal outcome as uninterrupted processing; and (d) every remote accepted at the final executor and runner boundary satisfies the authoritative host corpus, while rejected remotes cause no external action
+- [ ] #2 The mandatory adversarial security review runs against the integrated result and its verdict is recorded on this task
+- [ ] #3 Attempts from any environment to dispatch a tap offer produce no dispatch while this work remains unapproved for enablement
+- [ ] #4 For every introduced or modified test double, the accompanying brief identifies each relevant production rule that the double does not enforce
 <!-- AC:END -->
 
 ## Definition of Done
@@ -79,6 +79,12 @@ WAVE 54 CRITERIA AUDIT, read-only. Verdict: the criteria are not sound for the m
 4. For every introduced or modified test double, the accompanying brief identifies each relevant production rule that the double does not enforce.
 
 No source, tests, task criteria or status changed by the audit, and no seventh repair was attempted.
+
+CRITERIA REPLACED -- 2026-08-21, applying the wave 54 read-only audit verdict. Rob accepted the audit's rewrite for the server half (BMC-0008) on 2026-08-21; the endpoint half is the same defect and the audit proposed the same shape of replacement, so it is applied here too rather than leaving one half of a paired feature rewritten and the other not.
+
+What changed and why: old AC1 mandated red-first testing at the real failure moment -- a MECHANISM, and a testing practice the operating model already requires -- where the criterion should state the safe integrated BEHAVIOUR. Old AC3 named routing state (operationtransport routing remains unset) although only its no-dispatch clause is observable. This is the mechanism-versus-property defect that consumed five waves on BMA-0003.02, where the named mechanism turned out to be the exact resource unavailable on the path that needed it. Red-first testing is still expected; it is simply no longer an acceptance property.
+
+A REWRITTEN CRITERION IS NOT A PASSING REVIEW. Six consecutive adversarial BLOCKs stand and the four endpoint boundaries from the wave 34 verdict are unchanged: final policy and target authority separable from posix_spawn; the no-launch composition transport returning impossible success receipts; restart tests reusing in-memory composition rather than production worker cycles and full reconstruction; and the empty-label validator fix absent from the authoritative shared corpus. Commit 04507ce is retained as a proven empty-host-label hardening increment; zero of the four findings is fully closed. wave30-tap-endpoint-parked is a record of an approach that FAILED review -- never resume from it. The next attempt faces a fresh integrated adversarial review.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-20 22:48'
+updated_date: '2026-08-21 07:00'
 labels:
   - v2
 milestone: m-2
@@ -85,6 +85,16 @@ Authority now exists: doc-0002 carries a standing authorisation for test-variant
 **A CODEX LANE STILL CANNOT DISPATCH IT.** The lane does the extraction and its gates; the assistant dispatches, hand-installs and proves on the lab endpoints afterwards. A lane must not attempt the dispatch and must not park waiting for it.
 
 WAVE 54 ARCHITECTURE/PINNING PARK BEFORE WRITES. The test-release boundary is removed and was not treated as a blocker. Live mapping found the Linux-proven neutral targets are Sources/BrewMDMBuild and Sources/BrewMDMInventoryCore, but there is no shared-core repository/package in the workspace; brewmdm-linux-agent remains a one-file repository whose BMC-0044.01 bootstrap is itself parked on confirming the two-level protocol/core pinning design. Creating a local subpackage inside macos-agent would make macos-agent its own path source and would not establish how Linux consumes an immutable core, so it would violate AC5 rather than satisfy it. No file was requested, created, modified or moved; no SwiftPM build/test, CodeRabbit, dispatch or external mutation occurred. Resume after Rob approves the shared-core repository/package location and the immutable macOS-to-core-to-Linux repin/update order; then return the exact path list before code movement. Wave 54 declared BMA-0031 release is unused because the implementation parked; it is not reallocated.
+
+SHARED-CORE LOCATION DECIDED -- Rob, 2026-08-21: a NEW repository, **m7kni/brewmdm-agent-core**. Both products consume it as an immutable tagged package; neither product hosts it.
+
+The three rejected alternatives, so they are not re-proposed: hosting the core inside brewmdm-linux-agent was refused as asymmetric -- it would make macOS depend on the Linux product's repository. A local SwiftPM subpackage inside macos-agent was refused for exactly the reason the wave 54 lane gave: macos-agent becomes its own path source and Linux never gets an immutable core, which violates AC5 rather than satisfying it. Deferring until linux-agent is bootstrapped was refused because BMC-0044.01's bootstrap was itself parked on this decision, so deferring deadlocks both.
+
+THE LOCKSTEP IS NOW THREE DEEP: protocol -> agent-core -> both agent products. AC5 already requires the pinning relationship be written down BEFORE code moves, and that requirement is now the binding first step of this task, not a parallel one. Record who repins whom and in what order, then return the exact path list, then move code.
+
+The Linux-proven neutral targets found by the wave 54 live mapping are Sources/BrewMDMBuild and Sources/BrewMDMInventoryCore. AC1 still requires that set be exactly what the Linux CI job proves compiles, with any addition justified individually -- do not carry that pair forward as settled without re-proving it.
+
+Unchanged: no conditional compilation in the signing, packaging or notarisation path; the test-release boundary remains removed; a codex lane still cannot dispatch release-package.yml because of the github.actor gate, so the lane does the extraction and its gates and must not park waiting for a dispatch. Re-count the protocol pins with the documented rg --hidden -io -F command rather than trusting the 14-files/37-occurrences figure.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
