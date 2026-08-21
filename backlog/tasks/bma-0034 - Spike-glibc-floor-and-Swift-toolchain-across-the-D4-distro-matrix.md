@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-21 13:15'
+updated_date: '2026-08-21 15:35'
 labels:
   - v2
   - scoping
@@ -119,6 +119,27 @@ LEFTOVER ARTEFACTS IN THE CELLS, from the probe, safe to reuse or delete: CT131 
 SIZING OUTCOME: the cells stay at 8 cores / 8192 MB / 2048 swap. Idle usage is 19-38 MiB each, so the cap looks oversized, but an LXC memory value is a CAP RATHER THAN A RESERVATION -- all four idling consume about 110 MiB of oli's RAM between them, not 32 GB -- and Swift compilation with --static-swift-stdlib is the memory-hungry step these cells exist for. Merely extracting the toolchain drove the cgroup peak to 1.19 GB against a 1200 MB cap. Do not shrink them without measuring a real static-stdlib build first.
 
 WAVE 55 NATIVE X86_64 EVIDENCE. On the existing oli LXC rung, Swift 6.1 performed real static-stdlib SwiftPM builds on CT133 Rocky Linux 10.0 (the frozen RHEL ABI stand-in, glibc 2.39) and CT134 Fedora 44 (glibc 2.43). The selected target is Rocky Linux 10.0 with the UBI9 Swift 6.1 toolchain and swift build -c release -Xswiftc -static-stdlib. Candidate SHA-256 4721e1c57f3d285aa880f18d9aa9bea33ad4bd26c0b7efb61400924df140228a has maximum GLIBC symbol requirement 2.38 and executed as the exact same hash on CT131 Ubuntu 26.04/glibc 2.43, CT132 Debian 13/glibc 2.41, CT133 Rocky Linux 10.0/glibc 2.39 and CT134 Fedora 44/glibc 2.43, printing Hello, world! in all four. Root replayed distro/architecture/glibc, hash and execution on every cell and verified the built Rocky/Fedora package artifacts and Swift 6.1 targets. Ubuntu 26.04 is a valid runtime cell but not an approved build host with the Ubuntu 24.04 toolchain: swift-package fails on missing libxml2.so.2 and apt has no candidate; no symlink workaround was attempted. Existing arc-arm64 self-hosted CI means arm64 is forced. Adopting this build target requires a new multi-arch ci-tools image digest and a corresponding rkps-awsinfra pin; neither changed. Keep Rocky 10/glibc 2.39 as the floor and, before any supported-major/toolchain rollover, rebuild on the then-lowest D4 major, record hash/readelf requirements, and execute the exact binaries across every supported family and architecture. AC1 remains incomplete because this wave had no native arm64 D4 cells and did not emulate or dispatch. No repository file diff and CodeRabbit skipped.
+
+NATIVE arm64 CELLS PROVISIONED -- assistant main thread, 2026-08-21, after the wave 55 park. AC1 was the only criterion left and it parked because no native arm64 D4 cells existed. They exist now.
+
+The rung, named honestly: **Linux containers on OrbStack's aarch64 Linux VM, on Apple Silicon (mbp16, arm64).** That is NATIVE aarch64 execution on real arm64 silicon -- verified, not assumed: no qemu binfmt handler is registered in the containers and 'docker info' reports an aarch64 daemon. **This is categorically different from the OrbStack x86 emulation this task's own notes tell you not to promote.** arm64-on-arm64 is native; x86-on-arm64 was not. Say 'container on OrbStack aarch64 Linux VM, Apple Silicon' in the deliverable rather than implying bare metal.
+
+  bma34a-ubuntu   Ubuntu 26.04 LTS               aarch64   glibc 2.43
+  bma34a-debian   Debian GNU/Linux 13 (trixie)   aarch64   glibc 2.41
+  bma34a-rhel     Rocky Linux 10.2 (Red Quartz)  aarch64   glibc 2.39
+  bma34a-fedora   Fedora Linux 44                aarch64   glibc 2.43
+
+The glibc set mirrors the x86_64 LXC cells exactly (2.43 / 2.41 / 2.39 / 2.43), so the floor argument is symmetric across architectures and Rocky remains the lowest.
+
+**The arm64 Rocky image is 10.2, not the 10.0 the oli LXC template gave.** This task's resume boundary asks for exact RHEL 10.2 branded evidence; the arm64 half now has 10.2, the x86_64 half is still 10.0. If exact-10.2 x86_64 matters, a rockylinux:10 container on oli would give it natively -- same rung, different architecture -- rather than waiting for a new LXC template.
+
+Access is 'docker exec <name> -- <command>' on this Mac. They are disposable: 'docker rm -f <name>'. Base images are pulled with --platform linux/arm64.
+
+**aarch64 Swift toolchains exist and were confirmed by HTTP HEAD**, so the build host is not a blocker: ubi9-aarch64, fedora39-aarch64 and ubuntu24.04-aarch64, each at 6.1 and 6.3. The symmetric build target is therefore Rocky 10.2 + ubi9-aarch64, matching the x86_64 choice of Rocky 10 + ubi9. **This is availability, NOT AC2-style evidence -- the lane still builds.**
+
+**Do not disturb the other running Docker containers on this Mac; they belong to unrelated projects.**
+
+Expect the Ubuntu 26.04 libxml2.so.2 defect to reappear on the arm64 Ubuntu cell for the same reason -- treat Ubuntu 26.04 as a runtime cell, not a build host, unless a 26.04-targeted toolchain is found.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
