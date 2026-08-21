@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 16:08'
+updated_date: '2026-08-21 18:36'
 labels:
   - endpoint
   - containment
@@ -136,6 +136,8 @@ PROPOSED REPLACEMENTS, property-shaped, with proof strength folded in:
 AUDIT APPLIED, 2026-08-21. The criteria above are the audited set. Three changes: criterion 1 now names the never-yet-configured state explicitly, so a first run cannot be reported as disablement; criterion 3 drops the phrase 'over the authenticated channel the daemon already holds' -- a mechanism that does not exist -- and states the discoverability PROPERTY with the documented-residual escape criterion 4 already uses; and the standalone red-first criterion is REMOVED, with its proof strength folded into criteria 1 and 3 as 'against the production path rather than a seam, an injected reply or a cooperative sleep'. Old numbering 8/9/10 is now 7/8/9. Criteria 2, 4, 5, 6 and 7 are satisfied and carried forward checked, matching the wave 55 verdict's 'properties 2, 4, 5, 6 and 8 remain satisfied'.
 
 Red-first testing is still expected of any repair; it is simply no longer a criterion a reviewer can block on independently of behaviour.
+
+WAVE 56 IMPLEMENTATION LANDED AT c4267bc; FRESH INDEPENDENT SECURITY VERDICT BLOCK C0/H1/M1/L1. The documented-residual control-plane route is truthful and accepted; no new reporting surface is required. High: persistent construction failure and never-yet-configured refresh failure still publish the same local disabled plus transportRetrying state, so criterion 1 remains ambiguous. Medium: a thrown hasVerifiedConfiguration read, including lock contention, is converted to false and can overwrite a previously verified enabled, disabled or expired status. Low: criterion 3 lacks a production-wiring test that drives actual construction failure through main.swift rather than a substituted constructor/probe. Resume by (1) giving construction failure a distinct existing-surface local representation from never-configured failure, (2) retaining the last verified status when the verification read errors, with lock-contention proof, and (3) adding a production-path witness through main.swift; then run the focused and binding gates and obtain a new independent security verdict. The declared BMA-0041 test release is unused because the verdict BLOCKed and is not reallocated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -148,4 +150,6 @@ Wave 53 parked cleanly with no source change. Fresh independent SECURITY verdict
 Wave 54 landed the daemon/reporting and flush-window repair at 76ced7f with CodeRabbit clean and Scripts/check.sh green, but the mandatory fresh SECURITY review BLOCKED C0/H1/M2/L0 on the non-cooperative production XPC timeout, per-window rather than aggregate flush budget, and non-atomic cutoff selection. Parked at those exact boundaries; no test release was dispatched.
 
 Wave 55 landed the bounded XPC, shared-deadline and atomic-cutoff repair at 9ef7fe8 with focused and full local gates green, but the fresh independent verdict BLOCKED C0/H1/M2/L1. Parked on authenticated control-plane fault visibility, truthful initial-refresh status, a real XPC non-reply witness, and a forced cutoff/overflow interleaving. The declared release is unused.
+
+Wave 56 landed the audited-criteria implementation at c4267bc but the fresh independent review BLOCKed C0/H1/M1/L1. The approved documented-residual route remains valid; the park is on construction-versus-never-configured ambiguity, fallible verified-status preservation, and missing production-wiring proof. No test release was dispatched.
 <!-- SECTION:FINAL_SUMMARY:END -->
