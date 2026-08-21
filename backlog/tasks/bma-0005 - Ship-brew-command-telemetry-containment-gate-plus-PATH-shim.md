@@ -1,11 +1,11 @@
 ---
 id: BMA-0005
 title: 'Ship brew command telemetry: containment gate plus PATH shim'
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-21 00:03'
+updated_date: '2026-08-21 00:07'
 labels:
   - telemetry
   - path-shim
@@ -63,7 +63,7 @@ Migrated from GitHub issue #52; full original at docs/history/issues/0052.md.
 - [x] #6 Telemetry failure never blocks, delays or alters a brew invocation; proven by test.
 - [x] #7 Local storage bounded across a long control-plane outage; proven by test.
 - [x] #8 Current window survives an agent restart.
-- [ ] #9 Focused tests plus the complete repository gate pass; completing commit lands on `main` with exact-SHA CI green.
+- [x] #9 Focused tests plus the complete repository gate pass; completing commit lands on `main` with exact-SHA CI green.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -126,6 +126,8 @@ Wave 54 used the newly granted runtime verification authority and completed prod
 Objective evidence: existing recorder/reporter tests cover bounded aggregation, unknown-to-other with no source text, explicit truncation, no sensitive input retention, outage bounds, restart survival and detached invocation disposition. New receiver/lifecycle tests cover bounded drain, best-effort reporting, disable/purge/rebind, runtime asset truth, designated-requirement verification, collision/external-manager states, activation-last and uninstall tombstone parity. CodeRabbit returned no findings. The exact-pinned full Scripts/check.sh exited 0 with the complete Swift suites and ended `complete repository gate passed`; immutable protocol pin policy and git diff --check also pass after restoring Package.resolved identity to `protocol`. AC #9 remains open only until the completing commit is pushed and exact-SHA CI succeeds.
 
 Exact-head CI run 32430624524 passed seven of eight jobs and failed only the test-variant Swift matrix. The failing probe fixture hard-coded production bundle identifiers, so its two assertions returned `.unavailable` under the test variant even though production Swift tests and packaging were green. The fixture now derives both install-lifecycle and observer identifiers from BrewMDMAgentBuild.variant.productIdentifierPrefix. Witnessed RED under BREWMDM_BUILD_VARIANT=test, then focused GREEN: 1 test in 1 suite passed. This is test-fixture correction only; production source is unchanged. AC #9 remains open pending exact-head CI on the follow-up commit.
+
+Exact-head CI at completing source/test head dc29af3 succeeded: run 32431189811 completed with all eight jobs green, including both test and production Swift matrices, packaging, policy, workflow lint, both installer checks, and Linux-neutral Swift build. AC #9 is now proven.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -138,4 +140,6 @@ Emergency-pause boundary: Parked after proving the exact three-byte receiver and
 Wave 36 safe partial landed at `8b4e310a5ccd019aa1db7ce7041803c5dc615d55` with exact-SHA CI run 31878689538 green. Parked because production activation requires packaged-observer designated-requirement verification, a forbidden signing/verification boundary. Resume by authorising that boundary, then harden runtime/socket identity and collision probing before production composition.
 
 Wave 54 completed the production brew-command telemetry and PATH-shim lifecycle under runtime-verification-only authority. AC #1-#8 are proven by the focused lifecycle/receiver coverage and the full repository gate. Awaiting the completing main commit and exact-SHA CI before checking AC #9 and marking Done.
+
+Completed on main with the build-variant-aware probe fixture and exact-SHA CI run 32431189811 green. All nine acceptance criteria are checked.
 <!-- SECTION:FINAL_SUMMARY:END -->
