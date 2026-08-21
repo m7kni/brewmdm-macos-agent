@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 10:48'
+updated_date: '2026-08-21 14:18'
 labels:
   - v2
 milestone: m-2
@@ -101,6 +101,8 @@ SHARED-CORE REPOSITORY CREATED -- assistant main thread, 2026-08-21. m7kni/brewm
 There is no local checkout and no board, so this repo has NO task prefix. Do not invent one -- a prefix is permanent. BMA-0031 stays tracked here on the macos-agent board.
 
 The hard blocker recorded in the wave 54 park -- 'there is no shared-core repository/package in the workspace' -- is therefore gone. AC5's written-down three-deep repin order (protocol -> agent-core -> both agent products) is now the binding FIRST step before any code moves.
+
+WAVE 55 READ-ONLY AC5/PATH MAPPING. No file was created or moved. Proposed first-step document path is brewmdm-agent-core/docs/dependency-pinning.md, but creation was not granted because the frozen three-deep wording leaves a material graph decision open. Re-proven Linux CI moving boundary is exactly BrewMDMBuild (BrewMDMAgentBuild.swift, BrewCommandPathShimAssets.swift) and BrewMDMInventoryCore (HomebrewInventorySourceV2.swift, SourceJSONPreflight.swift), with their three test files and krb5-macos-arm64.json fixture. Successful run 32481894916 at 3014f97 built both targets in swift:6.1 Linux and its Darwin negative control failed as intended before both targets rebuilt. Current protocol SHA occurrence count is 42 in macos-agent using the required rg --hidden -io -F command; linux-agent has 0; agent-core is remote-only with .coderabbit.yaml and no command-measured local baseline. Exact extraction ownership also includes macos-agent Package.swift, Package.resolved, .github/workflows/ci.yml, Scripts/build-linux-neutral.sh, Scripts/linux-neutral-targets.txt, Scripts/check-ci-policy.sh, Scripts/check-ci-policy.test.sh and docs/architecture.md, plus the corresponding new core manifest, resolution, CI, scripts, sources and tests. PARK boundary: non-core macOS targets still import BrewMDMProtocol directly. Decide whether products may retain equality-locked direct protocol pins alongside their immutable core tag, or whether all direct imports/pins must be removed through a broader API/re-export migration. Linux product paths also remain owned by BMC-0044.01 bootstrap and were not invented here. Resume by deciding that graph, granting creation of docs/dependency-pinning.md and the exact listed paths, writing the pin order before code moves, then extracting and gating. The declared BMA-0031 release is unused because no code moved and is not reallocated.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -109,4 +111,6 @@ The hard blocker recorded in the wave 54 park -- 'there is no shared-core reposi
 Parked before code movement because the mandatory real signing/notarisation dispatch has unspecified required inputs; an empty dispatch returned HTTP 422 and no run. BMA-0030 is green, so the precise resume boundary is approved exact test-release inputs plus authority to execute that dispatch.
 
 Wave 54 removed the test-release blocker but parked before code movement on the still-unresolved shared-core package location and immutable two-product pin order. No files or builds occurred; the reserved test release is unused.
+
+Wave 55 re-proved the exact Linux-neutral moving set and 42 protocol occurrences, but parked before the mandatory AC5 document or any code movement because current non-core macOS targets retain direct protocol imports and the frozen pin graph does not say whether equality-locked direct pins are allowed. No files or builds occurred; the declared release is unused.
 <!-- SECTION:FINAL_SUMMARY:END -->
