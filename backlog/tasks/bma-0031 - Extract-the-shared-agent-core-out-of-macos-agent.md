@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 07:00'
+updated_date: '2026-08-21 10:48'
 labels:
   - v2
 milestone: m-2
@@ -95,6 +95,12 @@ THE LOCKSTEP IS NOW THREE DEEP: protocol -> agent-core -> both agent products. A
 The Linux-proven neutral targets found by the wave 54 live mapping are Sources/BrewMDMBuild and Sources/BrewMDMInventoryCore. AC1 still requires that set be exactly what the Linux CI job proves compiles, with any addition justified individually -- do not carry that pair forward as settled without re-proving it.
 
 Unchanged: no conditional compilation in the signing, packaging or notarisation path; the test-release boundary remains removed; a codex lane still cannot dispatch release-package.yml because of the github.actor gate, so the lane does the extraction and its gates and must not park waiting for a dispatch. Re-count the protocol pins with the documented rg --hidden -io -F command rather than trusting the 14-files/37-occurrences figure.
+
+SHARED-CORE REPOSITORY CREATED -- assistant main thread, 2026-08-21. m7kni/brewmdm-agent-core exists: private, default branch main, seeded with .coderabbit.yaml only, matching how brewmdm-linux-agent was seeded. Its config is byte-identical to the other wire-contract consumers apart from the header comment naming five repos rather than four; inheritance: true is load-bearing and must stay first.
+
+There is no local checkout and no board, so this repo has NO task prefix. Do not invent one -- a prefix is permanent. BMA-0031 stays tracked here on the macos-agent board.
+
+The hard blocker recorded in the wave 54 park -- 'there is no shared-core repository/package in the workspace' -- is therefore gone. AC5's written-down three-deep repin order (protocol -> agent-core -> both agent products) is now the binding FIRST step before any code moves.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:17'
-updated_date: '2026-08-19 08:18'
+updated_date: '2026-08-21 10:48'
 labels:
   - v2
   - scoping
@@ -82,6 +82,27 @@ Take the next free id from BOTH 'pct list' and 'qm list'. Live at 2026-08-19: co
 Side effects confirmed destroyed: CT 107 (AlmaLinux 10), 108 (Fedora 44), 109 (Debian 13), 131 (Ubuntu 26) are all absent. CT 130 (brewmdm-spike) is untouched and still running, and VMs 120/121 are still running. Counted against live 'pct list'/'qm list', not recalled.
 
 Standing requirement for the matrix when this resumes: SAY WHICH RUNG OF THE HOST LADDER PRODUCED EACH CELL. An OrbStack-emulated x86 result is a weaker claim than a native oli LXC one, and an emulated result has already misled a wave here. A cell whose evidence came from emulation is not exact native matrix evidence, which is what this task parked on.
+
+NATIVE x86_64 MATRIX PROVISIONED AND VERIFIED -- assistant main thread, 2026-08-21. Rob authorised this on 2026-08-21. Wave 47's x86 half failed because UBI 10.2 under emulation could not meet its x86-64-v3 requirement; these cells are NATIVE x86_64 on oli (Proxmox, Debian 13, 24 cores), so that specific failure cannot recur.
+
+Four unprivileged LXCs, each 8 cores / 8 GB RAM / 2 GB swap / 32 GB on nvm1, features nesting=1, DHCP on vmbr0, onboot=0:
+
+  CT 131  bma34-ubuntu   Ubuntu 26.04 LTS               glibc 2.43
+  CT 132  bma34-debian   Debian GNU/Linux 13 (trixie)   glibc 2.41
+  CT 133  bma34-rhel     Rocky Linux 10.0 (Red Quartz)  glibc 2.39   <-- LOWEST
+  CT 134  bma34-fedora   Fedora Linux 44                glibc 2.43
+
+ACCESS IS pct exec, NOT ssh. There is no sshd and no key in these containers: run 'ssh oli pct exec <id> -- <command>'. They are disposable -- 'pct destroy <id>' -- and must not be treated as durable infrastructure.
+
+VERIFIED, not assumed: every cell boots, holds a DHCP lease, resolves DNS, its distro repos work, and it reaches https://download.swift.org/ (HTTP 302). Ubuntu and Debian standard templates ship without curl; that was installed on 131/132 during verification and is the only mutation made.
+
+THE CANDIDATE FLOOR IS NOW MEASURED RATHER THAN INFERRED: glibc 2.39 on the RHEL-family cell, the lowest of the four, which matches the figure this task previously carried as a candidate. AC5 still needs the floor STATED with what happens when a supported distro moves past it, and AC1 still needs a binary built at that floor and EXECUTED on all four families -- reading the four numbers above is not that proof.
+
+TWO THINGS THE LANE MUST NOT MISREAD.
+
+1. **Rocky Linux 10.0 is a RHEL 10 ABI rebuild, not RHEL itself.** Proxmox publishes no RHEL template and RHEL needs a subscription. Rocky is the standard stand-in and is binary-compatible, but say 'Rocky Linux 10.0' in the deliverable and never write 'RHEL 10.2 verified' -- this task has already been burned once by evidence that was weaker than its description.
+
+2. **THERE IS NO arm64 LINUX HOST IN THE ESTATE. Verified 2026-08-21: oli, camden and jules are all x86_64.** The arm64 half of the eight-cell matrix cannot run on any of them, so AC1's 'both architectures' and AC4's forced-arm64 question must be answered from the arc-arm64 self-hosted CI runners or a Mac-hosted arm64 Linux guest. Do NOT emulate it and present the result as native -- that is exactly what failed in wave 47. If no arm64 rung can be named, park on that boundary and say so; half a matrix honestly reported is worth more than eight cells of mixed provenance.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
