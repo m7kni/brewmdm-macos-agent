@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-22 17:45'
+updated_date: '2026-08-22 23:26'
 labels:
   - endpoint
   - containment
@@ -64,6 +64,8 @@ Wave 54: implement the daemon-scoped criteria 1-3 plus endpoint-log criteria 5-6
 Wave 55 third attempt: witness the three named landed defects RED first (non-cooperative late construction, aggregate multi-window wall time, and cutoff/overflow race); repair only daemon construction/XPC cancellation and endpoint-log buffer deadline/cutoff behavior within the frozen no-protocol/no-new-XPC/no-privilege boundary; run the endpoint-log aggregate and Scripts/check.sh under the SwiftPM mutex; root reviews and lands before a fresh independent SECURITY verdict.
 
 Wave 59: enumerate criterion 1 histories against every representable local state before repair; return one of the three frozen satisfiability outcomes; independently fix only the Low production-witness defect in the granted test file; run the focused 2 → 1 → 7 mutex-first validation; no sixth repair.
+
+Wave 60: write docs/endpoint-log-status-persistence-design.md for the authorised new state and durable endpoint artefact; obtain a fresh independent SECURITY review; land no implementation.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -201,6 +203,8 @@ WAVE 59 STATE-SPACE AUDIT. Verdict: outcome 3 — criterion 1 fits only by addin
 - **Absence must not be indistinguishable from a legitimate state.** The whole point of criterion 1 is separating histories; a persistence layer that silently degrades to the old collision on first read has bought nothing.
 
 **The design must state which specific colliding histories the new state separates, and which - if any - it still cannot.** Outcome 3 said criterion 1 fits *only by* adding a state; it did not say one state is sufficient for every history. If the enumeration shows a second state is needed, say so in the design rather than discovering it in the fourth review.
+
+WAVE 60 DESIGN COMPLETE, IMPLEMENTATION DEFERRED. Added docs/endpoint-log-status-persistence-design.md for the authorised new-state and durable endpoint-state surface. Initial SECURITY review BLOCKed C0/H1/M1/L1; design-only repair resolved all findings. Fresh review at SHA-256 2cf37603dc6f1084e1d3bbdcc1f797abc034a387b613a42e987ca06c37f2d30a returned PASS C0/H0/M0/L0. Concrete release coordinate P and rollback floor F must be frozen before later implementation. No production implementation or Swift build; CodeRabbit correctly skipped.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -219,4 +223,6 @@ Wave 56 landed the audited-criteria implementation at c4267bc but the fresh inde
 Wave 57 landed the three-boundary repair at 67e7a7c with witnessed RED, focused 24/24, complete local gate green, CodeRabbit clean, and exact-head CI 32519418667 successful after one unchanged rerun of a pre-existing FIFO promptness timing failure. The fifth fresh independent verdict nevertheless BLOCKED at the unchanged C0/H1/M1/L1 trajectory on the same construction-state collision, restart-state restoration, and production-witness boundaries. Per the wave stop rule, no sixth repair was attempted; the task remains Parked pending a criterion-versus-lane decision. No test release was dispatched.
 
 Wave 59 completed the required state-space audit and fixed the Low production witness. Criterion 1 requires a new state to distinguish all required histories, and the post-restart Medium requires forbidden persistence; the task remains Parked for Rob's scope decision. Focused validation passed 24/24 at test repair 909be94; no release was used.
+
+Wave 60 produced and independently passed the security design. Implementation remains a later wave after P and F are frozen.
 <!-- SECTION:FINAL_SUMMARY:END -->

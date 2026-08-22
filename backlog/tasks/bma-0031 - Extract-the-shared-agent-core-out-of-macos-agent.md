@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-22 17:44'
+updated_date: '2026-08-22 23:26'
 labels:
   - v2
 milestone: m-2
@@ -186,6 +186,8 @@ Wave 59's diagnosis is accepted: SwiftPM refuses `exact: "0.1.0"` because a stab
 **A tag name is movable and a SHA is not, so the CI assertion carries the immutability.** Rob chose the tag coordinate in the manifest with that weakness stated. It is mitigated at no cost by the mechanism already in the workflow: **the agent-core mirror step asserts `git rev-parse HEAD` equals the full 40-character SHA `9b9acf8ad4e49bac57d4af217cc3ec7c055f82cb`, NOT the string `v0.1.0`.** If the tag is ever moved, resolution changes and that assertion fails loudly in CI instead of silently building different bytes. This is the same shape the protocol mirror already uses; it is not an extra mechanism.
 
 Everything else the wave 59 lane built stands and must be recovered rather than rewritten. **WIP is complete and pushed at `962bef6` on `wip/wave59-agent-core-repin-blocked`**: 18 files, +134/-1796, carrying the equality-lock test, the three-job private checkout and immutable mirror wiring, the CI policy update with its mutation suite passing, and the removal of the four extracted sources, three tests and the krb5 fixture. **Change the package requirement, keep the rest.**
+
+WAVE 60 PARK. Rebased wave 59 WIP and applied revision: v0.1.0 plus regenerated resolution at SHA 9b9acf8ad4e49bac57d4af217cc3ec7c055f82cb. CI policy passed, 29/29 mutations failed as intended, protocol count 42. Full gate exposed defects already in 962bef6: stale local BrewMDMBuild/BrewMDMInventoryCore dependencies after target removal; package policy expects 26 protocol product references and one package while manifest has 23 and two; a test target imports removed BrewMDMBuild. Repair exceeds the frozen one-line/do-not-rewrite boundary. Preserved at pushed wip/wave60-agent-core-repin-parked commit 6beebf7. CodeRabbit completed zero findings after one uncaptured no-complete invocation. No exact-head CI or release dispatch; the declared release is unused for this exact gate failure.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -200,4 +202,6 @@ Wave 55 re-proved the exact Linux-neutral moving set and 42 protocol occurrences
 Wave 56 completed the mandatory documentation-first step at agent-core aa8dbc8, then parked before source movement because no immutable core tag/version or tag-publication authority is specified. AC1-AC4 and AC6 remain unproven; the declared BMA-0031 test release is unused.
 
 Wave 59 reached a SwiftPM contract contradiction: exact stable v0.1.0 cannot resolve because agent-core transitively pins protocol by revision. The complete bounded WIP is pushed at 962bef6 on wip/wave59-agent-core-repin-blocked. Parked for the package-requirement decision; no product bytes or release landed.
+
+Wave 60 parked after the authorised repin exposed pre-existing inconsistencies in frozen WIP. Resume by authorising stale target dependency and package-policy repair, then full gate, exact-head CI and release.
 <!-- SECTION:FINAL_SUMMARY:END -->
