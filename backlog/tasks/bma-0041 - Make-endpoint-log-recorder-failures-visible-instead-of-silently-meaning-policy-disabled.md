@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-22 07:16'
+updated_date: '2026-08-22 08:21'
 labels:
   - endpoint
   - containment
@@ -62,6 +62,8 @@ Wave 53: own all four verified production surfaces together; add witnessed-RED t
 Wave 54: implement the daemon-scoped criteria 1-3 plus endpoint-log criteria 5-6 with witnessed-RED tests, document rather than implement the containment-executor residual for criterion 4, run the focused aggregate and Scripts/check.sh under the single SwiftPM build mutex, then land only after CodeRabbit and a fresh independent SECURITY verdict.
 
 Wave 55 third attempt: witness the three named landed defects RED first (non-cooperative late construction, aggregate multi-window wall time, and cutoff/overflow race); repair only daemon construction/XPC cancellation and endpoint-log buffer deadline/cutoff behavior within the frozen no-protocol/no-new-XPC/no-privilege boundary; run the endpoint-log aggregate and Scripts/check.sh under the SwiftPM mutex; root reviews and lands before a fresh independent SECURITY verdict.
+
+Wave 59: enumerate criterion 1 histories against every representable local state before repair; return one of the three frozen satisfiability outcomes; independently fix only the Low production-witness defect in the granted test file; run the focused 2 → 1 → 7 mutex-first validation; no sixth repair.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -181,6 +183,8 @@ So the audit's job is a counting exercise before it is a design exercise: enumer
 Wave 58 spent its pool on the agent-core extraction and never reached this lane, so no criterion-1 satisfiability verdict exists. **Nothing about the audit boundary recorded on 2026-08-21 has changed and none of it needs re-deriving.** Carry it forward verbatim: enumerate the histories criterion 1 must separate against the states the permitted local surface can represent, return one of the three outcomes, say plainly if the Medium is structurally unsatisfiable given the ephemeral status store and the frozen no-persistence rule, and fix the Low regardless.
 
 This is now the **highest-value unstarted item on either board**, because it is the only one that can retire a four-wave review loop rather than add code. Sequence it early enough that the SwiftPM mutex does not squeeze it out again.
+
+WAVE 59 STATE-SPACE AUDIT. Verdict: outcome 3 — criterion 1 fits only by adding a new state, which is a forbidden NEW SURFACE and requires Rob's scope decision. Construction exhaustion and enabled -> signing failure -> verified disablement can both be disabled + signingUnavailable + no expiry + acknowledgement 0; acknowledgement cannot distinguish them. The Medium is structurally unsatisfiable under the frozen boundary because the status store is ephemeral and a first thrown verification read after restart cannot reconstruct state that was never persisted. The genuine Low test defect was fixed at 909be94: the production witness now uses a deterministic successful root-helper signer, proves three successful key loads, and reaches outbox construction failure. Focused composition validation passed 24/24. CodeRabbit was skipped per the audit/test-only lane contract. The declared BMA-0041 test release is unused because no product bytes changed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -197,4 +201,6 @@ Wave 55 landed the bounded XPC, shared-deadline and atomic-cutoff repair at 9ef7
 Wave 56 landed the audited-criteria implementation at c4267bc but the fresh independent review BLOCKed C0/H1/M1/L1. The approved documented-residual route remains valid; the park is on construction-versus-never-configured ambiguity, fallible verified-status preservation, and missing production-wiring proof. No test release was dispatched.
 
 Wave 57 landed the three-boundary repair at 67e7a7c with witnessed RED, focused 24/24, complete local gate green, CodeRabbit clean, and exact-head CI 32519418667 successful after one unchanged rerun of a pre-existing FIFO promptness timing failure. The fifth fresh independent verdict nevertheless BLOCKED at the unchanged C0/H1/M1/L1 trajectory on the same construction-state collision, restart-state restoration, and production-witness boundaries. Per the wave stop rule, no sixth repair was attempted; the task remains Parked pending a criterion-versus-lane decision. No test release was dispatched.
+
+Wave 59 completed the required state-space audit and fixed the Low production witness. Criterion 1 requires a new state to distinguish all required histories, and the post-restart Medium requires forbidden persistence; the task remains Parked for Rob's scope decision. Focused validation passed 24/24 at test repair 909be94; no release was used.
 <!-- SECTION:FINAL_SUMMARY:END -->

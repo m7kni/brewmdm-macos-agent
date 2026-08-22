@@ -2,9 +2,10 @@
 id: BMA-0031
 title: Extract the shared agent core out of macos-agent
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-22 07:16'
+updated_date: '2026-08-22 08:21'
 labels:
   - v2
 milestone: m-2
@@ -58,6 +59,12 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 59: integrate pushed Package.swift WIP d756341 onto current main; retain the direct protocol pin and equality-lock it to agent-core v0.1.0 with the frozen one-target define plus one assertion; wire read-only deploy-key checkout, immutable HEAD assertion and file mirror for agent-core in all three building CI jobs; update CI policy and mutations; remove the extracted source/test/fixture and Linux-neutral local boundary; run the full local gate, CodeRabbit, exact-head CI and the declared test release.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -167,6 +174,8 @@ Independently checked against the live trees, not taken from the report:
 **Remaining ledger, all already granted:** Package.swift, Package.resolved, .github/workflows/ci.yml, Scripts/check-ci-policy.sh, Scripts/check-ci-policy.test.sh, Scripts/build-linux-neutral.sh, Scripts/linux-neutral-targets.txt, docs/architecture.md, deletion of the four extracted sources, three tests and the fixture, and one new equality-lock test.
 
 The two `check-ci-policy.sh` traps recorded on 2026-08-21 still apply verbatim to wiring the second deploy key: update the expected secret-reference set, keep the mutation suite failing as designed, and describe tokens rather than quoting them anywhere in the file including comments.
+
+WAVE 59 PARKED AT SWIFTPM VERSION CONTRACT. The macOS repin was integrated locally through the frozen equality-lock test and three-job private checkout/immutable mirror policy, and the CI policy mutation suite passed. SwiftPM then refused dependency resolution because stable package brewmdm-agent-core 0.1.0 depends on protocol by revision: a stable-version dependency may not contain an unstable-version transitive requirement. The plausible revision requirement revision: "v0.1.0" would select the immutable tag and retain the exact CI SHA assertion, but the goal froze exact: "0.1.0", so root did not substitute it without approval. WIP is recoverable on pushed branch wip/wave59-agent-core-repin-blocked at 962bef6. No product bytes landed, CodeRabbit was not run, exact-head CI/release were not attempted, and the declared BMA-0031 test release is unused.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -179,4 +188,6 @@ Wave 54 removed the test-release blocker but parked before code movement on the 
 Wave 55 re-proved the exact Linux-neutral moving set and 42 protocol occurrences, but parked before the mandatory AC5 document or any code movement because current non-core macOS targets retain direct protocol imports and the frozen pin graph does not say whether equality-locked direct pins are allowed. No files or builds occurred; the declared release is unused.
 
 Wave 56 completed the mandatory documentation-first step at agent-core aa8dbc8, then parked before source movement because no immutable core tag/version or tag-publication authority is specified. AC1-AC4 and AC6 remain unproven; the declared BMA-0031 test release is unused.
+
+Wave 59 reached a SwiftPM contract contradiction: exact stable v0.1.0 cannot resolve because agent-core transitively pins protocol by revision. The complete bounded WIP is pushed at 962bef6 on wip/wave59-agent-core-repin-blocked. Parked for the package-requirement decision; no product bytes or release landed.
 <!-- SECTION:FINAL_SUMMARY:END -->

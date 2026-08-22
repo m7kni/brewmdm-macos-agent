@@ -4,7 +4,7 @@ title: Cut macos-agent CI wall-clock without weakening pinned CI policy
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 07:26'
+updated_date: '2026-08-22 08:21'
 labels:
   - ci
   - performance
@@ -58,10 +58,14 @@ Migrated from GitHub issue #44; full original at docs/history/issues/0044.md.
 Wave 36 natural-run observation (no dispatch): a qualifying same-slot, same-variant, same-manifest-hash cold/warm pair completed successfully on mbp14-3. Cold run 31757351150 at 5d06102906db3b4f328adfed9f881ff1047f4afc, job 94635940776: scratch_path_preexisted=false, entry_count=0, disk_size_kib=0; Run Swift tests 310 s. Warm run 31786504319 at b03a84e5640c58dd579a8992ac24195ce35a264d, job 94723497405: scratch_path_preexisted=true, entry_count=10, disk_size_kib=901928; Run Swift tests 153 s. Both independently recompute to manifest hash 6b580bb6b5db9380c75d82f9980f0d1855612910fa56c083ad600c9d6916496e. Observed improvement: 157 s for the combined build-and-test step. This proves the requested natural warm/cold incrementality observation. It does not isolate build-only time or prove causality independent of source changes.
 
 Cross-repository dependency reconciliation: environments BME-0004 owns the multi-machine runner-label topology that this CI wall-clock task requires. Backlog cannot encode the cross-board edge; BME-0004 records the reciprocal note.
+
+WAVE 59 FIFO PROMPTNESS REPAIR. Exact-head green baseline run 32520320571: Swift test slots were 195s on gfmbpvm-4 and 189s on gfmbpvm-2; packaging was 160s and installer 12s. Run 32519418667 attempt 1 failed both Swift jobs at 0.336s/0.333s because the 100ms test timer began before the operation task was admitted. The test-local repair starts the unchanged 100ms clock only after the operation task signals that it is about to invoke the FIFO operation; all four FIFO cases, expected persistence result, threshold and postconditions remain unchanged. Focused EndpointUpdateApplyCompositionTests passed 32/32. CodeRabbit completed with no finding on the repair. Landed at 1ba7d42; exact-head CI pending. Original mediaanalysisd and controlled-slot criteria remain Rob-owned/topology-parked.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 36 found the previously missing natural same-slot/same-variant/same-manifest cold/warm pair and recorded a 310 s to 153 s improvement without dispatching CI. Parked because mediaanalysisd suppression is Rob-owned host mutation and the controlled uncontended/contended wall-clock pairs still require runner labels that can select one physical slot. Resume after that runner-topology boundary changes; do not force a dispatch.
+
+Wave 59 removed the FIFO false timing failure without widening its 100ms threshold and recorded real per-slot baselines. Focused validation passed 32/32 and CodeRabbit found no issue in the repair at 1ba7d42. The task remains Parked on its original Rob-owned host mutation and controlled-slot topology criteria.
 <!-- SECTION:FINAL_SUMMARY:END -->
