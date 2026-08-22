@@ -1250,12 +1250,32 @@ private struct ApplyFIFORejection: Sendable {
     let result: ApplyFIFOOperationResult
 }
 
+private actor ApplyFIFOOperationStart {
+    private var hasStarted = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        hasStarted = true
+        waiter?.resume()
+        waiter = nil
+    }
+
+    func wait() async {
+        guard !hasStarted else { return }
+        await withCheckedContinuation { continuation in
+            waiter = continuation
+        }
+    }
+}
+
 private func runFIFOOperation(
     path: String,
     operation: @escaping @Sendable () throws -> Void
 ) async -> ApplyFIFORejection {
     await withTaskGroup(of: ApplyFIFOOperationResult.self) { group in
+        let started = ApplyFIFOOperationStart()
         group.addTask {
+            await started.signal()
             do {
                 try operation()
                 return .success
@@ -1266,6 +1286,7 @@ private func runFIFOOperation(
             }
         }
         group.addTask {
+            await started.wait()
             try? await Task.sleep(for: .milliseconds(100))
             return .timeout
         }
