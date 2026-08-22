@@ -267,20 +267,25 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .transportRetrying)
     }
 
-    @Test("production endpoint-log construction failure has a distinct local status")
-    func productionConstructionFailureIsDistinctFromNeverConfiguredRefresh() async throws {
+    @Test("production endpoint-log outbox construction failure has a distinct local status")
+    func productionOutboxConstructionFailureIsDistinctFromNeverConfiguredRefresh() async throws {
         let status = BrewMDMDaemonStatusStore(operationProjection: { nil })
-        let keyProvider = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider(
-            signingInfo: EndpointLogProductionDaemonSigningInfo()
+        let rootHelperSigner = EndpointLogConstructionRootHelperSigner()
+        let keyProvider = DarwinBrewMDMDaemonDeviceIdentityKeyProvider(
+            rootHelperSigner: rootHelperSigner
         )
+        #expect(!FileManager.default.fileExists(
+            atPath: BrewMDMEndpointLogStreamStore.location
+                .deletingLastPathComponent().path
+        ))
 
-        let result = await constructEndpointLogStream(
+        _ = await constructEndpointLogStream(
             recorder: BrewMDMEndpointLogStreamRecorderCell(),
             keyProvider: keyProvider,
             statusStore: status
         )
 
-        #expect(result == nil)
+        #expect(rootHelperSigner.identityLoadCount == 3)
         #expect(status.daemonStatus().endpointLogStream.state == .disabled)
         #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .signingUnavailable)
     }
@@ -773,12 +778,25 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
     }
 }
 
-private struct EndpointLogProductionDaemonSigningInfo: BrewMDMSelfSigningInfoProviding {
-    func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
-        .init(
-            teamIdentifier: "TESTTEAMID",
-            bundleIdentifier: BrewMDMExecutableContract.daemonBundleIdentifier
-        )
+private final class EndpointLogConstructionRootHelperSigner: DeviceIdentityRootHelperSigning,
+    @unchecked Sendable
+{
+    private let key = P256.Signing.PrivateKey()
+    private let lock = NSLock()
+    private var loads = 0
+
+    var identityLoadCount: Int { lock.withLock { loads } }
+
+    func loadOrCreateDeviceIdentityPublicKeyX963() async throws -> Data {
+        lock.withLock { loads += 1 }
+        return key.publicKey.x963Representation
+    }
+
+    func signDeviceIdentity(
+        _ message: Data,
+        purpose _: DeviceIdentitySigningPurpose
+    ) async throws -> Data {
+        try key.signature(for: message).rawRepresentation
     }
 }
 
