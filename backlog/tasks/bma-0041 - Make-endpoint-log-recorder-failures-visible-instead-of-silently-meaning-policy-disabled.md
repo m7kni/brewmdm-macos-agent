@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-22 08:21'
+updated_date: '2026-08-22 17:45'
 labels:
   - endpoint
   - containment
@@ -185,6 +185,22 @@ Wave 58 spent its pool on the agent-core extraction and never reached this lane,
 This is now the **highest-value unstarted item on either board**, because it is the only one that can retire a four-wave review loop rather than add code. Sequence it early enough that the SwiftPM mutex does not squeeze it out again.
 
 WAVE 59 STATE-SPACE AUDIT. Verdict: outcome 3 — criterion 1 fits only by adding a new state, which is a forbidden NEW SURFACE and requires Rob's scope decision. Construction exhaustion and enabled -> signing failure -> verified disablement can both be disabled + signingUnavailable + no expiry + acknowledgement 0; acknowledgement cannot distinguish them. The Medium is structurally unsatisfiable under the frozen boundary because the status store is ephemeral and a first thrown verification read after restart cannot reconstruct state that was never persisted. The genuine Low test defect was fixed at 909be94: the production witness now uses a deterministic successful root-helper signer, proves three successful key loads, and reaches outbox construction failure. Focused composition validation passed 24/24. CodeRabbit was skipped per the audit/test-only lane contract. The declared BMA-0041 test release is unused because no product bytes changed.
+
+## AUDIT ACCEPTED, AND ROB AUTHORISED THE NEW STATE - 2026-08-23
+
+**The audit did its job and is not to be repeated.** Verdict: frozen outcome 3 - criterion 1 fits only by adding a new state. Construction exhaustion and signing failure followed by verified disablement both produce the same existing state, and acknowledgement cannot separate them. The Medium is structurally unsatisfiable while the status store stays ephemeral. Five verdicts of C0/H1/M1/L1 were the criterion failing, not the lane and not the reviewer. The narrow Low was repaired at `909be94` with focused 24/24, and CodeRabbit was correctly skipped for an audit and test-only lane.
+
+**Rob's decision: authorise the new state PLUS the persistence surface.** Narrowing criterion 1 to the operationally meaningful distinctions was the audit's own recommendation and was NOT taken. Criterion 1 and the Medium are to be satisfied as written.
+
+**This is a security surface expansion and must not be run as a sixth repair.** The status store is ephemeral BY DELIBERATE DESIGN; persisting it creates a durable artefact on the endpoint that did not previously exist. So the sequence is design, then an independent adversarial security review of the design, then implementation - not implementation first.
+
+**Frozen constraints the new surface does not get to relax:**
+- **No new Mach service, no new XPC surface, no new privilege path.** Persistence is a durable artefact, not a new channel. If the design finds it needs one of those, it STOPS and returns the question rather than adding it.
+- The root helper does **signing only**. Never Secure Enclave.
+- The persisted status is endpoint state and must be treated as such: say explicitly where it lives, what its file permissions are, which processes can read it, what happens when it is absent, corrupt, or written by an older build, and what an unprivileged local reader learns from it.
+- **Absence must not be indistinguishable from a legitimate state.** The whole point of criterion 1 is separating histories; a persistence layer that silently degrades to the old collision on first read has bought nothing.
+
+**The design must state which specific colliding histories the new state separates, and which - if any - it still cannot.** Outcome 3 said criterion 1 fits *only by* adding a state; it did not say one state is sufficient for every history. If the enumeration shows a second state is needed, say so in the design rather than discovering it in the fourth review.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-22 08:21'
+updated_date: '2026-08-22 17:44'
 labels:
   - v2
 milestone: m-2
@@ -176,6 +176,16 @@ Independently checked against the live trees, not taken from the report:
 The two `check-ci-policy.sh` traps recorded on 2026-08-21 still apply verbatim to wiring the second deploy key: update the expected secret-reference set, keep the mutation suite failing as designed, and describe tokens rather than quoting them anywhere in the file including comments.
 
 WAVE 59 PARKED AT SWIFTPM VERSION CONTRACT. The macOS repin was integrated locally through the frozen equality-lock test and three-job private checkout/immutable mirror policy, and the CI policy mutation suite passed. SwiftPM then refused dependency resolution because stable package brewmdm-agent-core 0.1.0 depends on protocol by revision: a stable-version dependency may not contain an unstable-version transitive requirement. The plausible revision requirement revision: "v0.1.0" would select the immutable tag and retain the exact CI SHA assertion, but the goal froze exact: "0.1.0", so root did not substitute it without approval. WIP is recoverable on pushed branch wip/wave59-agent-core-repin-blocked at 962bef6. No product bytes landed, CodeRabbit was not run, exact-head CI/release were not attempted, and the declared BMA-0031 test release is unused.
+
+## PACKAGE REQUIREMENT DECIDED - Rob, 2026-08-23: revision form, tag coordinate
+
+Wave 59's diagnosis is accepted: SwiftPM refuses `exact: "0.1.0"` because a stable-version requirement may not carry an unstable-version transitive requirement, and agent-core pins protocol by revision. Parking rather than substituting against a frozen constraint was the correct call.
+
+**The frozen requirement is now `revision: "v0.1.0"`.** `exact: "0.1.0"` is withdrawn. Restructuring protocol to carry semver so a stable core release becomes legal was considered and REJECTED - protocol is immutable-per-revision by deliberate design, and versioning it converts a bounded mechanical repin into a protocol release-model change.
+
+**A tag name is movable and a SHA is not, so the CI assertion carries the immutability.** Rob chose the tag coordinate in the manifest with that weakness stated. It is mitigated at no cost by the mechanism already in the workflow: **the agent-core mirror step asserts `git rev-parse HEAD` equals the full 40-character SHA `9b9acf8ad4e49bac57d4af217cc3ec7c055f82cb`, NOT the string `v0.1.0`.** If the tag is ever moved, resolution changes and that assertion fails loudly in CI instead of silently building different bytes. This is the same shape the protocol mirror already uses; it is not an extra mechanism.
+
+Everything else the wave 59 lane built stands and must be recovered rather than rewritten. **WIP is complete and pushed at `962bef6` on `wip/wave59-agent-core-repin-blocked`**: 18 files, +134/-1796, carrying the equality-lock test, the three-job private checkout and immutable mirror wiring, the CI policy update with its mutation suite passing, and the removal of the four extracted sources, three tests and the krb5 fixture. **Change the package requirement, keep the rest.**
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
