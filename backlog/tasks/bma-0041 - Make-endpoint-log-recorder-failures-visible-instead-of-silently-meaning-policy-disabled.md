@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-21 19:59'
+updated_date: '2026-08-22 07:16'
 labels:
   - endpoint
   - containment
@@ -175,6 +175,12 @@ So the audit's job is a counting exercise before it is a design exercise: enumer
 **What is NOT in question and must not be re-litigated.** The documented-residual route for criterion 3 is accepted by two consecutive independent reviewers. No new reporting surface is required for it. The containment-executor residual under criterion 4 is settled. Criteria 2, 4, 5, 6 and 7 remain satisfied.
 
 **This is the same method that cleared the wave 54-55 deadlock**, where criterion 3 named an authenticated control-plane channel that did not exist. That audit was right, and the proof is that the structural blocker has not reappeared in either verdict since. Apply it to criterion 1's state space now rather than after a seventh.
+
+## WAVE 58 DID NOT START THIS. THE AUDIT IS STILL THE NEXT ACTION - 2026-08-22
+
+Wave 58 spent its pool on the agent-core extraction and never reached this lane, so no criterion-1 satisfiability verdict exists. **Nothing about the audit boundary recorded on 2026-08-21 has changed and none of it needs re-deriving.** Carry it forward verbatim: enumerate the histories criterion 1 must separate against the states the permitted local surface can represent, return one of the three outcomes, say plainly if the Medium is structurally unsatisfiable given the ephemeral status store and the frozen no-persistence rule, and fix the Low regardless.
+
+This is now the **highest-value unstarted item on either board**, because it is the only one that can retire a four-wave review loop rather than add code. Sequence it early enough that the SwiftPM mutex does not squeeze it out again.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

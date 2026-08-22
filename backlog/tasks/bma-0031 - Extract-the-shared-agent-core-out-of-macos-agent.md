@@ -4,7 +4,7 @@ title: Extract the shared agent core out of macos-agent
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-21 20:47'
+updated_date: '2026-08-22 07:16'
 labels:
   - v2
 milestone: m-2
@@ -147,6 +147,26 @@ The policy matchers are plain substring/line matchers over `ci.yml`, so **a COMM
 Also note the mirror path embeds the FULL 40-character revision in the workflow, so an agent-core repin edits every occurrence - count with `rg --hidden -io`, never `-c`.
 
 WAVE 58 PARTIAL: agent-core extraction landed and was pushed at 9b9acf8; annotated v0.1.0 points exactly to that extraction commit. The core gate passed with 25 inventory tests, 4 build-variant tests, Linux-neutral target builds and production build. Three CodeRabbit reviews completed; valid portability/false-pass findings were fixed. macos-agent remains clean and unrepinned after the implementation lane twice stopped making observable progress. Resume with the already-granted macOS path ledger from the Wave 58 goal: add immutable v0.1.0 agent-core dependency while retaining the direct protocol pin, reproduce the deploy-key checkout/HEAD assertion/file mirror in all required workflows, update CI secret-count mutation policy without naming token literals in comments, remove the extracted local source/test/fixture/scripts, prove the direct protocol revision equals the revision embedded in v0.1.0, recount 42 occurrences, run Scripts/check.sh, CodeRabbit, push, and obtain exact-head green CI. BMA-0031 test release was unused because no macOS product bytes changed.
+
+## WAVE 58 VERIFIED, AND THE REMAINING WORK IS FROZEN HERE - 2026-08-22
+
+Independently checked against the live trees, not taken from the report:
+- agent-core `main` = `9b9acf8` on the remote; annotated tag `v0.1.0` (`bff300f`) dereferences to exactly `9b9acf8`. Both pushed.
+- The extraction is real: four sources, three tests, the krb5 fixture, two Linux-neutral build scripts, gate and policy scripts, manifest and resolution.
+- macos-agent `main` = `567a982`, clean, and **still unrepinned** - it retains its own copies of the extracted targets.
+- Partial repin preserved at `d756341` on pushed branch `wip/wave58-agent-core-repin`: one file, Package.swift, +12/-18.
+- Direct protocol occurrence count is still **42**.
+- **`ci.yml` contains exactly three secret references, all `BREWMDM_PROTOCOL_DEPLOY_KEY`.** The provisioned agent-core deploy-key secret is still unwired. That is the bulk of the remaining work, not the manifest edit.
+
+**THE WIP's REMOVAL OF `.define("BREWMDM_PROTOCOL_REVISION_<sha>")` FROM macos-agent IS CORRECT. DO NOT RESTORE IT.** That define exists to satisfy the `#if` / `#error` pair in `Sources/BrewMDMBuild/BrewMDMAgentBuild.swift`, and BrewMDMBuild now lives in agent-core, whose own `Package.swift:13` carries the define. The compile-time guard is intact on the correct side of the boundary. Restoring it in macos-agent would define a symbol no macos-agent target reads.
+
+**But that leaves the equality lock with nothing enforcing it, and this is the seam to freeze before writing.** The lock - each product's direct protocol pin EQUALS the revision embedded in its selected core release - is currently prose in this task and in docs/dependency-pinning.md. Nothing fails if the two drift. A manifest cannot check it: macos-agent's `Package.swift` cannot read the core's compiled define at manifest-resolution time.
+
+**Frozen mechanism, so this does not become a fifth design park.** macos-agent passes its own `protocolRevision` literal through as a define on one macos-agent target, and a single macos-agent unit test asserts that value equals `BrewMDMAgentBuild.compiledProtocolRevision` from the core. Two lines plus one assertion. Do NOT build a manifest parser, a generator, or a script that greps two repositories - a wave 58 CodeRabbit finding asking for a general Swift manifest parser was correctly dismissed as outside the mechanical extraction, and this is the same trap.
+
+**Remaining ledger, all already granted:** Package.swift, Package.resolved, .github/workflows/ci.yml, Scripts/check-ci-policy.sh, Scripts/check-ci-policy.test.sh, Scripts/build-linux-neutral.sh, Scripts/linux-neutral-targets.txt, docs/architecture.md, deletion of the four extracted sources, three tests and the fixture, and one new equality-lock test.
+
+The two `check-ci-policy.sh` traps recorded on 2026-08-21 still apply verbatim to wiring the second deploy key: update the expected secret-reference set, keep the mutation suite failing as designed, and describe tokens rather than quoting them anywhere in the file including comments.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
