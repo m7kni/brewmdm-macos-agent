@@ -39,11 +39,18 @@ test "$count" -eq 1 || fail "expected exactly one occurrence of 'url: \"$url\"' 
 count=$(grep -Fc 'revision: protocolRevision' "$manifest" || true)
 test "$count" -eq 1 || fail "expected exactly one occurrence of 'revision: protocolRevision' in $manifest, found $count"
 
+count=$(grep -Fc '.define("BREWMDM_PROTOCOL_REVISION_\(protocolRevision)")' "$manifest" || true)
+test "$count" -eq 1 || fail "expected exactly one interpolated '.define(\"BREWMDM_PROTOCOL_REVISION_\\(protocolRevision)\")' in $manifest, found $count"
+
+if grep -Eq 'BREWMDM_PROTOCOL_REVISION_[0-9a-f]{40}' "$manifest"; then
+  fail "found a hard-coded protocol revision in a BREWMDM_PROTOCOL_REVISION_ define in $manifest; it must interpolate \\(protocolRevision) so a repin cannot silently leave it behind"
+fi
+
 count=$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest" || true)
-test "$count" -eq 26 || fail "expected exactly 26 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"protocol\")' in $manifest, found $count"
+test "$count" -eq 23 || fail "expected exactly 23 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"protocol\")' in $manifest, found $count"
 
 count=$(grep -Fc '.package(' "$manifest" || true)
-test "$count" -eq 1 || fail "expected exactly one '.package(' declaration in $manifest, found $count"
+test "$count" -eq 2 || fail "expected exactly two '.package(' declarations in $manifest, found $count"
 
 if grep -Eq 'branch:|from:|exact:|\.upToNext|\.range' "$manifest"; then
   fail "found a mutable version selector (branch:/from:/exact:/.upToNext.../.range...) in $manifest; the protocol dependency must be pinned by revision: only"

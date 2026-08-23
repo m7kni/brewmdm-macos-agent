@@ -11,6 +11,7 @@ workflow=$1
 test -f "$workflow" || fail
 
 revision='1b8999df67e7f45f3a2b829b042a6509a9a9949d'
+core_revision='5918583c2af48faa49faf180d95ed2aca39335af'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
 reclaim_disk_step='        run: Scripts/reclaim-ci-disk.sh'
@@ -36,22 +37,31 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-pool')" -eq 1 || fail
 test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 10')" -eq 1 || fail
-test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 10 || fail
+test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 13 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          ref: $core_revision" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 6 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          path: .private-dependencies/agent-core-$core_revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 3 || fail
-test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 3 || fail
-test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 10 || fail
+test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 6 || fail
+test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 6 || fail
+test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 13 || fail
 test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 4 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 4 || fail
+test "$(grep -Fxc "            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \\" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 3 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-agent-core')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}')" -eq 1 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Resolve stable SwiftPM scratch path' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Reclaim named runner disk and preflight capacity' "$workflow")" -eq 3 || fail
@@ -95,12 +105,18 @@ test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disab
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'test_package_root="$temporary_root/test-variant-package"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'swiftpm_config="$temporary_root/swiftpm-config"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --original https://github.com/brewmdm/protocol.git \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    --scratch-path "$test_build_root" show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --package-path "$test_package_root" --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fxc '    --package-path "$test_package_root" --scratch-path "$test_build_root" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'protocol_revision=$(git -C "$("$repo_root/Scripts/resolve-protocol-root.sh")" rev-parse HEAD)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
 if grep -F '.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json' "$package_skeleton" >/dev/null; then fail; fi

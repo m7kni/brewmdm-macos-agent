@@ -46,9 +46,6 @@ expect_failure daemon-loses-settings "$temporary_root/Package.swift"
 mutate endpoint-update-loses-settings 's/name: "BrewMDMEndpointUpdate",\n            dependencies: endpointUpdateDependencies,\n            swiftSettings: variantSwiftSettings/name: "BrewMDMEndpointUpdate",\n            dependencies: endpointUpdateDependencies/'
 expect_failure endpoint-update-loses-settings "$temporary_root/Package.swift"
 
-mutate build-target-renamed 's/name: "BrewMDMBuild"/name: "BrewMDMBuildRenamed"/'
-expect_failure build-target-renamed "$temporary_root/Package.swift"
-
 expect_failure missing-manifest "$temporary_root/absent-manifest.swift"
 
 # The artifact half, against whatever daemon is already built. Its variant is

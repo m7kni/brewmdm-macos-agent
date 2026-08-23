@@ -51,6 +51,18 @@ perl -0pi -e 's/BrewMDMProtocol/BrewMDMProtocolMutable/' "$temporary_root/Packag
 expect_failure changed-product "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
+perl -0pi -e 's/BREWMDM_PROTOCOL_REVISION_\\\(protocolRevision\)/BREWMDM_PROTOCOL_REVISION_1b8999df67e7f45f3a2b829b042a6509a9a9949d/' "$temporary_root/Package.swift"
+expect_failure hard-coded-revision-define "$temporary_root/Package.swift" "$repo_root/Package.resolved"
+
+cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
+perl -0pi -e 's/BREWMDM_PROTOCOL_REVISION_\\\(protocolRevision\)/BREWMDM_PROTOCOL_REVISION_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
+expect_failure drifted-revision-define "$temporary_root/Package.swift" "$repo_root/Package.resolved"
+
+cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
+perl -0pi -e 's/^.*BREWMDM_PROTOCOL_REVISION_.*\n//m' "$temporary_root/Package.swift"
+expect_failure missing-revision-define "$temporary_root/Package.swift" "$repo_root/Package.resolved"
+
+cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
 perl -0pi -e 's/revision: protocolRevision/branch: "main"/' "$temporary_root/Package.swift"
 expect_failure mutable-branch "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 

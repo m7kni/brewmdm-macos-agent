@@ -68,6 +68,17 @@ perl -0pi -e \
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's/5918583c2af48faa49faf180d95ed2aca39335af/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
+    "$temporary_root/workflow.yml"
+expect_failure changed-core-revision "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/BREWMDM_AGENT_CORE_DEPLOY_KEY/BREWMDM_PROTOCOL_DEPLOY_KEY/' \
+    "$temporary_root/workflow.yml"
+expect_failure reused-protocol-key-for-core "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/          fetch-depth: 0\n//' "$temporary_root/workflow.yml"
 expect_failure shallow-protocol-checkout "$temporary_root/workflow.yml" "$packager"
 

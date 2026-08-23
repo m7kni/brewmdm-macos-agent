@@ -107,13 +107,29 @@ jobs:
           ssh-strict: true
           persist-credentials: false
 
-      - name: Configure immutable protocol mirror
+      - name: Check out private agent-core dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: m7kni/brewmdm-agent-core
+          ref: 5918583c2af48faa49faf180d95ed2aca39335af
+          fetch-depth: 0
+          path: .private-dependencies/agent-core-5918583c2af48faa49faf180d95ed2aca39335af
+          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+
+      - name: Configure immutable private dependency mirrors
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d" rev-parse HEAD)" = \
             '1b8999df67e7f45f3a2b829b042a6509a9a9949d'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d"
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-5918583c2af48faa49faf180d95ed2aca39335af" rev-parse HEAD)" = \
+            '5918583c2af48faa49faf180d95ed2aca39335af'
+          swift package config set-mirror \
+            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-5918583c2af48faa49faf180d95ed2aca39335af"
 
       # Before the gate, the build and the notarisation, because a window that
       # cannot match the fleet is only discoverable once a real endpoint has

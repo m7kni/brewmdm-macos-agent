@@ -5,12 +5,13 @@ import Foundation
 import XCTest
 
 final class HomebrewInventoryCollectorTests: XCTestCase {
-    func testCollectKeepsTheCapturedKrb5RecordAndFlagsItsOverBoundLicence() async throws {
-        let capture = try Data(
-            contentsOf: URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("BrewMDMInventoryCoreTests/Fixtures/krb5-macos-arm64.json")
+    func testCollectKeepsAnOverBoundLicenceRecordAfterCoreExtraction() async throws {
+        // The extracted core retains the captured krb5 fixture and its decoder-level
+        // regression. This product-side test needs only the collector seam, so keep
+        // its input local instead of reaching into another package's test directory.
+        let overBoundLicense = "BSD-2-Clause AND BSD-2-Clause-first-lines AND BSD-3-Clause AND BSD-4-Clause AND Brian-Gladman-2-Clause AND CMU-Mach-nodoc AND FSFULLRWD AND HPND AND HPND-export2-US AND HPND-export-US AND HPND-export-US-acknowledgement AND HPND-export-US-modify AND ISC AND MIT AND MIT-CMU AND OLDAP-2.8 AND OpenVision AND (BSD-2-Clause OR GPL-2.0-or-later)"
+        let capture = Data(
+            #"{"formulae":[{"name":"krb5","tap":"homebrew/core","installed":[{"version":"1.22.2","installed_on_request":false}],"linked_keg":null,"keg_only":true,"pinned":false,"outdated":false,"license":"\#(overBoundLicense)"}],"casks":[]}"#.utf8
         )
         let runner = RecordingRunner(
             results: [

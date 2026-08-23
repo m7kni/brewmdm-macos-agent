@@ -15,6 +15,7 @@ test -f "$packager" || fail
 test -f "$preinstall" || fail
 
 protocol_revision='1b8999df67e7f45f3a2b829b042a6509a9a9949d'
+core_revision='5918583c2af48faa49faf180d95ed2aca39335af'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
@@ -76,37 +77,44 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # too, so it says nothing about signing capability.
 test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 1 || fail
 
-test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 2 || fail
+test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 3 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
 # Two uses: the shared Apple material, and the production-only release key from
 # its own path. Both pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
-# Exactly five pinned actions: two checkout, one upload-artifact, two bao-secret.
+# Exactly six pinned actions: three checkout, one upload-artifact, two bao-secret.
 # This is the supply-chain bound on a job that holds the Apple signing identity;
 # raising it is a deliberate decision, not a convenience.
-test "$(grep -Fc 'uses:' "$workflow")" -eq 5 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 6 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
 # Both secret reads stay off the tailnet join path; this runner is already on it.
 test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          ref: $core_revision" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$protocol_revision" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          path: .private-dependencies/agent-core-$core_revision" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          BREWMDM_CONTAINMENT_RUNTIME_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/homebrew-containment-runtime-limits.v1.json\" \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail
 
-# Exactly ONE repository secret may appear, and it must be the protocol deploy
-# key: actions/checkout needs it before any step could fetch it, and ci.yml
-# holds the same key, so duplicating it into OpenBao would put one credential in
-# two stores. Every other secret moved to OpenBao and must NOT come back --
+# Exactly TWO repository secrets may appear, and they must be the two scoped
+# read-only dependency deploy keys: actions/checkout needs them before any step
+# could fetch them, and ci.yml holds the same keys, so duplicating them into
+# OpenBao would put one credential in two stores. Every other secret moved to OpenBao and must NOT come back --
 # a reintroduced `${{ secrets.X }}` fails here.
-test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 1 || fail
+test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 2 || fail
 for secret in \
     BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \
     BREWMDM_SIGNING_CERTIFICATES_PASSWORD \

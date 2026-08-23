@@ -190,7 +190,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_
 
 protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}
 protocol_checkout=$(CDPATH= cd -- "$protocol_checkout" && pwd -P)
-protocol_revision=$(/usr/bin/plutil -extract pins.0.state.revision raw -o - "$repo_root/Package.resolved")
+protocol_revision=$(git -C "$("$repo_root/Scripts/resolve-protocol-root.sh")" rev-parse HEAD)
 if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
     echo "resolved protocol checkout revision does not match Package.resolved" >&2
     exit 1
@@ -210,15 +210,21 @@ done
 # compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
 # object to differ byte-for-byte before asking the packager to reject it.
 test_build_root="$temporary_root/test-variant-build"
+test_package_root="$temporary_root/test-variant-package"
 swiftpm_config="$temporary_root/swiftpm-config"
-/bin/mkdir -p "$swiftpm_config"
+/bin/mkdir -p "$swiftpm_config" "$test_package_root"
+/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"
+/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"
+/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"
 /usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
     --original https://github.com/brewmdm/protocol.git \
     --mirror "file://$protocol_checkout"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --config-path "$swiftpm_config" --scratch-path "$test_build_root" -c release
+    --package-path "$test_package_root" --config-path "$swiftpm_config" \
+    --scratch-path "$test_build_root" -c release
 test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --config-path "$swiftpm_config" --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
+    --package-path "$test_package_root" --config-path "$swiftpm_config" \
+    --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
 if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
     echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2
     exit 1
@@ -226,7 +232,8 @@ fi
 
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \
-    --scratch-path "$test_build_root" show-dependencies --format json > "$protocol_dependency_graph"
+    --package-path "$test_package_root" --scratch-path "$test_build_root" \
+    show-dependencies --format json > "$protocol_dependency_graph"
 test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
 test_protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
 if [ "$(git -C "$test_protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
