@@ -1,0 +1,39 @@
+name: Trigger documentation sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "docs.toml"
+  workflow_dispatch:
+
+concurrency:
+  group: docs-sync-${{ github.repository }}
+  cancel-in-progress: true
+
+jobs:
+  trigger-sync:
+    runs-on: arc-arm64
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Mint scoped docs-sync token
+        id: token
+        uses: rknightion/.github/.github/actions/broker-token@1e0f45bfdc28163f4e3ae99a7d497638ac6d9223 # v1.7.0
+        with:
+          permission-set: brewmdm-docs-sync
+          role: brewmdm-docs-sync-macos-agent
+          join-tailnet: "false"
+          resolve-via: openbao.tailscale.svc.cluster.local
+
+      - name: Trigger hub rebuild
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
+        with:
+          token: ${{ steps.token.outputs.token }}
+          repository: m7kni/brewmdm-docs
+          event-type: docs-update
+          client-payload: '{"repository": "brewmdm-macos-agent"}'
