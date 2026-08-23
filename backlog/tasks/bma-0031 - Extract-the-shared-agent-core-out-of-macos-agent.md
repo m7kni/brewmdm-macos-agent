@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-22 23:26'
+updated_date: '2026-08-23 11:01'
 labels:
   - v2
 milestone: m-2
@@ -188,6 +188,14 @@ Wave 59's diagnosis is accepted: SwiftPM refuses `exact: "0.1.0"` because a stab
 Everything else the wave 59 lane built stands and must be recovered rather than rewritten. **WIP is complete and pushed at `962bef6` on `wip/wave59-agent-core-repin-blocked`**: 18 files, +134/-1796, carrying the equality-lock test, the three-job private checkout and immutable mirror wiring, the CI policy update with its mutation suite passing, and the removal of the four extracted sources, three tests and the krb5 fixture. **Change the package requirement, keep the rest.**
 
 WAVE 60 PARK. Rebased wave 59 WIP and applied revision: v0.1.0 plus regenerated resolution at SHA 9b9acf8ad4e49bac57d4af217cc3ec7c055f82cb. CI policy passed, 29/29 mutations failed as intended, protocol count 42. Full gate exposed defects already in 962bef6: stale local BrewMDMBuild/BrewMDMInventoryCore dependencies after target removal; package policy expects 26 protocol product references and one package while manifest has 23 and two; a test target imports removed BrewMDMBuild. Repair exceeds the frozen one-line/do-not-rewrite boundary. Preserved at pushed wip/wave60-agent-core-repin-parked commit 6beebf7. CodeRabbit completed zero findings after one uncaptured no-complete invocation. No exact-head CI or release dispatch; the declared release is unused for this exact gate failure.
+
+DECISION 1A -- Rob, 2026-08-23. Repair scope on the preserved WIP is authorised, NARROW. Repair only what blocks the package gate on wip/wave60-agent-core-repin-parked at 6beebf7: dependencies pointing at targets the extraction removed, and stale package-policy occurrence counts. Rebase onto current main; do NOT rewrite the WIP and do NOT redesign the extraction. Option B (abandon the WIP and redesign) was REJECTED -- nothing has shown the extraction design to be wrong, and the repin itself already proved out: 29/29 mutations rejected, three CI mirror assertions on the full SHA rather than the movable tag, protocol occurrence count 42.
+
+CORE COORDINATE CHANGED TO v0.1.1 -- Rob, 2026-08-23. v0.1.0 (9b9acf8) is SUPERSEDED and must not be selected. It stays published and immutable; no retag, no move, no delete. The product now selects revision: "v0.1.1", which dereferences to 5918583, and every CI mirror assertion pins the 40-character SHA 5918583 rather than 9b9acf8ad4e49bac57d4af217cc3ec7c055f82cb or any tag string. The WIP at 6beebf7 pins the OLD SHA throughout, so that repin is part of the narrow repair, not separate from it.
+
+Why v0.1.0 was superseded: c495786 fixed a latent manifest defect it had frozen. Package.swift retyped the protocol SHA into the BREWMDM_PROTOCOL_REVISION_ define instead of interpolating protocolRevision, so repinning the dependency alone built clean while compiledProtocolRevision reported the OLD revision. The define now interpolates, and Scripts/check-package-policy.sh rejects a hard-coded, drifted or missing define with three negative fixtures in its .test.sh. v0.1.0 had no landed consumer when it was superseded, so no repin cycle is owed. See brewmdm-agent-core/docs/dependency-pinning.md, updated 5918583.
+
+macos-agent carries the IDENTICAL define defect at Package.swift:13 and Sources/BrewMDMBuild/BrewMDMAgentBuild.swift:44. It was deliberately NOT fixed on main: the WIP rewrites that manifest and deletes that source file outright, so a main-side fix would only conflict. Whichever manifest survives this repair must interpolate, not retype.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-22 23:26'
+updated_date: '2026-08-23 11:01'
 labels:
   - endpoint
   - containment
@@ -205,6 +205,10 @@ WAVE 59 STATE-SPACE AUDIT. Verdict: outcome 3 — criterion 1 fits only by addin
 **The design must state which specific colliding histories the new state separates, and which - if any - it still cannot.** Outcome 3 said criterion 1 fits *only by* adding a state; it did not say one state is sufficient for every history. If the enumeration shows a second state is needed, say so in the design rather than discovering it in the fourth review.
 
 WAVE 60 DESIGN COMPLETE, IMPLEMENTATION DEFERRED. Added docs/endpoint-log-status-persistence-design.md for the authorised new-state and durable endpoint-state surface. Initial SECURITY review BLOCKed C0/H1/M1/L1; design-only repair resolved all findings. Fresh review at SHA-256 2cf37603dc6f1084e1d3bbdcc1f797abc034a387b613a42e987ca06c37f2d30a returned PASS C0/H0/M0/L0. Concrete release coordinate P and rollback floor F must be frozen before later implementation. No production implementation or Swift build; CodeRabbit correctly skipped.
+
+DECISION 2A -- Rob, 2026-08-23. The implementation wave selects release coordinate P and rollback floor F from the endpoint-update release ledger in docs/endpoint-update-release.md at the time it starts, BEFORE writing code. Option B (freeze explicit P and F values now) was REJECTED -- values frozen now go stale against a ledger that moves, and rollback_floor is a monotonic counter whose only durable home is that table.
+
+The reviewed design is landed and is NOT re-litigable: docs/endpoint-log-status-persistence-design.md at 8df6a91, repaired digest 2cf37603dc6f1084e1d3bbdcc1f797abc034a387b613a42e987ca06c37f2d30a, independent verdict PASS C0/H0/M0/L0. Build on it. Implementation remains deferred until a wave commissions it with P and F read from the ledger.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
