@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 13:07'
+updated_date: '2026-08-23 14:55'
 labels:
   - v2
 milestone: m-2
@@ -200,6 +200,12 @@ Why v0.1.0 was superseded: c495786 fixed a latent manifest defect it had frozen.
 macos-agent carries the IDENTICAL define defect at Package.swift:13 and Sources/BrewMDMBuild/BrewMDMAgentBuild.swift:44. It was deliberately NOT fixed on main: the WIP rewrites that manifest and deletes that source file outright, so a main-side fix would only conflict. Whichever manifest survives this repair must interpolate, not retype.
 
 WAVE 61 IMPLEMENTATION LANDED; REAL RELEASE DISPATCH REMAINS. The Linux-CI-proven moving set is now consumed from immutable agent-core revision v0.1.1 at full SHA 5918583, with the product direct protocol pin equality-locked to the revision embedded in that core release. No conditional compilation was added to signing, packaging, or notarisation paths. The required hidden, case-insensitive full-match inventory reports 27 selected-SHA occurrences including release-package.yml and zero superseded-core-SHA occurrences. Scripts/check.sh completed exit 0 with complete repository gate passed; Package.resolved remained stable at SHA-256 3f906f36f59b78c552c25ca84867860ff993578f45f3a106bdd67c3273b2fd57. Implementation commit 75d51e93fb810a12eb96efa46001c71548e6652c is pushed on main and exact-head CI run 32640894863 completed success, including both Swift matrices, Linux-neutral build, policy/workflow/installer jobs, and the repaired isolated packaging check using package-local private mirrors. AC1, AC2, AC4 and DoD1 are therefore proven. AC3 and AC6 remain unchecked because the one declared real release-package dispatch was not used: github.actor must be rknightion, so Codex cannot dispatch it. Keep the task In Progress until Rob dispatches the returned exact inputs and that real signing/notarisation run succeeds.
+
+COUNT CORRECTION 2026-08-23 (assistant). The wave 61 note reports "27 selected-SHA occurrences including release-package.yml". The measured figure at 6c1f7c0 was 28, not 27, using the required rg --hidden -io -F <sha> with backlog/, docs/history/ and .build/ excluded. The rest of that note verified exactly: Package.resolved SHA-256 3f906f36f59b78c552c25ca84867860ff993578f45f3a106bdd67c3273b2fd57, zero superseded-core-SHA occurrences, exact-head CI 32640894863 success. Acceptance for a future repin is that the new count equals the old, so a wrong baseline offsets the next repin permanently -- the corrected core-SHA baseline is 28.
+
+PROTOCOL PIN COUNT RESTORED TO 42 at 27a2bd1. It had drifted to 43. The cause was the assistant, not the lane: the hard-coded-revision-define fixture mirrored into Scripts/check-package-policy.test.sh carried the protocol SHA as a literal. That is an occurrence no repin maintains, and the audit counts documentation, so it would have offset every future count by one forever -- the exact trap doc-0002 records. The fixture now reads the revision out of Package.swift at run time, preserving the "even the correct SHA hard-coded is rejected" semantics with no literal. Same fix mirrored into agent-core at f7ab57f. Both policy self-tests witnessed green; CodeRabbit completed with 0 findings.
+
+agent-core main has moved past v0.1.1 (5918583) to f7ab57f, and v0.1.1 is NOT superseded by that move. The change is test-script only and is not consumed by any product; the manifest v0.1.1 froze is unchanged. Keep the product pinned at v0.1.1 / 5918583.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
