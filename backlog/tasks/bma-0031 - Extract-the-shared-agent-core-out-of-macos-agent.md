@@ -1,11 +1,11 @@
 ---
 id: BMA-0031
 title: Extract the shared agent core out of macos-agent
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 11:01'
+updated_date: '2026-08-23 11:14'
 labels:
   - v2
 milestone: m-2
@@ -64,6 +64,8 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 59: integrate pushed Package.swift WIP d756341 onto current main; retain the direct protocol pin and equality-lock it to agent-core v0.1.0 with the frozen one-target define plus one assertion; wire read-only deploy-key checkout, immutable HEAD assertion and file mirror for agent-core in all three building CI jobs; update CI policy and mutations; remove the extracted source/test/fixture and Linux-neutral local boundary; run the full local gate, CodeRabbit, exact-head CI and the declared test release.
+
+Wave 61: recover and rebase pushed WIP 6beebf7; apply only the authorised narrow stale-target dependency and package-policy count repairs; repin the core coordinate to revision v0.1.1 with immutable SHA assertions at 5918583 and interpolation guard; run focused checks and return the uncommitted file set to root for full gate, CodeRabbit, explicit-path commit/push, exact-head CI, and declared test-release inputs.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
