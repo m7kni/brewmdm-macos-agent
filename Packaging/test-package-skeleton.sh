@@ -206,6 +206,31 @@ do
     fi
 done
 
+# A clean local run creates the default checkout in the production build above.
+# CI supplies the already-verified private checkout explicitly so this second,
+# isolated SwiftPM configuration never needs credentials or network access.
+agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-"$repo_root/.build/checkouts/brewmdm-agent-core"}
+agent_core_checkout=$(CDPATH= cd -- "$agent_core_checkout" && pwd -P)
+pin_count=$(/usr/bin/plutil -extract pins raw -o - "$repo_root/Package.resolved")
+agent_core_count=0
+agent_core_revision=
+pin_index=0
+while test "$pin_index" -lt "$pin_count"; do
+    if test "$(/usr/bin/plutil -extract "pins.$pin_index.identity" raw -o - "$repo_root/Package.resolved")" = brewmdm-agent-core; then
+        agent_core_count=$((agent_core_count + 1))
+        agent_core_revision=$(/usr/bin/plutil -extract "pins.$pin_index.state.revision" raw -o - "$repo_root/Package.resolved")
+    fi
+    pin_index=$((pin_index + 1))
+done
+if test "$agent_core_count" -ne 1; then
+    echo "Package.resolved must select exactly one agent-core revision" >&2
+    exit 1
+fi
+if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then
+    echo "agent-core checkout revision does not match Package.resolved" >&2
+    exit 1
+fi
+
 # Build the opposite variant under a separate scratch path. This is a real
 # compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
 # object to differ byte-for-byte before asking the packager to reject it.
@@ -219,6 +244,9 @@ swiftpm_config="$temporary_root/swiftpm-config"
 /usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
     --original https://github.com/brewmdm/protocol.git \
     --mirror "file://$protocol_checkout"
+/usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
+    --original https://github.com/m7kni/brewmdm-agent-core.git \
+    --mirror "file://$agent_core_checkout"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --package-path "$test_package_root" --config-path "$swiftpm_config" \
     --scratch-path "$test_build_root" -c release

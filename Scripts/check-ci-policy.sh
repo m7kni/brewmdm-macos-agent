@@ -105,6 +105,7 @@ test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disab
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-"$repo_root/.build/checkouts/brewmdm-agent-core"}' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'test_package_root="$temporary_root/test-variant-package"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'swiftpm_config="$temporary_root/swiftpm-config"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"' "$package_skeleton")" -eq 1 || fail
@@ -112,15 +113,19 @@ test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"'
 test "$(grep -Fxc '/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --original https://github.com/brewmdm/protocol.git \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --original https://github.com/m7kni/brewmdm-agent-core.git \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --mirror "file://$agent_core_checkout"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --package-path "$test_package_root" --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 2 || fail
 test "$(grep -Fxc '    --package-path "$test_package_root" --scratch-path "$test_build_root" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_revision=$(git -C "$("$repo_root/Scripts/resolve-protocol-root.sh")" rev-parse HEAD)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc 'if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
 if grep -F '.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json' "$package_skeleton" >/dev/null; then fail; fi
 test "$(grep -Fxc "          BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" Packaging/test-release-metadata.sh" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          BREWMDM_AGENT_CORE_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\" Packaging/test-package-skeleton.sh" "$workflow")" -eq 1 || fail
 
 assert_reclaim_before() {
   section_start=$1

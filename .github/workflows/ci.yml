@@ -274,7 +274,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          Packaging/test-package-skeleton.sh
+          BREWMDM_AGENT_CORE_ROOT="$GITHUB_WORKSPACE/.private-dependencies/agent-core-5918583c2af48faa49faf180d95ed2aca39335af" Packaging/test-package-skeleton.sh
           BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d" Packaging/test-release-metadata.sh
 
   swift-test:

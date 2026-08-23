@@ -143,4 +143,8 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 10/$1 5/' "$temporary_root/ci.yml"
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^          BREWMDM_AGENT_CORE_ROOT=.* Packaging\/test-package-skeleton\.sh$/          Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
+expect_failure missing-package-skeleton-agent-core-root "$temporary_root/ci.yml"
+
 echo 'private dependency CI policy tests passed'
