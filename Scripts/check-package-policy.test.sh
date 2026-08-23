@@ -50,8 +50,13 @@ cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
 perl -0pi -e 's/BrewMDMProtocol/BrewMDMProtocolMutable/' "$temporary_root/Package.swift"
 expect_failure changed-product "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
+# The SHA is read out of the manifest rather than written literally: a literal
+# would be an occurrence the repin procedure never maintains, and the pin audit
+# counts documentation, so it would offset every future count by one forever.
+pinned_revision=$(grep -Eo 'let protocolRevision = "[0-9a-f]{40}"' "$repo_root/Package.swift" | grep -Eo '[0-9a-f]{40}')
+test -n "$pinned_revision"
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
-perl -0pi -e 's/BREWMDM_PROTOCOL_REVISION_\\\(protocolRevision\)/BREWMDM_PROTOCOL_REVISION_1b8999df67e7f45f3a2b829b042a6509a9a9949d/' "$temporary_root/Package.swift"
+perl -0pi -e "s/BREWMDM_PROTOCOL_REVISION_\\\\\\(protocolRevision\\)/BREWMDM_PROTOCOL_REVISION_$pinned_revision/" "$temporary_root/Package.swift"
 expect_failure hard-coded-revision-define "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
