@@ -1,0 +1,67 @@
+# Project-owned documentation settings. The cross-repository hub supplies the
+# generated site configuration, theme, and deployment.
+
+[site]
+name = "BrewMDM macOS agent"
+description = "As-built reference for the BrewMDM macOS endpoint agent, its service components, and its bounded security and delivery contracts."
+keywords = [
+    "macOS endpoint agent",
+    "endpoint management",
+    "Homebrew inventory",
+    "device identity",
+    "endpoint containment",
+    "endpoint updates",
+    "endpoint diagnostics",
+    "Swift",
+]
+
+# Zensical builds every Markdown file under docs/. These files are retained in
+# the source repository for project work, but are not part of the curated site.
+exclude = [
+    "history/**",
+    "superpowers/**",
+    "linux-device-security-and-custody-cell-specification.md",
+    "custom-attribute-script-execution-design.md",
+    "containment-endpoint-log-ingress-journal.md",
+    "containment-endpoint-log-recorder-construction-residual.md",
+    "endpoint-log-streaming.md",
+    "endpoint-log-status-persistence-design.md",
+    "unified-log-persistence-design.md",
+]
+
+[[site.nav]]
+Home = "index.md"
+
+[[site.nav]]
+"Components and boundaries" = [
+    { Architecture = "architecture.md" },
+    { "Device identity" = "device-identity.md" },
+    { "Status companion" = "gui-status-companion.md" },
+]
+
+[[site.nav]]
+"Identity and reporting" = [
+    { Enrollment = "enrollment-transport.md" },
+    { "Inventory reporting" = "reporting-transport.md" },
+]
+
+[[site.nav]]
+Containment = [
+    { "Policy-bound operations" = "architecture.md" },
+    { "Command observation" = "brew-command-path-shim.md" },
+    { "Bounded endpoint-log loss" = "containment-endpoint-log-bounded-loss.md" },
+]
+
+[[site.nav]]
+Updates = [
+    { "Update flow" = "endpoint-update.md" },
+    { "Release windows and dispatch ledger" = "endpoint-update-release.md" },
+]
+
+[[site.nav]]
+"Diagnostics and logging" = [
+    { Diagnostics = "endpoint-diagnostics.md" },
+]
+
+[[site.nav]]
+Operations = "release-runbook.md"
