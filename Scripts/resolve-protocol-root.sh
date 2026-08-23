@@ -26,7 +26,10 @@ trap 'case $- in *e*) echo "resolve-protocol-root: FAILED at line $LINENO: $BASH
 #
 # Resolution is bound to the exact pinned revision, never a glob: a candidate is
 # accepted only when it carries the protocol schema AND, when it is a git
-# checkout, its HEAD equals the pin.
+# checkout, its HEAD equals the pin. The pin itself is read by
+# Scripts/protocol-pinned-revision.sh, which tolerates the mirror-rewritten
+# `protocol-<revision>` identity a revision-named file mirror writes into the
+# lockfile.
 
 if [ "$#" -ne 0 ]; then
     exit 64
@@ -36,32 +39,11 @@ repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 resolved="$repo_root/Package.resolved"
 test -f "$resolved"
 
-pinned_revision=$(
-    /usr/bin/python3 - "$resolved" <<'PYTHON'
-import json
-import sys
-
-document = json.load(open(sys.argv[1]))
-pins = document.get("pins") or document.get("object", {}).get("pins", [])
-revisions = {
-    pin.get("state", {}).get("revision")
-    for pin in pins
-    if pin.get("identity") == "protocol" or pin.get("package") == "protocol"
-}
-revisions.discard(None)
-if len(revisions) != 1:
-    raise SystemExit(1)
-print(revisions.pop())
-PYTHON
-)
-
-case "$pinned_revision" in
-    *[!0-9a-f]* | '')
-        echo 'resolve-protocol-root: Package.resolved has no single hexadecimal protocol revision' >&2
-        exit 1
-        ;;
-esac
-test "${#pinned_revision}" -eq 40
+# Reading the pin lives in Scripts/protocol-pinned-revision.sh, which is the one
+# implementation shared with Packaging/test-package-skeleton.sh. It validates the
+# revision and reports its own named failure, so a lockfile problem is diagnosed
+# once rather than differently by each caller.
+pinned_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$resolved")
 
 protocol_root=''
 for candidate in \

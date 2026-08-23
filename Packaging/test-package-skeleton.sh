@@ -190,7 +190,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :2:BundleOverwriteAction' "$component_
 
 protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}
 protocol_checkout=$(CDPATH= cd -- "$protocol_checkout" && pwd -P)
-protocol_revision=$(git -C "$("$repo_root/Scripts/resolve-protocol-root.sh")" rev-parse HEAD)
+protocol_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$repo_root/Package.resolved")
 if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
     echo "resolved protocol checkout revision does not match Package.resolved" >&2
     exit 1

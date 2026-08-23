@@ -3,6 +3,7 @@ set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 resolver="$repo_root/Scripts/resolve-protocol-root.sh"
+pinned_revision_reader="$repo_root/Scripts/protocol-pinned-revision.sh"
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-resolve-protocol-root.XXXXXX")
 trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 # The resolver reports a `cd`-normalised path, so normalise the fixture root too
@@ -10,6 +11,7 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 temporary_root=$(CDPATH= cd -- "$temporary_root" && pwd)
 
 pinned=1111111111111111111111111111111111111111
+other=2222222222222222222222222222222222222222
 
 # Build a throwaway repository root so the resolver, which derives its own root
 # from its location, can be pointed at fabricated checkout layouts.
@@ -17,6 +19,7 @@ new_fixture() {
     fixture="$temporary_root/$1"
     /bin/mkdir -p "$fixture/Scripts"
     /bin/cp "$resolver" "$fixture/Scripts/resolve-protocol-root.sh"
+    /bin/cp "$pinned_revision_reader" "$fixture/Scripts/protocol-pinned-revision.sh"
     printf '{"pins":[{"identity":"protocol","state":{"revision":"%s"}}],"version":3}\n' \
         "$pinned" > "$fixture/Package.resolved"
 }
@@ -32,6 +35,48 @@ add_checkout "$fixture/.private-dependencies/protocol-$pinned"
 add_checkout "$fixture/.build/checkouts/protocol"
 test "$("$fixture/Scripts/resolve-protocol-root.sh")" \
     = "$fixture/.private-dependencies/protocol-$pinned"
+
+# A file mirror whose directory name embeds the revision makes SwiftPM derive
+# the package identity from that directory, rewriting the lockfile pin to
+# `protocol-<revision>`. It names the same dependency at the same immutable
+# commit, so resolution must survive it. Release run 32653587280 died here: the
+# identity filter matched nothing and the resolver exited 1 having printed
+# nothing, and CI never saw it because CI runs packaging without the mirror.
+new_fixture mirror_identity
+printf '{"pins":[{"identity":"protocol-%s","state":{"revision":"%s"}}],"version":3}\n' \
+    "$pinned" "$pinned" > "$fixture/Package.resolved"
+add_checkout "$fixture/.private-dependencies/protocol-$pinned"
+test "$("$fixture/Scripts/resolve-protocol-root.sh")" \
+    = "$fixture/.private-dependencies/protocol-$pinned"
+
+# The tolerance is anchored, not a prefix glob: an unrelated package whose
+# identity merely starts with "protocol" is not the protocol pin.
+new_fixture unrelated_identity
+printf '{"pins":[{"identity":"protocol-utils","state":{"revision":"%s"}}],"version":3}\n' \
+    "$pinned" > "$fixture/Package.resolved"
+add_checkout "$fixture/.private-dependencies/protocol-$pinned"
+if "$fixture/Scripts/resolve-protocol-root.sh" \
+    > "$temporary_root/unrelated.stdout" 2> "$temporary_root/unrelated.stderr"; then
+    echo 'resolver accepted an unrelated package as the protocol pin' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/unrelated.stdout"
+test -s "$temporary_root/unrelated.stderr"
+
+# Both identity spellings present at DIFFERENT revisions is ambiguous. Widening
+# the match must not turn that into a silent pick of either one.
+new_fixture ambiguous_identity
+printf '{"pins":[{"identity":"protocol","state":{"revision":"%s"}},{"identity":"protocol-%s","state":{"revision":"%s"}}],"version":3}\n' \
+    "$pinned" "$other" "$other" > "$fixture/Package.resolved"
+add_checkout "$fixture/.private-dependencies/protocol-$pinned"
+add_checkout "$fixture/.private-dependencies/protocol-$other"
+if "$fixture/Scripts/resolve-protocol-root.sh" \
+    > "$temporary_root/ambiguous.stdout" 2> "$temporary_root/ambiguous.stderr"; then
+    echo 'resolver accepted a lockfile pinning two protocol revisions' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/ambiguous.stdout"
+test -s "$temporary_root/ambiguous.stderr"
 
 # A checkout carrying the schema at the WRONG revision must not be accepted:
 # silently testing against unpinned protocol schema is the failure this guards.

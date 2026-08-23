@@ -120,7 +120,12 @@ test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-p
 test "$(grep -Fxc '    --package-path "$test_package_root" \' "$package_skeleton")" -eq 2 || fail
 test "$(grep -Fxc '    --scratch-path "$test_build_root" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'protocol_revision=$(git -C "$("$repo_root/Scripts/resolve-protocol-root.sh")" rev-parse HEAD)' "$package_skeleton")" -eq 1 || fail
+# The pinned revision must come out of the committed lockfile, never out of a
+# second resolution of the same checkout -- that compared a value to itself. And
+# the checkout must be resolved exactly once, so BREWMDM_PROTOCOL_ROOT cannot be
+# honoured by one line and ignored by the next (release run 32653587280).
+test "$(grep -Fxc 'protocol_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$repo_root/Package.resolved")' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc '$("$repo_root/Scripts/resolve-protocol-root.sh")' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
