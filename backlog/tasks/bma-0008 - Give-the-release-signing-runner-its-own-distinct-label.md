@@ -4,7 +4,7 @@ title: Give the release-signing runner its own distinct label
 status: Done
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 14:21'
+updated_date: '2026-08-23 18:49'
 labels:
   - ci-infra
   - signing
@@ -124,4 +124,8 @@ without the label as a slot that failed to pick it up.
 The runners are ORG-level, not repo-level. /repos/m7kni/brewmdm-macos-agent/actions/runners returns
 an empty list, which reads exactly like "no runners" -- and it stays empty even mid-job, because
 these are JIT ephemeral registrations. Query the org.
+
+SIGNING ON macmini-1 IS PROVEN 2026-08-23. Release run 32658684424 signed, notarised and stapled successfully on macmini-1 -- steps "Read protected signing material from OpenBao", "Install protected signing material" and "Build, sign, notarise and staple" all green. That is the host which failed in BMA-0039 with "1 certificate imported / 0 valid identities found" for want of the _ghrunner service account and the Apple G2 intermediate in its System keychain. The parity work recorded on this task demonstrably landed; this is the first successful signing run on that machine since, and it was not a deliberate test -- both mbp14 slots were occupied by portie and backlog.md-iOS CI when the release was dispatched, so the scheduler had exactly one place to put it.
+
+STILL OPEN AND UNCHANGED: the OpenBao role binds only runner_environment=self-hosted and refs/heads/main, so the BROKER still cannot distinguish one self-hosted runner from another. Any workflow on any self-hosted runner on main can still request the signing material. The runs-on label narrows which runners this workflow ASKS for; it does not narrow what the broker will HAND OUT. That half is Rob-owned OpenBao work and is the reason this task is not closed by the above.
 <!-- SECTION:NOTES:END -->

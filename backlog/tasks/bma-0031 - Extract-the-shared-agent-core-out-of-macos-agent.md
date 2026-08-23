@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 16:35'
+updated_date: '2026-08-23 18:49'
 labels:
   - v2
 milestone: m-2
@@ -216,6 +216,22 @@ The trigger was the assistant pushing to macos-agent while the release ran: 9718
 RULE, now recorded in docs/endpoint-update-release.md: dispatch a release only when the macOS pool is idle, and land NO commits on macos-agent until it completes. Verify with gh api orgs/m7kni/actions/runners -q ".runners[]|select(.busy==true)|.name" before dispatching.
 
 RE-DISPATCH IS PENDING, NOT ABANDONED. It must be at the then-current head, not b5def04, and the version string must match that head. The declared wave 61 test release is therefore still unused in the sense that matters -- no bytes were produced.
+
+RELEASE SUCCEEDED 2026-08-23. Run 32658684424 from main at 9126801, version 0.3.34-wave61.9126801, 8m33s. Every step green: repository gate, OpenBao signing material, install, build/sign/notarise/staple, artifact upload, and signing-material removal. Artifact brewmdm-macos-agent-test-912680109ed90283d738d3319409a3f1d8a70f49, 17,145,006 bytes. Step 9 (production endpoint-update release key) correctly SKIPPED because build_variant=test. Recorded in docs/endpoint-update-release.md.
+
+This is the declared wave 61 test release, USED. It had been declared and unused across six consecutive waves.
+
+FOUR ATTEMPTS, and the three failures were all real pre-existing defects rather than flakes:
+- 32647213752: swift test hung 5310s and the job hit timeout-minutes: 90, which GitHub reports as "cancelled". Environmental contention. Fixed the DIAGNOSIS by bounding the gate step to 30 minutes.
+- 32653587280: FAILED in 5m46s naming the step -- the bound working as intended. Surfaced that test-package-skeleton compared a resolution against a second resolution of the same path, a tautology whose message promised a check against Package.resolved. Fixed at cf584c7.
+- 32655446203: FAILED at the agent-core block, which hardcoded .build/checkouts/brewmdm-agent-core and matched the pin by exact identity. Neither holds under the release mirrors. Fixed at 9126801.
+- 32658684424: SUCCESS.
+
+Both landed fixes are release-path-only defects that CI structurally could not catch, because CI configures no mirrors for packaging and passes BREWMDM_AGENT_CORE_ROOT explicitly while the release passes nothing. That divergence is now filed as BMA-0043.
+
+SIGNING WORKS ON macmini-1 -- first evidence since BMA-0039, where that host failed with "1 certificate imported / 0 valid identities found" for want of the _ghrunner account and the Apple G2 intermediate. BMA-0008 recorded bringing it to parity; this run proves it. The run landed there because both mbp14 slots were occupied by portie and backlog.md-iOS CI at dispatch time, so the scheduler had exactly one choice.
+
+REMAINING FOR AC3 AND AC6: the package exists and is notarised, but it has NOT been hand-installed on the lab endpoints, so neither criterion is checked yet. Both VMs run 0.3.33-wave49.838568f-test and the floor at 400 admits them.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
