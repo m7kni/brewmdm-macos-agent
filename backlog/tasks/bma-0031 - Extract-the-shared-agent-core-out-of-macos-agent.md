@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 14:55'
+updated_date: '2026-08-23 16:35'
 labels:
   - v2
 milestone: m-2
@@ -206,6 +206,16 @@ COUNT CORRECTION 2026-08-23 (assistant). The wave 61 note reports "27 selected-S
 PROTOCOL PIN COUNT RESTORED TO 42 at 27a2bd1. It had drifted to 43. The cause was the assistant, not the lane: the hard-coded-revision-define fixture mirrored into Scripts/check-package-policy.test.sh carried the protocol SHA as a literal. That is an occurrence no repin maintains, and the audit counts documentation, so it would have offset every future count by one forever -- the exact trap doc-0002 records. The fixture now reads the revision out of Package.swift at run time, preserving the "even the correct SHA hard-coded is rejected" semantics with no literal. Same fix mirrored into agent-core at f7ab57f. Both policy self-tests witnessed green; CodeRabbit completed with 0 findings.
 
 agent-core main has moved past v0.1.1 (5918583) to f7ab57f, and v0.1.1 is NOT superseded by that move. The change is test-script only and is not consumed by any product; the manifest v0.1.1 froze is unchanged. Keep the product pinned at v0.1.1 / 5918583.
+
+RELEASE ATTEMPT 1 PRODUCED NO PACKAGE -- 2026-08-23. Run 32647213752, dispatched at 15:00:56Z from main at b5def04 with version=0.3.34-wave61.b5def04, channel=beta, build_variant=test, window 0.3.33-0.3.34, macOS 26.0-27.9, rollback_floor=400. It ran 90 minutes and GitHub reported conclusion "cancelled". Nobody cancelled it: release-package.yml sets timeout-minutes: 90 and the job hit it inside step 7 "Run complete repository gate". Steps 8-12 -- OpenBao signing material, the production release key, install, build/sign/notarise/staple, and artifact upload -- all show "skipped". No Apple notarisation was submitted and no signing material was ever read, so nothing was consumed and nothing leaked. AC3 and AC6 remain UNPROVEN.
+
+CAUSE, and it is structural rather than a one-off. The release job is runs-on: brewmdm-signing. CI Swift jobs are runs-on: macos-pool. Those labels are NOT disjoint -- every macOS runner in the org carries macos-mbp14, macos-pool, brewmdm-signing, and mbp14-1 and mbp14-2 are two runners on the SAME physical Mac. A release and a CI build therefore land on one machine and block on the SwiftPM mutex, which produces no output at all rather than an error. CI concurrency ci-${{ github.ref }} with cancel-in-progress protects CI runs from each other; the release group protected-package-build only serialises releases against other releases. NOTHING protects a release from CI.
+
+The trigger was the assistant pushing to macos-agent while the release ran: 9718220 at 15:01:31Z started CI on the same pool 35 seconds after the release job began, and 84db8af at 16:30 started another. Both are assistant commits. This was avoidable and the rule was already written in the wave 61 goal ("two concurrent macos-agent builds block silently with no output").
+
+RULE, now recorded in docs/endpoint-update-release.md: dispatch a release only when the macOS pool is idle, and land NO commits on macos-agent until it completes. Verify with gh api orgs/m7kni/actions/runners -q ".runners[]|select(.busy==true)|.name" before dispatching.
+
+RE-DISPATCH IS PENDING, NOT ABANDONED. It must be at the then-current head, not b5def04, and the version string must match that head. The declared wave 61 test release is therefore still unused in the sense that matters -- no bytes were produced.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

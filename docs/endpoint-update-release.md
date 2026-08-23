@@ -126,7 +126,36 @@ leaves no note makes the next one a guess.
 | 2026-08-19 | `0.3.32-wave47.d734713` | 400 | **no package** — both dispatches failed at codesign on a gfmbp VM runner, see BMA-0039 |
 | 2026-08-19 | `0.3.32-wave47.dfe996d` | 400 | dispatched on `macos-host-mbp14` after the runner pin |
 | 2026-08-19 | `0.3.33-wave49.838568f` | 400 | BMA-0040 v4 keyed-binding ceremony. `channel=beta`, `build_variant=test`, window `0.3.32`-`0.3.33`, macOS `26.0`-`27.9`. Run 32307304174 from `main` at `838568f`, notarised and stapled. Hand-installed on both lab endpoints; both re-enrolled onto keyed v4 bindings. Floor deliberately held at 400: a raise buys nothing here and re-enrolment deletes the per-endpoint store anyway. |
-| 2026-08-23 | `0.3.34-wave61.b5def04` | 400 | BMA-0031 shared-core extraction, closing AC3/AC6. `channel=beta`, `build_variant=test`, window `0.3.33`-`0.3.34`, macOS `26.0`-`27.9`. Run 32647213752 from `main` at `b5def04`. Both lab endpoints verified on `0.3.33-wave49.838568f-test` before dispatch, so the floor admits them. Floor held at 400: nothing here needs a raise, and a raise is permanent per endpoint. **Outcome pending at time of writing — update this row.** |
+| 2026-08-23 | `0.3.34-wave61.b5def04` | 400 | BMA-0031 shared-core extraction, closing AC3/AC6. `channel=beta`, `build_variant=test`, window `0.3.33`-`0.3.34`, macOS `26.0`-`27.9`. Run 32647213752 from `main` at `b5def04`. Both lab endpoints verified on `0.3.33-wave49.838568f-test` before dispatch, so the floor admits them. Floor held at 400. **NO PACKAGE — the run hit its 90-minute `timeout-minutes` inside "Run complete repository gate" and GitHub reported it as `cancelled`. Signing and notarisation never started, so no Apple submission was consumed and the floor was never delivered.** Cause: concurrent macOS builds on one physical Mac — see the runner-label note below. |
+
+**Never push to `macos-agent` while a release is running — 2026-08-23.** The
+release job is `runs-on: brewmdm-signing`; CI's Swift jobs are `runs-on:
+macos-pool`. Those are **not disjoint pools**. Every macOS runner carries all
+four labels:
+
+```
+mbp14-1    labels=macos-mbp14,macos-pool,macos-host-mbp14,brewmdm-signing
+mbp14-2    labels=macos-mbp14,macos-pool,macos-host-mbp14,brewmdm-signing
+macmini-1  labels=macos-mbp14,macos-pool,macos-host-macmini,brewmdm-signing
+```
+
+`mbp14-1` and `mbp14-2` are two runners on the **same physical Mac**, so a
+release and a CI build are scheduled onto one machine and then block on the
+SwiftPM mutex — two concurrent `macos-agent` builds block silently with no
+output. The release does not fail; it produces nothing for 90 minutes and is
+then reported `cancelled`, which reads like someone cancelled it.
+
+CI's `concurrency: ci-${{ github.ref }}` with `cancel-in-progress` protects CI
+runs from each other. **Nothing protects a release from CI** — the release's
+own group is `protected-package-build`, which only serialises releases against
+other releases.
+
+So: dispatch a release only when the macOS pool is idle, and land no commits on
+`macos-agent` until it finishes. Check first:
+
+```sh
+gh api orgs/m7kni/actions/runners -q '.runners[]|select(.busy==true)|.name'
+```
 
 Values before 2026-08-19 were not recorded and are not recoverable. Both lab
 endpoints held no floor record when 400 was dispatched, so 400 is the effective
