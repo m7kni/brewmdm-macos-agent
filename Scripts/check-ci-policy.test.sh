@@ -13,13 +13,22 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 expect_failure() {
   name=$1
   workflow=$2
-  if cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow"; then
+  package_skeleton=${3:-}
+  if cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" && \
+      { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; }; then
     echo "policy mutation made no change: $name" >&2
     exit 1
   fi
-  if "$checker" "$workflow" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
-    echo "policy unexpectedly accepted $name" >&2
-    exit 1
+  if test -n "$package_skeleton"; then
+    if "$checker" "$workflow" "$package_skeleton" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
+      echo "policy unexpectedly accepted $name" >&2
+      exit 1
+    fi
+  else
+    if "$checker" "$workflow" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
+      echo "policy unexpectedly accepted $name" >&2
+      exit 1
+    fi
   fi
   test ! -s "$temporary_root/$name.stdout"
   test "$(cat "$temporary_root/$name.stderr")" = 'private dependency CI policy failed'
@@ -144,7 +153,23 @@ perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 10/$1 5/' "$t
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          BREWMDM_AGENT_CORE_ROOT=.* Packaging\/test-package-skeleton\.sh$/          Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
-expect_failure missing-package-skeleton-agent-core-root "$temporary_root/ci.yml"
+perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_AGENT_CORE_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/agent-core-5918583c2af48faa49faf180d95ed2aca39335af" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
+expect_failure ci-only-agent-core-root "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
+expect_failure ci-only-protocol-root "$temporary_root/ci.yml"
+
+# A release-path regression must fail the policy job before CI allocates the
+# signing runner: a plain checkout name cannot resolve a revision-named mirror.
+cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
+perl -0pi -e 's#agent_core_checkout=\$\{BREWMDM_AGENT_CORE_ROOT:-\$\("\$repo_root/Scripts/resolve-agent-core-root\.sh"\)\}#agent_core_checkout=\${BREWMDM_AGENT_CORE_ROOT:-"\$repo_root/.build/checkouts/brewmdm-agent-core"}#' "$temporary_root/test-package-skeleton.sh"
+expect_failure plain-checkout-regression "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
+
+# Likewise, pin matching must remain delegated to the reader that accepts a
+# mirror-rewritten identity, rather than reverting to the canonical spelling.
+cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
+perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$test_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$test_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
+expect_failure plain-identity-regression "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 
 echo 'private dependency CI policy tests passed'

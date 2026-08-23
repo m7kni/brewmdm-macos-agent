@@ -3,9 +3,10 @@ id: BMA-0043
 title: >-
   Prove the release-path gate configuration in CI instead of discovering it in a
   signing dispatch
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-08-23 18:05'
+updated_date: '2026-08-23 21:38'
 labels: []
 dependencies: []
 priority: high
@@ -70,3 +71,9 @@ Candidate directions, none frozen:
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 62: reproduce the release mirror topology inside CI, add a mutation proof that CI rejects a plain-name/plain-identity regression before signing, and preserve the release workflow with no root overrides.
+<!-- SECTION:PLAN:END -->

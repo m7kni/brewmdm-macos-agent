@@ -270,11 +270,14 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-5918583c2af48faa49faf180d95ed2aca39335af"
 
-      - name: Run packaging checks
+      # This uses the same two revision-named mirrors as the release gate. Keep
+      # the packaging gate invocation bare: it must resolve both checkouts and
+      # accept the mirror-rewritten lockfile identities without CI-only roots.
+      - name: Run packaging gate under release mirror topology
         shell: bash
         run: |
           set -euo pipefail
-          BREWMDM_AGENT_CORE_ROOT="$GITHUB_WORKSPACE/.private-dependencies/agent-core-5918583c2af48faa49faf180d95ed2aca39335af" Packaging/test-package-skeleton.sh
+          Packaging/test-package-skeleton.sh
           BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d" Packaging/test-release-metadata.sh
 
   swift-test:
