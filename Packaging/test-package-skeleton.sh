@@ -196,6 +196,17 @@ if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; 
     exit 1
 fi
 
+# Preserve the canonical requirement and resolution before the production build.
+# A file mirror whose checkout directory embeds a revision may rewrite the root
+# lockfile's identities even though it selects the same immutable commits.
+test_build_root="$temporary_root/test-variant-build"
+test_package_root="$temporary_root/test-variant-package"
+swiftpm_config="$temporary_root/swiftpm-config"
+/bin/mkdir -p "$swiftpm_config" "$test_package_root"
+/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"
+/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"
+/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"
+
 BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release
 release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
 for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
@@ -211,14 +222,14 @@ done
 # isolated SwiftPM configuration never needs credentials or network access.
 agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-"$repo_root/.build/checkouts/brewmdm-agent-core"}
 agent_core_checkout=$(CDPATH= cd -- "$agent_core_checkout" && pwd -P)
-pin_count=$(/usr/bin/plutil -extract pins raw -o - "$repo_root/Package.resolved")
+pin_count=$(/usr/bin/plutil -extract pins raw -o - "$test_package_root/Package.resolved")
 agent_core_count=0
 agent_core_revision=
 pin_index=0
 while test "$pin_index" -lt "$pin_count"; do
-    if test "$(/usr/bin/plutil -extract "pins.$pin_index.identity" raw -o - "$repo_root/Package.resolved")" = brewmdm-agent-core; then
+    if test "$(/usr/bin/plutil -extract "pins.$pin_index.identity" raw -o - "$test_package_root/Package.resolved")" = brewmdm-agent-core; then
         agent_core_count=$((agent_core_count + 1))
-        agent_core_revision=$(/usr/bin/plutil -extract "pins.$pin_index.state.revision" raw -o - "$repo_root/Package.resolved")
+        agent_core_revision=$(/usr/bin/plutil -extract "pins.$pin_index.state.revision" raw -o - "$test_package_root/Package.resolved")
     fi
     pin_index=$((pin_index + 1))
 done
@@ -234,13 +245,6 @@ fi
 # Build the opposite variant under a separate scratch path. This is a real
 # compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
 # object to differ byte-for-byte before asking the packager to reject it.
-test_build_root="$temporary_root/test-variant-build"
-test_package_root="$temporary_root/test-variant-package"
-swiftpm_config="$temporary_root/swiftpm-config"
-/bin/mkdir -p "$swiftpm_config" "$test_package_root"
-/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"
-/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"
-/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"
 /usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
     --original https://github.com/brewmdm/protocol.git \
     --mirror "file://$protocol_checkout"
