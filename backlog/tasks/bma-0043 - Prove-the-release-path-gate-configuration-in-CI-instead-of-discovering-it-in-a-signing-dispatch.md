@@ -3,10 +3,10 @@ id: BMA-0043
 title: >-
   Prove the release-path gate configuration in CI instead of discovering it in a
   signing dispatch
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-08-23 18:05'
-updated_date: '2026-08-23 21:38'
+updated_date: '2026-08-23 22:24'
 labels: []
 dependencies: []
 priority: high
@@ -61,15 +61,15 @@ Candidate directions, none frozen:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A CI job proves the packaging gate under the release's exact mirror configuration -- both dependencies mirrored to revision-named paths, no BREWMDM_AGENT_CORE_ROOT and no BREWMDM_PROTOCOL_ROOT override -- and it fails if the gate regresses to assuming a plain checkout name or a plain pin identity
-- [ ] #2 The proof is a real run of the gate against that configuration, not a fixture asserting the configuration exists
-- [ ] #3 A release-path defect of this class introduced deliberately as a mutation is rejected by CI before any signing runner is held, demonstrated rather than asserted
-- [ ] #4 No environment variable is added to release-package.yml to make a gate script pass
+- [x] #1 A CI job proves the packaging gate under the release's exact mirror configuration -- both dependencies mirrored to revision-named paths, no BREWMDM_AGENT_CORE_ROOT and no BREWMDM_PROTOCOL_ROOT override -- and it fails if the gate regresses to assuming a plain checkout name or a plain pin identity
+- [x] #2 The proof is a real run of the gate against that configuration, not a fixture asserting the configuration exists
+- [x] #3 A release-path defect of this class introduced deliberately as a mutation is rejected by CI before any signing runner is held, demonstrated rather than asserted
+- [x] #4 No environment variable is added to release-package.yml to make a gate script pass
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -77,3 +77,15 @@ Candidate directions, none frozen:
 <!-- SECTION:PLAN:BEGIN -->
 Wave 62: reproduce the release mirror topology inside CI, add a mutation proof that CI rejects a plain-name/plain-identity regression before signing, and preserve the release workflow with no root overrides.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 62 integrated acceptance: the CI packaging job now configures both private SwiftPM mirrors at revision-named paths and invokes `Packaging/test-package-skeleton.sh` with no protocol or agent-core root override. `Scripts/check-ci-policy.test.sh` deliberately mutated both the plain-checkout and plain-identity assumptions; each mutation failed, and the restored bytes passed. Focused CI/release policy, shell syntax, actionlint and diff checks passed. CodeRabbit used the m7kni plan and returned no code finding. The integrated `BREWMDM_PROTOCOL_ROOT="$(Scripts/resolve-protocol-root.sh)" Scripts/check.sh` completed with `complete repository gate passed` at source head ffff050. Exact-head GitHub Actions run 32669323294 at ffff050cf7f80406bf3f93858350de993024f686 completed successfully.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Landed 6c8c2a3: CI now runs the real packaging gate under the release mirror topology with neither private-dependency root override, while policy mutations prove that plain checkout-name and plain identity regressions are rejected before a signing runner is held. The release workflow stayed unchanged. Focused policy checks, mutation RED/restored GREEN evidence, integrated Scripts/check.sh and exact-head CI run 32669323294 are green.
+<!-- SECTION:FINAL_SUMMARY:END -->

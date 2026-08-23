@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 18:42'
-updated_date: '2026-08-23 16:30'
+updated_date: '2026-08-23 22:12'
 labels:
   - tap
   - containment
@@ -64,6 +64,8 @@ The wave 29 and wave 30 endpoint attempts were stashed and are now git tags rath
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 34 sixth repair: close the four endpoint findings at the real failure moments with red-first tests, including authority through posix_spawn, real terminal rules, production worker restart reconstruction, and the full host corpus at the final boundary; state double-vs-production gaps; keep tap routing unset; await mandatory integrated security review.
+
+Wave 62 seventh attempt: close only the four accepted endpoint boundaries against current main with RED-first production-shaped witnesses, keep operationtransport.Config.Taps unset, document every modified double versus its production rules, run the focused and binding gates, then obtain exactly one fresh integrated adversarial SECURITY verdict. A seventh BLOCK parks tap execution for v1; no eighth repair is proposed.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -97,10 +99,14 @@ BINDING AND UNCHANGED: operationtransport.Config.Taps stays UNSET even if every 
 STOPPING CONDITION FOR THIS ONE. If review seven blocks, that is evidence to park tap execution for v1 rather than authorise an eighth. Say so in the run report rather than proposing another repair round.
 
 CRITERIA STATUS -- correcting a claim made earlier in this session. Both BMC-0008 and BMA-0025 already carry property-shaped criteria; they were replaced by Rob on 2026-08-21 acting on the wave 54 read-only audit, at the same time BMC-0055 was split out. An assistant assessment on 2026-08-23 stated the criteria were still the unrewritten originals. That was WRONG. BMA-0025 AC4 also already encodes the test-double trap by name. No criteria work remains on either task.
+
+WAVE 62 SEVENTH SECURITY BLOCK, 2026-08-23. RED: finalSpawnRequiresBoundAuthority failed because no permit API existed. Focused GREEN after the attempted repair: TapOperationExecutionTests 7/7, TapOperationJournalTests 15/15, HomebrewContainmentCoordinatorTests 54/54; git diff --check passed. The single fresh integrated SECURITY review returned BLOCK H3/M2. High: (1) the package-scoped name/remote permit is freely constructible and does not bind policy, target or freshness authority through posix_spawn; (2) endpoint receipt handling can still accept and retire an impossible succeeded targetState for no-launch/unknown outcomes; (3) restart witnesses still call test-only runThrowing/drainThrowing rather than HomebrewRemoteOperationWorker.runCycle, and one fixture reuses in-memory providers, sink and binding. Medium: the shared empty-label corpus reaches static validator/spec construction rather than dynamic final spawn, and modified-double disclosures remain incomplete. operationtransport.Config.Taps remained unset; no server work, release, commit, push or routing activation occurred. Per the binding stopping condition, seven consecutive BLOCKs are evidence to park tap execution for v1. No eighth repair is proposed or authorised. The attempted source changes are not landed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked after the mandatory sixth adversarial review blocked. Commit 04507ce is retained as a proven empty-host-label hardening increment; zero of the four endpoint review findings is fully closed. Resume in a later wave at the four exact recorded boundaries and run a fresh integrated review.
+
+Wave 62 seventh attempt ended at mandatory SECURITY BLOCK H3/M2 after focused tests passed. Tap execution is parked for v1, routing remains unset, and no implementation commit was made. There is no eighth repair boundary under the current decision.
 <!-- SECTION:FINAL_SUMMARY:END -->

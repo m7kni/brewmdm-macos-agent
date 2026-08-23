@@ -4,7 +4,7 @@ title: Freeze custom-attribute script execution design; await its own protocol c
 status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-14 18:43'
+updated_date: '2026-08-23 22:16'
 labels:
   - design
   - script-execution
@@ -55,4 +55,6 @@ This matters because of what happened immediately before. Asked to put "all pend
 What the cut still waits on, unchanged: an independent review of the **authority, replay and revocation model**, then Rob's explicit sign-off recorded against acceptance criterion #1. The design itself is frozen at `docs/custom-attribute-script-execution-design.md` (wave 31, `2bdb94b`) and is not the blocker.
 
 **Never fold this into a convenience repin.** It is signed remote script execution on managed endpoints — signer lineage, key epoch, revocation semantics, replay and conflict rules, and a full limits file, six frozen items. That is the reason it is separate, and it has now survived being questioned twice.
+
+Wave 62 premise and tracker-hygiene validation: the script-authority-specific protocol cut still does not exist, `docs/custom-attribute-script-execution-design.md` remains present, and no endpoint script execution source was found. The actionable repository names are now `m7kni/brewmdm-protocol` and `m7kni/brewmdm-macos-agent`; older `brewmdm/...` strings in the task record describe the pre-rename historical decision and are not current coordinates. The existing resume boundary remains correct.
 <!-- SECTION:NOTES:END -->
