@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-21 00:07'
+updated_date: '2026-08-23 19:04'
 labels:
   - telemetry
   - path-shim
@@ -128,6 +128,10 @@ Objective evidence: existing recorder/reporter tests cover bounded aggregation, 
 Exact-head CI run 32430624524 passed seven of eight jobs and failed only the test-variant Swift matrix. The failing probe fixture hard-coded production bundle identifiers, so its two assertions returned `.unavailable` under the test variant even though production Swift tests and packaging were green. The fixture now derives both install-lifecycle and observer identifiers from BrewMDMAgentBuild.variant.productIdentifierPrefix. Witnessed RED under BREWMDM_BUILD_VARIANT=test, then focused GREEN: 1 test in 1 suite passed. This is test-fixture correction only; production source is unchanged. AC #9 remains open pending exact-head CI on the follow-up commit.
 
 Exact-head CI at completing source/test head dc29af3 succeeded: run 32431189811 completed with all eight jobs green, including both test and production Swift matrices, packaging, policy, workflow lint, both installer checks, and Linux-neutral Swift build. AC #9 is now proven.
+
+DEFECT FOUND IN THE SHIPPED RESULT, 2026-08-23. `d345126` wired `BrewCommandPathShimLifecycle(probe: DarwinBrewCommandPathShimProbe(), files: DarwinBrewCommandPathShimFileSystem())` into `BrewMDMInstallLifecycleMain.swift`, replacing the noop that had been in the production path through 0.3.33. `0.3.34-wave61.9126801-test` is the first build carrying it, and **its `postinstall` fails on a stock Mac**, after PackageKit has shoved the payload. Full root cause on **BMA-0044**; in short, the filesystem walker requires gid 0 on every parent while `/Library/Application Support` is `root:admin` on stock macOS, and `reconcile()`'s non-available branch does its writes unwrapped so that failure becomes a hard install failure.
+
+The shim has therefore never activated on any endpoint: no `/opt/brewmdm`, no `/etc/paths.d/00-brewmdm`, no marker file. The focused tests pass because `DarwinBrewCommandPathShimFileSystem.init` takes an injectable root and they point it at a temporary directory whose parents are all `root:wheel 755`.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

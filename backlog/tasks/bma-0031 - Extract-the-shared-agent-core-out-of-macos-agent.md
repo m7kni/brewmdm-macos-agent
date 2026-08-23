@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 18:49'
+updated_date: '2026-08-23 19:04'
 labels:
   - v2
 milestone: m-2
@@ -232,6 +232,14 @@ Both landed fixes are release-path-only defects that CI structurally could not c
 SIGNING WORKS ON macmini-1 -- first evidence since BMA-0039, where that host failed with "1 certificate imported / 0 valid identities found" for want of the _ghrunner account and the Apple G2 intermediate. BMA-0008 recorded bringing it to parity; this run proves it. The run landed there because both mbp14 slots were occupied by portie and backlog.md-iOS CI at dispatch time, so the scheduler had exactly one choice.
 
 REMAINING FOR AC3 AND AC6: the package exists and is notarised, but it has NOT been hand-installed on the lab endpoints, so neither criterion is checked yet. Both VMs run 0.3.33-wave49.838568f-test and the floor at 400 admits them.
+
+HAND-INSTALL BLOCKED, 2026-08-23. AC3 and AC6 stay unchecked. The notarised package cannot be installed on a stock Mac: `sudo installer -pkg BrewMDM-0.3.34-wave61.9126801-test.pkg -target /` fails on macos26 at `postinstall`, stage `command-path-shim-reconciliation`, AFTER PackageKit has shoved the payload. Filed as **BMA-0044**, which carries the full root cause.
+
+**This is NOT a wave 61 regression.** The failing code is BMA-0005's, landed at `d345126` on 2026-08-21. At `838568f` (0.3.33) `DarwinBrewCommandPathShimProbe` did not exist and the lifecycle wired no real shim, so it used the noop that cannot throw. 0.3.34 is simply the first build in which that code runs on an endpoint. The agent-core extraction is not implicated: the two shim defects are a gid check against `/Library/Application Support` (`root:admin` on stock macOS) and an unwrapped error path in `reconcile()`, neither of which moved.
+
+macos26 is left mixed - 0.3.34 binaries on disk, 0.3.33 receipt, services still loaded by the postinstall's compensating trap, `brewmdmd` still the pre-install process. **macos27 was deliberately not touched** and remains wholly on `0.3.33-wave49.838568f-test`; reproducing a known failure on the second lab endpoint buys nothing.
+
+AC3 reads "builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run", and AC6 asks only that the rarely-dispatched workflow be dispatched. **Run 32658684424 satisfies both on their literal wording** - it built, signed, notarised and stapled from `main` at `9126801`, and it is the first release-package dispatch since the path change. They are being held unchecked anyway, because the package that dispatch produced does not install, and checking them would record the release path as proven while a shipped build is uninstallable. Close them together with BMA-0044, or split the install proof onto BMA-0044 explicitly - do not check them silently.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
