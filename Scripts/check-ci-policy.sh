@@ -105,7 +105,7 @@ test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disab
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-"$repo_root/.build/checkouts/brewmdm-agent-core"}' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-$("$repo_root/Scripts/resolve-agent-core-root.sh")}' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'test_package_root="$temporary_root/test-variant-package"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"' "$package_skeleton")" -eq 1 || fail
@@ -128,8 +128,19 @@ test "$(grep -Fxc 'protocol_revision=$("$repo_root/Scripts/protocol-pinned-revis
 test "$(grep -Fc '$("$repo_root/Scripts/resolve-protocol-root.sh")' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then' "$package_skeleton")" -eq 1 || fail
+# Same class of defect, one dependency across: the agent-core pin must come out
+# of the lockfile the test-variant build consumes -- the copy under
+# $test_package_root, never $repo_root/Package.resolved -- read through the
+# shared reader that tolerates the mirror-rewritten `agent-core-<revision>`
+# identity, and the checkout must be RESOLVED rather than assumed at a path
+# SwiftPM stops producing under a mirror. ci.yml passes
+# BREWMDM_AGENT_CORE_ROOT explicitly and never exercised the fallback;
+# release-package.yml passes nothing and died on it (run 32655446203).
+test "$(grep -Fxc 'agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$test_package_root/Package.resolved" agent-core)' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc '$("$repo_root/Scripts/resolve-agent-core-root.sh")' "$package_skeleton")" -eq 1 || fail
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
 if grep -F '.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json' "$package_skeleton" >/dev/null; then fail; fi
+if grep -F '.build/checkouts/brewmdm-agent-core' "$package_skeleton" >/dev/null; then fail; fi
 test "$(grep -Fxc "          BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" Packaging/test-release-metadata.sh" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          BREWMDM_AGENT_CORE_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\" Packaging/test-package-skeleton.sh" "$workflow")" -eq 1 || fail
 

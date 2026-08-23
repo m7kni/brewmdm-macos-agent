@@ -51,10 +51,19 @@ proven compiled.
 **Check `Package.resolved`'s `identity` by eye after any repin, and never trust the local gate to catch
 it.** SwiftPM derives package identity from the **mirror URL's last path component**, so resolving
 against a revision-named mirror writes `protocol-<revision>` where every consumer requires `protocol`.
-Two of them fail on it, and both fail *silently*: `Scripts/check-package-policy.sh` asserts the literal
-`protocol`, and `Scripts/resolve-protocol-root.sh` selects the pin by `identity == "protocol"`, so an
-empty match raises `SystemExit(1)` from embedded Python, printing nothing. That single defect turned
-three CI jobs red on `29197cb` and stayed red for four commits.
+`Scripts/check-package-policy.sh` asserts the literal `protocol` and still fails *silently* on it, and
+that is deliberate — the committed lockfile must never carry a mirrored identity. That single defect
+turned three CI jobs red on `29197cb` and stayed red for four commits.
+
+The **resolvers** no longer fail on it. `Scripts/protocol-pinned-revision.sh` is the one pin reader
+for both private dependencies — `protocol` by default, `agent-core` as an optional second argument —
+and it accepts the canonical identity plus the anchored mirror-rewritten `protocol-<40 hex>` /
+`agent-core-<40 hex>` forms, rejecting look-alikes and any lockfile carrying more than one distinct
+revision. It has to: a release run resolves the root package against revision-named file mirrors
+*before* packaging runs, so the lockfile packaging reads legitimately carries the rewritten identity.
+`Scripts/resolve-protocol-root.sh` and `Scripts/resolve-agent-core-root.sh` locate the matching
+checkout through it, trying `.private-dependencies/<stem>-<revision>`,
+`.build/checkouts/<stem>-<revision>` and the plain `.build/checkouts` name in that order.
 
 **It is systemic, not one repin's slip.** Two wave-38 worktrees still carry the same pollution shape at
 a wave-32-era revision (`protocol-a7e05730…`), so the procedure has been producing it across multiple
@@ -69,7 +78,13 @@ against `git show HEAD:Package.resolved`, or run the checker against the committ
 ## Gate
 
 `Scripts/check.sh`. It needs `BREWMDM_PROTOCOL_ROOT` pointing at the protocol checkout; both callers
-resolve it through `Scripts/resolve-protocol-root.sh` rather than duplicating the logic.
+resolve it through `Scripts/resolve-protocol-root.sh` rather than duplicating the logic. The agent-core
+checkout is resolved the same way, inside `Packaging/test-package-skeleton.sh`, so
+`BREWMDM_AGENT_CORE_ROOT` is an override and never a requirement. **Do not "fix" a gate script by
+adding one of these variables to a workflow step.** ci.yml passing `BREWMDM_AGENT_CORE_ROOT` while
+release-package.yml passed nothing is precisely what kept a hardcoded checkout path green in CI and
+broken in the release for two runs (32653587280, 32655446203); make the script correct wherever it
+runs.
 
 SwiftPM builds are a resource mutex — one at a time. Concurrent lanes run focused tests and one owner
 runs the gate against the integrated tree.

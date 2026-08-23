@@ -216,26 +216,28 @@ do
     fi
 done
 
-# A clean local run creates the default checkout in the production build above.
+# A clean local run creates the default checkout in the production build above;
 # CI supplies the already-verified private checkout explicitly so this second,
-# isolated SwiftPM configuration never needs credentials or network access.
-agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-"$repo_root/.build/checkouts/brewmdm-agent-core"}
+# isolated SwiftPM configuration never needs credentials or network access. The
+# release workflow supplies neither: it reaches this script through
+# Scripts/check.sh with no environment of its own, so the checkout is RESOLVED
+# here rather than assumed at the plain, unqualified checkout name SwiftPM only
+# produces when no mirror is configured -- see Scripts/resolve-agent-core-root.sh
+# for the candidates (run 32655446203 died on the `cd` below). It is resolved
+# exactly once, so the variable cannot be honoured by one line and ignored by
+# the next.
+#
+# The revision is read from $test_package_root/Package.resolved, NOT
+# $repo_root/Package.resolved, and deliberately so: this asserts the lockfile
+# the test-variant build below will actually consume. The two are a copy of each
+# other at this point and diverge the moment that package gets its own mirrors.
+# Identity is matched by the shared reader, which tolerates the
+# `agent-core-<revision>` spelling a revision-named mirror writes in place of
+# `brewmdm-agent-core` -- an exact-string scan found zero pins there and failed
+# the count guard instead.
+agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-$("$repo_root/Scripts/resolve-agent-core-root.sh")}
 agent_core_checkout=$(CDPATH= cd -- "$agent_core_checkout" && pwd -P)
-pin_count=$(/usr/bin/plutil -extract pins raw -o - "$test_package_root/Package.resolved")
-agent_core_count=0
-agent_core_revision=
-pin_index=0
-while test "$pin_index" -lt "$pin_count"; do
-    if test "$(/usr/bin/plutil -extract "pins.$pin_index.identity" raw -o - "$test_package_root/Package.resolved")" = brewmdm-agent-core; then
-        agent_core_count=$((agent_core_count + 1))
-        agent_core_revision=$(/usr/bin/plutil -extract "pins.$pin_index.state.revision" raw -o - "$test_package_root/Package.resolved")
-    fi
-    pin_index=$((pin_index + 1))
-done
-if test "$agent_core_count" -ne 1; then
-    echo "Package.resolved must select exactly one agent-core revision" >&2
-    exit 1
-fi
+agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$test_package_root/Package.resolved" agent-core)
 if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then
     echo "agent-core checkout revision does not match Package.resolved" >&2
     exit 1

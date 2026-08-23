@@ -19,10 +19,12 @@ Scripts/check-endpoint-update-authority-policy.test.sh
 Scripts/check-ci-policy.test.sh
 Scripts/check-release-workflow-policy.test.sh
 Scripts/resolve-protocol-root.test.sh
+Scripts/resolve-agent-core-root.test.sh
 Scripts/normalize-endpoint-update-window.test.sh
 Scripts/check-containment-composition.test.sh
 Scripts/check-license.sh
 Packaging/test-package-skeleton-protocol-root.test.sh
+Packaging/test-package-skeleton-agent-core-root.test.sh
 Scripts/test-brew-command-path-shim.sh
 Installer/test-brewmdm-uninstall.sh
 Installer/test-service-bootstrap.sh
