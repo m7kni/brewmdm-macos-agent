@@ -126,6 +126,7 @@ leaves no note makes the next one a guess.
 | 2026-08-19 | `0.3.32-wave47.d734713` | 400 | **no package** — both dispatches failed at codesign on a gfmbp VM runner, see BMA-0039 |
 | 2026-08-19 | `0.3.32-wave47.dfe996d` | 400 | dispatched on `macos-host-mbp14` after the runner pin |
 | 2026-08-19 | `0.3.33-wave49.838568f` | 400 | BMA-0040 v4 keyed-binding ceremony. `channel=beta`, `build_variant=test`, window `0.3.32`-`0.3.33`, macOS `26.0`-`27.9`. Run 32307304174 from `main` at `838568f`, notarised and stapled. Hand-installed on both lab endpoints; both re-enrolled onto keyed v4 bindings. Floor deliberately held at 400: a raise buys nothing here and re-enrolment deletes the per-endpoint store anyway. |
+| 2026-08-23 | `0.3.34-wave61.b5def04` | 400 | BMA-0031 shared-core extraction, closing AC3/AC6. `channel=beta`, `build_variant=test`, window `0.3.33`-`0.3.34`, macOS `26.0`-`27.9`. Run 32647213752 from `main` at `b5def04`. Both lab endpoints verified on `0.3.33-wave49.838568f-test` before dispatch, so the floor admits them. Floor held at 400: nothing here needs a raise, and a raise is permanent per endpoint. **Outcome pending at time of writing — update this row.** |
 
 Values before 2026-08-19 were not recorded and are not recoverable. Both lab
 endpoints held no floor record when 400 was dispatched, so 400 is the effective
