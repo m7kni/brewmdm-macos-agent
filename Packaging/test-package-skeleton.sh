@@ -201,8 +201,7 @@ fi
 # lockfile's identities even though it selects the same immutable commits.
 test_build_root="$temporary_root/test-variant-build"
 test_package_root="$temporary_root/test-variant-package"
-swiftpm_config="$temporary_root/swiftpm-config"
-/bin/mkdir -p "$swiftpm_config" "$test_package_root"
+/bin/mkdir -p "$test_package_root"
 /bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"
 /bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"
 /bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"
@@ -245,17 +244,19 @@ fi
 # Build the opposite variant under a separate scratch path. This is a real
 # compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
 # object to differ byte-for-byte before asking the packager to reject it.
-/usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
+/usr/bin/swift package --package-path "$test_package_root" config set-mirror \
     --original https://github.com/brewmdm/protocol.git \
     --mirror "file://$protocol_checkout"
-/usr/bin/swift package --config-path "$swiftpm_config" config set-mirror \
+/usr/bin/swift package --package-path "$test_package_root" config set-mirror \
     --original https://github.com/m7kni/brewmdm-agent-core.git \
     --mirror "file://$agent_core_checkout"
+test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original https://github.com/brewmdm/protocol.git)" = "file://$protocol_checkout"
+test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original https://github.com/m7kni/brewmdm-agent-core.git)" = "file://$agent_core_checkout"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --package-path "$test_package_root" --config-path "$swiftpm_config" \
+    --package-path "$test_package_root" \
     --scratch-path "$test_build_root" -c release
 test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --package-path "$test_package_root" --config-path "$swiftpm_config" \
+    --package-path "$test_package_root" \
     --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
 if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
     echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2
@@ -263,8 +264,8 @@ if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/
 fi
 
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
-BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \
-    --package-path "$test_package_root" --scratch-path "$test_build_root" \
+BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \
+    --scratch-path "$test_build_root" \
     show-dependencies --format json > "$protocol_dependency_graph"
 test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
 test_protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")

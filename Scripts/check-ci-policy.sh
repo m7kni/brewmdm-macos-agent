@@ -107,7 +107,6 @@ test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependenc
 test "$(grep -Fxc 'protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-"$repo_root/.build/checkouts/brewmdm-agent-core"}' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'test_package_root="$temporary_root/test-variant-package"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'swiftpm_config="$temporary_root/swiftpm-config"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"' "$package_skeleton")" -eq 1 || fail
@@ -115,9 +114,11 @@ test "$(grep -Fxc '    --original https://github.com/brewmdm/protocol.git \' "$p
 test "$(grep -Fxc '    --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --original https://github.com/m7kni/brewmdm-agent-core.git \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --mirror "file://$agent_core_checkout"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    --package-path "$test_package_root" --config-path "$swiftpm_config" \' "$package_skeleton")" -eq 2 || fail
-test "$(grep -Fxc '    --package-path "$test_package_root" --scratch-path "$test_build_root" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/usr/bin/swift package --package-path "$test_package_root" config set-mirror \' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fc '/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --package-path "$test_package_root" \' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fxc '    --scratch-path "$test_build_root" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_revision=$(git -C "$("$repo_root/Scripts/resolve-protocol-root.sh")" rev-parse HEAD)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
