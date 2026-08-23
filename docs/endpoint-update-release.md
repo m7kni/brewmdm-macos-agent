@@ -85,15 +85,38 @@ maximum_macos_version=27.9
 
 `rollback_floor` is a monotonic `UInt64` that the signer writes into the manifest
 and the endpoint persists as `endpoint-update-rollback-floor-v1` in
-`/var/db/brewmdm`. `EndpointUpdateStores` accepts any value into an empty store
-and refuses anything below the stored one thereafter, so the floor is only ever
-meaningful relative to what an endpoint has already seen.
+**`/private/var/db/brewmdm-installer`**. `EndpointUpdateForwardApplyGate` calls
+`advance(to:)` with the incoming manifest's floor and
+`DarwinEndpointUpdateRollbackFloorStore` answers four ways: an empty store
+accepts anything; an equal value is `.unchanged`; a higher value `.advanced`;
+a lower value is `.rejected`, and the apply is refused at stage
+`rollbackAuthorization` with cause `rollbackFloor`. **There is no lowering path
+— no reset call, no protocol field.**
 
 That makes it the one release input with no source of truth in this repository,
 and on 2026-08-19 a sweep of both boards, both consumers and every doc found **no
-record of any value ever dispatched**. Its only home was per-endpoint state, and
-re-enrolment deletes that — so the programme-wide counter was reconstructible
-from nothing.
+record of any value ever dispatched**.
+
+**CORRECTED 2026-08-23: the floor does NOT go away on re-enrolment, and the
+2026-08-19 row below says it does.** The floor lives in
+`/private/var/db/brewmdm-installer`; the enrolment binding and policy trust
+state live in `/private/var/db/brewmdm`, a different directory that the
+documented re-enrolment procedure removes. The floor is untouched by
+re-enrolment and by a staging database drop. **The only way back down is
+deleting a root-owned file on each endpoint by hand**, which is host mutation.
+Treat a raise as permanent per endpoint.
+
+### Authority — Rob, 2026-08-23
+
+**The assistant's main thread may choose and dispatch any `rollback_floor`,
+including a raise, without asking.** Every dispatched value is appended to the
+table below in the same session.
+
+**A codex wave or lane may never choose one.** It returns the exact inputs and
+stops; the main thread dispatches. This is not only policy — `release-package.yml`
+is `workflow_dispatch` gated on `github.actor == 'rknightion'`, so a lane cannot
+dispatch at all. The rule exists so a lane does not *pick a value* that the main
+thread then fires unexamined.
 
 **Record every dispatched value here.** A release that raises the floor and
 leaves no note makes the next one a guess.
