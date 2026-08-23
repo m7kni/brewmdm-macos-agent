@@ -1,11 +1,11 @@
 ---
 id: BMA-0031
 title: Extract the shared agent core out of macos-agent
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 19:04'
+updated_date: '2026-08-23 20:32'
 labels:
   - v2
 milestone: m-2
@@ -49,10 +49,10 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 <!-- AC:BEGIN -->
 - [x] #1 The set of modules moving to the core is exactly the set the Linux CI job already proves compiles, with any addition justified individually
 - [x] #2 No conditional compilation appears anywhere in the macOS signing, packaging or notarisation path
-- [ ] #3 The macOS product builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run
+- [x] #3 The macOS product builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run
 - [x] #4 Scripts/check.sh passes, and the protocol pin count is re-counted with the documented command rather than carried forward from this description
 - [x] #5 The pinning relationship between the core and both products is written down before code moves, including who repins whom and in what order
-- [ ] #6 A rarely-dispatched workflow is dispatched at least once after the path changes, since release-package.yml has silently rotted after a checkout-path change before
+- [x] #6 A rarely-dispatched workflow is dispatched at least once after the path changes, since release-package.yml has silently rotted after a checkout-path change before
 <!-- AC:END -->
 
 ## Definition of Done
@@ -240,6 +240,12 @@ HAND-INSTALL BLOCKED, 2026-08-23. AC3 and AC6 stay unchecked. The notarised pack
 macos26 is left mixed - 0.3.34 binaries on disk, 0.3.33 receipt, services still loaded by the postinstall's compensating trap, `brewmdmd` still the pre-install process. **macos27 was deliberately not touched** and remains wholly on `0.3.33-wave49.838568f-test`; reproducing a known failure on the second lab endpoint buys nothing.
 
 AC3 reads "builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run", and AC6 asks only that the rarely-dispatched workflow be dispatched. **Run 32658684424 satisfies both on their literal wording** - it built, signed, notarised and stapled from `main` at `9126801`, and it is the first release-package dispatch since the path change. They are being held unchecked anyway, because the package that dispatch produced does not install, and checking them would record the release path as proven while a shipped build is uninstallable. Close them together with BMA-0044, or split the install proof onto BMA-0044 explicitly - do not check them silently.
+
+AC3 AND AC6 CLOSED, 2026-08-23. Release run 32664137629 from `main` at `0561812` built, signed, notarised and stapled `0.3.34-wave61.0561812-test`, and the package **installs**, which the previous successful dispatch's package did not. Hand-installed on macos26 and macos27; both report receipt and bundle agreeing, services loaded, `policy-converged` and `inventory-published` on the new build.
+
+The blocker was BMA-0044, not this extraction. Nothing in the agent-core repin was implicated - the two defects were BMA-0005's PATH shim, and the fix touched only `BrewMDMInstallLifecycle.swift` and its tests. The extraction itself has now been exercised end to end through the release path twice.
+
+macos26's mixed state from the failed install is repaired by this install, since the receipt only updates when postinstall succeeds.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

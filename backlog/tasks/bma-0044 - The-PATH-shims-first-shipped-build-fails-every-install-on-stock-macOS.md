@@ -4,7 +4,7 @@ title: The PATH shim's first shipped build fails every install on stock macOS
 status: To Do
 assignee: []
 created_date: '2026-08-23 19:03'
-updated_date: '2026-08-23 19:47'
+updated_date: '2026-08-23 20:32'
 labels: []
 dependencies: []
 priority: high
@@ -97,12 +97,12 @@ macos26 is in the mixed state the postinstall's comment predicts. Payload shoved
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Installing the built package on a stock Mac with Homebrew present succeeds, proven by a real hand-install on a lab endpoint, not by a unit test
-- [ ] #2 The parent-directory group check accommodates the real ownership of every fixed path the shim walks, with /Library/Application Support's root:admin the case that must pass
-- [ ] #3 A shim failure can never fail the package install: the non-available branch is as error-tolerant as the available branch, and the optionality the installLocked comment claims is actually true of the exit status
+- [x] #1 Installing the built package on a stock Mac with Homebrew present succeeds, proven by a real hand-install on a lab endpoint, not by a unit test
+- [x] #2 The parent-directory group check accommodates the real ownership of every fixed path the shim walks, with /Library/Application Support's root:admin the case that must pass
+- [x] #3 A shim failure can never fail the package install: the non-available branch is as error-tolerant as the available branch, and the optionality the installLocked comment claims is actually true of the exit status
 - [ ] #4 The native version probe either provides the environment brew requires or treats a failed probe as a non-fatal unavailable result rather than an exception that changes the branch taken
-- [ ] #5 A test exercises the production fixed paths against real filesystem ownership, so an injected temporary root can no longer hide this class of defect
-- [ ] #6 macos26 is returned to a state where the receipt and the on-disk binaries agree
+- [x] #5 A test exercises the production fixed paths against real filesystem ownership, so an injected temporary root can no longer hide this class of defect
+- [x] #6 macos26 is returned to a state where the receipt and the on-disk binaries agree
 <!-- AC:END -->
 
 ## Definition of Done
@@ -142,4 +142,18 @@ New `validateInstallPathParents()` seam walks the fixed install-path parents aga
 27/27 in the lifecycle suite, `Scripts/check.sh` exit 0, complete repository gate passed. Two CodeRabbit passes: the first found the `userOriginStatus()` conflation, the second found the dependent marker write. Both fixed rather than dismissed.
 
 The pre-existing test "optional shim failure cannot roll back the committed core install" already passed throughout - it pins the rollback half of `installLocked`'s optionality comment, which was true. Nothing pinned the exit-status half, which was false.
+
+INSTALL PROVEN ON BOTH LAB ENDPOINTS, 2026-08-23. `0.3.34-wave61.0561812-test`, release run 32664137629 from `main` at `0561812`, signed, notarised and stapled. `installer` returns "The upgrade was successful" and exit 0 on macos26 (26.6.2) and macos27 (27.0). Both now report receipt and bundle agreeing at `0.3.34-wave61.0561812-test`, all four system services loaded with fresh daemon and root-helper pids, `policy-converged`, `inventory-published`, and `agent-version=0.3.34-wave61.0561812` in `endpoint-update-target`.
+
+**The marker file exists for the first time on any endpoint**, which is the direct proof that defect A is fixed - the write into `/Library/Application Support/BrewMDM/` is the one that could never succeed:
+
+```
+{"version":1,"status":"collision-check-unavailable"}
+```
+
+`collision-check-unavailable` is the CORRECT status while C is unfixed, and the shim is properly inert: no `/etc/paths.d/00-brewmdm` and no `/opt/brewmdm` on either host. AC1, AC2, AC3, AC5 and AC6 are checked.
+
+**AC4 stays unchecked and is the whole of the remaining work.** Fix B made a failed probe non-fatal, but it does not stop the probe failing, so the branch taken is still the unavailable one and the shim still never activates. Closing this task requires the `$HOME` decision AND the `/private/var/run` decision recorded above - `root:daemon 775` on stock macOS means the handoff runtime directory needs a home that satisfies the invariant before activation can work at all.
+
+CI at exact head: run 32662378137, all eight jobs green. Its first attempt reported `cancelled` because `Swift tests (test)` hit its 20-minute step timeout on runner `macmini-1` while inside "honours only canonical bounded Retry-After values" - a pure-arithmetic test with an injected clock and RNG, in a target this change does not touch. The same job takes about three minutes on a gfmbp slot, `Swift tests (production)` passed the identical test set on gfmbpvm-2, and the re-run passed on gfmbpvm-1. **The stall was the host, not the change, and it is transient rather than a broken host: the release that followed ran on macmini-1 and succeeded.** Worth its own task if it recurs; macmini-1 is outside the standing host fence so it was not investigated directly.
 <!-- SECTION:NOTES:END -->
