@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-17 09:16'
-updated_date: '2026-08-23 11:14'
+updated_date: '2026-08-23 13:07'
 labels:
   - v2
 milestone: m-2
@@ -47,17 +47,17 @@ Both flags are load-bearing: a case-sensitive sweep once returned 35 against the
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The set of modules moving to the core is exactly the set the Linux CI job already proves compiles, with any addition justified individually
-- [ ] #2 No conditional compilation appears anywhere in the macOS signing, packaging or notarisation path
+- [x] #1 The set of modules moving to the core is exactly the set the Linux CI job already proves compiles, with any addition justified individually
+- [x] #2 No conditional compilation appears anywhere in the macOS signing, packaging or notarisation path
 - [ ] #3 The macOS product builds, signs and notarises through the existing workflow with no behavioural change, proven by a real dispatch rather than a dry run
-- [ ] #4 Scripts/check.sh passes, and the protocol pin count is re-counted with the documented command rather than carried forward from this description
+- [x] #4 Scripts/check.sh passes, and the protocol pin count is re-counted with the documented command rather than carried forward from this description
 - [x] #5 The pinning relationship between the core and both products is written down before code moves, including who repins whom and in what order
 - [ ] #6 A rarely-dispatched workflow is dispatched at least once after the path changes, since release-package.yml has silently rotted after a checkout-path change before
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -198,6 +198,8 @@ CORE COORDINATE CHANGED TO v0.1.1 -- Rob, 2026-08-23. v0.1.0 (9b9acf8) is SUPERS
 Why v0.1.0 was superseded: c495786 fixed a latent manifest defect it had frozen. Package.swift retyped the protocol SHA into the BREWMDM_PROTOCOL_REVISION_ define instead of interpolating protocolRevision, so repinning the dependency alone built clean while compiledProtocolRevision reported the OLD revision. The define now interpolates, and Scripts/check-package-policy.sh rejects a hard-coded, drifted or missing define with three negative fixtures in its .test.sh. v0.1.0 had no landed consumer when it was superseded, so no repin cycle is owed. See brewmdm-agent-core/docs/dependency-pinning.md, updated 5918583.
 
 macos-agent carries the IDENTICAL define defect at Package.swift:13 and Sources/BrewMDMBuild/BrewMDMAgentBuild.swift:44. It was deliberately NOT fixed on main: the WIP rewrites that manifest and deletes that source file outright, so a main-side fix would only conflict. Whichever manifest survives this repair must interpolate, not retype.
+
+WAVE 61 IMPLEMENTATION LANDED; REAL RELEASE DISPATCH REMAINS. The Linux-CI-proven moving set is now consumed from immutable agent-core revision v0.1.1 at full SHA 5918583, with the product direct protocol pin equality-locked to the revision embedded in that core release. No conditional compilation was added to signing, packaging, or notarisation paths. The required hidden, case-insensitive full-match inventory reports 27 selected-SHA occurrences including release-package.yml and zero superseded-core-SHA occurrences. Scripts/check.sh completed exit 0 with complete repository gate passed; Package.resolved remained stable at SHA-256 3f906f36f59b78c552c25ca84867860ff993578f45f3a106bdd67c3273b2fd57. Implementation commit 75d51e93fb810a12eb96efa46001c71548e6652c is pushed on main and exact-head CI run 32640894863 completed success, including both Swift matrices, Linux-neutral build, policy/workflow/installer jobs, and the repaired isolated packaging check using package-local private mirrors. AC1, AC2, AC4 and DoD1 are therefore proven. AC3 and AC6 remain unchecked because the one declared real release-package dispatch was not used: github.actor must be rknightion, so Codex cannot dispatch it. Keep the task In Progress until Rob dispatches the returned exact inputs and that real signing/notarisation run succeeds.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
