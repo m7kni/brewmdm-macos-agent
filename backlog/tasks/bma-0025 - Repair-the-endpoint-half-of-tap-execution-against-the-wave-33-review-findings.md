@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 18:42'
-updated_date: '2026-08-21 07:02'
+updated_date: '2026-08-23 16:30'
 labels:
   - tap
   - containment
@@ -85,6 +85,18 @@ CRITERIA REPLACED -- 2026-08-21, applying the wave 54 read-only audit verdict. R
 What changed and why: old AC1 mandated red-first testing at the real failure moment -- a MECHANISM, and a testing practice the operating model already requires -- where the criterion should state the safe integrated BEHAVIOUR. Old AC3 named routing state (operationtransport routing remains unset) although only its no-dispatch clause is observable. This is the mechanism-versus-property defect that consumed five waves on BMA-0003.02, where the named mechanism turned out to be the exact resource unavailable on the path that needed it. Red-first testing is still expected; it is simply no longer an acceptance property.
 
 A REWRITTEN CRITERION IS NOT A PASSING REVIEW. Six consecutive adversarial BLOCKs stand and the four endpoint boundaries from the wave 34 verdict are unchanged: final policy and target authority separable from posix_spawn; the no-launch composition transport returning impossible success receipts; restart tests reusing in-memory composition rather than production worker cycles and full reconstruction; and the empty-label validator fix absent from the authoritative shared corpus. Commit 04507ce is retained as a proven empty-host-label hardening increment; zero of the four findings is fully closed. wave30-tap-endpoint-parked is a record of an approach that FAILED review -- never resume from it. The next attempt faces a fresh integrated adversarial review.
+
+COMMISSIONED FOR WAVE 62 -- Rob, 2026-08-23. A seventh attempt IS authorised, scoped to the four wave 34 endpoint boundaries and nothing wider. Those boundaries are already this task AC1(a)-(d) verbatim in substance, so no criteria rewrite is needed or permitted: (a) final policy and target authority must not be separable from posix_spawn; (b) the no-launch composition transport must stop returning impossible success receipts; (c) restart tests must drive production worker cycles and full reconstruction rather than reusing in-memory composition; (d) the empty-label validator fix must be present in the authoritative shared corpus.
+
+Considered and REJECTED: parking tap execution out of v1 (would require rescoping BMC-0005 AC3, which makes tap policy a v1 completion gate), and splitting the tap allowlist out of BMC-0008 to land separately. Rob chose to run the endpoint boundaries.
+
+WHY THE ENDPOINT HALF AND NOT THE SERVER. Three of the wave 34 verdict four findings are endpoint-side. BMC-0008 server commit b47cf7c is an ACCEPTED bounded hardening increment -- the review explicitly accepted that command authorization denial is terminal, tap fallback occurs only on not-found, and the real tap store retains active-session, current-authority, custody, plan/pre-state, containment-evidence, terminal-outcome and canonical-receipt binding. Do not redo the server half.
+
+BINDING AND UNCHANGED: operationtransport.Config.Taps stays UNSET even if every source check passes. Enablement is a separate, later, explicit decision that this commission does NOT grant. The parked branches wave29-tap-server-parked, wave30-tap-server-parked and wave30-tap-endpoint-parked record approaches that FAILED review -- never resume from one. A commissioned lane is not a passing review: this faces a fresh integrated adversarial review, and a seventh BLOCK is a legitimate outcome.
+
+STOPPING CONDITION FOR THIS ONE. If review seven blocks, that is evidence to park tap execution for v1 rather than authorise an eighth. Say so in the run report rather than proposing another repair round.
+
+CRITERIA STATUS -- correcting a claim made earlier in this session. Both BMC-0008 and BMA-0025 already carry property-shaped criteria; they were replaced by Rob on 2026-08-21 acting on the wave 54 read-only audit, at the same time BMC-0055 was split out. An assistant assessment on 2026-08-23 stated the criteria were still the unrewritten originals. That was WRONG. BMA-0025 AC4 also already encodes the test-double trap by name. No criteria work remains on either task.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
