@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-23 11:01'
+updated_date: '2026-08-23 21:59'
 labels:
   - endpoint
   - containment
@@ -66,6 +66,8 @@ Wave 55 third attempt: witness the three named landed defects RED first (non-coo
 Wave 59: enumerate criterion 1 histories against every representable local state before repair; return one of the three frozen satisfiability outcomes; independently fix only the Low production-witness defect in the granted test file; run the focused 2 → 1 → 7 mutex-first validation; no sixth repair.
 
 Wave 60: write docs/endpoint-log-status-persistence-design.md for the authorised new state and durable endpoint artefact; obtain a fresh independent SECURITY review; land no implementation.
+
+Wave 62: implement the security-reviewed durable endpoint-log status design with P fixed as 0.3.35-wave62.<landing-sha> and F held at 400; prove AC1 and AC3 on production-wired paths, then obtain a fresh independent SECURITY verdict without BMA-0003.02 history.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -209,6 +211,8 @@ WAVE 60 DESIGN COMPLETE, IMPLEMENTATION DEFERRED. Added docs/endpoint-log-status
 DECISION 2A -- Rob, 2026-08-23. The implementation wave selects release coordinate P and rollback floor F from the endpoint-update release ledger in docs/endpoint-update-release.md at the time it starts, BEFORE writing code. Option B (freeze explicit P and F values now) was REJECTED -- values frozen now go stale against a ledger that moves, and rollback_floor is a monotonic counter whose only durable home is that table.
 
 The reviewed design is landed and is NOT re-litigable: docs/endpoint-log-status-persistence-design.md at 8df6a91, repaired digest 2cf37603dc6f1084e1d3bbdcc1f797abc034a387b613a42e987ca06c37f2d30a, independent verdict PASS C0/H0/M0/L0. Build on it. Implementation remains deferred until a wave commissions it with P and F read from the ledger.
+
+WAVE 62 SECURITY STOP, 2026-08-23. Implementation reached focused GREEN locally: BrewMDMEndpointLogStatusStoreTests 2/2, BrewMDMDaemonEndpointLogStreamCompositionTests 24/24, DaemonStatusXPCTests 21/21, and BrewMDMStatusViewModelTests 35/35; git diff --check passed. The single authorised fresh SECURITY reviewer received no BMA-0003.02 history and returned BLOCK C0/H3/M1/L0. High findings: (1) awaiting-approval snapshots still hard-code disabled, violating first-run truth; (2) production never reads the persisted status, so restart fallback and unsupported-format latching are absent; (3) non-null expiry is encoded numerically but decoded as a string, so enabled/expired states fail readback. Medium: an empty crash-created temporary artifact cannot be cleaned up, preventing later persistence. Per the goal stop rule there was no post-verdict repair and no second reviewer. Resume in a newly commissioned implementation-and-review wave at these four findings; rerun RED/GREEN and obtain a fresh independent verdict. No BMA-0041 code is landed in Wave 62.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -229,4 +233,6 @@ Wave 57 landed the three-boundary repair at 67e7a7c with witnessed RED, focused 
 Wave 59 completed the required state-space audit and fixed the Low production witness. Criterion 1 requires a new state to distinguish all required histories, and the post-restart Medium requires forbidden persistence; the task remains Parked for Rob's scope decision. Focused validation passed 24/24 at test repair 909be94; no release was used.
 
 Wave 60 produced and independently passed the security design. Implementation remains a later wave after P and F are frozen.
+
+Wave 62 parked after the only authorised SECURITY review returned BLOCK C0/H3/M1/L0. Focused tests were green, but the four review findings above remain the concrete resume boundary; no implementation commit was made.
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -4,7 +4,7 @@ title: The PATH shim's first shipped build fails every install on stock macOS
 status: To Do
 assignee: []
 created_date: '2026-08-23 19:03'
-updated_date: '2026-08-23 20:32'
+updated_date: '2026-08-23 21:44'
 labels: []
 dependencies: []
 priority: high
@@ -156,4 +156,6 @@ INSTALL PROVEN ON BOTH LAB ENDPOINTS, 2026-08-23. `0.3.34-wave61.0561812-test`, 
 **AC4 stays unchecked and is the whole of the remaining work.** Fix B made a failed probe non-fatal, but it does not stop the probe failing, so the branch taken is still the unavailable one and the shim still never activates. Closing this task requires the `$HOME` decision AND the `/private/var/run` decision recorded above - `root:daemon 775` on stock macOS means the handoff runtime directory needs a home that satisfies the invariant before activation can work at all.
 
 CI at exact head: run 32662378137, all eight jobs green. Its first attempt reported `cancelled` because `Swift tests (test)` hit its 20-minute step timeout on runner `macmini-1` while inside "honours only canonical bounded Retry-After values" - a pure-arithmetic test with an injected clock and RNG, in a target this change does not touch. The same job takes about three minutes on a gfmbp slot, `Swift tests (production)` passed the identical test set on gfmbpvm-2, and the re-run passed on gfmbpvm-1. **The stall was the host, not the change, and it is transient rather than a broken host: the release that followed ran on macmini-1 and succeeded.** Worth its own task if it recurs; macmini-1 is outside the standing host fence so it was not investigated directly.
+
+WAVE 62 CORRECTION TO THE RUNTIME-DIRECTORY CANDIDATE. The prior note called /private/var/db/brewmdm root-owned and associated it with the rollback floor. That is WRONG: current source requires /private/var/db/brewmdm to be the brewmdm service UID/GID home at mode 0700. The distinct root-owned installer-state directory is /private/var/db/brewmdm-installer. Neither should be reused for the command-observation socket: the first couples runtime state to the service HOME, while the second is intentionally inaccessible to the non-root daemon. Safe runtime relocation is BMA-0045; the isolated native-probe HOME and explicitly commissioned first activation are BMA-0046, dependent on BMA-0045. AC4 remains uncommissioned and no shim activation occurred in Wave 62.
 <!-- SECTION:NOTES:END -->
