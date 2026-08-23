@@ -441,6 +441,130 @@ struct BrewMDMInstallLifecycleTests {
         }
         #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent("brewmdm/bin/brew").path))
     }
+
+    // Every other test in this suite injects a temporary root it created
+    // itself, so each parent is owned by the test user with the exact gid the
+    // walker expects. That hides the whole class of defect this test exists
+    // for: `/Library/Application Support` is `root:admin` on stock macOS, and
+    // a walker demanding gid equality rejects every path beneath it before it
+    // ever reaches the target file. Exercise the real fixed paths instead.
+    @Test("production fixed paths are structurally valid on a real macOS filesystem")
+    func productionFixedPathsAreStructurallyValid() throws {
+        // Real root and the production root-owned expectation, which is what
+        // the walk is judged against. Only the runtime group is injected: it
+        // is resolved with `getgrnam("brewmdm")`, which exists on an enrolled
+        // endpoint and not on a build machine, and it is read on the
+        // activation path this test never reaches.
+        let files = try DarwinBrewCommandPathShimFileSystem(runtimeGroupID: getgid())
+
+        // Asserts the parent walk alone. Reading this through
+        // `userOriginStatus()` would conflate it with the state of the shim
+        // assets, so the test could pass or fail for reasons unrelated to the
+        // invariant -- the same blindness the injected-root fixtures have.
+        try files.validateInstallPathParents()
+    }
+
+    @Test("a group-writable parent directory is still refused")
+    func groupWritableParentIsRefused() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.setMode("Library/Application Support", 0o775)
+        let files = try fixture.fileSystem()
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try files.atomicallyWriteMarker(BrewCommandPathShimStatus.available.markerBytes)
+        }
+    }
+
+    @Test("an other-writable parent directory is still refused")
+    func otherWritableParentIsRefused() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.setMode("Library/Application Support", 0o757)
+        let files = try fixture.fileSystem()
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try files.atomicallyWriteMarker(BrewCommandPathShimStatus.available.markerBytes)
+        }
+    }
+
+    // `installLocked` calls `reconcile()` last, after the core transaction has
+    // committed, and documents the shim as optional. PackageKit has already
+    // shoved the payload by then, so a throw here fails the package install
+    // and leaves the receipt and the binaries disagreeing.
+    @Test("an unavailable shim whose marker write fails does not throw")
+    func unavailableShimSurvivesAFailedMarkerWrite() throws {
+        let files = MarkerFailingShimFileSystemFixture()
+        let shim = BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .unavailable),
+            files: files
+        )
+
+        #expect(try shim.reconcile() == .collisionCheckUnavailable)
+        #expect(files.events == ["deactivate", "marker-attempted"])
+    }
+
+    // The marker write is the fail-safe half and must not be skipped because
+    // deactivation threw: the previous run's marker would survive, and a stale
+    // `available` marker makes `userOriginStatus()` report an active shim that
+    // this reconciliation has just decided must not be active.
+    @Test("a failed deactivation still records the marker")
+    func failedDeactivationStillRecordsTheMarker() throws {
+        let files = DeactivationFailingShimFileSystemFixture()
+        let shim = BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .externalManagerPresent),
+            files: files
+        )
+
+        #expect(try shim.reconcile() == .collisionCheckUnavailable)
+        #expect(files.events == ["deactivate-failed", "marker:external-manager-present"])
+    }
+
+    @Test("an external manager whose marker write fails does not throw")
+    func externalManagerSurvivesAFailedMarkerWrite() throws {
+        let files = MarkerFailingShimFileSystemFixture()
+        let shim = BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .externalManagerPresent),
+            files: files
+        )
+
+        #expect(try shim.reconcile() == .collisionCheckUnavailable)
+    }
+}
+
+private final class DeactivationFailingShimFileSystemFixture:
+    BrewCommandPathShimFileSystem,
+    @unchecked Sendable
+{
+    var events: [String] = []
+    func deactivateActivation() throws {
+        events.append("deactivate-failed")
+        throw BrewCommandPathShimFileSystemError.unsafePath
+    }
+    func validateObserverAndTemplate() throws -> Data { Data("launcher".utf8) }
+    func atomicallyInstallLauncher(_: Data) throws {}
+    func atomicallyWriteMarker(_ bytes: Data) throws {
+        let status = BrewCommandPathShimStatus.allCasesForTests.first { $0.markerBytes == bytes }
+        events.append("marker:\(status?.rawValue ?? "invalid")")
+    }
+    func reconcileHandoffRuntimeDirectory() throws {}
+    func atomicallyActivatePath(_: Data) throws {}
+    func uninstallToForwardingTombstone() throws {}
+}
+
+private final class MarkerFailingShimFileSystemFixture:
+    BrewCommandPathShimFileSystem,
+    @unchecked Sendable
+{
+    var events: [String] = []
+    func deactivateActivation() throws { events.append("deactivate") }
+    func validateObserverAndTemplate() throws -> Data { Data("launcher".utf8) }
+    func atomicallyInstallLauncher(_: Data) throws {}
+    func atomicallyWriteMarker(_: Data) throws {
+        events.append("marker-attempted")
+        throw BrewCommandPathShimFileSystemError.invalidMetadata
+    }
+    func reconcileHandoffRuntimeDirectory() throws {}
+    func atomicallyActivatePath(_: Data) throws {}
+    func uninstallToForwardingTombstone() throws {}
 }
 
 private final class ShimFixture: BrewCommandPathShimReconciling, @unchecked Sendable {
@@ -536,6 +660,13 @@ private final class ShimRootFixture {
 
     func read(_ relative: String) throws -> Data {
         try Data(contentsOf: root.appendingPathComponent(relative))
+    }
+
+    func setMode(_ relative: String, _ mode: mode_t) throws {
+        let path = root.appendingPathComponent(relative).path
+        guard Darwin.chmod(path, mode) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
     }
 
     func mode(_ relative: String) throws -> mode_t { try metadata(relative).st_mode & 0o7777 }

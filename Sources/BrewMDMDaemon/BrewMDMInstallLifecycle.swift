@@ -399,6 +399,46 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         }
     }
 
+    /// The fixed paths `reconcile()` walks during a package install, relative
+    /// to the injected root: the activation it may have to remove, the marker
+    /// it writes, and the assets it reads first.
+    ///
+    /// `private/var/run/brewmdm` is DELIBERATELY absent. It is touched only by
+    /// `reconcileHandoffRuntimeDirectory()` on the activation path, which no
+    /// endpoint has ever reached, and its parent `/private/var/run` is
+    /// `root:daemon 775` on stock macOS -- group-writable, so it fails the
+    /// invariant below on purpose rather than by oversight. Whoever makes the
+    /// shim actually activate has to decide where that directory lives; see
+    /// BMA-0044. Adding it here without that decision would only turn an
+    /// install back into a failure.
+    package static let installPathRelativePaths = [
+        "Library/Application Support/BrewMDM/brewmdm-command-observer",
+        "Library/Application Support/BrewMDM/brew-command-launcher",
+        "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1",
+        "private/etc/paths.d/00-brewmdm",
+        "opt/brewmdm/bin/brew",
+    ]
+
+    /// Walks the parent directories of every path above and throws on the
+    /// first that fails the safety invariant, ignoring parents that are merely
+    /// absent -- those are created on demand.
+    ///
+    /// This exists so the invariant can be asserted against a REAL filesystem
+    /// without also asserting anything about the shim assets themselves.
+    /// Reading it through `userOriginStatus()` conflates the two, so that test
+    /// could pass or fail for reasons unrelated to the walk -- the same
+    /// blindness that let this ship: every other fixture injects a temporary
+    /// root it built itself, where every parent matches by construction.
+    package func validateInstallPathParents() throws {
+        for relative in Self.installPathRelativePaths {
+            do {
+                try withParentDescriptor(of: relative) { _, _ in }
+            } catch let error as POSIXError where error.code == .ENOENT {
+                continue
+            }
+        }
+    }
+
     private func validatedBytes(at relative: String, mode: mode_t) throws -> Data {
         try withParentDescriptor(of: relative) { parent, leaf in
             let descriptor = openat(parent, leaf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
@@ -531,12 +571,20 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
             }
             guard next >= 0 else { throw Self.posixError() }
             var metadata = stat()
+            // The invariant is that no principal other than `expectedUserID`
+            // can modify any component of the path, so the group and other
+            // write bits are what matter and the owning GROUP does not.
+            // Demanding `st_gid == expectedGroupID` here asserts something
+            // stronger and wrong: `/Library/Application Support` is
+            // `root:admin` on stock macOS, which rejected every shim asset one
+            // level above its target and meant the shim could never activate
+            // on any Mac. Leaf files stay strict -- the shim creates those and
+            // chowns them itself.
             guard fstat(next, &metadata) == 0,
                   (metadata.st_mode & S_IFMT) == S_IFDIR,
                   metadata.st_uid == expectedUserID,
-                  metadata.st_gid == expectedGroupID,
                   (metadata.st_mode & 0o6000) == 0,
-                  (metadata.st_mode & 0o777) == 0o755
+                  (metadata.st_mode & 0o022) == 0
             else {
                 Darwin.close(next)
                 throw BrewCommandPathShimFileSystemError.invalidMetadata
@@ -609,9 +657,22 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             }
         } catch { status = .collisionCheckUnavailable }
         guard status == .available else {
-            try files.deactivateActivation()
-            try files.atomicallyWriteMarker(status.markerBytes)
-            return status
+            // Degrade exactly as the activation path below does. `installLocked`
+            // calls this last, after the core transaction has committed, and
+            // documents the shim as optional -- but PackageKit has already
+            // shoved the payload by then, so a throw here does not merely skip
+            // an optional feature, it fails the whole package install and
+            // leaves the receipt and the binaries disagreeing.
+            //
+            // The two are attempted INDEPENDENTLY. Writing the marker is the
+            // fail-safe half: skipping it because deactivation threw leaves
+            // whatever the previous run recorded, and a stale `available`
+            // marker makes `userOriginStatus()` report an active shim that
+            // this reconciliation has just decided must not be active.
+            var degraded = false
+            do { try files.deactivateActivation() } catch { degraded = true }
+            do { try files.atomicallyWriteMarker(status.markerBytes) } catch { degraded = true }
+            return degraded ? .collisionCheckUnavailable : status
         }
         do {
             let launcher = try files.validateObserverAndTemplate()

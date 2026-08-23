@@ -4,7 +4,7 @@ title: The PATH shim's first shipped build fails every install on stock macOS
 status: To Do
 assignee: []
 created_date: '2026-08-23 19:03'
-updated_date: '2026-08-23 19:03'
+updated_date: '2026-08-23 19:47'
 labels: []
 dependencies: []
 priority: high
@@ -109,3 +109,37 @@ macos26 is in the mixed state the postinstall's comment predicts. Payload shoved
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+FIX LANDED FOR THE INSTALL PATH, 2026-08-23. Defects A and B are fixed; C is deliberately not.
+
+**A.** `withParentDescriptor` now asserts the invariant that actually matters - no principal other than `expectedUserID` may modify any component of the path - instead of group equality:
+
+```swift
+metadata.st_uid == expectedUserID,
+(metadata.st_mode & 0o6000) == 0,
+(metadata.st_mode & 0o022) == 0,   // was: st_gid == expectedGroupID && (mode & 0o777) == 0o755
+```
+
+Leaf-file validation is untouched and stays strict on uid, gid and exact mode - the shim creates those files and chowns them itself.
+
+**B.** The non-available branch degrades instead of throwing, and the two writes are now attempted INDEPENDENTLY. Skipping the marker write because deactivation threw would leave the previous run's marker in place, and a stale `available` marker makes `userOriginStatus()` report an active shim that the reconciliation has just decided must not be active. Returns `.collisionCheckUnavailable` if either half failed.
+
+**C is NOT fixed and is the follow-on.** `HOME=/var/root` alone is enough to make the probe work - verified on macos26, `brew --version` is permitted as root - but supplying it flips `collision()` to `.absent`, which runs the activation path and puts BrewMDM's `brew` ahead of Homebrew in every user's PATH for the first time on any endpoint. That is BMA-0005's feature switching on, and it must not ride along on the change that makes the package installable.
+
+## A SECOND, INDEPENDENT REASON THE SHIM CANNOT ACTIVATE
+
+Fixing C alone would NOT make the shim work. `reconcileHandoffRuntimeDirectory()` walks to `/private/var/run/brewmdm`, and **`/private/var/run` is `root:daemon 775` on stock macOS - group-writable.** It fails the corrected invariant of defect A on purpose, and it failed the old one too, so this has never been reachable either.
+
+Whoever does C has to decide where the handoff runtime directory lives. A group-writable parent means a gid-1 process can rename the directory the daemon binds its socket in. Either move it somewhere root-owned - `/private/var/db/brewmdm` is already used for the rollback floor and is `root:wheel` - or justify the exception explicitly. **Do not simply add it back to `installPathRelativePaths` to make a test go green**; the list documents the omission and names this task.
+
+## Verification
+
+New `validateInstallPathParents()` seam walks the fixed install-path parents against a real root, tolerating absent parents. The test calls it with the production root and `expectedUserID` 0, so an injected temporary root can no longer hide this class of defect. Reading it through `userOriginStatus()` was rejected as the assertion - that conflates the walk with shim asset state, so it could pass or fail for reasons unrelated to the invariant, which is the same blindness that let this ship.
+
+27/27 in the lifecycle suite, `Scripts/check.sh` exit 0, complete repository gate passed. Two CodeRabbit passes: the first found the `userOriginStatus()` conflation, the second found the dependent marker write. Both fixed rather than dismissed.
+
+The pre-existing test "optional shim failure cannot roll back the committed core install" already passed throughout - it pins the rollback half of `installLocked`'s optionality comment, which was true. Nothing pinned the exit-status half, which was false.
+<!-- SECTION:NOTES:END -->
