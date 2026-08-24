@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-20 21:09'
+updated_date: '2026-08-24 11:32'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `fcc382e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `021a75d`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -493,9 +493,26 @@ is what survives compaction and the prompt is only the pointer. Never make the o
 
 ## Staging rebuild — proven end to end, and the traps in it
 
-Deploying a schema-bearing commit means dropping `brewmdm_internal` and re-enrolling both VMs. It is
+Deploying a schema-bearing commit means dropping the database and re-enrolling both VMs. It is
 the assistant's job, not a lane's, and takes about 40 minutes. **A full drop and load is standing
 authorised — do it and report it; never ask, and never flag it as a risk.**
+
+**STOP THE CONTROL PLANE BEFORE YOU DROP, or the drop silently undoes itself — 2026-08-24.** The
+running container reconnects to the recreated database and re-applies *its own* schema within
+seconds. Wave 63's rebuild dropped while the old image was still up, and the new deploy then failed
+`pre-v1 schema digest mismatch` against a database that had just been repopulated at the OLD digest,
+which reads exactly like a bad image or a bad drop. `docker stop brewmdm-<env>-control-plane` first,
+then drop and recreate, then deploy. Confirm the row afterwards: `public.brewmdm_schema_state` must
+hold the digest in `db/schema/schema.sha256`, not merely be non-empty.
+
+**The object names, verified live rather than recited.** There is no `brewmdm_internal`. It is the
+database **`brewmdm`**, schema `public` only, on container `brewmdm-stage-postgres-1` on host
+`brewmdm-db`; the app host is `brewmdm-app`. **There is no `postgres` role** — both `sudo -u postgres`
+and `psql -U postgres` fail. The owner and superuser role is `brewmdm`; `brewmdm_app` and
+`brewmdm_delivery` are the application roles. **`DROP DATABASE` destroys the per-database `CONNECT`
+grants and roles are cluster-level, so re-`GRANT CONNECT ON DATABASE brewmdm` to `brewmdm_app` and
+`brewmdm_delivery` after recreating** — `deploy/postgres/init/00-application-role.sh` is the
+authority on what the app expects, and it only runs on a first-time bootstrap.
 
 ### Deploying to staging is standing authorised, and so is breaking it (Rob, 2026-08-14)
 
@@ -556,8 +573,12 @@ reporting that neither guest had `enrollment-binding.v3`. True, and it read as a
 both guests actually held was a **stale `enrollment-binding.v2` from before the drop**, with the
 daemon still running (`runs = 1`, never exited) against a database that no longer knows either
 endpoint, and `policy-trust-state.v2` already gone. Check for the *legacy* binding names as well as
-the current one: `BrewMDMEnrollmentBindingStore` writes `enrollment-binding.v3` and knows
-`enrollment-binding.v2` and `.v1` as legacy, so an absent v3 says nothing about v2. If a run cannot
+the current one, and **read the version out of source rather than out of this paragraph** —
+`BrewMDMEnrollmentBindingStore.swift` names it. As of 2026-08-24 it writes **`enrollment-binding.v4`**
+with `.v3`, `.v2` and `.v1` as legacy, so an absent v3 says nothing about v4 or v2. That is the same
+trap one version later: wave 63 found live `enrollment-binding.v4` on both guests while this document
+still said v3 was current, and clearing only the documented set would have left a binding pointing at
+dropped rows on an endpoint that reads as clean. If a run cannot
 finish a re-enrolment, remove the binding and trust state anyway so the next run starts from nothing
 rather than from a binding that points at dropped rows.
 
@@ -620,8 +641,9 @@ rather than from a binding that points at dropped rows.
 
 ## Environment
 
-- Staging is one host over direct SSH, with the control plane and PostgreSQL in containers and the
-  database `brewmdm_internal`. Aliases are in the ssh config.
+- Staging is two aliases over direct SSH — `brewmdm-app` runs the control plane and Traefik,
+  `brewmdm-db` runs PostgreSQL — both in containers, with the database **`brewmdm`** (there is no
+  `brewmdm_internal`). Aliases are in the ssh config.
 - **The lab VMs run US Pacific local time**, so log timestamps are UTC-7. Not a clock fault.
 - **On `oli`, Proxmox shares ONE id space between containers and VMs.** A `pct create` for an id
   already held by a VM is refused before any mutation, and the refusal reads like a quota or
