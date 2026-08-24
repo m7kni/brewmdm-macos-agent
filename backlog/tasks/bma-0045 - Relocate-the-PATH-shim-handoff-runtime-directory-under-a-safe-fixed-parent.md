@@ -1,11 +1,11 @@
 ---
 id: BMA-0045
 title: Relocate the PATH-shim handoff runtime directory under a safe fixed parent
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 13:34'
+updated_date: '2026-08-24 15:34'
 labels:
   - path-shim
   - security
@@ -53,6 +53,28 @@ Wave 63: choose and justify a dedicated fixed runtime parent with a safe complet
 Wave 63 independent security verdict: SECURITY BLOCK. (1) Legacy retirement compares the writable-parent pathname and opened inode only before cleanup; it needs final descriptor-relative pathname/inode readback plus a race-focused substitution test, or a disposition that does not claim the pathname retired. (2) The root trust anchor itself is not metadata-validated, so the complete ancestor proof excludes slash; validate the root descriptor and add unsafe injected-root rejection coverage. (3) The socket access test uses one identity and therefore does not prove service bind plus unrelated-observer send while create, rename, and unlink fail; add a root-capable distinct-identity integration check. (4) Production first-install resolves the service UID/GID while constructing the filesystem before install creates the account, outside the optional-shim failure-open boundary; defer lookup or contain it after account creation and cover the production composition. The full Scripts/check.sh run was stopped after the BLOCK and had already shown the immutable Package.resolved identity being rewritten by SwiftPM; that generated drift was restored and no pin changed.
 
 Wave 64: BLOCK C0/H1/M0/L0. The safe runtime relocation made the existing successful native-probe activation path reachable, violating the inert-only increment: paths.d activation could occur. AC1-AC7 were proven locally; AC8 and AC9 remain unsatisfied, and the full gate/CI were not run for these unlanded bytes. WIP is preserved in stash bc323d432ead989692cfdcaa76dc3d6f7cbfa9ce; its hidden third parent exists and is empty. Resume by separating relocation from activation so relocation deactivates paths.d and records inert/unavailable status, then obtain a fresh SECURITY verdict before any landing or live readback.
+
+## DECISION D2 — Rob, 2026-08-24: relocation stays strictly inert
+
+Wave 65 scope is **relocation only**. The increment must:
+
+- deactivate `paths.d` and record inert/unavailable shim state as part of relocating, rather than
+  leaving the pre-existing successful-probe activation branch merely unreached;
+- keep **all** successful-probe activation authority in BMA-0046, with none of it reachable from
+  this task's code path.
+
+Option 2 (combining relocation and activation behind a new security plan) was considered and
+**rejected**: it removes exactly the isolation AC8 exists to provide.
+
+**AC1-AC7 are ticked but NONE of that code is in `main`.** The proof was local only; the bytes live
+in stash `bc323d432ead989692cfdcaa76dc3d6f7cbfa9ce` (its hidden third parent exists and is EMPTY,
+so `^3` carries nothing and every changed file is in the ordinary tracked diff — 8 files, 846
+insertions). Read the ticks as "proven locally against unlanded bytes", not as landed behaviour. If
+the reworked increment changes any AC1-AC7 surface, re-prove that criterion; do not inherit the tick.
+
+Sequence is unchanged and strict: this task lands first, then BMA-0046, then BMA-0050-0054. Rob's
+standing authorisation for the first-live PATH activation on macos26/macos27 remains attached to
+BMA-0046, not to this task.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

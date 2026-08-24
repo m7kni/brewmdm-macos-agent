@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-24 13:40'
+updated_date: '2026-08-24 15:34'
 labels:
   - endpoint
   - containment
@@ -242,6 +242,30 @@ MINOR SEQUENCING NOTE: `stash@{1}` (BMA-0045) also edits `Package.swift`, at rou
 Wave 64: BLOCK C0/H1/M0/L0. Focused RED proved missing uninstall cleanup and ambiguity overwrite; focused GREEN passed 22 XPC, 64 daemon/status/lifecycle, and 54 presentation tests. The production uninstaller does not wait for daemon exit after launchctl bootout, so a late writer can recreate the lock/status after cleanup absence proof. WIP is preserved in stash ffefc0bc702688720413c243762ec27b0b6529a6; hidden third parent f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf contains exactly the new status-store source and test. Resume only with ownership of Installer/brewmdm-uninstall or another writer-quiescence seam, a forced late-writer RED, stash reapplication by SHA, full gate, CodeRabbit, and a fresh SECURITY verdict.
 
 Wave 64 fallback triage: read-only live logs on macos26 showed one containment-endpoint-log-loss record_count=2 event per minute from fresh containment processes. This is attributable to this task's one-shot multi-window/status defect, so no duplicate task was filed and the permanently parked BMA-0003.02 conservation contract remains closed.
+
+## DECISION D1 — Rob, 2026-08-24: the uninstaller seam is granted
+
+BMA-0041 now **owns `Installer/brewmdm-uninstall`** plus the minimal status-writer lifecycle seam
+needed to quiesce writers. Scope stays minimal: enough to stop a live writer overwriting the status
+store during uninstall, and no more.
+
+Required order, because the whole point is proving the race exists before closing it:
+
+1. Force a **late-writer RED** — a writer still running as uninstall proceeds — and watch it fail for
+   the right reason.
+2. Repair with a wait-for-daemon-exit quiescence step.
+3. Reapply stash `ffefc0bc702688720413c243762ec27b0b6529a6` **by SHA**, not by index.
+4. Full gate, CodeRabbit, then a fresh independent security verdict before landing.
+
+**Stash trap:** `git stash show` does not list untracked files in any of its forms. This stash keeps
+its substance in a hidden third parent `f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf`, containing exactly
+`Sources/BrewMDMDaemon/BrewMDMEndpointLogStatusStore.swift` and
+`Tests/BrewMDMDaemonTests/BrewMDMEndpointLogStatusStoreTests.swift`. Inspect with
+`git ls-tree -r <stash>^3`. A lane that trusts the ordinary listing concludes the status store was
+lost and rewrites it from scratch.
+
+Live symptom this closes: macos26 logs `containment-endpoint-log-loss record_count=2` once per
+minute, which is this task's multi-window/status defect rather than a separate fault.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
