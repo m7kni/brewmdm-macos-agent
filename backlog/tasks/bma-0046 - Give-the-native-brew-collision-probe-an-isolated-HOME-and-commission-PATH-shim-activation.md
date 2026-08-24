@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-23 21:44'
+updated_date: '2026-08-24 08:39'
 labels:
   - path-shim
   - security
@@ -42,3 +43,9 @@ DarwinBrewCommandPathShimProbe invokes fixed native brew --version with an empty
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+ROB DECISION 2026-08-24: FIRST-LIVE PATH-SHIM ACTIVATION AUTHORISED on macos26 AND macos27 for wave 63, against the recommendation to defer it. This is the explicit commissioning AC6 and the task description require - BrewMDM's brew may go ahead of Homebrew in PATH for the first time on any endpoint, on those two hosts only. Preconditions are unchanged and binding: BMA-0045 must be complete and its runtime-directory readback must succeed before paths.d activation, external-manager collision detection must still prevent activation when it fires, and native brew argv/stdio/exit behaviour must remain failure-open. No other host is in scope; the standing fence is macos26, macos27, the staging host and mbp14.
+<!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 18:42'
-updated_date: '2026-08-23 22:12'
+updated_date: '2026-08-24 08:40'
 labels:
   - tap
   - containment
@@ -101,6 +101,8 @@ STOPPING CONDITION FOR THIS ONE. If review seven blocks, that is evidence to par
 CRITERIA STATUS -- correcting a claim made earlier in this session. Both BMC-0008 and BMA-0025 already carry property-shaped criteria; they were replaced by Rob on 2026-08-21 acting on the wave 54 read-only audit, at the same time BMC-0055 was split out. An assistant assessment on 2026-08-23 stated the criteria were still the unrewritten originals. That was WRONG. BMA-0025 AC4 also already encodes the test-double trap by name. No criteria work remains on either task.
 
 WAVE 62 SEVENTH SECURITY BLOCK, 2026-08-23. RED: finalSpawnRequiresBoundAuthority failed because no permit API existed. Focused GREEN after the attempted repair: TapOperationExecutionTests 7/7, TapOperationJournalTests 15/15, HomebrewContainmentCoordinatorTests 54/54; git diff --check passed. The single fresh integrated SECURITY review returned BLOCK H3/M2. High: (1) the package-scoped name/remote permit is freely constructible and does not bind policy, target or freshness authority through posix_spawn; (2) endpoint receipt handling can still accept and retire an impossible succeeded targetState for no-launch/unknown outcomes; (3) restart witnesses still call test-only runThrowing/drainThrowing rather than HomebrewRemoteOperationWorker.runCycle, and one fixture reuses in-memory providers, sink and binding. Medium: the shared empty-label corpus reaches static validator/spec construction rather than dynamic final spawn, and modified-double disclosures remain incomplete. operationtransport.Config.Taps remained unset; no server work, release, commit, push or routing activation occurred. Per the binding stopping condition, seven consecutive BLOCKs are evidence to park tap execution for v1. No eighth repair is proposed or authorised. The attempted source changes are not landed.
+
+ROB DECISION 2026-08-24: NOT an eighth repair. Reopened as a design programme under BMA-0047, which must return a non-BLOCK independent verdict on the DESIGN before any implementation is commissioned. BMA-0025 stays parked and its rejected bytes stay in stash@{1} (e0cbac11c6c098e3f690ef1c25d038a74d98a7fc) and stash@{2}. operationtransport.Config.Taps remains unset.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: Parked
+status: To Do
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-23 21:59'
+updated_date: '2026-08-24 08:39'
 labels:
   - endpoint
   - containment
@@ -213,6 +213,8 @@ DECISION 2A -- Rob, 2026-08-23. The implementation wave selects release coordina
 The reviewed design is landed and is NOT re-litigable: docs/endpoint-log-status-persistence-design.md at 8df6a91, repaired digest 2cf37603dc6f1084e1d3bbdcc1f797abc034a387b613a42e987ca06c37f2d30a, independent verdict PASS C0/H0/M0/L0. Build on it. Implementation remains deferred until a wave commissions it with P and F read from the ledger.
 
 WAVE 62 SECURITY STOP, 2026-08-23. Implementation reached focused GREEN locally: BrewMDMEndpointLogStatusStoreTests 2/2, BrewMDMDaemonEndpointLogStreamCompositionTests 24/24, DaemonStatusXPCTests 21/21, and BrewMDMStatusViewModelTests 35/35; git diff --check passed. The single authorised fresh SECURITY reviewer received no BMA-0003.02 history and returned BLOCK C0/H3/M1/L0. High findings: (1) awaiting-approval snapshots still hard-code disabled, violating first-run truth; (2) production never reads the persisted status, so restart fallback and unsupported-format latching are absent; (3) non-null expiry is encoded numerically but decoded as a string, so enabled/expired states fail readback. Medium: an empty crash-created temporary artifact cannot be cleaned up, preventing later persistence. Per the goal stop rule there was no post-verdict repair and no second reviewer. Resume in a newly commissioned implementation-and-review wave at these four findings; rerun RED/GREEN and obtain a fresh independent verdict. No BMA-0041 code is landed in Wave 62.
+
+ROB DECISION 2026-08-24: repair COMMISSIONED for wave 63, against the recommendation to keep it parked. One lane owns all four BLOCK findings together, against the PRODUCTION-WIRED path, not the test composition: (1) awaiting-approval derived from durable state rather than hard-coded disabled; (2) the production composition actually reads the persisted status; (3) expiry encode/decode agree on one representation; (4) an empty crash temporary file cannot prevent persistence. Re-run the four focused suites (status store, daemon composition, XPC, app presentation) AND take a fresh independent security verdict. The rejected wave 62 bytes are stash@{0}, stash commit 78335ea61374f30dbf2683481804ae9dda5f2164 - read them for context, do not land them. Green focused suites do NOT close AC1/AC3/AC8; only a non-BLOCK independent verdict does.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
