@@ -1,0 +1,31 @@
+---
+id: BMA-0052
+title: Add installed-host conformance for the service-owned durable root
+status: To Do
+assignee: []
+created_date: '2026-08-24 10:10'
+labels: []
+dependencies: []
+priority: high
+type: task
+ordinal: 54000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Fallback audit found that production-default durable stores under /private/var/db/brewmdm have permission and ownership coverage only under injected temporary roots. Add installed-host conformance without reading or exposing stored secret values.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Under the actual launchd service identity, the real durable root is proven no-follow, brewmdm:brewmdm and mode 0700.
+- [ ] #2 Every production-default durable store is exercised with a non-destructive read-only probe or controlled reversible fixture, and existing managed records/locks are proven regular with expected ownership and modes.
+- [ ] #3 The conformance probe cannot accept a temporary-root override.
+- [ ] #4 Controlled metadata corruption on a disposable allowlisted host proves fail-closed behavior, then restores metadata and records non-secret evidence.
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+<!-- DOD:END -->
