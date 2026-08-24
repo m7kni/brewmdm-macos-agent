@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-24 11:00'
-updated_date: '2026-08-24 12:14'
+updated_date: '2026-08-24 12:18'
 labels:
   - ci
 dependencies: []
@@ -106,4 +106,32 @@ Then mirror it for SwiftPM exactly as `brewmdm-macos-agent/.github/workflows/ci.
 3. Split the gate: PR runs do policy, lint, manifest and pin-equality checks needing no private checkout; the full build and test run on push to main. Real check runs on PRs, no new credential, but a Renovate bump is not build-tested before merge — for a package both products pin, that is a genuine weakening.
 
 The broker path looks complete and green right up until the first pull request, so decide before wiring, not after.
+
+CORRECTION AND FINAL STATE, 2026-08-24. Rob chose to copy what macos-agent does. The credential blocker is now FULLY cleared, for PR builds as well as main.
+
+WHAT IS LIVE:
+- Read-only deploy key `brewmdm-agent-core-ci-readonly-2026-08-24` on `m7kni/brewmdm-protocol` (ed25519, `read_only=true` confirmed by API readback). Protocol now carries one key per consuming repo: macos-agent, two for control-plane, and this one.
+- Secret `BREWMDM_PROTOCOL_DEPLOY_KEY` in `m7kni/brewmdm-agent-core`, set 2026-08-24T12:17:24Z. The private half was written to the secret through stdin, never through argv, and both local copies were removed immediately.
+
+THE EARLIER OPENBAO PROVISIONING IS GONE — the note above it is superseded, do not follow it. Permission set `brewmdm-agent-core-ci`, policy `gha-brewmdm-agent-core-ci` and role `brewmdm-agent-core-ci` were all deleted the same hour, and their absence was confirmed by readback. Unrelated consumers were checked intact afterwards. They were correct objects and still useless: every JWT role in the estate except `lockfile-meraki-dashboard-exporter` binds `ref: refs/heads/main`, and agent-core's entire reason for wanting CI is AC6 — checking Renovate PRs, which such a role can never authenticate. Nothing dormant was left behind to confuse a later sweep.
+
+WIRING FOR THE LANE — copy `brewmdm-macos-agent/.github/workflows/ci.yml` around lines 89-133 verbatim in shape:
+
+```yaml
+  - name: Check out the private protocol dependency
+    uses: actions/checkout@<pinned sha>
+    with:
+      repository: m7kni/brewmdm-protocol
+      ref: 1b8999df67e7f45f3a2b829b042a6509a9a9949d
+      path: .private-dependencies/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d
+      ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
+```
+
+then the SwiftPM mirror (`--original https://github.com/m7kni/brewmdm-protocol.git --mirror file://…`) and the immutable-HEAD assertion. `ssh-key:`, not `token:` — the broker form is dead here. No `id-token: write` permission is needed any more.
+
+Runner is `arc-arm64`, as every other BrewMDM job.
+
+AC6 IS NOW ACHIEVABLE: repository secrets are available to same-repo PR branches, and Renovate branches are same-repo, so a Renovate PR can check out protocol and run a real build. A FORK pull request cannot and never will — secrets are withheld from forks by design. agent-core is private with no outside contributors, so this is not a live gap, but do not write an acceptance check that a fork PR must build.
+
+NOTE FOR THE SWEEP: this deliberately ADDS a durable repository secret, against the general direction of the OpenBao work. It is the documented exception, recorded in `camden/openbao/runbooks/CI-SECRETS.md`. A future credential sweep must not delete `BREWMDM_PROTOCOL_DEPLOY_KEY` from any repo as un-migrated legacy - the three consumers that hold it need it for PR builds.
 <!-- SECTION:NOTES:END -->
