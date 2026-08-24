@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-24 10:33'
+updated_date: '2026-08-24 11:59'
 labels:
   - endpoint
   - containment
@@ -223,6 +223,21 @@ WAVE 63 REPAIR REACHED GREEN LOCALLY BUT SECURITY BLOCKED. RED was witnessed bef
 FRESH INDEPENDENT SECURITY VERDICT: BLOCK C0/H1/M1/L0. High: clean uninstall does not remove endpoint-log-status.v1, its lock, or its temporary sibling. If the service home is retained for a pre-existing account, a later install can inherit eligible persisted enabled/expired fallback, violating fresh-install and teardown semantics. Medium: a rename followed by directory-fsync failure is commit-indeterminate, but the store publishes statusUnavailable and permits the next persist without first taking the lock and reading back which bytes committed. Resume by adding explicit uninstall removal plus absence proof for all three fixed artifacts, and by reconciling post-rename fsync ambiguity through a locked canonical read before any later mutation. Re-run witnessed RED/GREEN, CodeRabbit, the complete gate and a fresh independent security verdict. The rejected Wave 63 bytes are retained in the named stash recorded below; do not apply or resume older rejected stashes.
 
 REJECTED BYTES RETAINED UNSTAGED in stash@{0}, stash commit 95a187f67383d4dc2d725d953a7a8cdc8fe7d969, message: wave63 BMA-0041 SECURITY BLOCK durable status repair. Older rejected BMA-0045 and Wave 62 BMA-0041 stashes remain at stash@{1} and stash@{2}. No source from the blocked repair landed.
+
+STASH AUDIT 2026-08-24, before wave 64 — READ THIS BEFORE RESUMING.
+
+`git stash show` LIES ABOUT THIS STASH. `stash@{0}` (`95a187f67383d4dc2d725d953a7a8cdc8fe7d969`, 'wave63 BMA-0041 SECURITY BLOCK durable status repair') lists 11 modified files and NO new ones. It was made with `-u`, so two untracked files live in its third parent `stash@{0}^3` = `6ef3632d482f` and are invisible to `stash show`, `stash show --stat` and `stash show --name-only`:
+
+- `Sources/BrewMDMDaemon/BrewMDMEndpointLogStatusStore.swift`
+- `Tests/BrewMDMDaemonTests/BrewMDMEndpointLogStatusStoreTests.swift`
+
+Those two ARE the durable status store — the substance of this task. `Package.swift` in the stash references the source file, so an auditor reading `stash show` sees a manifest entry for a file that appears nowhere and concludes the implementation was lost. It was not. `git stash apply` restores all thirteen files. Inspect with `git ls-tree -r stash@{0}^3` and `git show stash@{0}^3:<path>`.
+
+The wave 62 stash has the identical shape: `stash@{2}`, untracked parent `57afc40b7bcc`, same two files.
+
+NOT A PIN CHANGE, do not 'restore' it. `Package.resolved` in the stash differs by exactly one line, `originHash`, which SwiftPM derives from `Package.swift`. Every pin is byte-identical: protocol `1b8999df67e7`, agent-core `v0.1.1`/`5918583c`. The goal's no-pin-change constraint is not violated.
+
+MINOR SEQUENCING NOTE: `stash@{1}` (BMA-0045) also edits `Package.swift`, at roughly line 255 against this stash's 235-237. Twenty lines apart, so they should merge, but if both are applied in one tree apply BMA-0045 first and re-read the manifest before building.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
