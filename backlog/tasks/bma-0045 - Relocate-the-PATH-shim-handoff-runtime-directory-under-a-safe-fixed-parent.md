@@ -1,9 +1,11 @@
 ---
 id: BMA-0045
 title: Relocate the PATH-shim handoff runtime directory under a safe fixed parent
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-23 21:44'
+updated_date: '2026-08-24 09:44'
 labels:
   - path-shim
   - security
@@ -38,3 +40,21 @@ The PATH-shim activation path currently provisions /private/var/run/brewmdm, whi
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 63: choose and justify a dedicated fixed runtime parent with a safe complete ancestor chain; add production-root coverage first; relocate every lifecycle, receiver, and observer socket consumer; define safe old-state install/upgrade/uninstall handling; keep the shim inert; run focused coverage, security review, the repository gate, and exact-head CI before live readback.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 63 independent security verdict: SECURITY BLOCK. (1) Legacy retirement compares the writable-parent pathname and opened inode only before cleanup; it needs final descriptor-relative pathname/inode readback plus a race-focused substitution test, or a disposition that does not claim the pathname retired. (2) The root trust anchor itself is not metadata-validated, so the complete ancestor proof excludes slash; validate the root descriptor and add unsafe injected-root rejection coverage. (3) The socket access test uses one identity and therefore does not prove service bind plus unrelated-observer send while create, rename, and unlink fail; add a root-capable distinct-identity integration check. (4) Production first-install resolves the service UID/GID while constructing the filesystem before install creates the account, outside the optional-shim failure-open boundary; defer lookup or contain it after account creation and cover the production composition. The full Scripts/check.sh run was stopped after the BLOCK and had already shown the immutable Package.resolved identity being rewritten by SwiftPM; that generated drift was restored and no pin changed.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked after SECURITY BLOCK; no source landed. Resume from named stash 'wave63 BMA-0045 SECURITY BLOCK runtime relocation' and repair all four findings together before a fresh independent verdict. Lane 3 must not start until this task lands, exact-head CI is green, and live runtime-directory readback succeeds.
+<!-- SECTION:FINAL_SUMMARY:END -->

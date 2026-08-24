@@ -1,9 +1,11 @@
 ---
 id: BMA-0047
 title: 'Design the tap execution authority, receipt and production-cycle contract'
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@codex'
 created_date: '2026-08-24 08:40'
+updated_date: '2026-08-24 09:53'
 labels: []
 dependencies: []
 priority: medium
@@ -31,16 +33,34 @@ Scope boundary: operationtransport.Config.Taps stays unset and no server, releas
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The permit is bound through final spawn to its policy, target and freshness authority, and an unbound or replayed permit is unconstructible rather than merely rejected
-- [ ] #2 The receipt state machine makes an impossible succeeded target state unrepresentable, rather than validating it away after the fact
-- [ ] #3 The restart and crash witnesses exercise the production runCycle, with no parallel witness-only path
-- [ ] #4 The empty-label corpus and modified-double disclosure gaps from the seventh verdict are answered in the design, not deferred to implementation
-- [ ] #5 The design names precisely which of the seven waves' findings it closes structurally and which remain implementation obligations
-- [ ] #6 An independent security review returns a non-BLOCK verdict on the DESIGN before any implementation task is commissioned
-- [ ] #7 No production code, no operationtransport.Config.Taps change, no server routing and no release ride along with this task
+- [x] #1 The permit is bound through final spawn to its policy, target and freshness authority, and an unbound or replayed permit is unconstructible rather than merely rejected
+- [x] #2 The receipt state machine makes an impossible succeeded target state unrepresentable, rather than validating it away after the fact
+- [x] #3 The restart and crash witnesses exercise the production runCycle, with no parallel witness-only path
+- [x] #4 The empty-label corpus and modified-double disclosure gaps from the seventh verdict are answered in the design, not deferred to implementation
+- [x] #5 The design names precisely which of the seven waves' findings it closes structurally and which remain implementation obligations
+- [x] #6 An independent security review returns a non-BLOCK verdict on the DESIGN before any implementation task is commissioned
+- [x] #7 No production code, no operationtransport.Config.Taps change, no server routing and no release ride along with this task
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 63 design-only: derive a new permit, receipt-state, and production-runCycle contract from the seven rejected attempts; answer the empty-label and modified-double gaps; map structural closures versus implementation obligations; obtain an independent non-BLOCK security review before any later implementation task is commissioned.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 63 design landed as docs/tap-execution-authority-receipt-cycle-design.md in commit 127feaa. Independent verdict SECURITY: WARN: the design is non-BLOCK and requires no design change before landing. Implementation notes: mint LiveTapLaunchIntent only on the initial durable transition; classify child completion rather than posix_spawn return as success; check both freshness clocks in the final synchronous pre-spawn step. Scripts/check.sh completed successfully with 'complete repository gate passed'. No production source, tap routing, server route, or release changed.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Done in 127feaa: authority/receipt/production-cycle design completed, independently reviewed SECURITY: WARN (non-BLOCK), and full Scripts/check.sh passed. Implementation remains a later separately commissioned task.
+<!-- SECTION:FINAL_SUMMARY:END -->
