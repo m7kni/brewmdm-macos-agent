@@ -1,10 +1,10 @@
 ---
 id: BMA-0002
 title: Complete production endpoint-update signing pipeline and ceremony
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-24 13:40'
+updated_date: '2026-08-24 16:50'
 labels:
   - release-pipeline
   - signing
@@ -46,7 +46,7 @@ Migrated from GitHub issue #38; full original at docs/history/issues/0038.md.
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A `test` dispatch still succeeds after a production root exists — the regression this issue exists to prevent.
-- [ ] #2 `BrewMDMAgentBuildVariant.rootEligibility` either wired into an assertion or deleted.
+- [x] #2 `BrewMDMAgentBuildVariant.rootEligibility` either wired into an assertion or deleted.
 - [ ] #3 Ceremony performed by Rob; public keys landed; production release key in OpenBao; rollback private key in its dedicated OpenBao custody path and demonstrably unreachable from every CI role.
 - [ ] #4 Wave 6 row ticked on the parent tracker.
 <!-- AC:END -->
@@ -55,4 +55,6 @@ Migrated from GitHub issue #38; full original at docs/history/issues/0038.md.
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 64 premise recheck only; no ceremony was run. Test release run 32670682163 succeeded after the production roots existed, but BrewMDMAgentBuildVariant.rootEligibility remains referenced only by its own tests and is not wired into the production assertion. Rob-owned ceremony execution and current custody proof remain the precise resume boundary.
+
+Wave 65 fallback landed the non-ceremony portion. Removed the dead BrewMDMAgentBuildVariant.rootEligibility accessor from brewmdm-agent-core and removed its two accessor-only tests; no replacement test was added because this is a trivial dead accessor deletion. The first local gate failed only because the ignored SwiftPM mirror targeted nonexistent file:///protocol. With a temporary mirror targeting the real immutable protocol checkout, the full package gate passed: policy mutation checks, Linux-neutral builds, 25 inventory tests, 4 build tests, and release build. SwiftPM-generated Package.resolved identity/originHash drift was restored before commit; the frozen protocol pin remained 1b8999df67e7f45f3a2b829b042a6509a9a9949d. CodeRabbit used the m7kni plan and returned zero findings. The additive final agent-core head is 75664d64839f75bea6a1b7b4bc391231fd35f7e9; exact-head CI run 32752572617 completed success across workflow lint, policy, Darwin, Linux, and aggregate gates. AC2 is complete. The task remains Parked because AC1/AC3/AC4 require Rob-owned ceremony/current custody evidence; no production private key was generated, read, transported, or held and no release was dispatched.
 <!-- SECTION:NOTES:END -->
