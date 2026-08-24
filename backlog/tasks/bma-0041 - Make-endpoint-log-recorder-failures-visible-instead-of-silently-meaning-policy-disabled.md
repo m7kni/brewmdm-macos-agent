@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-24 15:34'
+updated_date: '2026-08-24 16:32'
 labels:
   - endpoint
   - containment
@@ -266,6 +266,8 @@ lost and rewrites it from scratch.
 
 Live symptom this closes: macos26 logs `containment-endpoint-log-loss record_count=2` once per
 minute, which is this task's multi-window/status defect rather than a separate fault.
+
+WAVE 65 DEPENDENCY PARK, 2026-08-24. The source chain stopped at BMA-0045 before mutation, so lane 2 did not run and this sequential lane cannot start. Stash ffefc0bc702688720413c243762ec27b0b6529a6 was inspected by commit identity only and was not applied; hidden third parent f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf still contains exactly the status-store source and test. Resume after BMA-0046 completes and releases the chain, beginning with the forced late-writer RED before wait-for-daemon-exit repair.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
