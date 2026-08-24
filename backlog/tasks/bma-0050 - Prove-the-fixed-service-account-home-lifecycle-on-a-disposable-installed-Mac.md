@@ -1,9 +1,10 @@
 ---
 id: BMA-0050
 title: Prove the fixed service-account home lifecycle on a disposable installed Mac
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
+updated_date: '2026-08-24 13:34'
 labels: []
 dependencies: []
 priority: high
@@ -29,3 +30,9 @@ Fallback audit found that the production /var/db/brewmdm service-home lifecycle 
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 64 dependency park: the lane-5 installed-host fallback queue could not start because BMA-0045 did not reach Done and lane 2 therefore did not release exclusive use of macos26/macos27. No endpoint mutation or evidence run occurred. Resume after the PATH-shim chain releases both allowlisted lab endpoints; retain exclusive endpoint ownership and execute this task's production-root acceptance criteria.
+<!-- SECTION:NOTES:END -->

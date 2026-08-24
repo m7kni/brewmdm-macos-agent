@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 09:44'
+updated_date: '2026-08-24 13:34'
 labels:
   - path-shim
   - security
@@ -25,13 +25,13 @@ The PATH-shim activation path currently provisions /private/var/run/brewmdm, whi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The fixed runtime directory and socket path are frozen under a parent whose complete ancestor chain is owner-verified, free of set-ID bits, and neither group- nor other-writable before the leaf is created or trusted
-- [ ] #2 The runtime leaf is descriptor-provisioned and read back with exact owner, service group, and mode; symlinks, pathname substitution, unexpected ownership, set-ID bits, or unsafe parent modes fail closed
-- [ ] #3 Install lifecycle, daemon receiver, and unprivileged observer use one identical socket pathname, with no stale /private/var/run/brewmdm producer or consumer
-- [ ] #4 The non-root daemon can bind and drain the socket, and an unprivileged observer can send the fixed bounded record without gaining directory mutation authority
-- [ ] #5 Unsafe runtime-path state degrades shim status to unavailable and cannot fail package installation or alter native brew execution
-- [ ] #6 Existing /private/var/run/brewmdm state receives an explicit install, upgrade, and uninstall disposition without following or trusting substituted paths
-- [ ] #7 Production-root filesystem coverage exercises the actual fixed ancestor chain rather than only an injected temporary root
+- [x] #1 The fixed runtime directory and socket path are frozen under a parent whose complete ancestor chain is owner-verified, free of set-ID bits, and neither group- nor other-writable before the leaf is created or trusted
+- [x] #2 The runtime leaf is descriptor-provisioned and read back with exact owner, service group, and mode; symlinks, pathname substitution, unexpected ownership, set-ID bits, or unsafe parent modes fail closed
+- [x] #3 Install lifecycle, daemon receiver, and unprivileged observer use one identical socket pathname, with no stale /private/var/run/brewmdm producer or consumer
+- [x] #4 The non-root daemon can bind and drain the socket, and an unprivileged observer can send the fixed bounded record without gaining directory mutation authority
+- [x] #5 Unsafe runtime-path state degrades shim status to unavailable and cannot fail package installation or alter native brew execution
+- [x] #6 Existing /private/var/run/brewmdm state receives an explicit install, upgrade, and uninstall disposition without following or trusting substituted paths
+- [x] #7 Production-root filesystem coverage exercises the actual fixed ancestor chain rather than only an injected temporary root
 - [ ] #8 The task leaves the PATH shim inert: no successful native probe, paths.d activation, or first-live activation is part of this increment
 - [ ] #9 No protocol, credential, root-helper, signing, cask, or package-operation HOME authority changes
 <!-- AC:END -->
@@ -51,6 +51,8 @@ Wave 63: choose and justify a dedicated fixed runtime parent with a safe complet
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 63 independent security verdict: SECURITY BLOCK. (1) Legacy retirement compares the writable-parent pathname and opened inode only before cleanup; it needs final descriptor-relative pathname/inode readback plus a race-focused substitution test, or a disposition that does not claim the pathname retired. (2) The root trust anchor itself is not metadata-validated, so the complete ancestor proof excludes slash; validate the root descriptor and add unsafe injected-root rejection coverage. (3) The socket access test uses one identity and therefore does not prove service bind plus unrelated-observer send while create, rename, and unlink fail; add a root-capable distinct-identity integration check. (4) Production first-install resolves the service UID/GID while constructing the filesystem before install creates the account, outside the optional-shim failure-open boundary; defer lookup or contain it after account creation and cover the production composition. The full Scripts/check.sh run was stopped after the BLOCK and had already shown the immutable Package.resolved identity being rewritten by SwiftPM; that generated drift was restored and no pin changed.
+
+Wave 64: BLOCK C0/H1/M0/L0. The safe runtime relocation made the existing successful native-probe activation path reachable, violating the inert-only increment: paths.d activation could occur. AC1-AC7 were proven locally; AC8 and AC9 remain unsatisfied, and the full gate/CI were not run for these unlanded bytes. WIP is preserved in stash bc323d432ead989692cfdcaa76dc3d6f7cbfa9ce; its hidden third parent exists and is empty. Resume by separating relocation from activation so relocation deactivates paths.d and records inert/unavailable status, then obtain a fresh SECURITY verdict before any landing or live readback.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

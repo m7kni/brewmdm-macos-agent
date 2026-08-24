@@ -4,6 +4,7 @@ title: Complete production endpoint-update signing pipeline and ceremony
 status: To Do
 assignee: []
 created_date: '2026-08-14 15:44'
+updated_date: '2026-08-24 13:40'
 labels:
   - release-pipeline
   - signing
@@ -49,3 +50,9 @@ Migrated from GitHub issue #38; full original at docs/history/issues/0038.md.
 - [ ] #3 Ceremony performed by Rob; public keys landed; production release key in OpenBao; rollback private key in its dedicated OpenBao custody path and demonstrably unreachable from every CI role.
 - [ ] #4 Wave 6 row ticked on the parent tracker.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 64 premise recheck only; no ceremony was run. Test release run 32670682163 succeeded after the production roots existed, but BrewMDMAgentBuildVariant.rootEligibility remains referenced only by its own tests and is not wired into the production assertion. Rob-owned ceremony execution and current custody proof remain the precise resume boundary.
+<!-- SECTION:NOTES:END -->

@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-24 11:59'
+updated_date: '2026-08-24 13:40'
 labels:
   - endpoint
   - containment
@@ -36,20 +36,20 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A caller can distinguish verified policy disablement, a never-yet-configured endpoint, and a local failure to construct the outbox, without reading logs and without a first run being reported as disablement; proven against the production path rather than a seam, an injected reply or a cooperative sleep
+- [x] #1 A caller can distinguish verified policy disablement, a never-yet-configured endpoint, and a local failure to construct the outbox, without reading logs and without a first run being reported as disablement; proven against the production path rather than a seam, an injected reply or a cooperative sleep
 - [x] #2 A daemon-side construction failure caused by a transient condition is retried within named attempt and wall-clock bounds, and the bounds are stated in the source rather than implied
-- [ ] #3 A construction failure that persists past those bounds is discoverable by the control plane rather than presenting as expected absence, using a channel that already reaches it; where no existing channel carries daemon health, the residual is documented with its compensating detection named, as criterion 4 already does for the executor; proven against the production path rather than a seam, an injected reply or a cooperative sleep
+- [x] #3 A construction failure that persists past those bounds is discoverable by the control plane rather than presenting as expected absence, using a channel that already reaches it; where no existing channel carries daemon health, the residual is documented with its compensating detection named, as criterion 4 already does for the executor; proven against the production path rather than a seam, an injected reply or a cooperative sleep
 - [x] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
 - [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [x] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
+- [ ] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
 - [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
-- [x] #9 Exact-head CI is green at the landing commit with the run id quoted
+- [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -238,6 +238,10 @@ The wave 62 stash has the identical shape: `stash@{2}`, untracked parent `57afc4
 NOT A PIN CHANGE, do not 'restore' it. `Package.resolved` in the stash differs by exactly one line, `originHash`, which SwiftPM derives from `Package.swift`. Every pin is byte-identical: protocol `1b8999df67e7`, agent-core `v0.1.1`/`5918583c`. The goal's no-pin-change constraint is not violated.
 
 MINOR SEQUENCING NOTE: `stash@{1}` (BMA-0045) also edits `Package.swift`, at roughly line 255 against this stash's 235-237. Twenty lines apart, so they should merge, but if both are applied in one tree apply BMA-0045 first and re-read the manifest before building.
+
+Wave 64: BLOCK C0/H1/M0/L0. Focused RED proved missing uninstall cleanup and ambiguity overwrite; focused GREEN passed 22 XPC, 64 daemon/status/lifecycle, and 54 presentation tests. The production uninstaller does not wait for daemon exit after launchctl bootout, so a late writer can recreate the lock/status after cleanup absence proof. WIP is preserved in stash ffefc0bc702688720413c243762ec27b0b6529a6; hidden third parent f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf contains exactly the new status-store source and test. Resume only with ownership of Installer/brewmdm-uninstall or another writer-quiescence seam, a forced late-writer RED, stash reapplication by SHA, full gate, CodeRabbit, and a fresh SECURITY verdict.
+
+Wave 64 fallback triage: read-only live logs on macos26 showed one containment-endpoint-log-loss record_count=2 event per minute from fresh containment processes. This is attributable to this task's one-shot multi-window/status defect, so no duplicate task was filed and the permanently parked BMA-0003.02 conservation contract remains closed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

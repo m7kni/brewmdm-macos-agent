@@ -3,10 +3,10 @@ id: BMA-0046
 title: >-
   Give the native brew collision probe an isolated HOME and commission PATH-shim
   activation
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 08:39'
+updated_date: '2026-08-24 13:34'
 labels:
   - path-shim
   - security
@@ -48,4 +48,6 @@ DarwinBrewCommandPathShimProbe invokes fixed native brew --version with an empty
 
 <!-- SECTION:NOTES:BEGIN -->
 ROB DECISION 2026-08-24: FIRST-LIVE PATH-SHIM ACTIVATION AUTHORISED on macos26 AND macos27 for wave 63, against the recommendation to defer it. This is the explicit commissioning AC6 and the task description require - BrewMDM's brew may go ahead of Homebrew in PATH for the first time on any endpoint, on those two hosts only. Preconditions are unchanged and binding: BMA-0045 must be complete and its runtime-directory readback must succeed before paths.d activation, external-manager collision detection must still prevent activation when it fires, and native brew argv/stdio/exit behaviour must remain failure-open. No other host is in scope; the standing fence is macos26, macos27, the staging host and mbp14.
+
+Wave 64 dependency park: BMA-0045 did not reach Done or a live runtime-directory readback, so the authorised first-live PATH-shim activation was not started. Release A remains unused. Resume only after BMA-0045 lands, exact-head CI is green, and live runtime-directory readback succeeds on the allowlisted endpoints.
 <!-- SECTION:NOTES:END -->

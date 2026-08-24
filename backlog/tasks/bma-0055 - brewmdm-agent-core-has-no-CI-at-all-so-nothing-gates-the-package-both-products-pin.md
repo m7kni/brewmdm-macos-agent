@@ -3,10 +3,10 @@ id: BMA-0055
 title: >-
   brewmdm-agent-core has no CI at all, so nothing gates the package both
   products pin
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 11:00'
-updated_date: '2026-08-24 12:18'
+updated_date: '2026-08-24 13:37'
 labels:
   - ci
 dependencies: []
@@ -33,10 +33,10 @@ The gate must build and test the package on both platforms the products need - D
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 brewmdm-agent-core builds and runs its tests in CI on every push to main and every pull request
-- [ ] #2 The gate covers both Darwin and Linux, because the package exists to be platform-neutral and a Darwin-only gate would not have caught the class of defect BMP-0008 fixed
-- [ ] #3 The protocol pin embedded in agent-core is asserted to equal the revision its manifest and resolution declare, so a silent pin drift fails the gate rather than reaching a product repin
-- [ ] #4 A deliberate mutation of the pinned protocol revision fails the gate, proven by running it, not by inspection
-- [ ] #5 The private-protocol checkout credential the core gate needs is no broader than the read-only access macos-agent CI already uses, and is referenced by path, never by value
+- [x] #2 The gate covers both Darwin and Linux, because the package exists to be platform-neutral and a Darwin-only gate would not have caught the class of defect BMP-0008 fixed
+- [x] #3 The protocol pin embedded in agent-core is asserted to equal the revision its manifest and resolution declare, so a silent pin drift fails the gate rather than reaching a product repin
+- [x] #4 A deliberate mutation of the pinned protocol revision fails the gate, proven by running it, not by inspection
+- [x] #5 The private-protocol checkout credential the core gate needs is no broader than the read-only access macos-agent CI already uses, and is referenced by path, never by value
 - [ ] #6 A Renovate pull request against agent-core reports real check runs rather than appearing green because nothing executed
 <!-- AC:END -->
 
@@ -134,4 +134,6 @@ Runner is `arc-arm64`, as every other BrewMDM job.
 AC6 IS NOW ACHIEVABLE: repository secrets are available to same-repo PR branches, and Renovate branches are same-repo, so a Renovate PR can check out protocol and run a real build. A FORK pull request cannot and never will — secrets are withheld from forks by design. agent-core is private with no outside contributors, so this is not a live gap, but do not write an acceptance check that a fork PR must build.
 
 NOTE FOR THE SWEEP: this deliberately ADDS a durable repository secret, against the general direction of the OpenBao work. It is the documented exception, recorded in `camden/openbao/runbooks/CI-SECRETS.md`. A future credential sweep must not delete `BREWMDM_PROTOCOL_DEPLOY_KEY` from any repo as un-migrated legacy - the three consumers that hold it need it for PR builds.
+
+Wave 64 landed the first agent-core CI gate at 2d89ba8062ecddb3127badafbc221a1ad9fe931f. Exact-head push run 32732379621 succeeded: workflow lint, policy mutation tests, Darwin and Linux builds/tests (25 tests each), and aggregate gate. AC2-AC5 are proven. AC1 remains unproven for pull_request execution, and AC6 is unproven: no Renovate PR exists; branch renovate/swift-6.x at 3dd199d153c7ca1be6079b35bdf0274d8795cf12 has zero checks/statuses. Parked resume boundary: when Renovate opens the same-repository PR, verify its full head SHA, completed pull_request CI run, and all required checks, then close AC1/AC6 and the task. Historical runs 32729868172 and 32731602101 failed only because the Linux container-side git diff --check was outside a Git worktree; the duplicate check was removed and policy retains ownership.
 <!-- SECTION:NOTES:END -->
