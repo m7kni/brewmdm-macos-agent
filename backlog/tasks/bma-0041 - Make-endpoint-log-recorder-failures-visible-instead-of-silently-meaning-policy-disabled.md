@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-24 08:39'
+updated_date: '2026-08-24 10:33'
 labels:
   - endpoint
   - containment
@@ -68,6 +68,8 @@ Wave 59: enumerate criterion 1 histories against every representable local state
 Wave 60: write docs/endpoint-log-status-persistence-design.md for the authorised new state and durable endpoint artefact; obtain a fresh independent SECURITY review; land no implementation.
 
 Wave 62: implement the security-reviewed durable endpoint-log status design with P fixed as 0.3.35-wave62.<landing-sha> and F held at 400; prove AC1 and AC3 on production-wired paths, then obtain a fresh independent SECURITY verdict without BMA-0003.02 history.
+
+Wave 63 commissioned repair: use rejected wave 62 stash 78335ea6 as read-only context, re-derive all four BLOCK findings against the clean landed production composition, witness each RED, repair them together without protocol/pin/privilege changes, run the four focused suites and repository gate, then obtain one fresh independent security verdict before landing.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -215,6 +217,12 @@ The reviewed design is landed and is NOT re-litigable: docs/endpoint-log-status-
 WAVE 62 SECURITY STOP, 2026-08-23. Implementation reached focused GREEN locally: BrewMDMEndpointLogStatusStoreTests 2/2, BrewMDMDaemonEndpointLogStreamCompositionTests 24/24, DaemonStatusXPCTests 21/21, and BrewMDMStatusViewModelTests 35/35; git diff --check passed. The single authorised fresh SECURITY reviewer received no BMA-0003.02 history and returned BLOCK C0/H3/M1/L0. High findings: (1) awaiting-approval snapshots still hard-code disabled, violating first-run truth; (2) production never reads the persisted status, so restart fallback and unsupported-format latching are absent; (3) non-null expiry is encoded numerically but decoded as a string, so enabled/expired states fail readback. Medium: an empty crash-created temporary artifact cannot be cleaned up, preventing later persistence. Per the goal stop rule there was no post-verdict repair and no second reviewer. Resume in a newly commissioned implementation-and-review wave at these four findings; rerun RED/GREEN and obtain a fresh independent verdict. No BMA-0041 code is landed in Wave 62.
 
 ROB DECISION 2026-08-24: repair COMMISSIONED for wave 63, against the recommendation to keep it parked. One lane owns all four BLOCK findings together, against the PRODUCTION-WIRED path, not the test composition: (1) awaiting-approval derived from durable state rather than hard-coded disabled; (2) the production composition actually reads the persisted status; (3) expiry encode/decode agree on one representation; (4) an empty crash temporary file cannot prevent persistence. Re-run the four focused suites (status store, daemon composition, XPC, app presentation) AND take a fresh independent security verdict. The rejected wave 62 bytes are stash@{0}, stash commit 78335ea61374f30dbf2683481804ae9dda5f2164 - read them for context, do not land them. Green focused suites do NOT close AC1/AC3/AC8; only a non-BLOCK independent verdict does.
+
+WAVE 63 REPAIR REACHED GREEN LOCALLY BUT SECURITY BLOCKED. RED was witnessed before implementation: the focused store suite failed to compile because landed source lacked the neverConfigured, constructionFailed and statusUnavailable vocabulary and awaiting-approval endpoint-status input. The repair then passed status persistence 2/2, daemon composition 25/25, XPC 22/22, app view-model 35/35, supplementary daemon status-store 7/7 and native presentation 1/1. CodeRabbit used the m7kni plan and returned zero findings. The first complete Scripts/check.sh run passed source tests and production build but failed the packaging pin validator after SwiftPM rewrote the protocol identity; retaining the new manifest originHash while restoring canonical protocol identity resolved the churn without changing either revision. The second complete gate ended with complete repository gate passed. Protocol remained 1b8999df67e7f45f3a2b829b042a6509a9a9949d and agent-core remained v0.1.1.
+
+FRESH INDEPENDENT SECURITY VERDICT: BLOCK C0/H1/M1/L0. High: clean uninstall does not remove endpoint-log-status.v1, its lock, or its temporary sibling. If the service home is retained for a pre-existing account, a later install can inherit eligible persisted enabled/expired fallback, violating fresh-install and teardown semantics. Medium: a rename followed by directory-fsync failure is commit-indeterminate, but the store publishes statusUnavailable and permits the next persist without first taking the lock and reading back which bytes committed. Resume by adding explicit uninstall removal plus absence proof for all three fixed artifacts, and by reconciling post-rename fsync ambiguity through a locked canonical read before any later mutation. Re-run witnessed RED/GREEN, CodeRabbit, the complete gate and a fresh independent security verdict. The rejected Wave 63 bytes are retained in the named stash recorded below; do not apply or resume older rejected stashes.
+
+REJECTED BYTES RETAINED UNSTAGED in stash@{0}, stash commit 95a187f67383d4dc2d725d953a7a8cdc8fe7d969, message: wave63 BMA-0041 SECURITY BLOCK durable status repair. Older rejected BMA-0045 and Wave 62 BMA-0041 stashes remain at stash@{1} and stash@{2}. No source from the blocked repair landed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
