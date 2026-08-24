@@ -5,6 +5,8 @@ import Foundation
 /// command, argument, and environment text from entering the daemon.
 public struct BrewCommandObservationV1: Equatable, Sendable {
   public static let version: UInt8 = 1
+  public static let socketPath =
+    "/private/var/db/brewmdm-runtime/command-observation.v1.sock"
   public let subcommand: BrewMDMBrewSubcommand
   public let argumentShape: BrewMDMBrewArgumentShape
 

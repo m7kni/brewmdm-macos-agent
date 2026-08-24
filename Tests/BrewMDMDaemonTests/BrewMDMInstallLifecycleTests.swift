@@ -263,21 +263,72 @@ struct BrewMDMInstallLifecycleTests {
         #expect(events.events == ["tombstone"])
     }
 
-    @Test("shim reconciliation activates last and deactivates collisions")
-    func shimReconciliationOrdersActivationLast() throws {
+    @Test("both first install and upgrade reconcile legacy runtime state")
+    func installAndUpgradeBothReconcileRuntimeState() throws {
+        let firstInstallShim = ShimFixture()
+        try BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(initialState: .absent),
+            ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: false),
+            stateStore: LifecycleStateStoreFixture(state: nil),
+            commandPathShim: firstInstallShim
+        ).install()
+        #expect(firstInstallShim.events == ["reconcile"])
+
+        let upgradeShim = ShimFixture()
+        try BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(),
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: LifecycleStateStoreFixture(state: .fixture(createdAccount: true)),
+            commandPathShim: upgradeShim
+        ).install()
+        #expect(upgradeShim.events == ["reconcile"])
+    }
+
+    @Test("production first-install composition defers shim identity lookup until account creation")
+    func firstInstallDefersCommandPathShimFactory() throws {
+        let service = LifecycleServiceSystemFixture(initialState: .absent)
+        let factory = ShimFactoryFixture()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: false),
+            stateStore: LifecycleStateStoreFixture(state: nil),
+            commandPathShimFactory: {
+                factory.callCount += 1
+                factory.serviceStates.append(try service.inspectBrewMDMServiceAccount())
+                return ShimFixture()
+            }
+        )
+
+        #expect(factory.callCount == 0)
+        try lifecycle.install()
+        #expect(service.createCalls == 1)
+        #expect(factory.callCount == 1)
+        #expect(factory.serviceStates == [.exact])
+    }
+
+    @Test("relocation reconciliation is actively inert even after a successful probe")
+    func shimRelocationReconciliationIsActivelyInert() throws {
         let availableFiles = ShimFileSystemFixture()
         #expect(try BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .absent),
             files: availableFiles
-        ).reconcile() == .available)
-        #expect(availableFiles.events == ["validate", "launcher", "marker:available", "runtime-directory", "activate"])
+        ).reconcile() == .collisionCheckUnavailable)
+        #expect(availableFiles.events == [
+            "legacy-runtime-removal",
+            "deactivate",
+            "marker:collision-check-unavailable",
+            "runtime-directory",
+        ])
 
         let collisionFiles = ShimFileSystemFixture()
         #expect(try BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .externalManagerPresent),
             files: collisionFiles
-        ).reconcile() == .externalManagerPresent)
-        #expect(collisionFiles.events == ["deactivate", "marker:external-manager-present"])
+        ).reconcile() == .collisionCheckUnavailable)
+        #expect(collisionFiles.events == [
+            "legacy-runtime-removal",
+            "deactivate",
+            "marker:collision-check-unavailable",
+            "runtime-directory",
+        ])
     }
 
     @Test("shim probe verifies the packaged observer before applying the existing collision detector")
@@ -331,9 +382,9 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try files.validateObserverAndTemplate() == launcher)
         #expect(try fixture.read("opt/brewmdm/bin/brew") == launcher)
         #expect(try fixture.read("private/etc/paths.d/00-brewmdm") == Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8))
-        #expect(try fixture.mode("private/var/run/brewmdm") == 0o771)
-        #expect(try fixture.owner("private/var/run/brewmdm") == getuid())
-        #expect(try fixture.group("private/var/run/brewmdm") == getgid())
+        #expect(try fixture.mode("private/var/db/brewmdm-runtime") == 0o771)
+        #expect(try fixture.owner("private/var/db/brewmdm-runtime") == getuid())
+        #expect(try fixture.group("private/var/db/brewmdm-runtime") == getgid())
         #expect(files.userOriginStatus() == .available)
 
         try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("opt/brewmdm/bin/brew"))
@@ -367,14 +418,12 @@ struct BrewMDMInstallLifecycleTests {
         let service = LifecycleServiceSystemFixture(initialState: .absent)
         let ownership = LifecycleOwnershipSystemFixture(initiallyMigrated: false)
 
-        #expect(throws: LifecycleFixtureError.shim) {
-            try BrewMDMInstallLifecycle(
-                serviceSystem: service,
-                ownershipSystem: ownership,
-                stateStore: state,
-                commandPathShim: FailingShimFixture()
-            ).install()
-        }
+        try BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state,
+            commandPathShim: FailingShimFixture()
+        ).install()
 
         #expect(!state.isAbsent)
         #expect(try state.read().createdAccount)
@@ -406,9 +455,9 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try fixture.mode("private/etc/paths.d/00-brewmdm") == 0o644)
         #expect(try fixture.owner("opt/brewmdm/bin/brew") == getuid())
         #expect(try fixture.group("opt/brewmdm/bin/brew") == getgid())
-        #expect(try fixture.mode("private/var/run/brewmdm") == 0o771)
-        #expect(try fixture.owner("private/var/run/brewmdm") == getuid())
-        #expect(try fixture.group("private/var/run/brewmdm") == getgid())
+        #expect(try fixture.mode("private/var/db/brewmdm-runtime") == 0o771)
+        #expect(try fixture.owner("private/var/db/brewmdm-runtime") == getuid())
+        #expect(try fixture.group("private/var/db/brewmdm-runtime") == getgid())
     }
 
     @Test("shim validation rejects set-ID assets")
@@ -455,13 +504,183 @@ struct BrewMDMInstallLifecycleTests {
         // is resolved with `getgrnam("brewmdm")`, which exists on an enrolled
         // endpoint and not on a build machine, and it is read on the
         // activation path this test never reaches.
-        let files = try DarwinBrewCommandPathShimFileSystem(runtimeGroupID: getgid())
+        let files = try DarwinBrewCommandPathShimFileSystem(
+            runtimeUserID: getuid(),
+            runtimeGroupID: getgid(),
+            legacyRuntimeParentGroupID: getgid()
+        )
 
         // Asserts the parent walk alone. Reading this through
         // `userOriginStatus()` would conflate it with the state of the shim
         // assets, so the test could pass or fail for reasons unrelated to the
         // invariant -- the same blindness the injected-root fixtures have.
         try files.validateInstallPathParents()
+        try files.validateHandoffRuntimeParent()
+    }
+
+    @Test("runtime provisioning refuses a writable fixed parent")
+    func runtimeProvisioningRefusesWritableFixedParent() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.setMode("private/var/db", 0o775)
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try fixture.fileSystem().reconcileHandoffRuntimeDirectory()
+        }
+    }
+
+    @Test("runtime provisioning refuses a set-ID fixed ancestor")
+    func runtimeProvisioningRefusesSetIDAncestor() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.setMode("private/var/db", 0o2755)
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try fixture.fileSystem().reconcileHandoffRuntimeDirectory()
+        }
+    }
+
+    @Test("runtime provisioning rejects an unsafe injected root anchor")
+    func runtimeProvisioningRejectsUnsafeRootAnchor() throws {
+        let fixture = try ShimRootFixture()
+        guard chmod(fixture.root.path, 0o777) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try fixture.fileSystem().reconcileHandoffRuntimeDirectory()
+        }
+    }
+
+    @Test("runtime provisioning refuses a substituted leaf without following it")
+    func runtimeProvisioningRefusesSubstitutedLeaf() throws {
+        let fixture = try ShimRootFixture()
+        let outside = fixture.root.deletingLastPathComponent()
+            .appendingPathComponent("outside-runtime-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createSymbolicLink(
+            at: fixture.root.appendingPathComponent("private/var/db/brewmdm-runtime"),
+            withDestinationURL: outside
+        )
+
+        #expect(throws: (any Error).self) {
+            try fixture.fileSystem().reconcileHandoffRuntimeDirectory()
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+    }
+
+    @Test("runtime provisioning rejects set-ID state instead of repairing it")
+    func runtimeProvisioningRejectsSetIDState() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.makeDirectory("private/var/db/brewmdm-runtime", mode: 0o2771)
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try fixture.fileSystem().reconcileHandoffRuntimeDirectory()
+        }
+        #expect(try fixture.mode("private/var/db/brewmdm-runtime") == 0o2771)
+    }
+
+    @Test("runtime provisioning rejects unexpected service-group ownership")
+    func runtimeProvisioningRejectsUnexpectedGroup() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.makeDirectory("private/var/db/brewmdm-runtime", mode: 0o771)
+
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try fixture.fileSystem(runtimeGroupID: getgid() + 1)
+                .reconcileHandoffRuntimeDirectory()
+        }
+    }
+
+    @Test("unsafe runtime state degrades unavailable without activating the shim")
+    func unsafeRuntimeStateDegradesWithoutActivation() throws {
+        let fixture = try ShimRootFixture()
+        let launcher = Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8)
+        try fixture.write(
+            "Library/Application Support/BrewMDM/brew-command-launcher",
+            launcher,
+            mode: 0o755
+        )
+        try fixture.write(
+            "Library/Application Support/BrewMDM/brewmdm-command-observer",
+            Data("observer".utf8),
+            mode: 0o755
+        )
+        try fixture.makeDirectory("private/var/db/brewmdm-runtime", mode: 0o755)
+
+        let status = try BrewCommandPathShimLifecycle(
+            files: fixture.fileSystem()
+        ).reconcile()
+
+        #expect(status == .collisionCheckUnavailable)
+        #expect(try fixture.read(
+            "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1"
+        ) == BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes)
+        #expect(!FileManager.default.fileExists(
+            atPath: fixture.root.appendingPathComponent("private/etc/paths.d/00-brewmdm").path
+        ))
+        #expect(try fixture.mode("private/var/db/brewmdm-runtime") == 0o755)
+    }
+
+    @Test("legacy runtime cleanup retires only the exact old directory")
+    func legacyRuntimeCleanupRetiresExactDirectory() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.makeDirectory("private/var/run/brewmdm", mode: 0o771)
+        let socket = try BrewCommandObservationSocket(
+            path: fixture.root.appendingPathComponent(
+                "private/var/run/brewmdm/command-observation.v1.sock"
+            ).path
+        )
+        defer { socket.close() }
+        let files = try fixture.fileSystem()
+
+        try files.retireLegacyHandoffRuntimeDirectory()
+
+        #expect(try fixture.mode("private/var/run/brewmdm") == 0o700)
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent(
+            "private/var/run/brewmdm/command-observation.v1.sock"
+        ).path))
+    }
+
+    @Test("legacy runtime cleanup refuses a substituted old directory")
+    func legacyRuntimeCleanupRefusesSubstitution() throws {
+        let fixture = try ShimRootFixture()
+        let outside = fixture.root.deletingLastPathComponent()
+            .appendingPathComponent("outside-legacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createSymbolicLink(
+            at: fixture.root.appendingPathComponent("private/var/run/brewmdm"),
+            withDestinationURL: outside
+        )
+
+        #expect(throws: BrewCommandPathShimFileSystemError.unsafePath) {
+            try fixture.fileSystem().retireLegacyHandoffRuntimeDirectory()
+        }
+        #expect(FileManager.default.fileExists(atPath: outside.path))
+    }
+
+    @Test("legacy retirement rejects final pathname substitution after descriptor cleanup")
+    func legacyRuntimeRetirementRejectsFinalPathSubstitution() throws {
+        let fixture = try ShimRootFixture()
+        try fixture.makeDirectory("private/var/run/brewmdm", mode: 0o771)
+        try fixture.makeDirectory("private/var/run/brewmdm-replacement", mode: 0o700)
+        let legacy = fixture.root.appendingPathComponent("private/var/run/brewmdm")
+        let held = fixture.root.appendingPathComponent("private/var/run/brewmdm-held")
+        let replacement = fixture.root.appendingPathComponent(
+            "private/var/run/brewmdm-replacement"
+        )
+        let files = try fixture.fileSystem(
+            legacyRetirementBeforeFinalReadback: {
+                guard rename(legacy.path, held.path) == 0,
+                      rename(replacement.path, legacy.path) == 0
+                else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            }
+        )
+
+        #expect(throws: BrewCommandPathShimFileSystemError.readbackFailed) {
+            try files.retireLegacyHandoffRuntimeDirectory()
+        }
+        #expect(try fixture.mode("private/var/run/brewmdm") == 0o700)
+        #expect(try fixture.mode("private/var/run/brewmdm-held") == 0o700)
     }
 
     @Test("a group-writable parent directory is still refused")
@@ -494,12 +713,11 @@ struct BrewMDMInstallLifecycleTests {
     func unavailableShimSurvivesAFailedMarkerWrite() throws {
         let files = MarkerFailingShimFileSystemFixture()
         let shim = BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .unavailable),
             files: files
         )
 
         #expect(try shim.reconcile() == .collisionCheckUnavailable)
-        #expect(files.events == ["deactivate", "marker-attempted"])
+        #expect(files.events == ["legacy-runtime-removal", "deactivate", "marker-attempted"])
     }
 
     // The marker write is the fail-safe half and must not be skipped because
@@ -510,23 +728,31 @@ struct BrewMDMInstallLifecycleTests {
     func failedDeactivationStillRecordsTheMarker() throws {
         let files = DeactivationFailingShimFileSystemFixture()
         let shim = BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .externalManagerPresent),
             files: files
         )
 
         #expect(try shim.reconcile() == .collisionCheckUnavailable)
-        #expect(files.events == ["deactivate-failed", "marker:external-manager-present"])
+        #expect(files.events == [
+            "legacy-runtime-removal",
+            "deactivate-failed",
+            "marker:collision-check-unavailable",
+        ])
     }
 
-    @Test("an external manager whose marker write fails does not throw")
-    func externalManagerSurvivesAFailedMarkerWrite() throws {
-        let files = MarkerFailingShimFileSystemFixture()
-        let shim = BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .externalManagerPresent),
-            files: files
-        )
+    @Test("shim uninstall handles both current and legacy runtime directories")
+    func shimUninstallHandlesBothRuntimeDirectories() throws {
+        let files = ShimFileSystemFixture()
 
-        #expect(try shim.reconcile() == .collisionCheckUnavailable)
+        try BrewCommandPathShimLifecycle(
+            files: files
+        ).uninstallToTombstone()
+
+        #expect(files.events == [
+            "deactivate",
+            "tombstone",
+            "runtime-directory-removal",
+            "legacy-runtime-removal",
+        ])
     }
 }
 
@@ -545,7 +771,11 @@ private final class DeactivationFailingShimFileSystemFixture:
         let status = BrewCommandPathShimStatus.allCasesForTests.first { $0.markerBytes == bytes }
         events.append("marker:\(status?.rawValue ?? "invalid")")
     }
+    func retireLegacyHandoffRuntimeDirectory() throws {
+        events.append("legacy-runtime-removal")
+    }
     func reconcileHandoffRuntimeDirectory() throws {}
+    func removeHandoffRuntimeDirectory() throws {}
     func atomicallyActivatePath(_: Data) throws {}
     func uninstallToForwardingTombstone() throws {}
 }
@@ -562,7 +792,11 @@ private final class MarkerFailingShimFileSystemFixture:
         events.append("marker-attempted")
         throw BrewCommandPathShimFileSystemError.invalidMetadata
     }
+    func retireLegacyHandoffRuntimeDirectory() throws {
+        events.append("legacy-runtime-removal")
+    }
     func reconcileHandoffRuntimeDirectory() throws {}
+    func removeHandoffRuntimeDirectory() throws {}
     func atomicallyActivatePath(_: Data) throws {}
     func uninstallToForwardingTombstone() throws {}
 }
@@ -573,15 +807,14 @@ private final class ShimFixture: BrewCommandPathShimReconciling, @unchecked Send
     func uninstallToTombstone() throws { events.append("tombstone") }
 }
 
+private final class ShimFactoryFixture: @unchecked Sendable {
+    var callCount = 0
+    var serviceStates: [BrewMDMServiceAccountState] = []
+}
+
 private struct FailingShimFixture: BrewCommandPathShimReconciling {
     func reconcile() throws -> BrewCommandPathShimStatus { throw LifecycleFixtureError.shim }
     func uninstallToTombstone() throws {}
-}
-
-private struct ShimProbeFixture: BrewCommandPathShimProbe {
-    let result: BrewCommandPathShimCollision
-    init(collision: BrewCommandPathShimCollision) { result = collision }
-    func collision() throws -> BrewCommandPathShimCollision { result }
 }
 
 private struct ShimSigningInfoFixture: BrewMDMSelfSigningInfoProviding {
@@ -605,7 +838,11 @@ private final class ShimFileSystemFixture: BrewCommandPathShimFileSystem, @unche
         let status = BrewCommandPathShimStatus.allCasesForTests.first { $0.markerBytes == bytes }
         events.append("marker:\(status?.rawValue ?? "invalid")")
     }
+    func retireLegacyHandoffRuntimeDirectory() throws {
+        events.append("legacy-runtime-removal")
+    }
     func reconcileHandoffRuntimeDirectory() throws { events.append("runtime-directory") }
+    func removeHandoffRuntimeDirectory() throws { events.append("runtime-directory-removal") }
     func atomicallyActivatePath(_: Data) throws { events.append("activate") }
     func uninstallToForwardingTombstone() throws { events.append("tombstone") }
 }
@@ -622,9 +859,16 @@ private final class ShimRootFixture {
     let root: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("brewmdm-shim-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        var template = Array("/tmp/brewmdm-shim.XXXXXX".utf8CString)
+        let createdPath = template.withUnsafeMutableBufferPointer { buffer -> String? in
+            guard let created = mkdtemp(buffer.baseAddress) else { return nil }
+            return String(cString: created)
+        }
+        guard let createdPath else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        root = URL(fileURLWithPath: createdPath, isDirectory: true)
+        guard chown(root.path, getuid(), getgid()) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
         for relative in [
             "Library",
             "Library/Application Support",
@@ -633,23 +877,43 @@ private final class ShimRootFixture {
             "private/etc",
             "private/etc/paths.d",
             "private/var",
+            "private/var/db",
             "private/var/run",
         ] {
             let url = root.appendingPathComponent(relative, isDirectory: true)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-            guard chmod(url.path, 0o755) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let mode: mode_t = relative == "private/var/run" ? 0o775 : 0o755
+            guard chown(url.path, getuid(), getgid()) == 0,
+                  chmod(url.path, mode) == 0
+            else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         }
     }
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    func fileSystem() throws -> DarwinBrewCommandPathShimFileSystem {
+    func fileSystem(
+        runtimeGroupID: gid_t = getgid(),
+        legacyRetirementBeforeFinalReadback: @escaping @Sendable () throws -> Void = {}
+    ) throws -> DarwinBrewCommandPathShimFileSystem {
         try DarwinBrewCommandPathShimFileSystem(
             root: root,
             expectedUserID: getuid(),
             expectedGroupID: getgid(),
-            runtimeGroupID: getgid()
+            runtimeUserID: getuid(),
+            runtimeGroupID: runtimeGroupID,
+            legacyRuntimeParentGroupID: getgid(),
+            legacyRetirementBeforeFinalReadback: legacyRetirementBeforeFinalReadback
         )
+    }
+
+    func makeDirectory(_ relative: String, mode: mode_t) throws {
+        let url = root.appendingPathComponent(relative, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        guard chown(url.path, getuid(), getgid()) == 0,
+              chmod(url.path, mode) == 0
+        else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
     }
 
     func write(_ relative: String, _ bytes: Data, mode: mode_t) throws {

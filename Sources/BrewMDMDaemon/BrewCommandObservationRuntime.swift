@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 package final class BrewCommandObservationSocket: @unchecked Sendable {
-  package static let defaultPath = "/private/var/run/brewmdm/command-observation.v1.sock"
+  package static let defaultPath = BrewCommandObservationV1.socketPath
 
   private let lock = NSLock()
   private var descriptor: Int32

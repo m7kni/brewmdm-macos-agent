@@ -1,5 +1,6 @@
 import BrewMDMBuild
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import Darwin
 import Foundation
 
@@ -7,7 +8,7 @@ import Foundation
 ///
 @main
 struct BrewMDMCommandObserver {
-    private static let socketPath = "/private/var/run/brewmdm/command-observation.v1.sock"
+    private static let socketPath = BrewCommandObservationV1.socketPath
 
     static func main() {
         _ = BrewMDMAgentBuild.variant.productIdentifierPrefix

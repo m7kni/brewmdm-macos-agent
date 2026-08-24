@@ -95,15 +95,149 @@ struct BrewCommandObservationReceiverTests {
     #expect(socket.makeReceiver().drain().isEmpty)
   }
 
-  @Test("fixed socket allows unprivileged observation without directory mutation")
+  @Test("fixed socket drains a bounded unprivileged record without directory mutation access")
   func fixedSocketAllowsUnprivilegedObservation() throws {
-    let path = FileManager.default.temporaryDirectory
-      .appendingPathComponent(UUID().uuidString).path
+    #expect(BrewCommandObservationSocket.defaultPath == BrewCommandObservationV1.socketPath)
+    var template = Array("/tmp/brewmdm-observer.XXXXXX".utf8CString)
+    let createdPath = template.withUnsafeMutableBufferPointer { buffer -> String? in
+      guard let created = mkdtemp(buffer.baseAddress) else { return nil }
+      return String(cString: created)
+    }
+    guard let createdPath else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    let directory = URL(fileURLWithPath: createdPath, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    guard chmod(directory.path, 0o771) == 0 else {
+      throw POSIXError(.init(rawValue: errno) ?? .EIO)
+    }
+    let path = directory.appendingPathComponent("command-observation.v1.sock").path
     let socket = try BrewCommandObservationSocket(path: path)
     defer { socket.close() }
+    var socketMetadata = stat()
+    #expect(lstat(path, &socketMetadata) == 0)
+    #expect(socketMetadata.st_mode & 0o777 == 0o666)
+    var directoryMetadata = stat()
+    #expect(lstat(directory.path, &directoryMetadata) == 0)
+    #expect(directoryMetadata.st_mode & 0o777 == 0o771)
+    #expect(directoryMetadata.st_mode & 0o003 == 0o001)
+
+    let sender = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
+    guard sender >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    defer { Darwin.close(sender) }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let copied = withUnsafeMutableBytes(of: &address.sun_path) { destination in
+      path.withCString { source in
+        strlcpy(
+          destination.baseAddress!.assumingMemoryBound(to: CChar.self),
+          source,
+          destination.count
+        )
+      }
+    }
+    #expect(copied < MemoryLayout.size(ofValue: address.sun_path))
+    let bytes: [UInt8] = [1, 0, 0]
+    let sent = bytes.withUnsafeBytes { payload in
+      withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          Darwin.sendto(
+            sender,
+            payload.baseAddress,
+            payload.count,
+            0,
+            $0,
+            socklen_t(MemoryLayout<sockaddr_un>.size)
+          )
+        }
+      }
+    }
+    #expect(sent == bytes.count)
+    #expect(socket.makeReceiver().drain() == [.init(
+      subcommand: BrewMDMBrewSubcommand.allCases[0],
+      argumentShape: BrewMDMBrewArgumentShape.allCases[0]
+    )])
+  }
+
+  @Test("service and unrelated observer identities share only datagram send authority")
+  func fixedSocketSeparatesServiceAndObserverAuthorities() throws {
+    guard geteuid() == 0 else { return }
+    let serviceUserID: uid_t = 62_001
+    let serviceGroupID: gid_t = 62_001
+    let observerUserID: uid_t = 62_002
+    let observerGroupID: gid_t = 62_002
+    var template = Array("/tmp/brewmdm-identities.XXXXXX".utf8CString)
+    let createdPath = template.withUnsafeMutableBufferPointer { buffer -> String? in
+      guard let created = mkdtemp(buffer.baseAddress) else { return nil }
+      return String(cString: created)
+    }
+    guard let createdPath else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    let directory = URL(fileURLWithPath: createdPath, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    guard chown(directory.path, 0, serviceGroupID) == 0,
+          chmod(directory.path, 0o771) == 0
+    else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    let socketPath = directory.appendingPathComponent(
+      "command-observation.v1.sock"
+    ).path
+    let createdPathname = directory.appendingPathComponent("observer-created").path
+    let renamedPathname = directory.appendingPathComponent("observer-renamed.sock").path
+
+    var ready = [Int32](repeating: -1, count: 2)
+    var release = [Int32](repeating: -1, count: 2)
+    guard ready.withUnsafeMutableBufferPointer({ pipe($0.baseAddress!) }) == 0,
+          release.withUnsafeMutableBufferPointer({ pipe($0.baseAddress!) }) == 0
+    else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    defer {
+      for descriptor in ready + release where descriptor >= 0 { Darwin.close(descriptor) }
+    }
+
+    let servicePID = brewMDMTestFork()
+    guard servicePID >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    if servicePID == 0 {
+      Darwin.close(ready[0])
+      Darwin.close(release[1])
+      guard dropTestIdentity(userID: serviceUserID, groupID: serviceGroupID),
+            let socket = bindTestDatagramSocket(at: socketPath)
+      else { _exit(10) }
+      var signal: UInt8 = 1
+      guard Darwin.write(ready[1], &signal, 1) == 1 else { _exit(11) }
+      guard Darwin.read(release[0], &signal, 1) == 1 else { _exit(12) }
+      var bytes = [UInt8](repeating: 0, count: 3)
+      let received = bytes.withUnsafeMutableBytes {
+        recv(socket, $0.baseAddress, $0.count, 0)
+      }
+      Darwin.close(socket)
+      _exit(received == 3 && bytes == [1, 0, 0] ? 0 : 13)
+    }
+    Darwin.close(ready[1]); ready[1] = -1
+    Darwin.close(release[0]); release[0] = -1
+    var signal: UInt8 = 0
+    guard Darwin.read(ready[0], &signal, 1) == 1 else {
+      _ = waitForTestChild(servicePID)
+      throw ObservationIdentityTestError.serviceDidNotBind
+    }
+
+    let observerPID = brewMDMTestFork()
+    guard observerPID >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    if observerPID == 0 {
+      guard dropTestIdentity(userID: observerUserID, groupID: observerGroupID),
+            sendTestDatagram([1, 0, 0], to: socketPath)
+      else { _exit(20) }
+      let created = open(createdPathname, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+      if created >= 0 { Darwin.close(created); _exit(21) }
+      guard rename(socketPath, renamedPathname) != 0 else { _exit(22) }
+      guard unlink(socketPath) != 0 else { _exit(23) }
+      _exit(0)
+    }
+
+    #expect(waitForTestChild(observerPID) == 0)
+    signal = 1
+    #expect(Darwin.write(release[1], &signal, 1) == 1)
+    #expect(waitForTestChild(servicePID) == 0)
     var metadata = stat()
-    #expect(lstat(path, &metadata) == 0)
-    #expect(metadata.st_mode & 0o777 == 0o666)
+    #expect(lstat(directory.path, &metadata) == 0)
+    #expect(metadata.st_uid == 0)
+    #expect(metadata.st_gid == serviceGroupID)
+    #expect(metadata.st_mode & 0o777 == 0o771)
   }
 
   @Test("retained runtime records independently of offers and closes on cancellation")
@@ -183,7 +317,7 @@ struct BrewCommandObservationReceiverTests {
     )
 
     let task = Task { await runtime.run() }
-    for _ in 0..<10 { await Task.yield() }
+    for _ in 0..<200 where state.statuses.isEmpty { await Task.yield() }
     task.cancel()
     await task.value
 
@@ -366,6 +500,86 @@ private final class RuntimeState: @unchecked Sendable {
 }
 
 private enum ObservationTestError: Error { case failed }
+
+private enum ObservationIdentityTestError: Error { case serviceDidNotBind }
+
+@_silgen_name("fork")
+private func brewMDMTestFork() -> pid_t
+
+private func dropTestIdentity(userID: uid_t, groupID: gid_t) -> Bool {
+  var group = groupID
+  return withUnsafePointer(to: &group) { setgroups(1, $0) } == 0
+    && setgid(groupID) == 0
+    && setuid(userID) == 0
+}
+
+private func bindTestDatagramSocket(at path: String) -> Int32? {
+  let descriptor = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
+  guard descriptor >= 0 else { return nil }
+  var address = sockaddr_un()
+  address.sun_family = sa_family_t(AF_UNIX)
+  let copied = withUnsafeMutableBytes(of: &address.sun_path) { destination in
+    path.withCString { source in
+      strlcpy(
+        destination.baseAddress!.assumingMemoryBound(to: CChar.self),
+        source,
+        destination.count
+      )
+    }
+  }
+  guard copied < MemoryLayout.size(ofValue: address.sun_path) else {
+    Darwin.close(descriptor)
+    return nil
+  }
+  let result = withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    }
+  }
+  guard result == 0, chmod(path, 0o666) == 0 else {
+    Darwin.close(descriptor)
+    return nil
+  }
+  return descriptor
+}
+
+private func sendTestDatagram(_ bytes: [UInt8], to path: String) -> Bool {
+  let descriptor = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
+  guard descriptor >= 0 else { return false }
+  defer { Darwin.close(descriptor) }
+  var address = sockaddr_un()
+  address.sun_family = sa_family_t(AF_UNIX)
+  let copied = withUnsafeMutableBytes(of: &address.sun_path) { destination in
+    path.withCString { source in
+      strlcpy(
+        destination.baseAddress!.assumingMemoryBound(to: CChar.self),
+        source,
+        destination.count
+      )
+    }
+  }
+  guard copied < MemoryLayout.size(ofValue: address.sun_path) else { return false }
+  return bytes.withUnsafeBytes { payload in
+    withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        sendto(
+          descriptor,
+          payload.baseAddress,
+          payload.count,
+          0,
+          $0,
+          socklen_t(MemoryLayout<sockaddr_un>.size)
+        ) == payload.count
+      }
+    }
+  }
+}
+
+private func waitForTestChild(_ processID: pid_t) -> Int32 {
+  var status: Int32 = -1
+  guard waitpid(processID, &status, 0) == processID else { return -1 }
+  return status
+}
 
 private final class ReceiverBarrier: @unchecked Sendable {
   private let condition = NSCondition()

@@ -255,6 +255,7 @@ let package = Package(
             name: "BrewMDMCommandObserver",
             dependencies: [
                 agentCoreBuildDependency,
+                "BrewMDMReportingTransport",
                 .product(name: "BrewMDMProtocol", package: "protocol"),
             ],
             path: "Sources/BrewMDMCommandObserver"

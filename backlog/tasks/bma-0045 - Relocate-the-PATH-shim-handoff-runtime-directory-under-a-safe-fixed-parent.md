@@ -1,11 +1,11 @@
 ---
 id: BMA-0045
 title: Relocate the PATH-shim handoff runtime directory under a safe fixed parent
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 16:29'
+updated_date: '2026-08-24 23:51'
 labels:
   - path-shim
   - security
@@ -45,6 +45,8 @@ The PATH-shim activation path currently provisions /private/var/run/brewmdm, whi
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 63: choose and justify a dedicated fixed runtime parent with a safe complete ancestor chain; add production-root coverage first; relocate every lifecycle, receiver, and observer socket consumer; define safe old-state install/upgrade/uninstall handling; keep the shim inert; run focused coverage, security review, the repository gate, and exact-head CI before live readback.
+
+Wave 66: verify the preserved stash by commit identity and hidden-parent contents; apply it by SHA; make relocation actively deactivate paths.d and publish collision-check-unavailable with no activation branch reachable; re-prove all nine criteria with focused tests, CodeRabbit, the complete gate, an independent SECURITY verdict, exact-head CI, and live inert runtime-directory readback before BMA-0046.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -77,6 +79,10 @@ standing authorisation for the first-live PATH activation on macos26/macos27 rem
 BMA-0046, not to this task.
 
 WAVE 65 PRE-FLIGHT PARK, 2026-08-24. The preserved patch was inspected by commit identity before application. It necessarily modifies Tests/BrewMDMDaemonTests/BrewCommandObservationReceiverTests.swift and Tests/BrewMDMDaemonTests/BrewMDMInstallLifecycleTests.swift, while the binding wave-65 ownership map assigns all Tests/ exclusively to lane 4. BMA-0045 is security-critical and the wave also requires test-first, so applying only source or dropping the two regression tests would be a false pass. No stash was applied; the worktree and index remain clean, and stash bc323d432ead989692cfdcaa76dc3d6f7cbfa9ce remains preserved with an empty hidden third parent. AC1-AC7 were unchecked because their proof is against unlanded stash bytes, not main. Concrete resume boundary: explicitly grant these two named Tests/ files to the source chain (and keep lane 4 off them), or rescope the acceptance proof before re-commissioning. Lanes 2-4 remain dependency-parked.
+
+Wave 66 ownership correction: the goal map was wrong because it denied this lane its acceptance proof. Lane I therefore owns Tests/BrewMDMDaemonTests/BrewCommandObservationReceiverTests.swift and Tests/BrewMDMDaemonTests/BrewMDMInstallLifecycleTests.swift in addition to Sources/, Installer/, and Package.swift for this task; Lane K is fenced off those files.
+
+Wave 66 implementation and local proof: recovered preserved stash bc323d432ead989692cfdcaa76dc3d6f7cbfa9ce after verifying its empty hidden third parent. RED proof actively exercised the prior successful-probe path and observed that it reached paths.d activation. The reworked increment is relocation-only: it retires legacy runtime state without following substitutions, deactivates paths.d, writes collision-check-unavailable, provisions the fixed runtime directory failure-open after the core install commit, and has no successful-probe activation branch. Focused GREEN: BrewMDMInstallLifecycleTests 39/39 and BrewCommandObservationReceiverTests 13/13. Exact root-capable distinct-identity proof ran with euid 0 and passed 1 test/1 suite. Independent SECURITY verdict C0/H0/M0/L0 PASS. CodeRabbit first attempt failed at its WebSocket boundary; the retry completed on the m7kni plan with zero findings. Complete-gate attempt 1 passed the Swift matrix then stopped when SwiftPM rewrote Package.resolved identity/originHash; generated drift was restored. Attempt 2 was terminated after the endpoint-log-streaming helper produced no new output for 915 seconds; that target then passed alone, 49 tests in 45.428 seconds. Attempt 3 passed the full Swift matrix, including that target, then packaging rejected a BREWMDM_PROTOCOL_ROOT pointing at sibling protocol main rather than the frozen pin. Attempt 4 resolved the repository-owned protocol checkout at exact pin 1b8999df67e7f45f3a2b829b042a6509a9a9949d and passed Scripts/check.sh in full. Named gate skips were the isolated closed-standard-IO helper, opt-in native inventory collection, and the native fixed Homebrew version command; none is counted as BMA-0045 proof. Existing warnings were two unhandled fixture JSON files and deprecated Security APIs. Package.resolved and the SwiftPM mirror were restored with no diff; git diff --check passed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

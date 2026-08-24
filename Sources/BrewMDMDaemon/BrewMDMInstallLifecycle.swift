@@ -47,6 +47,14 @@ package enum BrewCommandPathShimCollision: Equatable, Sendable {
     case unavailable
 }
 
+private enum BrewCommandPathShimRuntime {
+    static let socketPath = BrewCommandObservationV1.socketPath
+    static let socketLeaf = URL(fileURLWithPath: socketPath).lastPathComponent
+    static let directoryPath = URL(fileURLWithPath: socketPath)
+        .deletingLastPathComponent().path
+    static let directoryRelativePath = String(directoryPath.dropFirst())
+}
+
 private enum BrewCommandPathShimActivation {
     static var bytes: Data {
         let launcherDirectory = URL(fileURLWithPath: BrewCommandPathShimAssets.launcherPath)
@@ -278,7 +286,9 @@ package protocol BrewCommandPathShimFileSystem: Sendable {
     func validateObserverAndTemplate() throws -> Data
     func atomicallyInstallLauncher(_ bytes: Data) throws
     func atomicallyWriteMarker(_ bytes: Data) throws
+    func retireLegacyHandoffRuntimeDirectory() throws
     func reconcileHandoffRuntimeDirectory() throws
+    func removeHandoffRuntimeDirectory() throws
     func atomicallyActivatePath(_ bytes: Data) throws
     func uninstallToForwardingTombstone() throws
 }
@@ -297,20 +307,51 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     private let rootDescriptor: Int32
     private let expectedUserID: uid_t
     private let expectedGroupID: gid_t
+    private let runtimeUserID: uid_t
     private let runtimeGroupID: gid_t
+    private let legacyRuntimeParentGroupID: gid_t
+    private let legacyRetirementBeforeFinalReadback: @Sendable () throws -> Void
 
     package init(
         root: URL = URL(fileURLWithPath: "/", isDirectory: true),
         expectedUserID: uid_t = 0,
         expectedGroupID: gid_t = 0,
-        runtimeGroupID: gid_t? = nil
+        runtimeUserID: uid_t? = nil,
+        runtimeGroupID: gid_t? = nil,
+        legacyRuntimeParentGroupID: gid_t? = nil,
+        legacyRetirementBeforeFinalReadback: @escaping @Sendable () throws -> Void = {}
     ) throws {
         let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { throw Self.posixError() }
+        var rootMetadata = stat()
+        guard fstat(descriptor, &rootMetadata) == 0,
+              (rootMetadata.st_mode & S_IFMT) == S_IFDIR,
+              rootMetadata.st_uid == expectedUserID,
+              (rootMetadata.st_mode & 0o6000) == 0,
+              (rootMetadata.st_mode & 0o022) == 0
+        else {
+            Darwin.close(descriptor)
+            throw BrewCommandPathShimFileSystemError.invalidMetadata
+        }
+        let resolvedRuntimeUserID: uid_t
+        let resolvedRuntimeGroupID: gid_t
+        let resolvedLegacyParentGroupID: gid_t
+        do {
+            resolvedRuntimeUserID = try runtimeUserID ?? Self.serviceUserID()
+            resolvedRuntimeGroupID = try runtimeGroupID ?? Self.serviceGroupID()
+            resolvedLegacyParentGroupID = try legacyRuntimeParentGroupID
+                ?? Self.legacyRuntimeParentGroupID()
+        } catch {
+            Darwin.close(descriptor)
+            throw error
+        }
         rootDescriptor = descriptor
         self.expectedUserID = expectedUserID
         self.expectedGroupID = expectedGroupID
-        self.runtimeGroupID = try runtimeGroupID ?? Self.serviceGroupID()
+        self.runtimeUserID = resolvedRuntimeUserID
+        self.runtimeGroupID = resolvedRuntimeGroupID
+        self.legacyRuntimeParentGroupID = resolvedLegacyParentGroupID
+        self.legacyRetirementBeforeFinalReadback = legacyRetirementBeforeFinalReadback
     }
 
     deinit { Darwin.close(rootDescriptor) }
@@ -328,27 +369,55 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     }
     package func atomicallyInstallLauncher(_ bytes: Data) throws { try atomic(bytes, at: "opt/brewmdm/bin/brew", mode: 0o755) }
     package func atomicallyWriteMarker(_ bytes: Data) throws { try atomic(bytes, at: "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1", mode: 0o644) }
+    package func retireLegacyHandoffRuntimeDirectory() throws {
+        try withLegacyRuntimeParentDescriptor { parent in
+            try retireLegacyRuntimeDirectory(parent: parent, leaf: "brewmdm")
+        }
+    }
     package func reconcileHandoffRuntimeDirectory() throws {
-        try withParentDescriptor(of: "private/var/run/brewmdm") { parent, leaf in
+        try withParentDescriptor(of: BrewCommandPathShimRuntime.directoryRelativePath) { parent, leaf in
             var metadata = stat()
+            var created = false
             if fstatat(parent, leaf, &metadata, AT_SYMLINK_NOFOLLOW) != 0 {
                 guard errno == ENOENT, mkdirat(parent, leaf, 0o771) == 0
                 else { throw Self.posixError() }
+                created = true
+            } else {
+                guard (metadata.st_mode & S_IFMT) == S_IFDIR,
+                      metadata.st_uid == expectedUserID,
+                      metadata.st_gid == runtimeGroupID,
+                      (metadata.st_mode & 0o7000) == 0,
+                      (metadata.st_mode & 0o777) == 0o771
+                else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
             }
             let directory = openat(parent, leaf, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
             guard directory >= 0 else { throw Self.posixError() }
             defer { Darwin.close(directory) }
-            guard fchown(directory, expectedUserID, runtimeGroupID) == 0,
-                  fchmod(directory, 0o771) == 0,
-                  fsync(directory) == 0,
+            if created {
+                guard fchown(directory, expectedUserID, runtimeGroupID) == 0,
+                      fchmod(directory, 0o771) == 0
+                else { throw Self.posixError() }
+            }
+            guard fsync(directory) == 0,
                   fstat(directory, &metadata) == 0,
                   (metadata.st_mode & S_IFMT) == S_IFDIR,
                   metadata.st_uid == expectedUserID,
                   metadata.st_gid == runtimeGroupID,
-                  (metadata.st_mode & 0o6000) == 0,
-                  (metadata.st_mode & 0o777) == 0o771,
-                  fsync(parent) == 0
+                  (metadata.st_mode & 0o7000) == 0,
+                  (metadata.st_mode & 0o777) == 0o771
             else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+            var linkedMetadata = stat()
+            guard fstatat(parent, leaf, &linkedMetadata, AT_SYMLINK_NOFOLLOW) == 0,
+                  linkedMetadata.st_dev == metadata.st_dev,
+                  linkedMetadata.st_ino == metadata.st_ino,
+                  fsync(parent) == 0
+            else { throw BrewCommandPathShimFileSystemError.readbackFailed }
+        }
+    }
+    package func removeHandoffRuntimeDirectory() throws {
+        try withParentDescriptor(of: BrewCommandPathShimRuntime.directoryRelativePath) {
+            parent, leaf in
+            try removeRuntimeDirectory(parent: parent, leaf: leaf)
         }
     }
     package func atomicallyActivatePath(_ bytes: Data) throws { try atomic(bytes, at: "private/etc/paths.d/00-brewmdm", mode: 0o644) }
@@ -403,20 +472,17 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     /// to the injected root: the activation it may have to remove, the marker
     /// it writes, and the assets it reads first.
     ///
-    /// `private/var/run/brewmdm` is DELIBERATELY absent. It is touched only by
-    /// `reconcileHandoffRuntimeDirectory()` on the activation path, which no
-    /// endpoint has ever reached, and its parent `/private/var/run` is
-    /// `root:daemon 775` on stock macOS -- group-writable, so it fails the
-    /// invariant below on purpose rather than by oversight. Whoever makes the
-    /// shim actually activate has to decide where that directory lives; see
-    /// BMA-0044. Adding it here without that decision would only turn an
-    /// install back into a failure.
+    /// The dedicated handoff directory is included so the production-root
+    /// check walks its actual fixed `/private/var/db` ancestor chain. The leaf
+    /// is allowed to be absent because only an available collision probe may
+    /// provision it; an unavailable probe keeps the shim inert.
     package static let installPathRelativePaths = [
         "Library/Application Support/BrewMDM/brewmdm-command-observer",
         "Library/Application Support/BrewMDM/brew-command-launcher",
         "Library/Application Support/BrewMDM/brew-command-path-shim-state.v1",
         "private/etc/paths.d/00-brewmdm",
         "opt/brewmdm/bin/brew",
+        BrewCommandPathShimRuntime.directoryRelativePath,
     ]
 
     /// Walks the parent directories of every path above and throws on the
@@ -436,6 +502,15 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
             } catch let error as POSIXError where error.code == .ENOENT {
                 continue
             }
+        }
+    }
+
+    /// Exercises the production runtime parent independently of shim assets or
+    /// the service account's presence. This reaches `/private/var/db` even when
+    /// the dedicated runtime leaf has not been provisioned.
+    package func validateHandoffRuntimeParent() throws {
+        try withParentDescriptor(of: BrewCommandPathShimRuntime.directoryRelativePath) {
+            _, _ in
         }
     }
 
@@ -461,7 +536,8 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
     }
 
     private func validateHandoffRuntimeDirectory() throws {
-        try withParentDescriptor(of: "private/var/run/brewmdm") { parent, leaf in
+        try withParentDescriptor(of: BrewCommandPathShimRuntime.directoryRelativePath) {
+            parent, leaf in
             let directory = openat(parent, leaf, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
             guard directory >= 0 else { throw Self.posixError() }
             defer { Darwin.close(directory) }
@@ -470,9 +546,160 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
                   (metadata.st_mode & S_IFMT) == S_IFDIR,
                   metadata.st_uid == expectedUserID,
                   metadata.st_gid == runtimeGroupID,
-                  (metadata.st_mode & 0o6000) == 0,
+                  (metadata.st_mode & 0o7000) == 0,
                   (metadata.st_mode & 0o777) == 0o771
             else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+        }
+    }
+
+    /// The historical parent is writable by the `daemon` group, so deleting
+    /// its `brewmdm` entry by pathname would retain an unavoidable substitution
+    /// race. Retire only the exact opened directory: remove the exact socket by
+    /// descriptor, revoke all service/unprivileged access, and leave the inert
+    /// root-only leaf in place. Repeated upgrades accept that retired state.
+    private func retireLegacyRuntimeDirectory(parent: Int32, leaf: String) throws {
+        var linkedMetadata = stat()
+        if fstatat(parent, leaf, &linkedMetadata, AT_SYMLINK_NOFOLLOW) != 0 {
+            if errno == ENOENT { return }
+            throw Self.posixError()
+        }
+        guard (linkedMetadata.st_mode & S_IFMT) == S_IFDIR else {
+            throw BrewCommandPathShimFileSystemError.unsafePath
+        }
+        let directory = openat(
+            parent,
+            leaf,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+        )
+        guard directory >= 0 else { throw Self.posixError() }
+        defer { Darwin.close(directory) }
+        var openedMetadata = stat()
+        guard fstat(directory, &openedMetadata) == 0,
+              openedMetadata.st_dev == linkedMetadata.st_dev,
+              openedMetadata.st_ino == linkedMetadata.st_ino,
+              openedMetadata.st_uid == expectedUserID,
+              openedMetadata.st_gid == runtimeGroupID,
+              (openedMetadata.st_mode & 0o7000) == 0,
+              [mode_t(0o771), mode_t(0o700)].contains(openedMetadata.st_mode & 0o777)
+        else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+
+        try removeRuntimeSocketIfPresent(from: directory)
+        guard fchmod(directory, 0o700) == 0,
+              fsync(directory) == 0,
+              fstat(directory, &openedMetadata) == 0,
+              openedMetadata.st_uid == expectedUserID,
+              openedMetadata.st_gid == runtimeGroupID,
+              (openedMetadata.st_mode & 0o7777) == 0o700
+        else { throw BrewCommandPathShimFileSystemError.readbackFailed }
+        try legacyRetirementBeforeFinalReadback()
+        var finalLinkedMetadata = stat()
+        guard fstatat(parent, leaf, &finalLinkedMetadata, AT_SYMLINK_NOFOLLOW) == 0,
+              finalLinkedMetadata.st_dev == openedMetadata.st_dev,
+              finalLinkedMetadata.st_ino == openedMetadata.st_ino,
+              (finalLinkedMetadata.st_mode & S_IFMT) == S_IFDIR,
+              finalLinkedMetadata.st_uid == expectedUserID,
+              finalLinkedMetadata.st_gid == runtimeGroupID,
+              (finalLinkedMetadata.st_mode & 0o7777) == 0o700
+        else { throw BrewCommandPathShimFileSystemError.readbackFailed }
+    }
+
+    /// Removes only the exact runtime directory and exact service-owned socket.
+    /// All opens are descriptor-relative and no-follow. Unexpected children or
+    /// metadata are left in place and reported as unsafe.
+    private func removeRuntimeDirectory(parent: Int32, leaf: String) throws {
+        var linkedMetadata = stat()
+        if fstatat(parent, leaf, &linkedMetadata, AT_SYMLINK_NOFOLLOW) != 0 {
+            if errno == ENOENT { return }
+            throw Self.posixError()
+        }
+        guard (linkedMetadata.st_mode & S_IFMT) == S_IFDIR else {
+            throw BrewCommandPathShimFileSystemError.unsafePath
+        }
+        let directory = openat(
+            parent,
+            leaf,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+        )
+        guard directory >= 0 else { throw Self.posixError() }
+        defer { Darwin.close(directory) }
+
+        var openedMetadata = stat()
+        guard fstat(directory, &openedMetadata) == 0,
+              openedMetadata.st_dev == linkedMetadata.st_dev,
+              openedMetadata.st_ino == linkedMetadata.st_ino,
+              (openedMetadata.st_mode & S_IFMT) == S_IFDIR,
+              openedMetadata.st_uid == expectedUserID,
+              openedMetadata.st_gid == runtimeGroupID,
+              (openedMetadata.st_mode & 0o7000) == 0,
+              (openedMetadata.st_mode & 0o777) == 0o771
+        else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+
+        try removeRuntimeSocketIfPresent(from: directory)
+
+        guard fstatat(parent, leaf, &linkedMetadata, AT_SYMLINK_NOFOLLOW) == 0,
+              linkedMetadata.st_dev == openedMetadata.st_dev,
+              linkedMetadata.st_ino == openedMetadata.st_ino,
+              unlinkat(parent, leaf, AT_REMOVEDIR) == 0,
+              fsync(parent) == 0
+        else { throw BrewCommandPathShimFileSystemError.readbackFailed }
+        if fstatat(parent, leaf, &linkedMetadata, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT {
+            throw BrewCommandPathShimFileSystemError.readbackFailed
+        }
+    }
+
+    private func removeRuntimeSocketIfPresent(from directory: Int32) throws {
+        var socketMetadata = stat()
+        if fstatat(
+            directory,
+            BrewCommandPathShimRuntime.socketLeaf,
+            &socketMetadata,
+            AT_SYMLINK_NOFOLLOW
+        ) == 0 {
+            guard (socketMetadata.st_mode & S_IFMT) == S_IFSOCK,
+                  socketMetadata.st_uid == runtimeUserID,
+                  socketMetadata.st_gid == runtimeGroupID,
+                  (socketMetadata.st_mode & 0o7000) == 0,
+                  (socketMetadata.st_mode & 0o777) == 0o666,
+                  unlinkat(directory, BrewCommandPathShimRuntime.socketLeaf, 0) == 0
+            else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+            if fstatat(
+                directory,
+                BrewCommandPathShimRuntime.socketLeaf,
+                &socketMetadata,
+                AT_SYMLINK_NOFOLLOW
+            ) == 0 || errno != ENOENT {
+                throw BrewCommandPathShimFileSystemError.readbackFailed
+            }
+        } else if errno != ENOENT {
+            throw Self.posixError()
+        }
+    }
+
+    /// The historical parent is intentionally not accepted by the general
+    /// safe-path walker: stock macOS makes `/private/var/run` root:daemon 0775.
+    /// This one-purpose bridge opens it from the already-validated
+    /// `/private/var` descriptor, requires that exact historical metadata, and
+    /// exposes only the held descriptor to legacy cleanup.
+    private func withLegacyRuntimeParentDescriptor<T>(
+        _ body: (Int32) throws -> T
+    ) throws -> T {
+        try withParentDescriptor(of: "private/var/run") { parent, leaf in
+            let directory = openat(
+                parent,
+                leaf,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+            )
+            guard directory >= 0 else { throw Self.posixError() }
+            defer { Darwin.close(directory) }
+            var metadata = stat()
+            guard fstat(directory, &metadata) == 0,
+                  (metadata.st_mode & S_IFMT) == S_IFDIR,
+                  metadata.st_uid == expectedUserID,
+                  metadata.st_gid == legacyRuntimeParentGroupID,
+                  (metadata.st_mode & 0o6000) == 0,
+                  (metadata.st_mode & 0o777) == 0o775
+            else { throw BrewCommandPathShimFileSystemError.invalidMetadata }
+            return try body(directory)
         }
     }
 
@@ -633,64 +860,58 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         POSIXError(.init(rawValue: errno) ?? .EIO)
     }
 
+    private static func serviceUserID() throws -> uid_t {
+        guard let user = getpwnam("brewmdm") else { throw posixError() }
+        return user.pointee.pw_uid
+    }
+
     private static func serviceGroupID() throws -> gid_t {
         guard let group = getgrnam("brewmdm") else { throw posixError() }
+        return group.pointee.gr_gid
+    }
+
+    private static func legacyRuntimeParentGroupID() throws -> gid_t {
+        guard let group = getgrnam("daemon") else { throw posixError() }
         return group.pointee.gr_gid
     }
 }
 
 package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sendable {
-    private let probe: any BrewCommandPathShimProbe
     private let files: any BrewCommandPathShimFileSystem
 
-    package init(probe: any BrewCommandPathShimProbe, files: any BrewCommandPathShimFileSystem) {
-        self.probe = probe; self.files = files
-    }
+    package init(files: any BrewCommandPathShimFileSystem) { self.files = files }
 
     package func reconcile() throws -> BrewCommandPathShimStatus {
-        let status: BrewCommandPathShimStatus
-        do {
-            switch try probe.collision() {
-            case .absent: status = .available
-            case .externalManagerPresent: status = .externalManagerPresent
-            case .unavailable: status = .collisionCheckUnavailable
-            }
-        } catch { status = .collisionCheckUnavailable }
-        guard status == .available else {
-            // Degrade exactly as the activation path below does. `installLocked`
-            // calls this last, after the core transaction has committed, and
-            // documents the shim as optional -- but PackageKit has already
-            // shoved the payload by then, so a throw here does not merely skip
-            // an optional feature, it fails the whole package install and
-            // leaves the receipt and the binaries disagreeing.
-            //
-            // The two are attempted INDEPENDENTLY. Writing the marker is the
-            // fail-safe half: skipping it because deactivation threw leaves
-            // whatever the previous run recorded, and a stale `available`
-            // marker makes `userOriginStatus()` report an active shim that
-            // this reconciliation has just decided must not be active.
-            var degraded = false
-            do { try files.deactivateActivation() } catch { degraded = true }
-            do { try files.atomicallyWriteMarker(status.markerBytes) } catch { degraded = true }
-            return degraded ? .collisionCheckUnavailable : status
-        }
-        do {
-            let launcher = try files.validateObserverAndTemplate()
-            try files.atomicallyInstallLauncher(launcher)
-            try files.atomicallyWriteMarker(status.markerBytes)
-            try files.reconcileHandoffRuntimeDirectory()
-            try files.atomicallyActivatePath(BrewCommandPathShimActivation.bytes)
-            return status
-        } catch {
-            try? files.deactivateActivation()
-            try? files.atomicallyWriteMarker(BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes)
-            return .collisionCheckUnavailable
-        }
+        // BMA-0045 is relocation-only. It deliberately has no collision probe
+        // and no successful branch: activation authority is introduced by the
+        // separately reviewed BMA-0046 increment. Every operation is attempted
+        // independently because this optional reconciliation runs only after
+        // the core install transaction has committed. A hostile legacy entry,
+        // unsafe fixed runtime parent, or failed marker write must never turn a
+        // successful package installation into a partial failure.
+        try? files.retireLegacyHandoffRuntimeDirectory()
+        try? files.deactivateActivation()
+        try? files.atomicallyWriteMarker(
+            BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes
+        )
+        try? files.reconcileHandoffRuntimeDirectory()
+        return .collisionCheckUnavailable
     }
 
     package func uninstallToTombstone() throws {
-        try files.deactivateActivation()
-        try files.uninstallToForwardingTombstone()
+        var firstError: (any Error)?
+        do { try files.deactivateActivation() } catch { firstError = error }
+        do { try files.uninstallToForwardingTombstone() } catch {
+            if firstError == nil { firstError = error }
+        }
+        do { try files.removeHandoffRuntimeDirectory() } catch {
+            if firstError == nil { firstError = error }
+        }
+        // The old parent is group-writable by design. A substituted legacy
+        // entry is ignored after the no-follow cleanup rejects it, so it cannot
+        // turn an otherwise valid uninstall into an attacker-controlled DoS.
+        try? files.retireLegacyHandoffRuntimeDirectory()
+        if let firstError { throw firstError }
     }
 }
 
@@ -991,7 +1212,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private let stateStore: any BrewMDMInstallStateStoring
     private let deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving
     private let stageRecorder: any BrewMDMInstallLifecycleStageRecording
-    private let commandPathShim: any BrewCommandPathShimReconciling
+    private let commandPathShimFactory:
+        @Sendable () throws -> any BrewCommandPathShimReconciling
 
     package init(
         serviceSystem: any BrewMDMServiceAccountSystem,
@@ -1008,7 +1230,25 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.stateStore = stateStore
         self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
         self.stageRecorder = stageRecorder
-        self.commandPathShim = commandPathShim
+        commandPathShimFactory = { commandPathShim }
+    }
+
+    package init(
+        serviceSystem: any BrewMDMServiceAccountSystem,
+        ownershipSystem: any HomebrewOwnershipMigrationSystem,
+        stateStore: any BrewMDMInstallStateStoring,
+        deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
+            BrewMDMDiscardingDeviceIdentityKeyRemover(),
+        commandPathShimFactory: @escaping @Sendable () throws -> any BrewCommandPathShimReconciling,
+        stageRecorder: any BrewMDMInstallLifecycleStageRecording =
+            BrewMDMDiscardingInstallLifecycleStageRecorder()
+    ) {
+        self.serviceSystem = serviceSystem
+        self.ownershipSystem = ownershipSystem
+        self.stateStore = stateStore
+        self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
+        self.stageRecorder = stageRecorder
+        self.commandPathShimFactory = commandPathShimFactory
     }
 
     package func install() throws {
@@ -1036,7 +1276,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         if let existingState {
             try reconcileRecordedInstall(existingState)
             stageRecorder.record(.commandPathShimReconciliation)
-            _ = try commandPathShim.reconcile()
+            reconcileOptionalCommandPathShim()
             return
         }
 
@@ -1074,7 +1314,16 @@ package struct BrewMDMInstallLifecycle: Sendable {
         // durable install-state transaction before reconciliation so a shim
         // failure remains resumable and can never enter the core rollback.
         stageRecorder.record(.commandPathShimReconciliation)
-        _ = try commandPathShim.reconcile()
+        reconcileOptionalCommandPathShim()
+    }
+
+    private func reconcileOptionalCommandPathShim() {
+        do {
+            _ = try commandPathShimFactory().reconcile()
+        } catch {
+            // The shim is optional. Construction includes post-account service
+            // identity lookup, and every failure remains inside this boundary.
+        }
     }
 
     private func reconcileRecordedInstall(_ state: BrewMDMInstallState) throws {
@@ -1107,7 +1356,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         stageRecorder.record(.stateRead)
         let state = try stateStore.read()
         stageRecorder.record(.commandPathShimUninstall)
-        try commandPathShim.uninstallToTombstone()
+        try commandPathShimFactory().uninstallToTombstone()
         stageRecorder.record(.homebrewOwnershipInspection)
         let currentOwnership = try ownershipSystem.inspectHomebrewOwnership()
         stageRecorder.record(.homebrewOwnershipRestorationPlanning)
