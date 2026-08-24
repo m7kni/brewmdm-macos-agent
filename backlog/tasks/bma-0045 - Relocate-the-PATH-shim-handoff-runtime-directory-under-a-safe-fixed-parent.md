@@ -1,11 +1,11 @@
 ---
 id: BMA-0045
 title: Relocate the PATH-shim handoff runtime directory under a safe fixed parent
-status: To Do
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 15:34'
+updated_date: '2026-08-24 16:29'
 labels:
   - path-shim
   - security
@@ -25,13 +25,13 @@ The PATH-shim activation path currently provisions /private/var/run/brewmdm, whi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 The fixed runtime directory and socket path are frozen under a parent whose complete ancestor chain is owner-verified, free of set-ID bits, and neither group- nor other-writable before the leaf is created or trusted
-- [x] #2 The runtime leaf is descriptor-provisioned and read back with exact owner, service group, and mode; symlinks, pathname substitution, unexpected ownership, set-ID bits, or unsafe parent modes fail closed
-- [x] #3 Install lifecycle, daemon receiver, and unprivileged observer use one identical socket pathname, with no stale /private/var/run/brewmdm producer or consumer
-- [x] #4 The non-root daemon can bind and drain the socket, and an unprivileged observer can send the fixed bounded record without gaining directory mutation authority
-- [x] #5 Unsafe runtime-path state degrades shim status to unavailable and cannot fail package installation or alter native brew execution
-- [x] #6 Existing /private/var/run/brewmdm state receives an explicit install, upgrade, and uninstall disposition without following or trusting substituted paths
-- [x] #7 Production-root filesystem coverage exercises the actual fixed ancestor chain rather than only an injected temporary root
+- [ ] #1 The fixed runtime directory and socket path are frozen under a parent whose complete ancestor chain is owner-verified, free of set-ID bits, and neither group- nor other-writable before the leaf is created or trusted
+- [ ] #2 The runtime leaf is descriptor-provisioned and read back with exact owner, service group, and mode; symlinks, pathname substitution, unexpected ownership, set-ID bits, or unsafe parent modes fail closed
+- [ ] #3 Install lifecycle, daemon receiver, and unprivileged observer use one identical socket pathname, with no stale /private/var/run/brewmdm producer or consumer
+- [ ] #4 The non-root daemon can bind and drain the socket, and an unprivileged observer can send the fixed bounded record without gaining directory mutation authority
+- [ ] #5 Unsafe runtime-path state degrades shim status to unavailable and cannot fail package installation or alter native brew execution
+- [ ] #6 Existing /private/var/run/brewmdm state receives an explicit install, upgrade, and uninstall disposition without following or trusting substituted paths
+- [ ] #7 Production-root filesystem coverage exercises the actual fixed ancestor chain rather than only an injected temporary root
 - [ ] #8 The task leaves the PATH shim inert: no successful native probe, paths.d activation, or first-live activation is part of this increment
 - [ ] #9 No protocol, credential, root-helper, signing, cask, or package-operation HOME authority changes
 <!-- AC:END -->
@@ -75,6 +75,8 @@ the reworked increment changes any AC1-AC7 surface, re-prove that criterion; do 
 Sequence is unchanged and strict: this task lands first, then BMA-0046, then BMA-0050-0054. Rob's
 standing authorisation for the first-live PATH activation on macos26/macos27 remains attached to
 BMA-0046, not to this task.
+
+WAVE 65 PRE-FLIGHT PARK, 2026-08-24. The preserved patch was inspected by commit identity before application. It necessarily modifies Tests/BrewMDMDaemonTests/BrewCommandObservationReceiverTests.swift and Tests/BrewMDMDaemonTests/BrewMDMInstallLifecycleTests.swift, while the binding wave-65 ownership map assigns all Tests/ exclusively to lane 4. BMA-0045 is security-critical and the wave also requires test-first, so applying only source or dropping the two regression tests would be a false pass. No stash was applied; the worktree and index remain clean, and stash bc323d432ead989692cfdcaa76dc3d6f7cbfa9ce remains preserved with an empty hidden third parent. AC1-AC7 were unchecked because their proof is against unlanded stash bytes, not main. Concrete resume boundary: explicitly grant these two named Tests/ files to the source chain (and keep lane 4 off them), or rescope the acceptance proof before re-commissioning. Lanes 2-4 remain dependency-parked.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
