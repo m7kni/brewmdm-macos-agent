@@ -263,7 +263,7 @@ expect_failure production-key-read-unconditionally "$temporary_root/workflow.yml
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/actions\/upload-artifact\@ea165f8d65b6e75b540449e92b4886f43607fa02/actions\/upload-artifact\@main/' \
+    's/actions\/upload-artifact\@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a/actions\/upload-artifact\@main/' \
     "$temporary_root/workflow.yml"
 expect_failure mutable-action "$temporary_root/workflow.yml" "$packager"
 
