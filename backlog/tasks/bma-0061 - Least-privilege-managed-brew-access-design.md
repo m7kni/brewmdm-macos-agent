@@ -1,9 +1,10 @@
 ---
 id: BMA-0061
 title: Least-privilege managed brew access design
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-24 23:24'
 labels:
   - security
   - product
@@ -26,3 +27,17 @@ The category-defining pitch for Homebrew fleet management is not package managem
 - [ ] #2 The design states its posture toward the DDM-managed sudoers/profile surfaces and toward as-console-user
 - [ ] #3 Implementation tasks are created and sized from the design
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 66 independent SECURITY design review: BLOCK H1. The draft assigns creation and ongoing membership/revocation of a real OpenDirectory brewmdm-access group to the non-root daemon, but current OpenDirectory mutation is root-guarded through the install lifecycle. The signing-only root helper and no-new-root-path invariants leave no principal capable of applying policy or account-drift changes, so the proposed revocation contract cannot execute. No acceptance criterion is checked and no design or follow-on task is landed.
+
+WIP preserved unstaged in stash SHA 185c99e857d68cae46fa125d85cab8a45fbe81c2. It has hidden third parent fbf2ebcbcaa9fba2c6ab6a3156d9d3af4f7bf4ea containing exactly the untracked design document and BMA-0061.01 through BMA-0061.04 task files; the ordinary tracked diff contains only this task draft state. Resume by applying, never popping, that SHA after architecture authority chooses one boundary: either explicitly commission a bounded privileged principal for the fixed access-group lifecycle, or reject a real local group and freeze a peer-authenticated logical access cohort that needs no root mutation. Revise the document and task split around that decision, then obtain a fresh independent SECURITY verdict because any correction invalidates the BLOCK review.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked at SECURITY BLOCK H1 before landing. The design and four sized task drafts are preserved in stash 185c99e857d68cae46fa125d85cab8a45fbe81c2; its third parent exists and contains exactly the five untracked files. Resume only after selecting an executable authority model for access grant/revocation, then revise and re-review from scratch. No source, tests, endpoint, release, protocol, pin or generated artifact changed; CodeRabbit was skipped because the attempted work is documentation/tracker-only.
+<!-- SECTION:FINAL_SUMMARY:END -->
