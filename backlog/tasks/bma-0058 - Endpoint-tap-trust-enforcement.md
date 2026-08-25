@@ -1,9 +1,10 @@
 ---
 id: BMA-0058
 title: Endpoint tap trust enforcement
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-25 23:25'
 labels:
   - policy
 milestone: m-3
@@ -32,3 +33,19 @@ Endpoint half of the control-plane task 'Centralised tap trust delivery' (BMC-00
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 69 design slice only: freeze endpoint tap-trust application/readback/revocation/offline behavior against BMA-0047, plus the exact wave-70 protocol delta and future-MDM attachment; obtain an independent trust/authority review verdict.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 69 Lane K owns only the reviewed design slice. No endpoint implementation, protocol cut, generated binding, pin, release, or installed-host mutation is authorised in this lane.
+
+Wave 69 design draft is docs/tap-trust-policy-and-endpoint-contract.md; exact Wave 70 schema/generated work is BMP-0019 on the protocol board. Live evaluation, revocation and offline behavior remain unproven until implementation.
+
+Wave 69 independent REVIEW verdict: BLOCK. Supported Homebrew commands do not provide one transaction spanning readback, untrust and subordinate restores, leaving a direct-user mutation race; the report contract also contradicts its exact top-level fields/remote handling and lacks a multi-identity aggregation rule. Resume at those paper-contract gaps before another review.
+<!-- SECTION:NOTES:END -->

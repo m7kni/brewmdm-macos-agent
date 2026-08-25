@@ -1,9 +1,10 @@
 ---
 id: BMA-0059
 title: Blocking-process detection and deferral on the endpoint
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-25 23:25'
 labels:
   - containment
   - ux
@@ -32,3 +33,19 @@ Endpoint half of the control-plane task 'Upgrade safety policy' (BMC-0095). Toda
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 69 design slice only: freeze the endpoint blocking-process and deferral state model, fail-closed detection behavior, deadlines/quiet hours, reporting seam, exact wave-70 protocol delta, and future-MDM attachment; obtain an independent upgrade-safety review verdict.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 69 Lane K owns only the reviewed design slice. No endpoint implementation, protocol cut, generated binding, pin, release, or installed-host mutation is authorised in this lane.
+
+Wave 69 design draft is brewmdm-control-plane/docs/design/upgrade-safety-policy-and-deferral-contract.md; exact Wave 70 schema/generated work is BMP-0020. No process-kill or new privilege authority is introduced. Live deferral and convergence remain unproven.
+
+Wave 69 independent REVIEW verdict: BLOCK. Restrict terminal transitions to started -> applied|failed, give deadline-blocked-detection-unavailable an outbound re-entry/supersession path, and clarify whether upgradeSafetyStates is an exact 13-state count or an upper bound before another review.
+<!-- SECTION:NOTES:END -->

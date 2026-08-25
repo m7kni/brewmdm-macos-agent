@@ -1,10 +1,10 @@
 ---
 id: BMA-0063
 title: brewmdm doctor and an exportable diagnostics bundle
-status: Parked
+status: In Progress
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 19:31'
+updated_date: '2026-08-25 23:03'
 labels:
   - diagnostics
   - ux
@@ -34,6 +34,16 @@ Endpoint troubleshooting today needs SSH and unified-log archaeology (with the k
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 69 Lane Q source phase:
+1. Trace the existing diagnostics bundle/status interfaces and define a doctor result model around observable local checks only; omit TCC/FDA until BMA-0062 ships a detector.
+2. Add the doctor CLI parsing, named results, and non-zero failure behaviour with focused unit coverage.
+3. Expose doctor results through the owned native/app diagnostics presentation where the existing bundle contract permits, without widening collection or privacy scope.
+4. Run focused diagnostics tests; leave installed-host, two-host free-space, daemon proxy/PAC, and TCC/PPPC proof for post-Release-A activation.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -48,6 +58,10 @@ Release needed: PARTIALLY. Bundle assembly, secret-exclusion filtering, exit cod
 Wave 67 doctor and diagnostics source landed at af6f0488e1ce1fc12a60978db5675d2aca449526 with focused CLI, presentation and secret-exclusion tests; exact-head CI 32835240003 succeeded. Parked because the lab endpoints were not released for a launchd-managed production-path run, so daemon/enrollment/executor/Homebrew/control-plane checks and non-zero failure behavior are not live-proven. Resume by running doctor and exporting/inspecting the bundle on one released installed endpoint.
 
 WAVE 68 SOURCE CORRECTION, 2026-08-25. Audit found the literal AC2 was absent despite the prior tracker claim: the CLI rejected export-diagnostics and the app only copied a status string. Added one bounded text support artifact from both CLI and app with status, applied policy revision, component/runtime versions, recent closed-vocabulary agent events at the configured diagnostics level, and an explicit closed exclusion list for secrets, credentials, identifiers, policy/package contents, raw command output, user data, environment values and arbitrary paths. The app presents the save panel before collection, performs collection/write off the main actor, and reports write failure; component versions not observable from a surface are labelled not-supplied. RED was missing command/types; focused GREEN after CodeRabbit repairs: CLI export 1/1, app privacy 1/1. Full gate, exact-head CI and installed-host CLI/app export proof remain unproven.
+
+WAVE 69 LANE Q SOURCE CONFIRMATION, 2026-08-26. Current main already contains AC1 source from 5c1129b: fixed `doctor` parsing and executable routing, six closed named checks (daemon/enrolment, policy trust, containment executable, PATH shim, Homebrew and control-plane check-in) and non-zero exit when any check fails. It deliberately omits the TCC/FDA check: BMA-0062 still owns and has not shipped the detector.
+
+Focused validation observed: `swift test --filter BrewMDMCLITests --no-parallel` passed 11 tests, including fixed command parsing and `doctor reports every named check and exits non-zero on any failure`. No full gate or installed-host proof ran. Release A can carry the existing source; post-activation work remains the real installed-host doctor/bundle run.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

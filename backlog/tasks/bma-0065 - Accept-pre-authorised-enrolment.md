@@ -1,9 +1,10 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-08-24 18:49'
+updated_date: '2026-08-25 23:25'
 labels:
   - enrollment
   - security
@@ -32,3 +33,19 @@ Endpoint half of the control-plane task 'Pre-authorised enrolment for zero-touch
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 69 design slice only: freeze one-use pre-authorisation presentation, memory/file/log custody, refused-token fallback, enrolment binding and placement behavior, exact wave-70 protocol delta, and future-MDM attachment; obtain an adversarial SECURITY verdict.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 69 Lane K owns only the reviewed design slice. No endpoint implementation, protocol cut, generated binding, pin, release, or installed-host mutation is authorised in this lane.
+
+Wave 69 design draft is brewmdm-control-plane/docs/design/pre-authorised-enrolment-trust-boundary.md; exact Wave 70 schema/generated work is BMP-0021. Endpoint custody is one-request volatile state with explicit interactive fallback and no secret-bearing logs or durable product record.
+
+Wave 69 independent SECURITY verdict: BLOCK. Freeze a valid reservation-replay wire outcome and the complete deployment-tool -> installer -> fixed protected file -> daemon secret handoff. Also bind idempotent proof replay to a durable exact request fingerprint, reconcile bodyDigest persistence, and define terminal placement-failure disposition before another review.
+<!-- SECTION:NOTES:END -->
