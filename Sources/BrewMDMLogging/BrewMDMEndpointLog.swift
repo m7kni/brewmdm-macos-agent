@@ -14,6 +14,15 @@ package enum BrewMDMEndpointLogLevel: Equatable, Sendable {
     case error
 }
 
+package enum BrewMDMEndpointLogErrorType: String, Equatable, Sendable {
+    case posix
+    case unclassified
+
+    package init(error: any Error) {
+        self = error is POSIXError ? .posix : .unclassified
+    }
+}
+
 package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case daemonStarted = "daemon-started"
     case enrollmentAttempt = "enrollment-attempt"
@@ -55,6 +64,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case policyTrustRoots = "policy-trust-roots"
     case endpointUpdateAssessor = "endpoint-update-assessor"
     case endpointUpdateTarget = "endpoint-update-target"
+    case commandObservationSocketBindFailed = "command-observation-socket-bind-failed"
 
     fileprivate var level: BrewMDMEndpointLogLevel {
         switch self {
@@ -68,7 +78,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
              .catalogueQueryFailed, .catalogueRequestFailed,
              .selfInstallRequestFailed,
              .rootHelperRequestRefused,
-             .endpointUpdatePollFailed:
+             .endpointUpdatePollFailed,
+             .commandObservationSocketBindFailed:
             .error
         case .daemonStarted, .enrollmentChallengePresented, .sessionEstablished,
              .policyConverged, .inventoryCollectionTriggered, .inventoryPublished,
@@ -335,6 +346,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     package let event: BrewMDMEndpointLogEvent
     package let stage: BrewMDMEndpointLogStage?
     package let cause: BrewMDMEndpointLogCause?
+    package let errorType: BrewMDMEndpointLogErrorType?
     package let disposition: BrewMDMEndpointLogDisposition?
     /// A base64url SHA-256 digest identifying a document this record is about.
     ///
@@ -361,6 +373,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         event: BrewMDMEndpointLogEvent,
         stage: BrewMDMEndpointLogStage? = nil,
         cause: BrewMDMEndpointLogCause? = nil,
+        errorType: BrewMDMEndpointLogErrorType? = nil,
         disposition: BrewMDMEndpointLogDisposition? = nil,
         digest: String? = nil,
         lineage: BrewMDMEndpointLogTrustLineage? = nil,
@@ -379,6 +392,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         self.event = event
         self.stage = stage
         self.cause = cause
+        self.errorType = errorType
         self.disposition = disposition
         self.digest = digest
         self.lineage = lineage
@@ -400,6 +414,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         var fields = ["event=\(event.rawValue)"]
         if let stage { fields.append("stage=\(stage.rawValue)") }
         if let cause { fields.append("cause=\(cause.value)") }
+        if let errorType { fields.append("error-type=\(errorType.rawValue)") }
         if let disposition { fields.append("disposition=\(disposition.rawValue)") }
         if let digest { fields.append("digest=\(digest)") }
         if let lineage { fields.append("lineage=\(lineage.rawValue)") }

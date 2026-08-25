@@ -642,7 +642,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
             return .shimInvalid
         }
         do {
-            _ = try validatedBytes(
+            try validateMetadata(
                 at: "Library/Application Support/BrewMDM/brewmdm-command-observer",
                 mode: 0o755
             )

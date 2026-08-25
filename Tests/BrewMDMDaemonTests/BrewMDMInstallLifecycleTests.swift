@@ -658,6 +658,29 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try fixture.fileSystem().validateObserverAndTemplate() == launcher)
     }
 
+    @Test("user-origin status accepts a packaged observer larger than the bounded asset read")
+    func userOriginStatusDoesNotReadObserverBytes() throws {
+        let fixture = try ShimRootFixture()
+        let launcher = Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8)
+        try fixture.write(
+            "Library/Application Support/BrewMDM/brew-command-launcher",
+            launcher,
+            mode: 0o755
+        )
+        try fixture.write(
+            "Library/Application Support/BrewMDM/brewmdm-command-observer",
+            Data(repeating: 0, count: 1024 * 1024 + 1),
+            mode: 0o755
+        )
+        let files = try fixture.fileSystem()
+        try files.atomicallyInstallLauncher(launcher)
+        try files.atomicallyWriteMarker(BrewCommandPathShimStatus.available.markerBytes)
+        try files.reconcileHandoffRuntimeDirectory()
+        try files.atomicallyActivatePath(Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8))
+
+        #expect(files.userOriginStatus() == .available)
+    }
+
     @Test("shim validation rejects set-ID assets")
     func shimValidationRejectsSetIDAssets() throws {
         let fixture = try ShimRootFixture()

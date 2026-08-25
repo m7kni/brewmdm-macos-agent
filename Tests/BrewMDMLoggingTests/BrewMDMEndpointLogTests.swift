@@ -23,6 +23,18 @@ struct BrewMDMEndpointLogTests {
         #expect(record.message == "event=policy-reconciliation-refused cause=policy-authority-changed")
     }
 
+    @Test("command observation socket failures record a closed error type only")
+    func commandObservationSocketFailureRendering() {
+        let record = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .commandObservationSocketBindFailed,
+            errorType: .posix
+        )
+
+        #expect(record.level == .error)
+        #expect(record.message == "event=command-observation-socket-bind-failed error-type=posix")
+    }
+
     @Test("the trust lineage a build verifies against is stated, not inferred")
     func trustLineageRendering() throws {
         let record = BrewMDMEndpointLogRecord(

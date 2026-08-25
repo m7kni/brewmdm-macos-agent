@@ -263,7 +263,18 @@ Task {
   )
   let userOriginObservationTask = Task {
     await BrewCommandObservationRuntime(
-      makeReceiver: { (try? BrewCommandObservationSocket())?.makeReceiver() },
+      makeReceiver: {
+        do {
+          return try BrewCommandObservationSocket().makeReceiver()
+        } catch {
+          endpointLogger.record(.init(
+            component: .daemon,
+            event: .commandObservationSocketBindFailed,
+            errorType: .init(error: error)
+          ))
+          return nil
+        }
+      },
       recorder: userOriginRecorder,
       status: userOriginStatus,
       report: { status in await userOriginReporter.reportBestEffort(status: status) }
