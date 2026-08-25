@@ -305,6 +305,7 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(configuration.httpShouldSetCookies == false)
     #expect(configuration.httpCookieAcceptPolicy == .never)
     #expect(configuration.urlCredentialStorage == nil)
+    #expect(configuration.connectionProxyDictionary == nil)
     #expect(configuration.timeoutIntervalForRequest == 30)
     #expect(configuration.timeoutIntervalForResource == 60)
     #expect(configuration.protocolClasses?.count == 1)

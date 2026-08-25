@@ -38,7 +38,7 @@ enum BrewMDMCLIExecutable {
                 )
             }
     ) async -> BrewMDMEnrollmentStatusCLIResult {
-        guard (try? BrewMDMCLICommand.parse(arguments: arguments)) == .status else {
+        guard let command = try? BrewMDMCLICommand.parse(arguments: arguments) else {
             return BrewMDMEnrollmentStatusCLIResult(
                 standardOutput: "invalid invocation\n",
                 exitStatus: EXIT_FAILURE
@@ -46,9 +46,13 @@ enum BrewMDMCLIExecutable {
         }
         do {
             let configuration = try BrewMDMCLILaunchConfiguration.make(signingInfo: signingInfo)
-            return await BrewMDMEnrollmentStatusCLI(
-                client: clientFactory(configuration)
-            ).run()
+            let client = clientFactory(configuration)
+            switch command {
+            case .status:
+                return await BrewMDMEnrollmentStatusCLI(client: client).run()
+            case .doctor:
+                return await BrewMDMDoctorCLI(client: client).run()
+            }
         } catch {
             return BrewMDMEnrollmentStatusCLIResult(
                 standardOutput: "unavailable\n",

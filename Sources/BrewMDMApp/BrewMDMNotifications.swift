@@ -3,8 +3,41 @@ import Foundation
 import UserNotifications
 
 struct BrewMDMCompanionNotification: Equatable, Sendable {
+    let category: BrewMDMNotificationCategory
     let title: String
     let body: String
+
+    init(
+        category: BrewMDMNotificationCategory = .status,
+        title: String,
+        body: String
+    ) {
+        self.category = category
+        self.title = title
+        self.body = body
+    }
+}
+
+enum BrewMDMNotificationCategory: String, CaseIterable, Sendable {
+    case status
+    case operations
+    case requests
+    case updates
+
+    var preferenceKey: String { "notifications.\(rawValue).enabled" }
+}
+
+final class BrewMDMNotificationPreferences: @unchecked Sendable {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func isEnabled(_ category: BrewMDMNotificationCategory) -> Bool {
+        defaults.object(forKey: category.preferenceKey) == nil
+            || defaults.bool(forKey: category.preferenceKey)
+    }
 }
 
 protocol BrewMDMNotificationDelivering: Sendable {
@@ -31,9 +64,14 @@ protocol BrewMDMNotificationCenterProviding: Sendable {
 
 actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
     private let center: any BrewMDMNotificationCenterProviding
+    private let preferences: BrewMDMNotificationPreferences
 
-    init(center: any BrewMDMNotificationCenterProviding = BrewMDMSystemNotificationCenter()) {
+    init(
+        center: any BrewMDMNotificationCenterProviding = BrewMDMSystemNotificationCenter(),
+        preferences: BrewMDMNotificationPreferences = BrewMDMNotificationPreferences()
+    ) {
         self.center = center
+        self.preferences = preferences
     }
 
     func prepare() async {
@@ -42,6 +80,9 @@ actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
     }
 
     func deliver(_ notification: BrewMDMCompanionNotification) async {
+        if !preferences.isEnabled(notification.category) {
+            return
+        }
         switch await center.authorization() {
         case .denied:
             return
@@ -117,6 +158,7 @@ enum BrewMDMNotificationTransition {
         var notifications: [BrewMDMCompanionNotification] = []
         if previous.state == .awaitingApproval, current.state == .enrolled {
             notifications.append(BrewMDMCompanionNotification(
+                category: .status,
                 title: "Enrollment approved",
                 body: "This Mac is now enrolled with BrewMDM."
             ))
@@ -126,10 +168,27 @@ enum BrewMDMNotificationTransition {
            current.compliance != .notEvaluated
         {
             notifications.append(BrewMDMCompanionNotification(
+                category: .status,
                 title: "Compliance changed",
                 body: current.compliance == .compliant
                     ? "This Mac is compliant again."
                     : "This Mac now needs attention."
+            ))
+        }
+        if let operation = current.recentOperation,
+           previous.recentOperation?.presentationID != operation.presentationID
+             || previous.recentOperation?.state != operation.state
+        {
+            let action = switch operation.operation {
+            case .install: "Install"
+            case .upgrade: "Upgrade"
+            case .uninstall: "Removal"
+            case .tapAdd: "Tap addition"
+            }
+            notifications.append(BrewMDMCompanionNotification(
+                category: .operations,
+                title: "\(action) \(operation.state == .succeeded ? "completed" : "finished")",
+                body: "\(operation.targetIdentity): \(BrewMDMNativePresentation.operationState(operation).title)."
             ))
         }
         return notifications

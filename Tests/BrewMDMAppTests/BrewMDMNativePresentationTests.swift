@@ -149,6 +149,23 @@ struct BrewMDMNativePresentationTests {
     #expect(BrewMDMNativePresentation.operationTitle(terminal) == "Uninstall")
   }
 
+  @Test("terminal failures name the package and attribute the policy source")
+  func presentsNamedOperationFailureReasons() throws {
+    for state in [BrewMDMDaemonOperationState.denied, .failed] {
+      let operation = try BrewMDMDaemonOperationSummary(
+        presentationID: UUID(),
+        operation: .install,
+        targetKind: .formula,
+        targetIdentity: "homebrew/core/example",
+        state: state,
+        finishedAt: 1_785_751_800
+      )
+      let detail = BrewMDMNativePresentation.operationState(operation).detail
+      #expect(detail?.contains("homebrew/core/example") == true)
+      #expect(detail?.contains("your organisation's policy") == true)
+    }
+  }
+
   @Test("announces only observed operation start and finish transitions")
   func operationAccessibilityAnnouncements() throws {
     let operationID = UUID(uuidString: "10000000-0000-4000-8000-000000000011")!

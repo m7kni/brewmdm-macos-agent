@@ -8,6 +8,11 @@ public enum MacOSDeviceFactsCollectorError: Error, Equatable, Sendable {
 }
 
 package struct DeviceFactsHostProbe: Sendable {
+    package static let storageResourceKeys: Set<URLResourceKey> = [
+        .volumeTotalCapacityKey,
+        .volumeAvailableCapacityKey,
+    ]
+
     package let now: @Sendable () throws -> Date
     package let operatingSystem: @Sendable () throws -> (version: String, build: String)
     package let modelIdentifier: @Sendable () throws -> String?
@@ -165,8 +170,8 @@ private extension DeviceFactsHostProbe {
             },
             physicalMemoryBytes: { ProcessInfo.processInfo.physicalMemory },
             storage: {
-                let values = try URL(fileURLWithPath: "/", isDirectory: true).resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
-                return (values.volumeTotalCapacity.map(UInt64.init), values.volumeAvailableCapacityForImportantUsage.map(UInt64.init))
+                let values = try URL(fileURLWithPath: "/", isDirectory: true).resourceValues(forKeys: storageResourceKeys)
+                return (values.volumeTotalCapacity.map(UInt64.init), values.volumeAvailableCapacity.map(UInt64.init))
             },
             uptimeSeconds: { UInt64(ProcessInfo.processInfo.systemUptime) },
             locale: { nonempty(Locale.current.identifier) },

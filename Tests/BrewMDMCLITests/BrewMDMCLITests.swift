@@ -56,15 +56,54 @@ struct BrewMDMCLITests {
         #expect(result.standardOutput == variantPrefix + "enrolled\n")
         #expect(result.exitStatus == 0)
     }
-    @Test("only the status subcommand is accepted; path and argv tricks are rejected")
-    func parsesOnlyStatus() throws {
+    @Test("only the implemented fixed support subcommands are accepted; path and argv tricks are rejected")
+    func parsesFixedCommands() throws {
         #expect(try BrewMDMCLICommand.parse(arguments: ["status"]) == .status)
+        #expect(try BrewMDMCLICommand.parse(arguments: ["doctor"]) == .doctor)
+        #expect(throws: BrewMDMCLIError.invalidInvocation) {
+            try BrewMDMCLICommand.parse(arguments: ["export-diagnostics"])
+        }
         #expect(throws: BrewMDMCLIError.invalidInvocation) {
             try BrewMDMCLICommand.parse(arguments: ["run", "/bin/sh"])
         }
         #expect(throws: BrewMDMCLIError.invalidInvocation) {
             try BrewMDMCLICommand.parse(arguments: ["status", "/tmp/anything"])
         }
+    }
+
+    @Test("doctor reports every named check and exits non-zero on any failure")
+    func doctorReportsClosedChecks() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_800,
+            compliance: .compliant,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let passing = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            isExecutable: { _ in true }
+        ).run()
+        #expect(passing.exitStatus == 0)
+        for name in [
+            "daemon-running-and-enrolled", "policy-trust-state-present",
+            "containment-executor-launchable", "path-shim-intact",
+            "homebrew-reachable", "control-plane-reachable",
+        ] {
+            #expect(passing.standardOutput.contains("PASS \(name):"))
+        }
+
+        let intelHomebrew = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            isExecutable: { $0 != "/opt/homebrew/bin/brew" }
+        ).run()
+        #expect(intelHomebrew.standardOutput.contains("PASS homebrew-reachable:"))
+
+        let failing = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(error: DaemonStatusFixtureError.unavailable),
+            isExecutable: { _ in false }
+        ).run()
+        #expect(failing.exitStatus == 1)
+        #expect(failing.standardOutput.split(separator: "\n").allSatisfy { $0.hasPrefix("FAIL ") })
     }
 
     @Test("the CLI does not interpret a denied helper reply")

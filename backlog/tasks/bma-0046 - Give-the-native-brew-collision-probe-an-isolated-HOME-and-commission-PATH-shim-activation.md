@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-25 06:55'
+updated_date: '2026-08-25 09:10'
 labels:
   - path-shim
   - security
@@ -64,10 +64,14 @@ The installed package creates the directory itself. Verified in source: BrewMDMI
 So the correct order has no circularity in it: write BMA-0046 source, land it with a green exact-head CI, cut Release A carrying BOTH BMA-0045 and BMA-0046, install it on macos26, and the install itself creates /private/var/db/brewmdm-runtime. Readback then succeeds and AC6's guard is satisfied at runtime, which is exactly what AC6 asks for. If the directory is somehow absent the guard refuses to activate, which is the designed failure-open behaviour and is a PASS for AC6, not a blocker.
 
 The first-live PATH-shim activation authorisation on macos26 and macos27 from 2026-08-24 stands unchanged. Standing test-variant release and lab hand-install authority also stands. Do not park this task on 'readback has not happened yet' again.
+
+WAVE 67 RELEASE A LIVE RESULT, 2026-08-25. Source landed at bb426f9c3dc5e281b5617593f0aab8f53f848e3b; exact-head CI run 32825944467 succeeded. Release run 32826422888 produced notarised test package 0.3.36-wave67.bb426f9-test, SHA-256 3cf6068cb3d13d501efc7c5a77ca4542bf4ef83158630d6288871ed5e1b2bd3b. On macos26 the local, declared and remote hashes matched and PackageKit succeeded; receipt advanced from 0.3.35-wave62.df602bc-test. The required first-host activation did not occur: /private/var/db/brewmdm-runtime, /private/etc/paths.d/00-brewmdm and /opt/brewmdm remained absent, while the marker was republished collision-check-unavailable. A login-shell native brew remained /opt/homebrew/bin/brew and Homebrew 6.0.17 executed successfully; the temporary package was removed. Per the first-host failure rule macos27 was not touched and no Phase-2 endpoint lane started. Read-only follow-up proved the new signed lifecycle and observer payloads were installed, the brewmdm user/group resolve to uid 502/gid 702, every fixed parent has the required root-owned non-writable metadata, the isolated probe HOME was cleaned, and the lifecycle reached signature verification before its optional boundary returned. The exact runtime-directory reconciliation error is swallowed by design and could not be recovered from unified logs. Release B was not spent on an unproven fix. Concrete resume boundary: add bounded stage/error telemetry around optional command-path reconciliation or reproduce its Darwin filesystem error in a production-root diagnostic, repair only the proven cause, then re-cut Release B and retry macos26 before considering macos27.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 66: still Parked before implementation and activation. BMA-0045 source and CI are complete, but both live fixed runtime directories are absent and the declared release order provides no authorised way to install the relocation before BMA-0046 starts.
+
+Wave 67: Release A reached macos26, but first-host activation failed: the fixed runtime directory, paths.d entry and launcher remained absent while native brew stayed failure-open. macos27 and Phase 2 were not started. Resume Release B only after adding bounded optional-reconciliation telemetry or reproducing the Darwin filesystem error, then repair the proven cause and retry macos26 first.
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -511,6 +511,34 @@ struct BrewMDMStatusViewModelTests {
         ])
     }
 
+    @Test("notifies once when the installed agent package version changes")
+    @MainActor
+    func notifiesOnAppliedAgentUpdate() async {
+        let notifications = NotificationRecorder()
+        var recordedVersion: String?
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(
+                snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)
+            ),
+            notifications: notifications,
+            installedAgentVersion: { "0.3.40-wave67.abcdef0" },
+            previousAgentVersion: { "0.3.39-wave66.1234567" },
+            recordAgentVersion: { recordedVersion = $0 }
+        )
+
+        await model.refresh()
+        await model.refresh()
+
+        #expect(recordedVersion == "0.3.40-wave67.abcdef0")
+        #expect(await notifications.values == [
+            .init(
+                category: .updates,
+                title: "BrewMDM updated",
+                body: "The agent was updated from 0.3.39-wave66.1234567 to 0.3.40-wave67.abcdef0."
+            ),
+        ])
+    }
+
     @Test("keeps the latest refresh active and ignores an older completion")
     @MainActor
     func fencesOverlappingRefreshes() async {
@@ -685,6 +713,7 @@ struct BrewMDMStatusViewModelTests {
         let delivered = await notificationGate.values
         #expect(delivered == [
             BrewMDMCompanionNotification(
+                category: .requests,
                 title: "Software request approved",
                 body: "homebrew/core/tree was approved. You can install it from Catalogue."
             ),
@@ -1004,6 +1033,7 @@ struct BrewMDMStatusViewModelTests {
 
         #expect(await notifications.values == [
             BrewMDMCompanionNotification(
+                category: .requests,
                 title: "Software request approved",
                 body: "homebrew/core/tree was approved. You can install it from Catalogue."
             ),
@@ -1059,18 +1089,22 @@ struct BrewMDMStatusViewModelTests {
         )
 
         #expect(BrewMDMStatusViewModel.requestNotification(for: approved) == .init(
+            category: .requests,
             title: "Software request approved",
             body: "homebrew/core/tree was approved. You can install it from Catalogue."
         ))
         #expect(BrewMDMStatusViewModel.requestNotification(for: rejectedWithReason) == .init(
+            category: .requests,
             title: "Software request rejected",
             body: "homebrew/core/tree was rejected: Not approved for this team."
         ))
         #expect(BrewMDMStatusViewModel.requestNotification(for: rejectedWithoutReason) == .init(
+            category: .requests,
             title: "Software request rejected",
             body: "homebrew/core/tree was rejected."
         ))
         #expect(BrewMDMStatusViewModel.requestNotification(for: withdrawn) == .init(
+            category: .requests,
             title: "Software request withdrawn",
             body: "homebrew/core/tree was withdrawn before it was decided."
         ))

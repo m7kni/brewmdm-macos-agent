@@ -12,6 +12,12 @@ struct BrewMDMMainView: View {
   @State private var requestKind = CataloguePackageKindV1.formula
   @State private var requestIdentity = ""
   @State private var requestJustification = ""
+  @AppStorage(BrewMDMNotificationCategory.operations.preferenceKey)
+  private var operationNotifications = true
+  @AppStorage(BrewMDMNotificationCategory.requests.preferenceKey)
+  private var requestNotifications = true
+  @AppStorage(BrewMDMNotificationCategory.updates.preferenceKey)
+  private var updateNotifications = true
 
   var body: some View {
     NavigationSplitView {
@@ -669,6 +675,14 @@ struct BrewMDMMainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
+      GroupBox("Notifications") {
+        VStack(alignment: .leading, spacing: 8) {
+          Toggle("Install and removal completion", isOn: $operationNotifications)
+          Toggle("Software request decisions", isOn: $requestNotifications)
+          Toggle("Agent updates", isOn: $updateNotifications)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
       Text(
         "There is nothing else to configure here. Policy, catalogue and enforcement are set by your administrator, and this app cannot change them."
       )
@@ -984,7 +998,7 @@ struct BrewMDMMainView: View {
   private func operationPresentation(
     _ operation: BrewMDMDaemonOperationSummary
   ) -> BrewMDMOperationStatePresentation {
-    BrewMDMNativePresentation.operationState(operation.state)
+    BrewMDMNativePresentation.operationState(operation)
   }
 
   private func operationRowTitle(_ operation: BrewMDMDaemonOperationSummary) -> String {

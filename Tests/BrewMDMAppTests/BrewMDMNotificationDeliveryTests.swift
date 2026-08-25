@@ -1,3 +1,5 @@
+import Foundation
+import BrewMDMXPC
 import Testing
 
 @testable import BrewMDMApp
@@ -48,6 +50,80 @@ struct BrewMDMNotificationDeliveryTests {
 
         #expect(await center.authorizationRequests == 1)
         #expect(await center.deliveries == [notification])
+    }
+
+    @Test("each user-facing notification category can be disabled independently")
+    func categoryOptOutIsIndependent() async {
+        let notifications = [
+            BrewMDMCompanionNotification(
+                category: .operations,
+                title: "Install completed",
+                body: "homebrew/core/tree: Succeeded."
+            ),
+            BrewMDMCompanionNotification(
+                category: .requests,
+                title: "Software request approved",
+                body: "homebrew/core/tree was approved."
+            ),
+            BrewMDMCompanionNotification(
+                category: .updates,
+                title: "BrewMDM updated",
+                body: "The agent was updated."
+            ),
+        ]
+        for disabledCategory in [
+            BrewMDMNotificationCategory.operations, .requests, .updates,
+        ] {
+            let defaults = UserDefaults(
+                suiteName: "BrewMDMNotificationDeliveryTests.\(UUID().uuidString)"
+            )!
+            defaults.set(false, forKey: disabledCategory.preferenceKey)
+            let center = NotificationCenterFixture(status: .authorized)
+            let delivery = BrewMDMUserNotificationDelivery(
+                center: center,
+                preferences: BrewMDMNotificationPreferences(defaults: defaults)
+            )
+            for notification in notifications {
+                await delivery.deliver(notification)
+            }
+            #expect(await center.deliveries == notifications.filter {
+                $0.category != disabledCategory
+            })
+        }
+    }
+
+    @Test("new terminal operations notify once with package and disposition")
+    func operationCompletionTransition() throws {
+        let operation = try BrewMDMDaemonOperationSummary(
+            presentationID: UUID(),
+            operation: .uninstall,
+            targetKind: .formula,
+            targetIdentity: "homebrew/core/example",
+            state: .succeeded,
+            finishedAt: 1_785_751_800
+        )
+        let previous = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: nil,
+            compliance: .compliant,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let current = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: nil,
+            compliance: .compliant,
+            activeOperation: nil,
+            recentOperation: operation,
+            operationHistory: [operation]
+        )
+
+        #expect(BrewMDMNotificationTransition.notifications(previous: previous, current: current) == [
+            .init(
+                category: .operations,
+                title: "Removal completed",
+                body: "homebrew/core/example: Succeeded."
+            ),
+        ])
+        #expect(BrewMDMNotificationTransition.notifications(previous: current, current: current).isEmpty)
     }
 }
 

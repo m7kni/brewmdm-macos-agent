@@ -1,15 +1,89 @@
 import BrewMDMBuild
 import BrewMDMXPC
 import Darwin
+import Foundation
 
 public enum BrewMDMCLICommand: Equatable, Sendable {
     case status
+    case doctor
 
     public static func parse(arguments: [String]) throws -> Self {
-        guard arguments == ["status"] else {
-            throw BrewMDMCLIError.invalidInvocation
+        switch arguments {
+        case ["status"]: .status
+        case ["doctor"]: .doctor
+        default: throw BrewMDMCLIError.invalidInvocation
         }
-        return .status
+    }
+}
+
+public struct BrewMDMDoctorCheck: Equatable, Sendable {
+    public let name: String
+    public let passed: Bool
+    public let detail: String
+}
+
+public struct BrewMDMDoctorCLI: Sendable {
+    private let client: any BrewMDMDaemonStatusRequesting
+    private let isExecutable: @Sendable (String) -> Bool
+
+    public init(
+        client: any BrewMDMDaemonStatusRequesting,
+        isExecutable: @escaping @Sendable (String) -> Bool = {
+            FileManager.default.isExecutableFile(atPath: $0)
+        }
+    ) {
+        self.client = client
+        self.isExecutable = isExecutable
+    }
+
+    public func run() async -> BrewMDMEnrollmentStatusCLIResult {
+        let snapshot = try? await client.status()
+        let checks = Self.checks(
+            snapshot: snapshot,
+            containmentLaunchable: isExecutable(
+                "/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment"
+            ),
+            pathShimIntact: isExecutable(
+                "/Library/Application Support/BrewMDM/brew-command-launcher"
+            ),
+            homebrewReachable: [
+                "/opt/homebrew/bin/brew",
+                "/usr/local/bin/brew",
+            ].contains(where: isExecutable)
+        )
+        let output = checks.map {
+            "\($0.passed ? "PASS" : "FAIL") \($0.name): \($0.detail)"
+        }.joined(separator: "\n") + "\n"
+        return BrewMDMEnrollmentStatusCLIResult(
+            standardOutput: output,
+            exitStatus: checks.allSatisfy(\.passed) ? EXIT_SUCCESS : EXIT_FAILURE
+        )
+    }
+
+    public static func checks(
+        snapshot: BrewMDMDaemonStatusSnapshot?,
+        containmentLaunchable: Bool,
+        pathShimIntact: Bool,
+        homebrewReachable: Bool
+    ) -> [BrewMDMDoctorCheck] {
+        let enrolled = snapshot?.state == .enrolled
+        let policyTrust = snapshot?.state == .enrolled
+            && snapshot?.blockingReason != .policyTrustUnavailable
+            && snapshot?.blockingReason != .policyAuthorityChanged
+        return [
+            .init(name: "daemon-running-and-enrolled", passed: enrolled,
+                  detail: enrolled ? "daemon replied enrolled" : "daemon did not reply enrolled"),
+            .init(name: "policy-trust-state-present", passed: policyTrust,
+                  detail: policyTrust ? "trusted policy is active" : "trusted policy is unavailable"),
+            .init(name: "containment-executor-launchable", passed: containmentLaunchable,
+                  detail: containmentLaunchable ? "fixed executable is launchable" : "fixed executable is unavailable"),
+            .init(name: "path-shim-intact", passed: pathShimIntact,
+                  detail: pathShimIntact ? "package-owned shim exists" : "package-owned shim is unavailable"),
+            .init(name: "homebrew-reachable", passed: homebrewReachable,
+                  detail: homebrewReachable ? "fixed Homebrew executable exists" : "Homebrew executable is unavailable"),
+            .init(name: "control-plane-reachable", passed: snapshot?.lastCheckInAt != nil,
+                  detail: snapshot?.lastCheckInAt != nil ? "daemon reports a successful check-in" : "no successful check-in is reported"),
+        ]
     }
 }
 

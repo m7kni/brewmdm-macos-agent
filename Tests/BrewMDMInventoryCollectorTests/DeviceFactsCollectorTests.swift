@@ -3,6 +3,16 @@ import Foundation
 import Testing
 @testable import BrewMDMInventoryCollector
 
+@Test("device facts storage means currently free bytes on the root data volume")
+func deviceFactsStorageSemantics() {
+    #expect(DeviceFactsHostProbe.storageResourceKeys == [
+        .volumeTotalCapacityKey,
+        .volumeAvailableCapacityKey,
+    ])
+    #expect(!DeviceFactsHostProbe.storageResourceKeys.contains(.volumeAvailableCapacityForImportantUsageKey))
+    #expect(!DeviceFactsHostProbe.storageResourceKeys.contains(.volumeAvailableCapacityForOpportunisticUsageKey))
+}
+
 @Test("device facts collector reads and maps host facts instead of replaying a fixture")
 func deviceFactsCollectorReadsHostFacts() throws {
     let now = Date(timeIntervalSince1970: 1_786_444_800)

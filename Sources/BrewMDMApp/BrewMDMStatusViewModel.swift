@@ -102,7 +102,7 @@ enum BrewMDMOperationAccessibility {
         || previous.recentOperation?.state != recent.state
     {
       values.append(
-        "\(recent.targetIdentity), \(BrewMDMNativePresentation.operationState(recent.state).title)"
+        "\(recent.targetIdentity), \(BrewMDMNativePresentation.operationState(recent).title)"
       )
     }
 
@@ -212,6 +212,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
   private let notifications: any BrewMDMNotificationDelivering
   private let sleep: @Sendable (UInt64) async throws -> Void
   private let now: @Sendable () -> Date
+  private let installedAgentVersion: () -> String?
+  private let previousAgentVersion: () -> String?
+  private let recordAgentVersion: (String) -> Void
   private var refreshGeneration = 0
   private var lastObservedSnapshot: BrewMDMDaemonStatusSnapshot?
   private var lastObservedRequests: [String: CatalogueRequestV1] = [:]
@@ -222,6 +225,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       announced: Set<String>
     )?
   private var catalogueSnapshotCache: (snapshot: BrewMDMDaemonCatalogueSnapshot, fetchedAt: Date)?
+  private var didEvaluateInstalledVersion = false
 
   static let statusRefreshIntervalSeconds = UInt64(
     CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds
@@ -233,6 +237,15 @@ final class BrewMDMStatusViewModel: ObservableObject {
     selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)? = nil,
     notifications: any BrewMDMNotificationDelivering = BrewMDMNoopNotificationDelivery(),
     now: @escaping @Sendable () -> Date = Date.init,
+    installedAgentVersion: @escaping () -> String? = {
+      Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    },
+    previousAgentVersion: @escaping () -> String? = {
+      UserDefaults.standard.string(forKey: "notifications.lastAgentVersion")
+    },
+    recordAgentVersion: @escaping (String) -> Void = {
+      UserDefaults.standard.set($0, forKey: "notifications.lastAgentVersion")
+    },
     sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
       try await Task.sleep(for: .seconds(Int64(seconds)))
     }
@@ -246,6 +259,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ?? (client as? any BrewMDMDaemonSelfInstallRequesting)
     self.notifications = notifications
     self.now = now
+    self.installedAgentVersion = installedAgentVersion
+    self.previousAgentVersion = previousAgentVersion
+    self.recordAgentVersion = recordAgentVersion
     self.sleep = sleep
   }
 
@@ -467,6 +483,17 @@ final class BrewMDMStatusViewModel: ObservableObject {
         current: refreshedSnapshot
       ) {
         await notifications.deliver(notification)
+      }
+      if !didEvaluateInstalledVersion, let installedVersion = installedAgentVersion() {
+        didEvaluateInstalledVersion = true
+        if let previousVersion = previousAgentVersion(), previousVersion != installedVersion {
+          await notifications.deliver(BrewMDMCompanionNotification(
+            category: .updates,
+            title: "BrewMDM updated",
+            body: "The agent was updated from \(previousVersion) to \(installedVersion)."
+          ))
+        }
+        recordAgentVersion(installedVersion)
       }
       guard generation == refreshGeneration else { return }
       if refreshedSnapshot.state == .enrolled {
@@ -809,7 +836,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
     case .pending:
       return nil
     }
-    return BrewMDMCompanionNotification(title: title, body: body)
+    return BrewMDMCompanionNotification(category: .requests, title: title, body: body)
   }
 
   private func deliverRequestNotifications(_ current: [CatalogueRequestV1]) async {

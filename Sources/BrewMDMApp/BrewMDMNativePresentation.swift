@@ -377,6 +377,26 @@ enum BrewMDMNativePresentation {
     }
   }
 
+  static func operationState(
+    _ operation: BrewMDMDaemonOperationSummary
+  ) -> BrewMDMOperationStatePresentation {
+    let base = operationState(operation.state)
+    let detail: String? = switch operation.state {
+    case .denied:
+      "\(operation.targetIdentity) was blocked by your organisation's policy. Ask your administrator if you need it."
+    case .failed:
+      "\(operation.targetIdentity) could not be changed safely under your organisation's policy."
+    default:
+      base.detail
+    }
+    return BrewMDMOperationStatePresentation(
+      title: base.title,
+      detail: detail,
+      symbol: base.symbol,
+      tone: base.tone
+    )
+  }
+
   static func operationTitle(_ operation: BrewMDMDaemonOperationSummary) -> String {
     switch operation.state {
     case .offered:
