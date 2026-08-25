@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-24 11:32'
+updated_date: '2026-08-25 21:54'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `021a75d`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `7c518b0`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -612,6 +612,24 @@ rather than from a binding that points at dropped rows.
 - Policy activation requires the `required` array; omitting it returns a bare
   `{"error":"invalid-request"}`.
 - Guessing a column name has cost time twice. Introspect `information_schema.columns` instead.
+- **A stage 5xx's `cause` string is not its cause.** The owner routes map every error that is
+  not Invalid/Forbidden to `unavailable` and write no log line — `notification_routes.failure()`
+  is the pattern. Wave 68 diagnosed a sink-creation 503 as a cipher failure from source reading
+  alone; the Postgres log on `brewmdm-db` held the truth (an SQL type error in the INSERT). Before
+  writing any diagnosis of a stage 5xx: `docker logs brewmdm-stage-postgres-1 --since <window> |
+  grep -E 'ERROR|STATEMENT'`, then source.
+- **SSO-established Owners cannot approve or reject enrolment claims** (403) until BMC-0154 lands:
+  `requireActiveOwner` accepts only a fresh credential of kind `passkey` or `development`. A stage
+  re-enrolment approves its claims through a development session minted **on the staging host** —
+  `POST /api/v1/development/session` with `Authorization: BrewMDM-Dev <credential>` as a header
+  (the body form returns 401), the exact `Origin`, `Sec-Fetch-Site: same-origin`,
+  `Sec-Fetch-Mode: cors`, `Content-Type: application/json` and body `{}`; then the csrf cookie
+  value as `X-CSRF-Token` on every call. The credential never leaves the host and never appears in
+  a note.
+- **`command_analytics_user_origin_statuses` is the live truth for the PATH shim's state**, per
+  endpoint, refreshed every 300 s by the daemon. Read it before reasoning from the endpoint's
+  marker file: wave 68's macos26 carried marker `available` while the daemon was reporting
+  `shim-invalid`, because the daemon evaluates the marker and its assets once at startup.
 - **Local checkout directories were renamed to match their GitHub repository names on 2026-08-19.**
   `~/repos/brewmdm/brewmdm-control-plane`, `-macos-agent`, `-protocol`, `-environments`, `-website`.
   The long-standing warning that the directory name is NOT the repository name is retired; the obvious
@@ -680,6 +698,14 @@ rather than from a binding that points at dropped rows.
     `repository_owner_id` and `runner_environment`. Before that, any workflow in the repo on `main`
     on any self-hosted runner could mint the signing material. **The mount is `gha/`, not `jwt/`** —
     a read against `auth/jwt/role/...` returns 404 and looks like a missing role.
+- **The macos-agent gate needs a protocol tree AT the pin, and `protocol`'s `main` is past it.**
+  `Scripts/check.sh` reads `BREWMDM_PROTOCOL_ROOT`; both callers resolve it through
+  `Scripts/resolve-protocol-root.sh`, which accepts a git checkout only when its HEAD equals the
+  pinned revision. The standard path is a detached worktree of `brewmdm-protocol` at the pin —
+  `git -C ~/repos/brewmdm/brewmdm-protocol worktree add --detach /private/tmp/<name> <pin>` —
+  exported as `BREWMDM_PROTOCOL_ROOT`; the sibling checkout's `main` never satisfies it. The
+  ignored `.private-dependencies/protocol-<rev>` mirrors inside macos-agent belong to the release
+  workflow: do not create, delete or tidy one during a wave.
 - macOS `bash` is 3.2 and **caches hashed command paths**, returning 127 after a binary is deleted
   until `hash -r`; `zsh` re-resolves. Reproduced directly.
 
