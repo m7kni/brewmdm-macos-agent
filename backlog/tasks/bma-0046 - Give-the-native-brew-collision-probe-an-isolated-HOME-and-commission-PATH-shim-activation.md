@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-25 11:26'
+updated_date: '2026-08-25 12:59'
 labels:
   - path-shim
   - security
@@ -66,6 +66,16 @@ So the correct order has no circularity in it: write BMA-0046 source, land it wi
 The first-live PATH-shim activation authorisation on macos26 and macos27 from 2026-08-24 stands unchanged. Standing test-variant release and lab hand-install authority also stands. Do not park this task on 'readback has not happened yet' again.
 
 WAVE 67 RELEASE A LIVE RESULT, 2026-08-25. Source landed at bb426f9c3dc5e281b5617593f0aab8f53f848e3b; exact-head CI run 32825944467 succeeded. Release run 32826422888 produced notarised test package 0.3.36-wave67.bb426f9-test, SHA-256 3cf6068cb3d13d501efc7c5a77ca4542bf4ef83158630d6288871ed5e1b2bd3b. On macos26 the local, declared and remote hashes matched and PackageKit succeeded; receipt advanced from 0.3.35-wave62.df602bc-test. The required first-host activation did not occur: /private/var/db/brewmdm-runtime, /private/etc/paths.d/00-brewmdm and /opt/brewmdm remained absent, while the marker was republished collision-check-unavailable. A login-shell native brew remained /opt/homebrew/bin/brew and Homebrew 6.0.17 executed successfully; the temporary package was removed. Per the first-host failure rule macos27 was not touched and no Phase-2 endpoint lane started. Read-only follow-up proved the new signed lifecycle and observer payloads were installed, the brewmdm user/group resolve to uid 502/gid 702, every fixed parent has the required root-owned non-writable metadata, the isolated probe HOME was cleaned, and the lifecycle reached signature verification before its optional boundary returned. The exact runtime-directory reconciliation error is swallowed by design and could not be recovered from unified logs. Release B was not spent on an unproven fix. Concrete resume boundary: add bounded stage/error telemetry around optional command-path reconciliation or reproduce its Darwin filesystem error in a production-root diagnostic, repair only the proven cause, then re-cut Release B and retry macos26 before considering macos27.
+
+ROOT CAUSE FOUND 2026-08-25 (assistant, re-derived against source + live macos26; supersedes the wave 67 resume boundary — no telemetry lane is needed to find it).
+
+The probe did NOT fail. Unified log shows brewmdm-install-lifecycle[3746] alive 01:45:26.358-26.744 PDT with bash[3748] (the /opt/homebrew/bin/brew wrapper) spawned at 26.704; reproduced live as root with env HOME-only, cwd=HOME under "/Library/Application Support/BrewMDM/<0700 leaf>": prints "Homebrew 6.0.17", exit 0, 22 ms. Both signed identities verify against the exact designated requirement the code builds (identifier uk.brewmdm.install-lifecycle / uk.brewmdm.command-observer, team YU65KTP3N8; test-variant prefix is uk.brewmdm so the bundle-id guard matches). Root can mkdir/chown 0:702 in /private/var/db. So collision() returned .absent and reconcile() entered the .available branch.
+
+The .available branch throws on its FIRST statement. BrewMDMInstallLifecycle.swift:553 validateObserverAndTemplate() calls validatedBytes(at: ".../brewmdm-command-observer", mode: 0o755), which readAll()s the file; readAll (:1034-1049) throws BrewCommandPathShimFileSystemError.invalidMetadata once result.count exceeds maximumAssetBytes = 1024*1024 (:498). The installed observer is 7,036,048 bytes. The catch at :1122 then deactivates and republishes collision-check-unavailable, and reconcileHandoffRuntimeDirectory() is never called on that path (it runs only under the non-available guard at :1106), which is why the runtime directory, /opt/brewmdm and paths.d were all absent while the marker mtime advanced. /opt mtime unchanged since 12 Aug confirms atomicallyInstallLauncher never ran. The observer bytes are discarded (`_ =`); only the 172-byte launcher template's bytes are used. Focused tests pass because their observer fixtures are tiny.
+
+Fix (small, no protocol, no release-input change): validate the observer by metadata only (fstat: regular file, root:wheel, 0755, no setuid/setgid) without reading its contents, keep validatedBytes for the launcher template, add a regression with an observer fixture larger than maximumAssetBytes, and log the swallowed error class at the optional boundary (:1549-1556) so the next failure is not invisible. Then Release B on macos26 first.
+
+Historical note: the 2026-08-23 `install-lifecycle-failed stage=command-path-shim-reconciliation` line is the earlier wave-62 hard failure, not this one.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
