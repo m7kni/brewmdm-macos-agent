@@ -77,6 +77,190 @@ package protocol BrewCommandPathShimProbe: Sendable {
     func collision() throws -> BrewCommandPathShimCollision
 }
 
+package enum BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
+    case parentMetadata
+    case alreadyExists
+    case creation
+    case metadata
+    case identity
+    case residue
+    case cleanup
+}
+
+/// One fixed, disposable authority directory for the native `brew --version`
+/// collision probe. The package-owned parent is root:wheel 0755. Every probe
+/// creates the root:wheel 0700 leaf from absence, proves the opened descriptor
+/// is still the linked pathname, requires it to be empty before and after the
+/// child, and removes it durably. Unexpected residue is retained and makes all
+/// later probes unavailable rather than being traversed or silently reused.
+package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
+    package static let productionParentPath = "/Library/Application Support/BrewMDM"
+    package static let leafName = ".brew-command-path-shim-probe-home"
+
+    private let parent: URL
+    private let expectedOwnerID: uid_t
+    private let expectedGroupID: gid_t
+    private let beforeIdentityReadback: @Sendable () throws -> Void
+
+    package convenience init() {
+        self.init(
+            parent: URL(fileURLWithPath: Self.productionParentPath, isDirectory: true),
+            expectedOwnerID: 0,
+            expectedGroupID: 0
+        )
+    }
+
+    package init(
+        parent: URL,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        beforeIdentityReadback: @escaping @Sendable () throws -> Void = {}
+    ) {
+        self.parent = parent
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+        self.beforeIdentityReadback = beforeIdentityReadback
+    }
+
+    package func withInitiallyEmptyHome<Result>(
+        _ body: (String) throws -> Result
+    ) throws -> Result {
+        let parentDescriptor = open(
+            parent.path,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
+        )
+        guard parentDescriptor >= 0 else {
+            throw BrewCommandPathShimProbeHomeError.parentMetadata
+        }
+        defer { _ = Darwin.close(parentDescriptor) }
+
+        var linkedParent = stat()
+        var openedParent = stat()
+        guard lstat(parent.path, &linkedParent) == 0,
+              fstat(parentDescriptor, &openedParent) == 0,
+              openedParent.st_dev == linkedParent.st_dev,
+              openedParent.st_ino == linkedParent.st_ino,
+              (openedParent.st_mode & S_IFMT) == S_IFDIR,
+              openedParent.st_uid == expectedOwnerID,
+              openedParent.st_gid == expectedGroupID,
+              (openedParent.st_mode & 0o7777) == 0o755
+        else { throw BrewCommandPathShimProbeHomeError.parentMetadata }
+
+        guard mkdirat(parentDescriptor, Self.leafName, 0o700) == 0 else {
+            if errno == EEXIST { throw BrewCommandPathShimProbeHomeError.alreadyExists }
+            throw BrewCommandPathShimProbeHomeError.creation
+        }
+        let directory = openat(
+            parentDescriptor,
+            Self.leafName,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard directory >= 0 else { throw BrewCommandPathShimProbeHomeError.creation }
+        defer { _ = Darwin.close(directory) }
+
+        var opened = stat()
+        guard fchown(directory, expectedOwnerID, expectedGroupID) == 0,
+              fchmod(directory, 0o700) == 0,
+              fstat(directory, &opened) == 0,
+              (opened.st_mode & S_IFMT) == S_IFDIR,
+              opened.st_uid == expectedOwnerID,
+              opened.st_gid == expectedGroupID,
+              (opened.st_mode & 0o7777) == 0o700
+        else { throw BrewCommandPathShimProbeHomeError.metadata }
+
+        try beforeIdentityReadback()
+        try requireLinkedIdentity(
+            parentDescriptor: parentDescriptor,
+            opened: opened
+        )
+        guard try isEmpty(directory) else {
+            throw BrewCommandPathShimProbeHomeError.residue
+        }
+
+        let home = parent.appendingPathComponent(Self.leafName, isDirectory: true).path
+        let result: Swift.Result<Result, any Error>
+        do {
+            result = .success(try body(home))
+        } catch {
+            result = .failure(error)
+        }
+
+        guard try isEmpty(directory) else {
+            throw BrewCommandPathShimProbeHomeError.residue
+        }
+        try requireLinkedIdentity(
+            parentDescriptor: parentDescriptor,
+            opened: opened
+        )
+        guard unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) == 0,
+              fsync(parentDescriptor) == 0
+        else { throw BrewCommandPathShimProbeHomeError.cleanup }
+        var removed = stat()
+        guard fstatat(
+            parentDescriptor,
+            Self.leafName,
+            &removed,
+            AT_SYMLINK_NOFOLLOW
+        ) != 0, errno == ENOENT
+        else { throw BrewCommandPathShimProbeHomeError.cleanup }
+        return try result.get()
+    }
+
+    private func requireLinkedIdentity(
+        parentDescriptor: Int32,
+        opened: stat
+    ) throws {
+        var linked = stat()
+        guard fstatat(
+            parentDescriptor,
+            Self.leafName,
+            &linked,
+            AT_SYMLINK_NOFOLLOW
+        ) == 0,
+              linked.st_dev == opened.st_dev,
+              linked.st_ino == opened.st_ino,
+              (linked.st_mode & S_IFMT) == S_IFDIR,
+              linked.st_uid == expectedOwnerID,
+              linked.st_gid == expectedGroupID,
+              (linked.st_mode & 0o7777) == 0o700
+        else { throw BrewCommandPathShimProbeHomeError.identity }
+    }
+
+    private func isEmpty(_ descriptor: Int32) throws -> Bool {
+        let streamDescriptor = openat(
+            descriptor,
+            ".",
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard streamDescriptor >= 0, let directory = fdopendir(streamDescriptor) else {
+            if streamDescriptor >= 0 { _ = Darwin.close(streamDescriptor) }
+            throw BrewCommandPathShimProbeHomeError.metadata
+        }
+        defer { _ = closedir(directory) }
+        while true {
+            errno = 0
+            guard let entry = readdir(directory) else {
+                guard errno == 0 else { throw BrewCommandPathShimProbeHomeError.metadata }
+                return true
+            }
+            guard let name = Self.directoryEntryName(entry) else {
+                throw BrewCommandPathShimProbeHomeError.metadata
+            }
+            if name == "." || name == ".." { continue }
+            return false
+        }
+    }
+
+    private static func directoryEntryName(_ entry: UnsafeMutablePointer<dirent>) -> String? {
+        withUnsafePointer(to: entry.pointee.d_name) { name in
+            name.withMemoryRebound(
+                to: CChar.self,
+                capacity: Int(entry.pointee.d_namlen) + 1
+            ) { String(validatingCString: $0) }
+        }
+    }
+}
+
 /// Fixed-path compatibility probe. It only reads the package observer's
 /// existing signature and the native command's fixed version output; it never
 /// signs code, accepts a caller-provided path, or executes user input.
@@ -102,7 +286,7 @@ package final class DarwinBrewCommandPathShimProbe:
             signingInfo: BrewMDMSecuritySelfSigningInfoProvider(),
             observerURL: URL(fileURLWithPath: BrewCommandPathShimAssets.observerPath),
             verifyObserver: Self.verify,
-            versionOutput: Self.fixedNativeVersionOutput,
+            versionOutput: { try Self.fixedNativeVersionOutput() },
             detectsExternalManager: { output in
                 try HomebrewInventorySourceV2.parseVersions(output).workbrewVersion != nil
             }
@@ -158,18 +342,27 @@ package final class DarwinBrewCommandPathShimProbe:
         return SecStaticCodeCheckValidity(staticCode, SecCSFlags(), requirement) == errSecSuccess
     }
 
-    private static func fixedNativeVersionOutput() throws -> Data {
+    package static func fixedNativeVersionProcess(home: String) -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: BrewCommandPathShimAssets.nativeBrewPath)
         process.arguments = ["--version"]
-        process.environment = [:]
+        process.environment = ["HOME": home]
+        process.currentDirectoryURL = URL(fileURLWithPath: home, isDirectory: true)
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        return try boundedOutput(
-            from: process,
-            maximumBytes: versionOutputLimit,
-            timeout: versionProbeTimeout
-        )
+        return process
+    }
+
+    package static func fixedNativeVersionOutput(
+        home: DarwinBrewCommandPathShimProbeHome = DarwinBrewCommandPathShimProbeHome()
+    ) throws -> Data {
+        try home.withInitiallyEmptyHome { authorityPath in
+            try boundedOutput(
+                from: fixedNativeVersionProcess(home: authorityPath),
+                maximumBytes: versionOutputLimit,
+                timeout: versionProbeTimeout
+            )
+        }
     }
 
     /// The production caller fixes the executable and argv before this helper
@@ -877,25 +1070,61 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
 }
 
 package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sendable {
+    private let probe: any BrewCommandPathShimProbe
     private let files: any BrewCommandPathShimFileSystem
 
-    package init(files: any BrewCommandPathShimFileSystem) { self.files = files }
+    package init(
+        probe: any BrewCommandPathShimProbe,
+        files: any BrewCommandPathShimFileSystem
+    ) {
+        self.probe = probe
+        self.files = files
+    }
 
     package func reconcile() throws -> BrewCommandPathShimStatus {
-        // BMA-0045 is relocation-only. It deliberately has no collision probe
-        // and no successful branch: activation authority is introduced by the
-        // separately reviewed BMA-0046 increment. Every operation is attempted
-        // independently because this optional reconciliation runs only after
-        // the core install transaction has committed. A hostile legacy entry,
-        // unsafe fixed runtime parent, or failed marker write must never turn a
-        // successful package installation into a partial failure.
+        // Legacy retirement is independent. A hostile obsolete entry cannot
+        // deny a safe fixed-runtime activation, and this optional reconciliation
+        // runs only after the core install transaction has committed.
         try? files.retireLegacyHandoffRuntimeDirectory()
-        try? files.deactivateActivation()
-        try? files.atomicallyWriteMarker(
-            BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes
-        )
-        try? files.reconcileHandoffRuntimeDirectory()
-        return .collisionCheckUnavailable
+
+        let status: BrewCommandPathShimStatus
+        do {
+            switch try probe.collision() {
+            case .absent: status = .available
+            case .externalManagerPresent: status = .externalManagerPresent
+            case .unavailable: status = .collisionCheckUnavailable
+            }
+        } catch {
+            status = .collisionCheckUnavailable
+        }
+
+        guard status == .available else {
+            // Deactivation, marker publication, and BMA-0045's fixed runtime
+            // provisioning are independent. Any failure stays failure-open for
+            // PackageKit, while a known collision still prevents activation.
+            var degraded = false
+            do { try files.deactivateActivation() } catch { degraded = true }
+            do { try files.atomicallyWriteMarker(status.markerBytes) } catch { degraded = true }
+            try? files.reconcileHandoffRuntimeDirectory()
+            return degraded ? .collisionCheckUnavailable : status
+        }
+
+        do {
+            let launcher = try files.validateObserverAndTemplate()
+            try files.atomicallyInstallLauncher(launcher)
+            try files.atomicallyWriteMarker(status.markerBytes)
+            // The fixed directory method performs exact metadata and linked
+            // descriptor readback. paths.d activation is deliberately last.
+            try files.reconcileHandoffRuntimeDirectory()
+            try files.atomicallyActivatePath(BrewCommandPathShimActivation.bytes)
+            return .available
+        } catch {
+            try? files.deactivateActivation()
+            try? files.atomicallyWriteMarker(
+                BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes
+            )
+            return .collisionCheckUnavailable
+        }
     }
 
     package func uninstallToTombstone() throws {

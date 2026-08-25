@@ -46,6 +46,7 @@ struct BrewMDMInstallLifecycleMain {
                 deviceIdentityKeyRemover: DarwinBrewMDMSystemKeychainDeviceIdentityKeyRemover(),
                 commandPathShimFactory: {
                     BrewCommandPathShimLifecycle(
+                        probe: DarwinBrewCommandPathShimProbe(),
                         files: try DarwinBrewCommandPathShimFileSystem()
                     )
                 },

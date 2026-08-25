@@ -306,24 +306,40 @@ struct BrewMDMInstallLifecycleTests {
         #expect(factory.serviceStates == [.exact])
     }
 
-    @Test("relocation reconciliation is actively inert even after a successful probe")
-    func shimRelocationReconciliationIsActivelyInert() throws {
+    @Test("shim activation is last, while collision and probe failure stay inactive")
+    func shimReconciliationActivatesOnlyAfterRuntimeReadback() throws {
         let availableFiles = ShimFileSystemFixture()
         #expect(try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .absent),
             files: availableFiles
-        ).reconcile() == .collisionCheckUnavailable)
+        ).reconcile() == .available)
         #expect(availableFiles.events == [
             "legacy-runtime-removal",
-            "deactivate",
-            "marker:collision-check-unavailable",
+            "validate",
+            "launcher",
+            "marker:available",
             "runtime-directory",
+            "activate",
         ])
 
         let collisionFiles = ShimFileSystemFixture()
         #expect(try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .externalManagerPresent),
             files: collisionFiles
-        ).reconcile() == .collisionCheckUnavailable)
+        ).reconcile() == .externalManagerPresent)
         #expect(collisionFiles.events == [
+            "legacy-runtime-removal",
+            "deactivate",
+            "marker:external-manager-present",
+            "runtime-directory",
+        ])
+
+        let unavailableFiles = ShimFileSystemFixture()
+        #expect(try BrewCommandPathShimLifecycle(
+            probe: ThrowingShimProbeFixture(),
+            files: unavailableFiles
+        ).reconcile() == .collisionCheckUnavailable)
+        #expect(unavailableFiles.events == [
             "legacy-runtime-removal",
             "deactivate",
             "marker:collision-check-unavailable",
@@ -364,6 +380,135 @@ struct BrewMDMInstallLifecycleTests {
             detectsExternalManager: { _ in true }
         )
         #expect(try externalManager.collision() == .externalManagerPresent)
+    }
+
+    @Test("native version probe has one allowlisted variable and an empty disposable HOME")
+    func nativeVersionProbeUsesIsolatedAuthority() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let authority = fixture.authority()
+        var homePath = ""
+
+        try authority.withInitiallyEmptyHome { home in
+            homePath = home
+            let process = DarwinBrewCommandPathShimProbe.fixedNativeVersionProcess(home: home)
+            #expect(process.executableURL?.path == BrewCommandPathShimAssets.nativeBrewPath)
+            #expect(process.arguments == ["--version"])
+            #expect(process.environment == ["HOME": home])
+            #expect(process.currentDirectoryURL?.path == home)
+            #expect(home == fixture.parent
+                .appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName).path)
+            #expect(!["/var/root", "/private/var/root", "/var/db/brewmdm",
+                      "/private/var/db/brewmdm"].contains(home))
+            let contents = try FileManager.default.contentsOfDirectory(atPath: home)
+            let homeURL = URL(fileURLWithPath: home)
+            let mode = try fixture.mode(at: homeURL)
+            let owner = try fixture.owner(at: homeURL)
+            let group = try fixture.group(at: homeURL)
+            #expect(contents.isEmpty)
+            #expect(mode == 0o700)
+            #expect(owner == geteuid())
+            #expect(group == getegid())
+        }
+
+        #expect(!homePath.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: homePath))
+        #expect(try fixture.mode(at: fixture.parent) == 0o755)
+        #expect(try fixture.owner(at: fixture.parent) == geteuid())
+        #expect(try fixture.group(at: fixture.parent) == getegid())
+    }
+
+    @Test("probe HOME refuses pathname substitution by descriptor identity")
+    func probeHomeRefusesSubstitution() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let original = fixture.parent.appendingPathComponent(
+            DarwinBrewCommandPathShimProbeHome.leafName,
+            isDirectory: true
+        )
+        let held = fixture.parent.appendingPathComponent("held", isDirectory: true)
+        let replacement = fixture.parent.appendingPathComponent("replacement", isDirectory: true)
+        try fixture.makeDirectory(replacement, mode: 0o700)
+        let authority = fixture.authority(beforeIdentityReadback: {
+            guard rename(original.path, held.path) == 0,
+                  rename(replacement.path, original.path) == 0
+            else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        })
+
+        #expect(throws: BrewCommandPathShimProbeHomeError.identity) {
+            try authority.withInitiallyEmptyHome { _ in }
+        }
+        #expect(FileManager.default.fileExists(atPath: original.path))
+        #expect(FileManager.default.fileExists(atPath: held.path))
+    }
+
+    @Test("probe HOME residue is retained, rejected, and never silently reused")
+    func probeHomeResidueFailsClosed() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let authority = fixture.authority()
+        let residue = fixture.parent
+            .appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
+            .appendingPathComponent("unexpected")
+
+        #expect(throws: BrewCommandPathShimProbeHomeError.residue) {
+            try authority.withInitiallyEmptyHome { home in
+                #expect(FileManager.default.createFile(
+                    atPath: URL(fileURLWithPath: home).appendingPathComponent("unexpected").path,
+                    contents: Data("residue".utf8)
+                ))
+            }
+        }
+        #expect(FileManager.default.fileExists(atPath: residue.path))
+        #expect(throws: BrewCommandPathShimProbeHomeError.alreadyExists) {
+            try authority.withInitiallyEmptyHome { _ in }
+        }
+    }
+
+    @Test("unsafe probe HOME parent prevents execution")
+    func probeHomeRejectsWritableParent() throws {
+        let fixture = try ShimProbeHomeParentFixture(mode: 0o775)
+        var executed = false
+
+        #expect(throws: BrewCommandPathShimProbeHomeError.parentMetadata) {
+            try fixture.authority().withInitiallyEmptyHome { _ in executed = true }
+        }
+        #expect(!executed)
+    }
+
+    @Test("HOME provisioning and malformed version failures remain unavailable")
+    func probeFailuresCannotActivate() throws {
+        let signing = ShimSigningInfoFixture()
+        let unsafeHome = try ShimProbeHomeParentFixture(mode: 0o775)
+        let unsafeAuthority = unsafeHome.authority()
+        let homeFailure = DarwinBrewCommandPathShimProbe(
+            signingInfo: signing,
+            observerURL: URL(fileURLWithPath: "/fixed/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: {
+                try DarwinBrewCommandPathShimProbe.fixedNativeVersionOutput(
+                    home: unsafeAuthority
+                )
+            },
+            detectsExternalManager: { _ in false }
+        )
+        let homeFiles = ShimFileSystemFixture()
+        #expect(try BrewCommandPathShimLifecycle(
+            probe: homeFailure,
+            files: homeFiles
+        ).reconcile() == .collisionCheckUnavailable)
+        #expect(!homeFiles.events.contains("activate"))
+
+        let malformed = DarwinBrewCommandPathShimProbe(
+            signingInfo: signing,
+            observerURL: URL(fileURLWithPath: "/fixed/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: { Data("not-a-version".utf8) },
+            detectsExternalManager: { _ in throw LifecycleFixtureError.shim }
+        )
+        let malformedFiles = ShimFileSystemFixture()
+        #expect(try BrewCommandPathShimLifecycle(
+            probe: malformed,
+            files: malformedFiles
+        ).reconcile() == .collisionCheckUnavailable)
+        #expect(!malformedFiles.events.contains("activate"))
     }
 
     @Test("shim runtime status requires the fixed marker and every active asset")
@@ -408,6 +553,36 @@ struct BrewMDMInstallLifecycleTests {
                 from: process,
                 maximumBytes: 64 * 1024,
                 timeout: .seconds(2)
+            )
+        }
+    }
+
+    @Test("bounded version output rejects nonzero exit and timeout")
+    func boundedVersionOutputRejectsFailureAndTimeout() throws {
+        let failed = Process()
+        failed.executableURL = URL(fileURLWithPath: "/usr/bin/false")
+        failed.environment = [:]
+        failed.standardInput = FileHandle.nullDevice
+        failed.standardError = FileHandle.nullDevice
+        #expect(throws: POSIXError.self) {
+            try DarwinBrewCommandPathShimProbe.boundedOutput(
+                from: failed,
+                maximumBytes: 1024,
+                timeout: .seconds(1)
+            )
+        }
+
+        let timedOut = Process()
+        timedOut.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        timedOut.arguments = ["5"]
+        timedOut.environment = [:]
+        timedOut.standardInput = FileHandle.nullDevice
+        timedOut.standardError = FileHandle.nullDevice
+        #expect(throws: POSIXError.self) {
+            try DarwinBrewCommandPathShimProbe.boundedOutput(
+                from: timedOut,
+                maximumBytes: 1024,
+                timeout: .milliseconds(10)
             )
         }
     }
@@ -607,6 +782,7 @@ struct BrewMDMInstallLifecycleTests {
         try fixture.makeDirectory("private/var/db/brewmdm-runtime", mode: 0o755)
 
         let status = try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .absent),
             files: fixture.fileSystem()
         ).reconcile()
 
@@ -713,6 +889,7 @@ struct BrewMDMInstallLifecycleTests {
     func unavailableShimSurvivesAFailedMarkerWrite() throws {
         let files = MarkerFailingShimFileSystemFixture()
         let shim = BrewCommandPathShimLifecycle(
+            probe: ThrowingShimProbeFixture(),
             files: files
         )
 
@@ -728,6 +905,7 @@ struct BrewMDMInstallLifecycleTests {
     func failedDeactivationStillRecordsTheMarker() throws {
         let files = DeactivationFailingShimFileSystemFixture()
         let shim = BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .externalManagerPresent),
             files: files
         )
 
@@ -735,7 +913,7 @@ struct BrewMDMInstallLifecycleTests {
         #expect(files.events == [
             "legacy-runtime-removal",
             "deactivate-failed",
-            "marker:collision-check-unavailable",
+            "marker:external-manager-present",
         ])
     }
 
@@ -744,6 +922,7 @@ struct BrewMDMInstallLifecycleTests {
         let files = ShimFileSystemFixture()
 
         try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .unavailable),
             files: files
         ).uninstallToTombstone()
 
@@ -817,6 +996,16 @@ private struct FailingShimFixture: BrewCommandPathShimReconciling {
     func uninstallToTombstone() throws {}
 }
 
+private struct ShimProbeFixture: BrewCommandPathShimProbe {
+    let result: BrewCommandPathShimCollision
+    init(collision: BrewCommandPathShimCollision) { result = collision }
+    func collision() throws -> BrewCommandPathShimCollision { result }
+}
+
+private struct ThrowingShimProbeFixture: BrewCommandPathShimProbe {
+    func collision() throws -> BrewCommandPathShimCollision { throw LifecycleFixtureError.shim }
+}
+
 private struct ShimSigningInfoFixture: BrewMDMSelfSigningInfoProviding {
     func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
         BrewMDMSelfSigningInfo(
@@ -853,6 +1042,55 @@ private extension BrewCommandPathShimStatus {
         .externalManagerPresent,
         .collisionCheckUnavailable,
     ]
+}
+
+private final class ShimProbeHomeParentFixture {
+    let parent: URL
+
+    init(mode: mode_t = 0o755) throws {
+        var template = Array("/private/tmp/brewmdm-probe-home.XXXXXX".utf8CString)
+        let createdPath = template.withUnsafeMutableBufferPointer { buffer -> String? in
+            guard let created = mkdtemp(buffer.baseAddress) else { return nil }
+            return String(cString: created)
+        }
+        guard let createdPath else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        parent = URL(fileURLWithPath: createdPath, isDirectory: true)
+        guard chown(parent.path, geteuid(), getegid()) == 0,
+              chmod(parent.path, mode) == 0
+        else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: parent) }
+
+    func authority(
+        beforeIdentityReadback: @escaping @Sendable () throws -> Void = {}
+    ) -> DarwinBrewCommandPathShimProbeHome {
+        DarwinBrewCommandPathShimProbeHome(
+            parent: parent,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid(),
+            beforeIdentityReadback: beforeIdentityReadback
+        )
+    }
+
+    func makeDirectory(_ url: URL, mode: mode_t) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        guard chown(url.path, geteuid(), getegid()) == 0,
+              chmod(url.path, mode) == 0
+        else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    func mode(at url: URL) throws -> mode_t { try metadata(at: url).st_mode & 0o7777 }
+    func owner(at url: URL) throws -> uid_t { try metadata(at: url).st_uid }
+    func group(at url: URL) throws -> gid_t { try metadata(at: url).st_gid }
+
+    private func metadata(at url: URL) throws -> stat {
+        var value = stat()
+        guard lstat(url.path, &value) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        return value
+    }
 }
 
 private final class ShimRootFixture {
