@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-25 19:31'
+updated_date: '2026-08-25 20:23'
 labels:
   - path-shim
   - security
@@ -78,6 +78,8 @@ Fix (small, no protocol, no release-input change): validate the observer by meta
 Historical note: the 2026-08-23 `install-lifecycle-failed stage=command-path-shim-reconciliation` line is the earlier wave-62 hard failure, not this one.
 
 WAVE 68 D6 REPAIR, 2026-08-25. Implemented the frozen root-cause fix without re-derivation: the packaged observer is now opened no-follow and validated by fstat metadata only (regular file, expected uid/gid, 0755, no set-ID bits), while the launcher template still uses the bounded byte read because its bytes are installed. A regression observer fixture of 1,048,577 bytes produced the intended RED invalidMetadata before the repair and passed after it; set-ID refusal and optional failure containment also pass. The optional install boundary now emits only event=command-path-shim-reconciliation-failed plus the swallowed error type. Focused GREEN: 3/3 lifecycle tests. BrewMDMDaemon target build passed. CodeRabbit used the m7kni plan; its diagnostics-lane major findings were repaired before integration, with no finding against the D6 path. Full repository gate, exact-head CI, Release B and first-host activation remain unproven and must run in that order.
+
+WAVE 68 RELEASE B LIVE RESULT, 2026-08-25. D6 source landed at 5c1129bca02c38f1acb0e0abb6757a2b743392c3; SwiftLint-baseline repair landed at f0c74625603a8cf5264041aba2e576ac585585b5; exact-head CI 32892761191 succeeded. Restricted package build 32893911605 succeeded from that exact head with version 0.3.37-wave68.f0c7462-test and rollback_floor 400; local package sha256 09b2b58cb1cd5e2e6b7d541612ea89b23f27ae8e934dca06c277f8e887963b12, signed, notarised and stapled. macos26 installer exit 0. Receipt advanced to 0.3.37-wave68.f0c7462-test; marker became available; runtime directory was exact root:brewmdm 0771; launcher root:wheel 0755; paths.d root:wheel 0644. Native-versus-shim --prefix and intentional invalid-command probes matched stdout, stderr and exit codes byte-for-byte. The required observation socket was absent even though uk.brewmdm.daemon pid 12127 and gui/501/uk.brewmdm.user-agent pid 12139 were running. Filed BMA-0046.01. Per the first-host rule, removed and synced /private/etc/paths.d/00-brewmdm; a fresh login shell again resolved /opt/homebrew/bin/brew and Homebrew 6.0.17. macos27 was not installed. Resume only after BMA-0046.01 proves a typed socket-bind cause and repair; then cut a newly authorised package and retry macos26 before macos27.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -88,4 +90,6 @@ Wave 66: still Parked before implementation and activation. BMA-0045 source and 
 Wave 67: Release A reached macos26, but first-host activation failed: the fixed runtime directory, paths.d entry and launcher remained absent while native brew stayed failure-open. macos27 and Phase 2 were not started. Resume Release B only after adding bounded optional-reconciliation telemetry or reproducing the Darwin filesystem error, then repair the proven cause and retry macos26 first.
 
 Wave 67: Parked after source bb426f9, exact-head CI 32825944467 and Release A 32826422888. macos26 install succeeded but did not create the runtime directory or activate the shim; native brew remained functional, macos27 was untouched, and Release B remains available.
+
+Wave 68: D6 repair, full gate, exact-head CI and Release B all succeeded. macos26 activated and stayed failure-open, but the required observation socket was absent; activation was immediately deactivated, BMA-0046.01 filed, and macos27 remained untouched.
 <!-- SECTION:FINAL_SUMMARY:END -->
