@@ -502,7 +502,7 @@ struct BrewMDMNativePresentationTests {
       protocolRevision: "protocol-test",
       operatingSystem: "macOS 26.0"
     )
-    let bundle = BrewMDMAppDiagnosticsBundle.make(
+    let bundle = BrewMDMAppDiagnosticsBundle.make(BrewMDMAppDiagnosticsBundleInput(
       status: BrewMDMAppStatus(snapshot: awaitingApproval),
       snapshot: awaitingApproval,
       connection: .connected,
@@ -512,8 +512,8 @@ struct BrewMDMNativePresentationTests {
       appliedPolicyRevisionID: "42",
       generatedAt: 1_785_751_801,
       versions: versions
-    )
-    let operationBundle = BrewMDMAppDiagnosticsBundle.make(
+    ))
+    let operationBundle = BrewMDMAppDiagnosticsBundle.make(BrewMDMAppDiagnosticsBundleInput(
       status: .enrolled,
       snapshot: enrolled,
       connection: .connected,
@@ -523,7 +523,7 @@ struct BrewMDMNativePresentationTests {
       appliedPolicyRevisionID: "42",
       generatedAt: 1_785_751_801,
       versions: versions
-    )
+    ))
 
     #expect(bundle.contains("BrewMDM diagnostics bundle v1"))
     #expect(bundle.contains("[status snapshot]"))

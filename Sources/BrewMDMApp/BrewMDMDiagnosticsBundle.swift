@@ -30,22 +30,6 @@ struct BrewMDMDiagnosticsBundleVersions: Equatable, Sendable {
   let protocolRevision: String
   let operatingSystem: String
 
-  init(
-    agentVersion: String,
-    cliVersion: String,
-    appVersion: String,
-    daemonVersion: String,
-    protocolRevision: String,
-    operatingSystem: String
-  ) {
-    self.agentVersion = agentVersion
-    self.cliVersion = cliVersion
-    self.appVersion = appVersion
-    self.daemonVersion = daemonVersion
-    self.protocolRevision = protocolRevision
-    self.operatingSystem = operatingSystem
-  }
-
   static func current() -> Self {
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "unavailable"
@@ -58,6 +42,18 @@ struct BrewMDMDiagnosticsBundleVersions: Equatable, Sendable {
       operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString
     )
   }
+}
+
+struct BrewMDMAppDiagnosticsBundleInput: Sendable {
+  let status: BrewMDMAppStatus
+  let snapshot: BrewMDMDaemonStatusSnapshot?
+  let connection: BrewMDMDaemonConnectionPresentation
+  let isSnapshotStale: Bool
+  let diagnosticsLevel: BrewMDMAppDiagnosticsLevel
+  let recentAgentLogs: String
+  let appliedPolicyRevisionID: String?
+  let generatedAt: UInt64
+  let versions: BrewMDMDiagnosticsBundleVersions
 }
 
 /// Builds the one text artifact offered by the app. Only fixed, reviewed
@@ -73,18 +69,8 @@ enum BrewMDMAppDiagnosticsBundle {
     "arbitrary filesystem paths and other personal data",
   ]
 
-  static func make(
-    status: BrewMDMAppStatus,
-    snapshot: BrewMDMDaemonStatusSnapshot?,
-    connection: BrewMDMDaemonConnectionPresentation,
-    isSnapshotStale: Bool,
-    diagnosticsLevel: BrewMDMAppDiagnosticsLevel,
-    recentAgentLogs: String,
-    appliedPolicyRevisionID: String?,
-    generatedAt: UInt64,
-    versions: BrewMDMDiagnosticsBundleVersions
-  ) -> String {
-    let state: String = switch status {
+  static func make(_ input: BrewMDMAppDiagnosticsBundleInput) -> String {
+    let state: String = switch input.status {
     case .starting: "starting"
     case .awaitingApproval: "awaiting-approval"
     case .enrolled: "enrolled"
@@ -92,37 +78,37 @@ enum BrewMDMAppDiagnosticsBundle {
     case .failedClosed: "failed-closed"
     case .unavailable: "unavailable"
     }
-    let logText = sanitizedLogText(recentAgentLogs)
-    let revision = sanitizedRevision(appliedPolicyRevisionID)
+    let logText = sanitizedLogText(input.recentAgentLogs)
+    let revision = sanitizedRevision(input.appliedPolicyRevisionID)
     var lines = [
       "BrewMDM diagnostics bundle v1",
-      "generated-at: \(generatedAt)",
-      "diagnostics-level: \(diagnosticsLevel.rawValue)",
+      "generated-at: \(input.generatedAt)",
+      "diagnostics-level: \(input.diagnosticsLevel.rawValue)",
       "",
       "[status snapshot]",
-      "connection: \(connection == .connected ? "connected" : "disconnected")",
+      "connection: \(input.connection == .connected ? "connected" : "disconnected")",
       "state: \(state)",
-      "snapshot-stale: \(isSnapshotStale)",
-      "build-variant: \(snapshot?.buildVariant.rawValue ?? BrewMDMAgentBuild.variant.rawValue)",
-      "compliance: \(snapshot?.compliance.rawValue ?? "not-supplied")",
-      "blocking-reason: \(snapshot?.blockingReason?.rawValue ?? "not-supplied")",
-      "last-check-in-at: \(snapshot?.lastCheckInAt.map(String.init) ?? "not-supplied")",
-      "active-operation-state: \(snapshot?.activeOperation?.state.rawValue ?? "not-supplied")",
-      "recent-operation-state: \(snapshot?.recentOperation?.state.rawValue ?? "not-supplied")",
-      "endpoint-log-stream-state: \(snapshot?.endpointLogStream.state.rawValue ?? "not-supplied")",
-      "endpoint-log-stream-health: \(snapshot?.endpointLogStream.deliveryHealth.rawValue ?? "not-supplied")",
-      "endpoint-log-stream-last-acknowledged-sequence: \(snapshot?.endpointLogStream.lastAcknowledgedSequenceString ?? "not-supplied")",
+      "snapshot-stale: \(input.isSnapshotStale)",
+      "build-variant: \(input.snapshot?.buildVariant.rawValue ?? BrewMDMAgentBuild.variant.rawValue)",
+      "compliance: \(input.snapshot?.compliance.rawValue ?? "not-supplied")",
+      "blocking-reason: \(input.snapshot?.blockingReason?.rawValue ?? "not-supplied")",
+      "last-check-in-at: \(input.snapshot?.lastCheckInAt.map(String.init) ?? "not-supplied")",
+      "active-operation-state: \(input.snapshot?.activeOperation?.state.rawValue ?? "not-supplied")",
+      "recent-operation-state: \(input.snapshot?.recentOperation?.state.rawValue ?? "not-supplied")",
+      "endpoint-log-stream-state: \(input.snapshot?.endpointLogStream.state.rawValue ?? "not-supplied")",
+      "endpoint-log-stream-health: \(input.snapshot?.endpointLogStream.deliveryHealth.rawValue ?? "not-supplied")",
+      "endpoint-log-stream-last-acknowledged-sequence: \(input.snapshot?.endpointLogStream.lastAcknowledgedSequenceString ?? "not-supplied")",
       "",
       "[applied policy]",
       "revision-id: \(revision)",
       "",
       "[versions]",
-      "agent-version: \(safeValue(versions.agentVersion))",
-      "cli-version: \(safeValue(versions.cliVersion))",
-      "app-version: \(safeValue(versions.appVersion))",
-      "daemon-version: \(safeValue(versions.daemonVersion))",
-      "protocol-revision: \(safeValue(versions.protocolRevision))",
-      "operating-system: \(safeValue(versions.operatingSystem))",
+      "agent-version: \(safeValue(input.versions.agentVersion))",
+      "cli-version: \(safeValue(input.versions.cliVersion))",
+      "app-version: \(safeValue(input.versions.appVersion))",
+      "daemon-version: \(safeValue(input.versions.daemonVersion))",
+      "protocol-revision: \(safeValue(input.versions.protocolRevision))",
+      "operating-system: \(safeValue(input.versions.operatingSystem))",
       "",
       "[recent agent logs]",
       logText.isEmpty ? "unavailable" : logText,
@@ -147,7 +133,7 @@ enum BrewMDMAppDiagnosticsBundle {
     versions: BrewMDMDiagnosticsBundleVersions = .current()
   ) -> String {
     let capture = logs()
-    return make(
+    return make(BrewMDMAppDiagnosticsBundleInput(
       status: status,
       snapshot: snapshot,
       connection: connection,
@@ -157,7 +143,7 @@ enum BrewMDMAppDiagnosticsBundle {
       appliedPolicyRevisionID: policyRevisionID(),
       generatedAt: now(),
       versions: versions
-    )
+    ))
   }
 
   static func sanitizedLogText(_ value: String) -> String {
