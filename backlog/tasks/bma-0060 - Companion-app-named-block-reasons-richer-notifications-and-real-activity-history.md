@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-25 07:04'
 labels:
   - app
   - ux
@@ -34,3 +35,19 @@ Three end-user gaps in the companion app, all previously design-flagged: (1) whe
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PREMISE CORRECTION, verified 2026-08-25: two of the four gaps are already closed.
+
+AC3 activity history is ALREADY SHIPPED. BrewMDMDaemonStatusSnapshot carries operationHistory: [BrewMDMDaemonOperationSummary] (Sources/BrewMDMXPC/DaemonStatusXPC.swift:167), bounded to 100 entries by the protocol-defined CompanionAppRuntimeLimitsV1.operationHistoryEntryCount, populated daemon-side and persisted to a private JSON file by HomebrewRemoteOperationJournal.swift:798 so it survives app restarts, exposed as BrewMDMStatusViewModel.completedOperations:329-331, and already rendered in a History GroupBox at BrewMDMStatusView.swift:471-489 under accessibilityIdentifier brewmdm-operation-history. Verify against the amendment record, then tick rather than build.
+
+AC4 first-run copy appears satisfied too: Sources/BrewMDMApp/BrewMDMFirstRun.swift:111-124 already names all four fixed read-only commands.
+
+The two REAL gaps: (1) per-operation failures expose only a bare state enum - BrewMDMDaemonOperationState in DaemonStatusXPC.swift:82-90 is offered/running/succeeded/failed/cancelled/expired/denied with no reason text or policy-source attribution on BrewMDMDaemonOperationSummary:101-116, and operationPresentation at BrewMDMStatusView.swift:984-988 maps the bare state to generic copy, so there is no named-reason path. Daemon-level blocking already does have human strings via blockingHero at BrewMDMNativePresentation.swift:293-320. (2) BrewMDMNotificationTransition.notifications at BrewMDMNotifications.swift:110-135 fires on exactly two transitions, awaitingApproval-to-enrolled and any compliance change - nothing for operation completion, self-service decisions or applied updates.
+
+NO PROTOCOL CHANGE: DaemonStatusXPC.swift defines the daemon-to-companion XPC contract locally; no BrewMDMDaemonOperationSummary or BrewMDMDaemonBlockingReason reference exists in brewmdm-protocol. Both real gaps are unit-testable transformation logic and need no release.
+
+COLLIDES WITH BMA-0063 on Sources/BrewMDMApp/BrewMDMStatusView.swift and BrewMDMNativePresentation.swift. One lane must own both tasks.
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: Verify proxy handling and publish network requirements
 status: To Do
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-25 07:04'
 labels:
   - network
   - docs
@@ -31,3 +32,13 @@ Corporate fleets sit behind proxies and egress allowlists, and neither the agent
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PREMISE CONFIRMED, verified 2026-08-25: genuinely unverified today, no proxy configuration override exists. All three HTTP transports construct URLSessionConfiguration.ephemeral with no connectionProxyDictionary handling - Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift:708 and Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift:96. An ephemeral configuration honours the system proxy dictionary and PAC by default only when running somewhere that has one to read, and this daemon runs as the non-root brewmdm service account outside a login session, which is exactly the case the description flags. Source neither proves nor disproves the behaviour.
+
+NO PROTOCOL CHANGE. Homebrew's own traffic goes through brew's networking via the containment executor and is outside this repo's direct control - verification there is observational.
+
+Release needed: YES for the verification half. AC1 requires evidence in a daemon context, which means the actual launchd-managed daemon behind a real or simulated proxy or PAC. A unit test can exercise configuration construction but cannot prove what a non-login-session daemon resolves for system proxy settings on real macOS. Any code fix is unit-testable once the real behaviour is known.
+<!-- SECTION:NOTES:END -->

@@ -4,6 +4,7 @@ title: Device facts report zero free storage
 status: To Do
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-25 07:04'
 labels:
   - facts
 milestone: m-3
@@ -30,3 +31,13 @@ The stage console shows '0 GB free of 131.5 GB' for the macos26 lab VM - a Mac w
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+ROOT CAUSE IDENTIFIED FROM SOURCE, 2026-08-25 (hypothesis, not yet live-verified). Sources/BrewMDMInventoryCollector/MacOSDeviceFactsCollector.swift:167-170 reads volumeAvailableCapacityForImportantUsageKey, not volumeAvailableCapacityKey. That key is Apple's deliberately conservative 'important usage' estimate - it excludes space judged reclaimable-but-not-guaranteed, and on an APFS volume carrying heavy purgeable or snapshot usage it can compute to a very small or zero value while Finder's Storage pane and df both report tens of gigabytes free. This is exactly the APFS purgeable-space subtlety the description anticipates. Nothing in the surrounding code does unit conversion or truncation that could zero a nonzero value, so the key choice is the likely lying layer.
+
+NO PROTOCOL CHANGE NEEDED: storageFreeBytes and storageCapacityBytes already exist in brewmdm-protocol/schema/device-facts.v1.schema.json:42-53 and are generated into Go, TypeScript and Swift. This fixes the value of an existing field. It would only need protocol work if purgeable space had to be exposed as its own new fact, which no acceptance criterion asks for.
+
+Tests/BrewMDMInventoryCollectorTests/DeviceFactsCollectorTests.swift already pins the tuple-to-field mapping through an injected mock probe, but nothing pins the live probe's choice of resource key, so AC3 is genuinely open. AC1 and AC2 need a real Mac: a mocked probe cannot prove which key matches what the OS itself reports.
+<!-- SECTION:NOTES:END -->
