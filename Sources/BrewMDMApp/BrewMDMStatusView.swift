@@ -2,6 +2,7 @@ import AppKit
 import BrewMDMProtocol
 import BrewMDMXPC
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BrewMDMMainView: View {
   @ObservedObject var viewModel: BrewMDMStatusViewModel
@@ -12,6 +13,7 @@ struct BrewMDMMainView: View {
   @State private var requestKind = CataloguePackageKindV1.formula
   @State private var requestIdentity = ""
   @State private var requestJustification = ""
+  @State private var diagnosticsExportFailed = false
   @AppStorage(BrewMDMNotificationCategory.operations.preferenceKey)
   private var operationNotifications = true
   @AppStorage(BrewMDMNotificationCategory.requests.preferenceKey)
@@ -86,6 +88,11 @@ struct BrewMDMMainView: View {
       Text(
         "The daemon will ask the server to authorise a normal operation for \(entry.displayName). The app will not install it locally."
       )
+    }
+    .alert("Diagnostics export failed", isPresented: $diagnosticsExportFailed) {
+      Button("OK") {}
+    } message: {
+      Text("The diagnostics bundle could not be saved.")
     }
   }
 
@@ -657,6 +664,7 @@ struct BrewMDMMainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
+      exportDiagnosticsBundleButton
       copyAllDiagnosticsButton
     }
     .accessibilityIdentifier("brewmdm-diagnostics")
@@ -760,6 +768,45 @@ struct BrewMDMMainView: View {
       Label("Copy all", systemImage: "doc.on.doc")
     }
     .accessibilityIdentifier("brewmdm-copy-diagnostics")
+  }
+
+  private var exportDiagnosticsBundleButton: some View {
+    Button {
+      exportDiagnosticsBundle()
+    } label: {
+      Label("Export diagnostics bundle", systemImage: "square.and.arrow.up")
+    }
+    .accessibilityIdentifier("brewmdm-export-diagnostics-bundle")
+  }
+
+  private func exportDiagnosticsBundle() {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = BrewMDMAppDiagnosticsBundle.filename
+    panel.allowedContentTypes = [.plainText]
+    panel.begin { response in
+      guard response == .OK, let url = panel.url else { return }
+      let status = viewModel.status
+      let snapshot = viewModel.snapshot
+      let connection = viewModel.daemonConnection
+      let isSnapshotStale = viewModel.isSnapshotStale
+      Task {
+        let succeeded = await Task.detached {
+          let artifact = BrewMDMAppDiagnosticsBundle.current(
+            status: status,
+            snapshot: snapshot,
+            connection: connection,
+            isSnapshotStale: isSnapshotStale
+          )
+          do {
+            try artifact.write(to: url, atomically: true, encoding: .utf8)
+            return true
+          } catch {
+            return false
+          }
+        }.value
+        diagnosticsExportFailed = !succeeded
+      }
+    }
   }
 
   private func catalogueActionBanner(

@@ -6,11 +6,13 @@ import Foundation
 public enum BrewMDMCLICommand: Equatable, Sendable {
     case status
     case doctor
+    case exportDiagnostics
 
     public static func parse(arguments: [String]) throws -> Self {
         switch arguments {
         case ["status"]: .status
         case ["doctor"]: .doctor
+        case ["export-diagnostics"]: .exportDiagnostics
         default: throw BrewMDMCLIError.invalidInvocation
         }
     }

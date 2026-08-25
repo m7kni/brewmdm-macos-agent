@@ -56,18 +56,85 @@ struct BrewMDMCLITests {
         #expect(result.standardOutput == variantPrefix + "enrolled\n")
         #expect(result.exitStatus == 0)
     }
+
+    @Test("CLI executable routes the fixed diagnostics export command")
+    func executableExportsDiagnosticsBundle() async {
+        let result = await BrewMDMCLIExecutable.run(
+            arguments: ["export-diagnostics"],
+            signingInfo: CLISigningInfoFixture(.init(
+                teamIdentifier: "ABCDE12345",
+                bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier
+            )),
+            clientFactory: { _ in
+                DaemonStatusClientFixture(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+            }
+        )
+
+        #expect(result.exitStatus == 0)
+        #expect(result.standardOutput.hasPrefix("BrewMDM diagnostics bundle v1\n"))
+        #expect(result.standardOutput.contains("[recent agent logs]"))
+    }
     @Test("only the implemented fixed support subcommands are accepted; path and argv tricks are rejected")
     func parsesFixedCommands() throws {
         #expect(try BrewMDMCLICommand.parse(arguments: ["status"]) == .status)
         #expect(try BrewMDMCLICommand.parse(arguments: ["doctor"]) == .doctor)
-        #expect(throws: BrewMDMCLIError.invalidInvocation) {
+        #expect(
             try BrewMDMCLICommand.parse(arguments: ["export-diagnostics"])
-        }
+                == .exportDiagnostics
+        )
         #expect(throws: BrewMDMCLIError.invalidInvocation) {
             try BrewMDMCLICommand.parse(arguments: ["run", "/bin/sh"])
         }
         #expect(throws: BrewMDMCLIError.invalidInvocation) {
             try BrewMDMCLICommand.parse(arguments: ["status", "/tmp/anything"])
+        }
+    }
+
+    @Test("diagnostics export is one bounded artifact with the closed collection")
+    func exportsClosedDiagnosticsBundle() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_800,
+            compliance: .compliant,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let result = await BrewMDMDiagnosticsBundleCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            collectLogs: {
+                BrewMDMDiagnosticsLogCapture(
+                    level: .debug,
+                    text: "2026-08-25 event=policy-converged secret=token user=alice\n"
+                        + "2026-08-25 event=daemon-started protocol-revision=abc\n"
+                )
+            },
+            policyRevisionID: { "42" },
+            now: { 1_785_751_801 },
+            versions: BrewMDMDiagnosticsBundleVersions(
+                agentVersion: "0.3.0-wave67.test",
+                cliVersion: "0.3.0-wave67.test",
+                appVersion: "0.3.0-wave67.test",
+                daemonVersion: "0.3.0-wave67.test",
+                protocolRevision: "protocol-test",
+                operatingSystem: "macOS 26.0"
+            )
+        ).run()
+
+        #expect(result.exitStatus == 0)
+        #expect(result.standardOutput.contains("BrewMDM diagnostics bundle v1"))
+        #expect(result.standardOutput.contains("diagnostics-level: debug"))
+        #expect(result.standardOutput.contains("[status snapshot]"))
+        #expect(result.standardOutput.contains("state: enrolled"))
+        #expect(result.standardOutput.contains("snapshot-stale: not-supplied"))
+        #expect(result.standardOutput.contains("[applied policy]"))
+        #expect(result.standardOutput.contains("revision-id: 42"))
+        #expect(result.standardOutput.contains("[versions]"))
+        #expect(result.standardOutput.contains("protocol-revision: protocol-test"))
+        #expect(result.standardOutput.contains("[recent agent logs]"))
+        #expect(result.standardOutput.contains("event=policy-converged"))
+        #expect(!result.standardOutput.contains("secret=token"))
+        #expect(!result.standardOutput.contains("user=alice"))
+        for exclusion in BrewMDMDiagnosticsBundle.exclusionList {
+            #expect(result.standardOutput.contains("- " + exclusion))
         }
     }
 

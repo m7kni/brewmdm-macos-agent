@@ -4,6 +4,31 @@ How to find out what a running agent actually is and what it actually did, and
 the two checks that look authoritative while silently confirming whatever you
 already believed. Both of those cost most of a day on macos-agent#47.
 
+## Export one support bundle
+
+The CLI exports one bounded text artifact to standard output. Save that output
+as the file you attach to a support conversation:
+
+```sh
+brewmdm-cli export-diagnostics > brewmdm-diagnostics.txt
+```
+
+In the app, open **Diagnostics** and choose **Export diagnostics bundle**. The
+two surfaces use the same artifact shape: recent agent events from the last
+24 hours at the current diagnostics level, a sanitized status snapshot, the
+applied policy revision id, and build/runtime versions. The bundle is a single
+text file; it does not collect an arbitrary directory or command output.
+
+The artifact's `[excluded from this artifact]` section is a closed privacy
+contract. It excludes:
+
+- enrollment codes and verification URLs;
+- device, instance, operation, request and session identifiers;
+- policy contents, package inventory and raw command output;
+- administrator contact details and user names;
+- credentials, tokens, private keys and environment variables;
+- arbitrary filesystem paths and other personal data.
+
 ## Query the log store; do not stream it
 
 ```sh

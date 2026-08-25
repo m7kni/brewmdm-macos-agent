@@ -551,7 +551,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
 
     package func deactivateActivation() throws { try remove("private/etc/paths.d/00-brewmdm") }
     package func validateObserverAndTemplate() throws -> Data {
-        _ = try validatedBytes(
+        try validateMetadata(
             at: "Library/Application Support/BrewMDM/brewmdm-command-observer",
             mode: 0o755
         )
@@ -716,6 +716,17 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
             guard fstat(descriptor, &metadata) == 0 else { throw Self.posixError() }
             try validate(metadata, mode: mode)
             return try readAll(from: descriptor)
+        }
+    }
+
+    private func validateMetadata(at relative: String, mode: mode_t) throws {
+        try withParentDescriptor(of: relative) { parent, leaf in
+            let descriptor = openat(parent, leaf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            guard descriptor >= 0 else { throw Self.posixError() }
+            defer { Darwin.close(descriptor) }
+            var metadata = stat()
+            guard fstat(descriptor, &metadata) == 0 else { throw Self.posixError() }
+            try validate(metadata, mode: mode)
         }
     }
 
@@ -1443,6 +1454,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private let stageRecorder: any BrewMDMInstallLifecycleStageRecording
     private let commandPathShimFactory:
         @Sendable () throws -> any BrewCommandPathShimReconciling
+    private let commandPathShimFailureRecorder: @Sendable (String) -> Void
 
     package init(
         serviceSystem: any BrewMDMServiceAccountSystem,
@@ -1451,6 +1463,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
             BrewMDMDiscardingDeviceIdentityKeyRemover(),
         commandPathShim: any BrewCommandPathShimReconciling = BrewMDMNoopCommandPathShimLifecycle(),
+        commandPathShimFailureRecorder: @escaping @Sendable (String) -> Void = { _ in },
         stageRecorder: any BrewMDMInstallLifecycleStageRecording =
             BrewMDMDiscardingInstallLifecycleStageRecorder()
     ) {
@@ -1459,6 +1472,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.stateStore = stateStore
         self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
         self.stageRecorder = stageRecorder
+        self.commandPathShimFailureRecorder = commandPathShimFailureRecorder
         commandPathShimFactory = { commandPathShim }
     }
 
@@ -1469,6 +1483,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
             BrewMDMDiscardingDeviceIdentityKeyRemover(),
         commandPathShimFactory: @escaping @Sendable () throws -> any BrewCommandPathShimReconciling,
+        commandPathShimFailureRecorder: @escaping @Sendable (String) -> Void = { _ in },
         stageRecorder: any BrewMDMInstallLifecycleStageRecording =
             BrewMDMDiscardingInstallLifecycleStageRecorder()
     ) {
@@ -1477,6 +1492,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.stateStore = stateStore
         self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
         self.stageRecorder = stageRecorder
+        self.commandPathShimFailureRecorder = commandPathShimFailureRecorder
         self.commandPathShimFactory = commandPathShimFactory
     }
 
@@ -1552,6 +1568,9 @@ package struct BrewMDMInstallLifecycle: Sendable {
         } catch {
             // The shim is optional. Construction includes post-account service
             // identity lookup, and every failure remains inside this boundary.
+            commandPathShimFailureRecorder(
+                "event=command-path-shim-reconciliation-failed error-type=\(String(describing: type(of: error)))"
+            )
         }
     }
 

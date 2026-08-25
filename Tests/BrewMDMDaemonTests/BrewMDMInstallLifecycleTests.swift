@@ -592,12 +592,14 @@ struct BrewMDMInstallLifecycleTests {
         let state = LifecycleStateStoreFixture(state: nil)
         let service = LifecycleServiceSystemFixture(initialState: .absent)
         let ownership = LifecycleOwnershipSystemFixture(initiallyMigrated: false)
+        let failures = FailureMessageFixture()
 
         try BrewMDMInstallLifecycle(
             serviceSystem: service,
             ownershipSystem: ownership,
             stateStore: state,
-            commandPathShim: FailingShimFixture()
+            commandPathShim: FailingShimFixture(),
+            commandPathShimFailureRecorder: { failures.record($0) }
         ).install()
 
         #expect(!state.isAbsent)
@@ -606,6 +608,9 @@ struct BrewMDMInstallLifecycleTests {
         #expect(service.removalCalls == 0)
         #expect(ownership.isMigrated)
         #expect(ownership.restoredSnapshot == nil)
+        #expect(failures.messages == [
+            "event=command-path-shim-reconciliation-failed error-type=LifecycleFixtureError"
+        ])
     }
 
     @Test("descriptor-relative shim writes exact root-owned metadata and bytes")
@@ -633,6 +638,24 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try fixture.mode("private/var/db/brewmdm-runtime") == 0o771)
         #expect(try fixture.owner("private/var/db/brewmdm-runtime") == getuid())
         #expect(try fixture.group("private/var/db/brewmdm-runtime") == getgid())
+    }
+
+    @Test("observer validation accepts a packaged executable larger than the bounded asset read")
+    func observerValidationDoesNotReadExecutableBytes() throws {
+        let fixture = try ShimRootFixture()
+        let launcher = Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8)
+        try fixture.write(
+            "Library/Application Support/BrewMDM/brew-command-launcher",
+            launcher,
+            mode: 0o755
+        )
+        try fixture.write(
+            "Library/Application Support/BrewMDM/brewmdm-command-observer",
+            Data(repeating: 0, count: 1024 * 1024 + 1),
+            mode: 0o755
+        )
+
+        #expect(try fixture.fileSystem().validateObserverAndTemplate() == launcher)
     }
 
     @Test("shim validation rejects set-ID assets")
@@ -994,6 +1017,23 @@ private final class ShimFactoryFixture: @unchecked Sendable {
 private struct FailingShimFixture: BrewCommandPathShimReconciling {
     func reconcile() throws -> BrewCommandPathShimStatus { throw LifecycleFixtureError.shim }
     func uninstallToTombstone() throws {}
+}
+
+private final class FailureMessageFixture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+
+    var messages: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func record(_ message: String) {
+        lock.lock()
+        recorded.append(message)
+        lock.unlock()
+    }
 }
 
 private struct ShimProbeFixture: BrewCommandPathShimProbe {

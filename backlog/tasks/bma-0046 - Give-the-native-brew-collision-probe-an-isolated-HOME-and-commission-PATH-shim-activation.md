@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-25 12:59'
+updated_date: '2026-08-25 19:31'
 labels:
   - path-shim
   - security
@@ -76,6 +76,8 @@ The .available branch throws on its FIRST statement. BrewMDMInstallLifecycle.swi
 Fix (small, no protocol, no release-input change): validate the observer by metadata only (fstat: regular file, root:wheel, 0755, no setuid/setgid) without reading its contents, keep validatedBytes for the launcher template, add a regression with an observer fixture larger than maximumAssetBytes, and log the swallowed error class at the optional boundary (:1549-1556) so the next failure is not invisible. Then Release B on macos26 first.
 
 Historical note: the 2026-08-23 `install-lifecycle-failed stage=command-path-shim-reconciliation` line is the earlier wave-62 hard failure, not this one.
+
+WAVE 68 D6 REPAIR, 2026-08-25. Implemented the frozen root-cause fix without re-derivation: the packaged observer is now opened no-follow and validated by fstat metadata only (regular file, expected uid/gid, 0755, no set-ID bits), while the launcher template still uses the bounded byte read because its bytes are installed. A regression observer fixture of 1,048,577 bytes produced the intended RED invalidMetadata before the repair and passed after it; set-ID refusal and optional failure containment also pass. The optional install boundary now emits only event=command-path-shim-reconciliation-failed plus the swallowed error type. Focused GREEN: 3/3 lifecycle tests. BrewMDMDaemon target build passed. CodeRabbit used the m7kni plan; its diagnostics-lane major findings were repaired before integration, with no finding against the D6 path. Full repository gate, exact-head CI, Release B and first-host activation remain unproven and must run in that order.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

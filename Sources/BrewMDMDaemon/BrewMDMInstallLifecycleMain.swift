@@ -50,6 +50,9 @@ struct BrewMDMInstallLifecycleMain {
                         files: try DarwinBrewCommandPathShimFileSystem()
                     )
                 },
+                commandPathShimFailureRecorder: { message in
+                    logger.error("\(message, privacy: .public)")
+                },
                 stageRecorder: stages
             )
             switch command {

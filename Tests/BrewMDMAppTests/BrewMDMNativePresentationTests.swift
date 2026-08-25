@@ -470,6 +470,80 @@ struct BrewMDMNativePresentationTests {
     )
   }
 
+  @Test("exports one sanitized support artifact without secrets or personal data")
+  func exportsDiagnosticsBundle() throws {
+    let locatorCode = "Z9Y8X7W6"
+    let verificationURI = "https://enrollment-sentinel.invalid/verify?code=Z9Y8X7W6"
+    let operationID = UUID(uuidString: "00000000-0000-4000-8000-000000000027")!
+    let awaitingApproval = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+      verificationURI: verificationURI,
+      locatorCode: locatorCode,
+      expiresAt: 1_732_456_789,
+      locatorRotated: false
+    )
+    let enrolled = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: 1_785_751_800,
+      compliance: .compliant,
+      activeOperation: try BrewMDMDaemonOperationSummary(
+        presentationID: operationID,
+        operation: .install,
+        targetKind: .formula,
+        targetIdentity: "homebrew/core/diagnostic-target",
+        state: .running,
+        finishedAt: nil
+      ),
+      recentOperation: nil
+    )
+    let versions = BrewMDMDiagnosticsBundleVersions(
+      agentVersion: "0.3.0-wave67.test",
+      cliVersion: "0.3.0-wave67.test",
+      appVersion: "0.3.0-wave67.test",
+      daemonVersion: "0.3.0-wave67.test",
+      protocolRevision: "protocol-test",
+      operatingSystem: "macOS 26.0"
+    )
+    let bundle = BrewMDMAppDiagnosticsBundle.make(
+      status: BrewMDMAppStatus(snapshot: awaitingApproval),
+      snapshot: awaitingApproval,
+      connection: .connected,
+      isSnapshotStale: false,
+      diagnosticsLevel: .info,
+      recentAgentLogs: "event=policy-converged secret=top-secret user=alice\n",
+      appliedPolicyRevisionID: "42",
+      generatedAt: 1_785_751_801,
+      versions: versions
+    )
+    let operationBundle = BrewMDMAppDiagnosticsBundle.make(
+      status: .enrolled,
+      snapshot: enrolled,
+      connection: .connected,
+      isSnapshotStale: false,
+      diagnosticsLevel: .info,
+      recentAgentLogs: "",
+      appliedPolicyRevisionID: "42",
+      generatedAt: 1_785_751_801,
+      versions: versions
+    )
+
+    #expect(bundle.contains("BrewMDM diagnostics bundle v1"))
+    #expect(bundle.contains("[status snapshot]"))
+    #expect(bundle.contains("state: awaiting-approval"))
+    #expect(bundle.contains("[applied policy]"))
+    #expect(bundle.contains("revision-id: 42"))
+    #expect(bundle.contains("[versions]"))
+    #expect(bundle.contains("[recent agent logs]"))
+    #expect(bundle.contains("event=policy-converged"))
+    #expect(!bundle.contains(locatorCode))
+    #expect(!bundle.contains(verificationURI))
+    #expect(!bundle.contains(String(1_732_456_789)))
+    #expect(!operationBundle.contains(operationID.uuidString))
+    #expect(!bundle.contains("secret=top-secret"))
+    #expect(!bundle.contains("user=alice"))
+    for exclusion in BrewMDMAppDiagnosticsBundle.exclusionList {
+      #expect(bundle.contains("- \(exclusion)"))
+    }
+  }
+
   @Test("presents endpoint log stream state, health and sequence in copied diagnostics")
   @MainActor
   func presentsEndpointLogStreamStatus() async throws {
