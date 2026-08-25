@@ -4,7 +4,7 @@ title: Least-privilege managed brew access design
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-24 23:24'
+updated_date: '2026-08-25 06:54'
 labels:
   - security
   - product
@@ -34,6 +34,21 @@ The category-defining pitch for Homebrew fleet management is not package managem
 Wave 66 independent SECURITY design review: BLOCK H1. The draft assigns creation and ongoing membership/revocation of a real OpenDirectory brewmdm-access group to the non-root daemon, but current OpenDirectory mutation is root-guarded through the install lifecycle. The signing-only root helper and no-new-root-path invariants leave no principal capable of applying policy or account-drift changes, so the proposed revocation contract cannot execute. No acceptance criterion is checked and no design or follow-on task is landed.
 
 WIP preserved unstaged in stash SHA 185c99e857d68cae46fa125d85cab8a45fbe81c2. It has hidden third parent fbf2ebcbcaa9fba2c6ab6a3156d9d3af4f7bf4ea containing exactly the untracked design document and BMA-0061.01 through BMA-0061.04 task files; the ordinary tracked diff contains only this task draft state. Resume by applying, never popping, that SHA after architecture authority chooses one boundary: either explicitly commission a bounded privileged principal for the fixed access-group lifecycle, or reject a real local group and freeze a peer-authenticated logical access cohort that needs no root mutation. Revise the document and task split around that decision, then obtain a fresh independent SECURITY verdict because any correction invalidates the BLOCK review.
+
+ROB DECISION 2026-08-25: BOUNDED PRIVILEGED RECONCILER AUTHORISED, and the scope is deliberately wider than this task's access-group need. Rob's reasoning: future generic MDM capabilities (custom scripts and similar imperative actions) will require privileged execution, so the controlled foundation should be built once, now, rather than bolted on per-feature.
+
+This INVALIDATES the wave 66 BLOCK H1 and it also RE-SCOPES the spike. The deliverable is no longer 'a design for group-based brew access'. It is:
+  (a) a design for a BOUNDED PRIVILEGED ACTION PRIMITIVE - a narrow privileged principal with an explicit, enumerated, non-extensible action set, provenance on every invocation, rate and blast-radius limits, and an auditable refusal path; and
+  (b) the fixed access-group lifecycle as that primitive's FIRST and only initially-enumerated consumer.
+
+Binding constraints on the redesign:
+- The signing-only root helper invariant is being opened DELIBERATELY and under bounds. State precisely what the new privileged surface may do and, more importantly, enumerate what it may never do.
+- Secure Enclave remains categorically out of scope. That prohibition is separate and is NOT relaxed by this decision.
+- The action set must be enumerated and closed, never a generic 'run this' escape hatch. A future MDM custom-script capability must arrive as a NEW reviewed enumerated action, not by widening this one.
+- Design against the DDM services-configuration-files surface as the task description already requires: detect and defer, never fight.
+- Cross-repo protocol sizing, provenance and broker resource bounds were all called incomplete by the wave 66 review and must be complete this time.
+
+A fresh independent SECURITY verdict is REQUIRED because the correction invalidates the prior review. Apply, never pop, stash 185c99e857d68cae46fa125d85cab8a45fbe81c2 as the starting draft, then revise around the primitive framing.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

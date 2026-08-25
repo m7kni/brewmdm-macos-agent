@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 23:58'
+updated_date: '2026-08-25 06:55'
 labels:
   - path-shim
   - security
@@ -54,6 +54,16 @@ Wave 64 dependency park: BMA-0045 did not reach Done or a live runtime-directory
 WAVE 65 DEPENDENCY PARK, 2026-08-24. BMA-0045 parked before mutation because its required security regression tests conflict with wave-65 exclusive Tests/ ownership. No activation, release dispatch, endpoint mutation, or stash application occurred. Resume only after BMA-0045 lands, its exact-head CI is green, and live runtime-directory readback succeeds; then begin the isolated-HOME repair and first-live activation exactly as commissioned.
 
 WAVE 66 DEPENDENCY PARK, 2026-08-25. BMA-0045 landed at f17b9588a51154e273c3a4a6984b9fead6c443e7 and exact-head CI run 32791238084 succeeded, but the mandatory live runtime-directory readback failed on both authorised endpoints: /private/var/db/brewmdm-runtime is absent on macos26 and macos27. Both remain in the verified inert starting state: marker collision-check-unavailable, root:wheel 0644, mtimes 2026-08-23 15:37:45 -0700 and 15:37:44 -0700 respectively; zero BrewMDM paths.d entries; /opt/brewmdm absent; installed receipt 0.3.35-wave62.df602bc-test. The goal authorises Release A only after both BMA-0045 and BMA-0046 source plus exact-head CI land, so a BMA-0045-only package cut or manual directory creation is not authorised and cannot be used to satisfy this prerequisite. No BMA-0046 code, release, activation, or endpoint mutation occurred. Concrete resume boundary: supply authority for a BMA-0045-only test package/install, or amend the circular gate so Release A can provide the runtime readback before activation; then re-read both hosts and begin the isolated-HOME repair only if both fixed directories are exact root:brewmdm 0771 and the shim remains inert.
+
+CIRCULAR GATE DISSOLVED 2026-08-25 - it was a misreading, not a missing authority.
+
+AC6 ('activation is impossible unless BMA-0045 is complete and runtime-directory readback succeeds before paths.d activation') is a RUNTIME GUARD INSIDE THE SHIPPED DAEMON. It is not a precondition for writing BMA-0046 source. Successive park notes (waves 64, 65, 66) inherited the phrase 'resume only after ... live runtime-directory readback succeeds' and progressively hardened it into a start gate that the acceptance criterion never stated.
+
+The installed package creates the directory itself. Verified in source: BrewMDMInstallLifecycle.swift:382 does mkdirat(parent, leaf, 0o771), and BrewMDMInstallLifecycleTests.swift:385-387 and 458-460 assert mode 0771 and the expected owner and group on private/var/db/brewmdm-runtime. BMA-0045 landed at f17b9588a51154e273c3a4a6984b9fead6c443e7 with exact-head CI 32791238084 green.
+
+So the correct order has no circularity in it: write BMA-0046 source, land it with a green exact-head CI, cut Release A carrying BOTH BMA-0045 and BMA-0046, install it on macos26, and the install itself creates /private/var/db/brewmdm-runtime. Readback then succeeds and AC6's guard is satisfied at runtime, which is exactly what AC6 asks for. If the directory is somehow absent the guard refuses to activate, which is the designed failure-open behaviour and is a PASS for AC6, not a blocker.
+
+The first-live PATH-shim activation authorisation on macos26 and macos27 from 2026-08-24 stands unchanged. Standing test-variant release and lab hand-install authority also stands. Do not park this task on 'readback has not happened yet' again.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
