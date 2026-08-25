@@ -1,9 +1,10 @@
 ---
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
+updated_date: '2026-08-24 23:59'
 labels:
   - installer
 milestone: m-3
@@ -31,3 +32,15 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+WAVE 66 DEPENDENCY PARK, 2026-08-25. The strict Lane I order is BMA-0045 -> BMA-0046 -> BMA-0056 -> BMA-0041. BMA-0046 could not start because both macos26 and macos27 lack the mandatory fixed runtime directory and the declared Release A order provides no authorised pre-BMA-0046 package install. No BMA-0056 source, test, release, uninstall, or endpoint mutation occurred. Concrete resume boundary: resolve BMA-0046 live-readback/release ordering, complete BMA-0046 and release the endpoints, then reproduce the exit-70 half-uninstall on one lab endpoint before changing the uninstall path.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 66: Parked before implementation behind the strict BMA-0046 predecessor. Resume only after BMA-0046 completes and releases a lab endpoint; first action is the live exit-70 reproduction required by AC1.
+<!-- SECTION:FINAL_SUMMARY:END -->

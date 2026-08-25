@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 16:32'
+updated_date: '2026-08-24 23:58'
 labels:
   - path-shim
   - security
@@ -52,4 +52,12 @@ ROB DECISION 2026-08-24: FIRST-LIVE PATH-SHIM ACTIVATION AUTHORISED on macos26 A
 Wave 64 dependency park: BMA-0045 did not reach Done or a live runtime-directory readback, so the authorised first-live PATH-shim activation was not started. Release A remains unused. Resume only after BMA-0045 lands, exact-head CI is green, and live runtime-directory readback succeeds on the allowlisted endpoints.
 
 WAVE 65 DEPENDENCY PARK, 2026-08-24. BMA-0045 parked before mutation because its required security regression tests conflict with wave-65 exclusive Tests/ ownership. No activation, release dispatch, endpoint mutation, or stash application occurred. Resume only after BMA-0045 lands, its exact-head CI is green, and live runtime-directory readback succeeds; then begin the isolated-HOME repair and first-live activation exactly as commissioned.
+
+WAVE 66 DEPENDENCY PARK, 2026-08-25. BMA-0045 landed at f17b9588a51154e273c3a4a6984b9fead6c443e7 and exact-head CI run 32791238084 succeeded, but the mandatory live runtime-directory readback failed on both authorised endpoints: /private/var/db/brewmdm-runtime is absent on macos26 and macos27. Both remain in the verified inert starting state: marker collision-check-unavailable, root:wheel 0644, mtimes 2026-08-23 15:37:45 -0700 and 15:37:44 -0700 respectively; zero BrewMDM paths.d entries; /opt/brewmdm absent; installed receipt 0.3.35-wave62.df602bc-test. The goal authorises Release A only after both BMA-0045 and BMA-0046 source plus exact-head CI land, so a BMA-0045-only package cut or manual directory creation is not authorised and cannot be used to satisfy this prerequisite. No BMA-0046 code, release, activation, or endpoint mutation occurred. Concrete resume boundary: supply authority for a BMA-0045-only test package/install, or amend the circular gate so Release A can provide the runtime readback before activation; then re-read both hosts and begin the isolated-HOME repair only if both fixed directories are exact root:brewmdm 0771 and the shim remains inert.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 66: still Parked before implementation and activation. BMA-0045 source and CI are complete, but both live fixed runtime directories are absent and the declared release order provides no authorised way to install the relocation before BMA-0046 starts.
+<!-- SECTION:FINAL_SUMMARY:END -->

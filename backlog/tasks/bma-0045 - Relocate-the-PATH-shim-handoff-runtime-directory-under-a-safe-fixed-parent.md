@@ -1,11 +1,11 @@
 ---
 id: BMA-0045
 title: Relocate the PATH-shim handoff runtime directory under a safe fixed parent
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-24 23:51'
+updated_date: '2026-08-24 23:58'
 labels:
   - path-shim
   - security
@@ -25,20 +25,20 @@ The PATH-shim activation path currently provisions /private/var/run/brewmdm, whi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The fixed runtime directory and socket path are frozen under a parent whose complete ancestor chain is owner-verified, free of set-ID bits, and neither group- nor other-writable before the leaf is created or trusted
-- [ ] #2 The runtime leaf is descriptor-provisioned and read back with exact owner, service group, and mode; symlinks, pathname substitution, unexpected ownership, set-ID bits, or unsafe parent modes fail closed
-- [ ] #3 Install lifecycle, daemon receiver, and unprivileged observer use one identical socket pathname, with no stale /private/var/run/brewmdm producer or consumer
-- [ ] #4 The non-root daemon can bind and drain the socket, and an unprivileged observer can send the fixed bounded record without gaining directory mutation authority
-- [ ] #5 Unsafe runtime-path state degrades shim status to unavailable and cannot fail package installation or alter native brew execution
-- [ ] #6 Existing /private/var/run/brewmdm state receives an explicit install, upgrade, and uninstall disposition without following or trusting substituted paths
-- [ ] #7 Production-root filesystem coverage exercises the actual fixed ancestor chain rather than only an injected temporary root
-- [ ] #8 The task leaves the PATH shim inert: no successful native probe, paths.d activation, or first-live activation is part of this increment
-- [ ] #9 No protocol, credential, root-helper, signing, cask, or package-operation HOME authority changes
+- [x] #1 The fixed runtime directory and socket path are frozen under a parent whose complete ancestor chain is owner-verified, free of set-ID bits, and neither group- nor other-writable before the leaf is created or trusted
+- [x] #2 The runtime leaf is descriptor-provisioned and read back with exact owner, service group, and mode; symlinks, pathname substitution, unexpected ownership, set-ID bits, or unsafe parent modes fail closed
+- [x] #3 Install lifecycle, daemon receiver, and unprivileged observer use one identical socket pathname, with no stale /private/var/run/brewmdm producer or consumer
+- [x] #4 The non-root daemon can bind and drain the socket, and an unprivileged observer can send the fixed bounded record without gaining directory mutation authority
+- [x] #5 Unsafe runtime-path state degrades shim status to unavailable and cannot fail package installation or alter native brew execution
+- [x] #6 Existing /private/var/run/brewmdm state receives an explicit install, upgrade, and uninstall disposition without following or trusting substituted paths
+- [x] #7 Production-root filesystem coverage exercises the actual fixed ancestor chain rather than only an injected temporary root
+- [x] #8 The task leaves the PATH shim inert: no successful native probe, paths.d activation, or first-live activation is part of this increment
+- [x] #9 No protocol, credential, root-helper, signing, cask, or package-operation HOME authority changes
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -89,4 +89,6 @@ Wave 66 implementation and local proof: recovered preserved stash bc323d432ead98
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked after SECURITY BLOCK; no source landed. Resume from named stash 'wave63 BMA-0045 SECURITY BLOCK runtime relocation' and repair all four findings together before a fresh independent verdict. Lane 3 must not start until this task lands, exact-head CI is green, and live runtime-directory readback succeeds.
+
+Wave 66 completion: relocated the command-observation socket to /private/var/db/brewmdm-runtime with complete ancestor/root validation, descriptor-provisioned root:brewmdm 0771 readback, exact shared path ownership, distinct service/observer authority proof, safe legacy retirement, explicit uninstall disposition, and failure-open inert reconciliation. Landed at f17b9588a51154e273c3a4a6984b9fead6c443e7; complete local gate passed; exact-head CI run 32791238084 succeeded; independent SECURITY verdict C0/H0/M0/L0 PASS. The separate BMA-0046 live-readback prerequisite remains unsatisfied because neither endpoint has received these bytes and both currently lack the fixed runtime directory.
 <!-- SECTION:FINAL_SUMMARY:END -->
