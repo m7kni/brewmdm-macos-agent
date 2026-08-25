@@ -1,10 +1,10 @@
 ---
 id: BMA-0057
 title: Device facts report zero free storage
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 07:04'
+updated_date: '2026-08-25 11:26'
 labels:
   - facts
 milestone: m-3
@@ -22,9 +22,9 @@ The stage console shows '0 GB free of 131.5 GB' for the macos26 lab VM - a Mac w
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The discrepancy is reproduced and the lying layer (collection, transport or rendering) is named with evidence
+- [x] #1 The discrepancy is reproduced and the lying layer (collection, transport or rendering) is named with evidence
 - [ ] #2 Reported free space matches the OS's own reporting within a documented tolerance on both lab endpoints
-- [ ] #3 A test pins the fact's semantics (which volume, whether purgeable counts as free)
+- [x] #3 A test pins the fact's semantics (which volume, whether purgeable counts as free)
 <!-- AC:END -->
 
 ## Definition of Done
@@ -40,4 +40,12 @@ ROOT CAUSE IDENTIFIED FROM SOURCE, 2026-08-25 (hypothesis, not yet live-verified
 NO PROTOCOL CHANGE NEEDED: storageFreeBytes and storageCapacityBytes already exist in brewmdm-protocol/schema/device-facts.v1.schema.json:42-53 and are generated into Go, TypeScript and Swift. This fixes the value of an existing field. It would only need protocol work if purgeable space had to be exposed as its own new fact, which no acceptance criterion asks for.
 
 Tests/BrewMDMInventoryCollectorTests/DeviceFactsCollectorTests.swift already pins the tuple-to-field mapping through an injected mock probe, but nothing pins the live probe's choice of resource key, so AC3 is genuinely open. AC1 and AC2 need a real Mac: a mocked probe cannot prove which key matches what the OS itself reports.
+
+Wave 67 source landed at af6f0488e1ce1fc12a60978db5675d2aca449526 and exact-head CI run 32835240003 succeeded. The collector now uses the documented filesystem-capacity semantic and focused tests pin the volume/key meaning. Parked because both lab endpoints remained reserved by the BMA-0046 chain and no OS-versus-reported tolerance read-back was performed. Resume by reading the same volume through the agent and OS on macos26 and macos27 and recording the delta.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 67: Parked after source, semantics regression and exact-head CI. Resume with two-host live free-space comparison.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-24 23:59'
+updated_date: '2026-08-25 11:26'
 labels:
   - endpoint
   - containment
@@ -270,6 +270,8 @@ minute, which is this task's multi-window/status defect rather than a separate f
 WAVE 65 DEPENDENCY PARK, 2026-08-24. The source chain stopped at BMA-0045 before mutation, so lane 2 did not run and this sequential lane cannot start. Stash ffefc0bc702688720413c243762ec27b0b6529a6 was inspected by commit identity only and was not applied; hidden third parent f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf still contains exactly the status-store source and test. Resume after BMA-0046 completes and releases the chain, beginning with the forced late-writer RED before wait-for-daemon-exit repair.
 
 WAVE 66 DEPENDENCY PARK, 2026-08-25. The strict source-chain predecessors did not complete: BMA-0046 is parked on the absent live runtime directories and authorised-release circularity, so BMA-0056 could not run and BMA-0041 correctly did not start. No stash was applied and no source, test, release, or endpoint mutation occurred. Stash ffefc0bc702688720413c243762ec27b0b6529a6 remains preserved by SHA; hidden third parent f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf still carries the two status-store files. Concrete resume boundary: complete BMA-0046 and BMA-0056 in order, then force the late-writer RED before applying the stash by SHA and repairing quiescence.
+
+WAVE 67 PARK. The strict BMA-0046 -> BMA-0056 -> BMA-0041 chain stopped at BMA-0046 live activation, so the old conflicting stash was not applied and no current-main implementation landed. Resume only after BMA-0056 lands and proves complete uninstall/reinstall on the lab path, then re-derive the stash specification onto current main and obtain the required fresh independent SECURITY verdict.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -294,4 +296,6 @@ Wave 60 produced and independently passed the security design. Implementation re
 Wave 62 parked after the only authorised SECURITY review returned BLOCK C0/H3/M1/L0. Focused tests were green, but the four review findings above remain the concrete resume boundary; no implementation commit was made.
 
 Wave 66: remained Parked behind BMA-0046 and BMA-0056; the named stash and hidden third parent remain untouched. Resume at the forced late-writer RED only after both predecessors complete.
+
+Wave 67: Parked unstarted behind BMA-0046 and BMA-0056. Existing checked source criteria describe earlier WIP, not landed Wave 67 source; final gate, security and exact-head CI remain open.
 <!-- SECTION:FINAL_SUMMARY:END -->

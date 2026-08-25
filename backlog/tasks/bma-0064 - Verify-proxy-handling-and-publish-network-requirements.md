@@ -1,10 +1,10 @@
 ---
 id: BMA-0064
 title: Verify proxy handling and publish network requirements
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 07:04'
+updated_date: '2026-08-25 11:26'
 labels:
   - network
   - docs
@@ -25,7 +25,7 @@ Corporate fleets sit behind proxies and egress allowlists, and neither the agent
 <!-- AC:BEGIN -->
 - [ ] #1 Proxy behaviour is verified per network path with evidence, including PAC, in a daemon context
 - [ ] #2 Paths that ignore system proxy settings are fixed or gain documented configuration
-- [ ] #3 A published page names every destination and the allowlisting guidance
+- [x] #3 A published page names every destination and the allowlisting guidance
 <!-- AC:END -->
 
 ## Definition of Done
@@ -41,4 +41,12 @@ PREMISE CONFIRMED, verified 2026-08-25: genuinely unverified today, no proxy con
 NO PROTOCOL CHANGE. Homebrew's own traffic goes through brew's networking via the containment executor and is outside this repo's direct control - verification there is observational.
 
 Release needed: YES for the verification half. AC1 requires evidence in a daemon context, which means the actual launchd-managed daemon behind a real or simulated proxy or PAC. A unit test can exercise configuration construction but cannot prove what a non-login-session daemon resolves for system proxy settings on real macOS. Any code fix is unit-testable once the real behaviour is known.
+
+Wave 67 published the network-destination and allowlisting guide and added transport configuration regressions at af6f0488e1ce1fc12a60978db5675d2aca449526; exact-head CI 32835240003 succeeded. Parked because PAC and proxy resolution were not exercised from the non-login launchd daemon context and therefore no evidence exists yet to decide whether a configuration fix is required. Resume on a released lab endpoint behind controlled direct proxy and PAC fixtures, covering enrollment, agent API and Homebrew traffic.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 67: Parked after documentation, source checks and CI. Resume with daemon-context direct-proxy and PAC evidence on a released lab endpoint.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-25 09:10'
+updated_date: '2026-08-25 11:26'
 labels:
   - path-shim
   - security
@@ -29,14 +29,14 @@ DarwinBrewCommandPathShimProbe invokes fixed native brew --version with an empty
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Fixed native /opt/homebrew/bin/brew --version succeeds on a stock lab Mac with Homebrew present and no collision, using a non-empty HOME that points to an initially empty owner-verified authority directory
-- [ ] #2 The probe HOME is not /var/root, /var/db/brewmdm, any login user home, or an inherited value; its parent, owner, mode, descriptor identity, cleanup, and residue behavior are frozen and tested
-- [ ] #3 The probe environment is an explicit allowlist and supplies no ambient credential helper, Git, SSH, netrc, askpass, keychain selector, XDG configuration, or interactive input authority
-- [ ] #4 Probe failure, timeout, oversized output, malformed version output, signing-verification failure, or HOME provisioning failure produces unavailable status and cannot fail package installation
-- [ ] #5 Existing external-manager collision detection remains unchanged and prevents activation when detected
-- [ ] #6 Activation is impossible unless BMA-0045 is complete and runtime-directory readback succeeds before paths.d activation
+- [x] #2 The probe HOME is not /var/root, /var/db/brewmdm, any login user home, or an inherited value; its parent, owner, mode, descriptor identity, cleanup, and residue behavior are frozen and tested
+- [x] #3 The probe environment is an explicit allowlist and supplies no ambient credential helper, Git, SSH, netrc, askpass, keychain selector, XDG configuration, or interactive input authority
+- [x] #4 Probe failure, timeout, oversized output, malformed version output, signing-verification failure, or HOME provisioning failure produces unavailable status and cannot fail package installation
+- [x] #5 Existing external-manager collision detection remains unchanged and prevents activation when detected
+- [x] #6 Activation is impossible unless BMA-0045 is complete and runtime-directory readback succeeds before paths.d activation
 - [ ] #7 A signed lab hand-install proves package installation succeeds, the expected shim availability transition occurs, native brew argv, stdio, and exit behavior remain failure-open, and the observation socket works at the new fixed path
-- [ ] #8 Package-operation HOME, cache and log continuity, endpoint-secret protection, cask refusal, protocol, root-helper, and signing authority remain unchanged
-- [ ] #9 Focused probe and lifecycle coverage plus the complete repository gate pass, and exact-head CI is green
+- [x] #8 Package-operation HOME, cache and log continuity, endpoint-secret protection, cask refusal, protocol, root-helper, and signing authority remain unchanged
+- [x] #9 Focused probe and lifecycle coverage plus the complete repository gate pass, and exact-head CI is green
 <!-- AC:END -->
 
 ## Definition of Done
@@ -74,4 +74,6 @@ WAVE 67 RELEASE A LIVE RESULT, 2026-08-25. Source landed at bb426f9c3dc5e281b561
 Wave 66: still Parked before implementation and activation. BMA-0045 source and CI are complete, but both live fixed runtime directories are absent and the declared release order provides no authorised way to install the relocation before BMA-0046 starts.
 
 Wave 67: Release A reached macos26, but first-host activation failed: the fixed runtime directory, paths.d entry and launcher remained absent while native brew stayed failure-open. macos27 and Phase 2 were not started. Resume Release B only after adding bounded optional-reconciliation telemetry or reproducing the Darwin filesystem error, then repair the proven cause and retry macos26 first.
+
+Wave 67: Parked after source bb426f9, exact-head CI 32825944467 and Release A 32826422888. macos26 install succeeded but did not create the runtime directory or activate the shim; native brew remained functional, macos27 was untouched, and Release B remains available.
 <!-- SECTION:FINAL_SUMMARY:END -->
