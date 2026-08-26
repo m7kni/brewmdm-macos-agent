@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-25 21:54'
+updated_date: '2026-08-26 11:28'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `7c518b0`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `c2188dd`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -560,7 +560,13 @@ error is deliberately opaque; a one-line patched diagnostic image is how you rea
 `credential.orphaned-*` siblings accumulating beside it are inert residue.
 
 **Re-enrolment specifics.** Bootout the daemon, remove the enrolment binding and policy trust state
-plus their `.tmp`/`.lock` siblings, bootstrap, approve the claim. **Claims expire in 10 minutes and a
+plus their `.tmp`/`.lock` siblings, bootstrap, approve the claim. A daemon whose binding points at
+dropped rows parks **forever** at `enrollment-refused cause=session-terminal` — the custodian only
+mints sessions against the stored binding and enrols fresh solely when the binding file is absent, so
+no amount of waiting or claim approval recovers it without removing the binding first. The PATH shim
+re-activates without a release: `sudo "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
+install` runs reconcile and rewrites `paths.d/00-brewmdm` — do it **before** the daemon restart,
+because user-origin status is read once at daemon startup. **Claims expire in 10 minutes and a
 restart mints a new one, so always approve the newest claim by `createdAt`** — a stale claim sitting
 in the queue is how you approve the wrong one. **Activate the policy BEFORE expecting convergence**:
 enrolling into a policy-less instance wedges both endpoints on `policy-trust-unavailable` until the
@@ -630,6 +636,15 @@ rather than from a binding that points at dropped rows.
   endpoint, refreshed every 300 s by the daemon. Read it before reasoning from the endpoint's
   marker file: wave 68's macos26 carried marker `available` while the daemon was reporting
   `shim-invalid`, because the daemon evaluates the marker and its assets once at startup.
+- **On an unenrolled endpoint the observation socket is structurally unreachable — proven 2026-08-26.**
+  `main.swift` creates the observation runtime only *after* policy convergence succeeds, so a daemon
+  parked on enrolment failure never attempts the bind, emits no `command-observation-socket-bind-failed`
+  event, and its socket absence proves nothing about the shim. Wave 69 read exactly this as a failed
+  shim repair: the stage drop had orphaned macos26's endpoint, and once re-enrolled the same installed
+  0.3.38 package bound the socket (0666 `brewmdm:brewmdm`), accepted a datagram, and flipped the stage
+  status row to `available` with no code change. Sequence every daemon-dependent proof — socket,
+  inventory, doctor — **after** enrolment is proven, and never diagnose agent code from an endpoint
+  whose enrolment is refused.
 - **Local checkout directories were renamed to match their GitHub repository names on 2026-08-19.**
   `~/repos/brewmdm/brewmdm-control-plane`, `-macos-agent`, `-protocol`, `-environments`, `-website`.
   The long-standing warning that the directory name is NOT the repository name is retired; the obvious
