@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-27 17:16'
+updated_date: '2026-08-27 21:17'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `3e37c32`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `d544153`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -640,6 +640,8 @@ rather than from a binding that points at dropped rows.
   browser proof. Before commissioning console lanes, establish the Owner browser session once and
   route every browser proof through that one session (serialise them), or sign in inside the lane
   and prove it with a 200 on an owner GET before starting.
+- **A signing slot's GitHub runner stays ONLINE without the tailnet, so it keeps taking release jobs it cannot finish.** Wave 72 burned both authorised Release A dispatches this way: macmini's Tailscale network extension had died (exit -9) while its runner registration stayed online, so each dispatch passed the full repository gate and then failed at `curl (7)` to `openbao.saga-turtle.ts.net:443`. OpenBao was up and unsealed throughout — **a curl 7 from a release job is a runner-side tailnet failure until proven otherwise; check `tailscale status` on the runner named in the job log before blaming OpenBao.** Three slots carry `brewmdm-signing` (mbp14-1, mbp14-2, macmini-1) and macmini signs legitimately (BMA-0008, proven 2026-08-23), so never "fix" this by removing its label. Repair is `tailscale up` preserving existing prefs — **never `--reset`**, which discards `--accept-routes` and the exit-node settings.
+- **A schema-bearing deploy invalidates the established Owner browser session.** Wave 72 established the development-credential session correctly, then the standing-authorised rebuild regenerated the credential and signed the tab out, parking every console lane a second wave running. Order the run so schema work happens BEFORE the session is established, or budget an explicit re-establishment after it.
 - **An SSO browser session cannot perform ANY fresh-gated mutation — by design, not a bug (wave 71,
   re-derived from source).** Every mutation behind `auth.RequireFreshSessionCapability` with a
   capability other than `ApproveDeviceEnrollment` — Brewfile create, operations create/cancel,
