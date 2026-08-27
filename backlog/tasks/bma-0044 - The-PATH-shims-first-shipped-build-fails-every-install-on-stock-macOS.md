@@ -1,10 +1,10 @@
 ---
 id: BMA-0044
 title: The PATH shim's first shipped build fails every install on stock macOS
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-08-23 19:03'
-updated_date: '2026-08-23 21:44'
+updated_date: '2026-08-27 18:11'
 labels: []
 dependencies: []
 priority: high
@@ -100,14 +100,14 @@ macos26 is in the mixed state the postinstall's comment predicts. Payload shoved
 - [x] #1 Installing the built package on a stock Mac with Homebrew present succeeds, proven by a real hand-install on a lab endpoint, not by a unit test
 - [x] #2 The parent-directory group check accommodates the real ownership of every fixed path the shim walks, with /Library/Application Support's root:admin the case that must pass
 - [x] #3 A shim failure can never fail the package install: the non-available branch is as error-tolerant as the available branch, and the optionality the installLocked comment claims is actually true of the exit status
-- [ ] #4 The native version probe either provides the environment brew requires or treats a failed probe as a non-fatal unavailable result rather than an exception that changes the branch taken
+- [x] #4 The native version probe either provides the environment brew requires or treats a failed probe as a non-fatal unavailable result rather than an exception that changes the branch taken
 - [x] #5 A test exercises the production fixed paths against real filesystem ownership, so an injected temporary root can no longer hide this class of defect
 - [x] #6 macos26 is returned to a state where the receipt and the on-disk binaries agree
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Notes
@@ -158,4 +158,12 @@ INSTALL PROVEN ON BOTH LAB ENDPOINTS, 2026-08-23. `0.3.34-wave61.0561812-test`, 
 CI at exact head: run 32662378137, all eight jobs green. Its first attempt reported `cancelled` because `Swift tests (test)` hit its 20-minute step timeout on runner `macmini-1` while inside "honours only canonical bounded Retry-After values" - a pure-arithmetic test with an injected clock and RNG, in a target this change does not touch. The same job takes about three minutes on a gfmbp slot, `Swift tests (production)` passed the identical test set on gfmbpvm-2, and the re-run passed on gfmbpvm-1. **The stall was the host, not the change, and it is transient rather than a broken host: the release that followed ran on macmini-1 and succeeded.** Worth its own task if it recurs; macmini-1 is outside the standing host fence so it was not investigated directly.
 
 WAVE 62 CORRECTION TO THE RUNTIME-DIRECTORY CANDIDATE. The prior note called /private/var/db/brewmdm root-owned and associated it with the rollback floor. That is WRONG: current source requires /private/var/db/brewmdm to be the brewmdm service UID/GID home at mode 0700. The distinct root-owned installer-state directory is /private/var/db/brewmdm-installer. Neither should be reused for the command-observation socket: the first couples runtime state to the service HOME, while the second is intentionally inaccessible to the non-root daemon. Safe runtime relocation is BMA-0045; the isolated native-probe HOME and explicitly commissioned first activation are BMA-0046, dependent on BMA-0045. AC4 remains uncommissioned and no shim activation occurred in Wave 62.
+
+STOCK-MAC PROOF, 2026-08-27, blank macOS 26.6 (25G72) arm64 VM at 10.211.55.3 (no Homebrew, no prior BrewMDM, SIP enabled). Package: BrewMDM-0.3.38-wave69.1dc51a8-test.pkg from restricted-package-build run 32913188713, sha256 61df6ebd..., digest verified against the artifact .sha256 before install; signature+notarisation verified on the VM.
+
+Phase 1, NO Homebrew: sudo installer exit 1 - a CLEAN preinstall refusal ('/opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew', PKInstallErrorDomain 112, NSFilePath=./preinstall). No payload landed, no mixed receipt/binary state - the BMA-0044 failure mode does not recur; the no-Homebrew boundary is BMA-0009's (parked, by design). The installer UX says only 'contact the software manufacturer' - if that message should surface better, that is BMA-0009 scope.
+
+Phase 2, Homebrew 6.0.20 installed (official installer), same pkg: 'The install was successful', exit 0. Receipt and bundle agree at 0.3.38-wave69.1dc51a8-test; daemon + root-helper running, containment/apply loaded on demand. PATH shim ACTIVATED on first install on a stock Mac: /private/etc/paths.d/00-brewmdm written (opt/brewmdm/bin before /opt/homebrew/bin), marker brew-command-path-shim-state.v1 = {"version":1,"status":"available"}, login shell resolves which brew -> /opt/brewmdm/bin/brew and brew --version through the shim returns Homebrew 6.0.20. Activation implies the native version probe succeeded - AC4's non-fatal/isolated-HOME contract (delivered by BMA-0046) is proven on stock ownership (/opt/homebrew rob:admin 0775, /Library/Application Support root:admin 0755). Only error event: enrollment-refused cause=enrollment-failed - expected, the VM has no tailnet route to stage and no binding; socket absence is the known structural consequence of no convergence.
+
+DoD ticked on the standing evidence: the fix landed 2026-08-23 inside full repository gates and every subsequent macos-agent CI is green (latest 33065537658 at 9bb00e6). VM left in the installed unenrolled state as a reusable stock-install fixture.
 <!-- SECTION:NOTES:END -->
