@@ -1,11 +1,11 @@
 ---
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 09:37'
+updated_date: '2026-08-27 19:44'
 labels:
   - installer
 milestone: m-3
@@ -38,6 +38,8 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 71 Lane P: implement D6 reboot-stable volume UUID plus inode identity test-first with one-time legacy upgrade, obtain fresh security review, pass Scripts/check.sh, then root lands Release A and performs the strict two-host uninstall/reinstall proof before BMA-0041.
+
+Wave 72: apply the preserved descriptor-binding stash by exact SHA, replace pathname-split identity with one no-follow opened prefix-root descriptor feeding fstat and fgetattrlist, bind device/inode/volume UUID for first install and one-time v1 upgrade, add the no-mutation substitution regression, run focused and full gates, freeze the patch hash, then return for independent SECURITY review.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -60,6 +62,12 @@ Post-wave-70 (assistant, 2026-08-27): the two-file inode-only patch left unstage
 Wave 71 D6 attempt, SECURITY BLOCK (2026-08-27). Unshipped patch SHA-256 bf2a314326cea9712ecb70c628d7ebbeb7b99acfe975135ed1f78781b4bf79ad added v2 UUID state and passed 50/50 lifecycle, 12/12 state-store and 12/12 launch-gate focused tests. Fresh independent SECURITY review BLOCKed it: the ownership snapshot inode and ATTR_VOL_UUID are read through separate /opt/homebrew pathname resolutions. FSOPT_NOFOLLOW_ANY prevents symlink traversal but does not bind both values to one opened object, so a substitution can construct mixed inode/UUID provenance; a v1 upgrade may persist it and v2 may authorize it. No commit, CI, Release A, host mutation, uninstall/reinstall, BMA-0041, post-release Q proof or Lane S action occurred. Exact resume: obtain attested volume UUID plus transient deviceID/inode from one no-follow opened prefix-root descriptor using fstat + fgetattrlist; require that transient identity to match the ownership snapshot for both first install and legacy upgrade; add a mismatch regression proving no state write, shim/account/ownership mutation; rerun focused/full gate; freeze a new patch hash; obtain a fresh independent SECURITY ALLOW before shipping.
 
 The blocked four-file patch is preserved recoverably as stash 73f4e72cd0b7c867dd0301865d6dbf90480abcd8 (message: Wave 71 BMA-0056 descriptor-binding SECURITY BLOCK). Apply by exact SHA for the next descriptor-bound redesign; do not pop or drop.
+
+Wave 72 launch drift: both hosts still have package 0.3.38 and running uk.brewmdm.daemon launchd services with the recorded v4 binding inodes, but the observation sockets were absent at launch rather than present as in the goal. No host mutation has occurred; source work proceeds and live proof will re-check enrolment/convergence before diagnosing the socket.
+
+Wave 72 SECURITY attempt 2 — ALLOW, 2026-08-27
+
+Frozen patch SHA-256: 76de17668be9a763c5db8c13eb73251a8b73f44336569fa59f3683da33798f41. Independent review verified that one O_NOFOLLOW_ANY root descriptor supplies traversal, fstat device/inode, fgetattrlist volume UUID, and the ownership snapshot before any account, state, shim, or ownership mutation for both first install and the legacy v1-to-v2 upgrade. Apply and restore re-attest the complete device/inode/UUID triple. Split-point and post-attestation mismatch regressions prove zero state writes, shim events, account creation/removal, or ownership apply calls. The attempt-1 independent reopen is removed. Focused tests and the full repository gate passed; CI, Release A, and two-host installed-runtime proof remain pending.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

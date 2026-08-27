@@ -3,11 +3,28 @@ import Darwin
 import Foundation
 
 package struct BrewMDMInstallState: Equatable, Sendable {
+    private static let prefix = "/opt/homebrew"
+    private static let brewExecutable = "/opt/homebrew/bin/brew"
+
     package let createdAccount: Bool
     package let ownership: HomebrewOwnershipSnapshot
+    /// Present only after a legacy record has completed its one-time upgrade.
+    /// The UUID is the reboot-stable volume identity for the fixed prefix root.
+    package let prefixVolumeUUID: UUID?
+
+    package init(
+        createdAccount: Bool,
+        ownership: HomebrewOwnershipSnapshot,
+        prefixVolumeUUID: UUID? = nil
+    ) {
+        self.createdAccount = createdAccount
+        self.ownership = ownership
+        self.prefixVolumeUUID = prefixVolumeUUID
+    }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.createdAccount == rhs.createdAccount,
+              lhs.prefixVolumeUUID == rhs.prefixVolumeUUID,
               lhs.ownership.entries.count == rhs.ownership.entries.count
         else { return false }
         return zip(lhs.ownership.entries, rhs.ownership.entries).allSatisfy { left, right in
@@ -17,6 +34,45 @@ package struct BrewMDMInstallState: Equatable, Sendable {
                 && left.groupID == right.groupID
                 && left.stableIdentity == right.stableIdentity
         }
+    }
+
+    package func validateFixedPrefixSnapshot() throws {
+        var paths = Set<String>()
+        var rootCount = 0
+        var brewCount = 0
+        for entry in ownership.entries {
+            guard paths.insert(entry.path).inserted,
+                  entry.ownerID != nil,
+                  entry.groupID != nil,
+                  entry.stableIdentity != nil,
+                  Self.isWithinFixedPrefix(entry.path)
+            else {
+                throw BrewMDMInstallStateError.corrupt
+            }
+            if entry.path == Self.prefix {
+                rootCount += 1
+                guard entry.kind == .directory else {
+                    throw BrewMDMInstallStateError.corrupt
+                }
+            }
+            if entry.path == Self.brewExecutable {
+                brewCount += 1
+                guard entry.kind == .regularFile else {
+                    throw BrewMDMInstallStateError.corrupt
+                }
+            }
+        }
+        guard rootCount == 1, brewCount == 1 else {
+            throw BrewMDMInstallStateError.corrupt
+        }
+    }
+
+    private static func isWithinFixedPrefix(_ path: String) -> Bool {
+        guard path == prefix || path.hasPrefix(prefix + "/") else { return false }
+        let suffix = path.dropFirst(prefix.count)
+        guard !suffix.isEmpty else { return true }
+        return suffix.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 }
 
@@ -67,7 +123,9 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
     private static let stateName = "install-state.v1"
     private static let temporaryName = ".install-state.v1.tmp"
     private static let lockName = ".install-state.v1.lock"
-    private static let magic = Data([0x42, 0x4D, 0x49, 0x53, 0x01])
+    private static let magicPrefix = Data([0x42, 0x4D, 0x49, 0x53])
+    private static let legacyVersion: UInt8 = 0x01
+    private static let currentVersion: UInt8 = 0x02
 
     private let directory: String
     private let expectedDirectoryOwnerID: uid_t
@@ -273,8 +331,15 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
     }
 
     private func encode(_ state: BrewMDMInstallState) throws -> Data {
-        var data = Self.magic
+        try state.validateFixedPrefixSnapshot()
+        guard let prefixVolumeUUID = state.prefixVolumeUUID else {
+            throw BrewMDMInstallStateError.corrupt
+        }
+        var data = Self.magicPrefix
+        data.append(Self.currentVersion)
         data.append(state.createdAccount ? 1 : 0)
+        var uuid = prefixVolumeUUID.uuid
+        withUnsafeBytes(of: &uuid) { data.append(contentsOf: $0) }
         append(UInt32(state.ownership.entries.count), to: &data)
         var paths = Set<String>()
         for entry in state.ownership.entries {
@@ -289,8 +354,21 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
 
     private func decode(_ data: Data) throws -> BrewMDMInstallState {
         var index = 0
-        guard try takeData(Self.magic.count, data, &index) == Self.magic else { throw BrewMDMInstallStateError.corrupt }
-        let created = try take(UInt8.self, data, &index); guard created <= 1 else { throw BrewMDMInstallStateError.corrupt }
+        guard try takeData(Self.magicPrefix.count, data, &index) == Self.magicPrefix else { throw BrewMDMInstallStateError.corrupt }
+        let version = try take(UInt8.self, data, &index)
+        let created = try take(UInt8.self, data, &index)
+        guard created <= 1 else { throw BrewMDMInstallStateError.corrupt }
+        let prefixVolumeUUID: UUID?
+        switch version {
+        case Self.legacyVersion:
+            prefixVolumeUUID = nil
+        case Self.currentVersion:
+            let uuidBytes = try takeData(MemoryLayout<uuid_t>.size, data, &index)
+            let uuid = uuidBytes.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }
+            prefixVolumeUUID = UUID(uuid: uuid)
+        default:
+            throw BrewMDMInstallStateError.corrupt
+        }
         let count = try take(UInt32.self, data, &index)
         var entries: [HomebrewOwnershipEntry] = []; var paths = Set<String>()
         for _ in 0..<count {
@@ -300,7 +378,13 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
             entries.append(.init(path: path, kind: kind, owner: "", group: "", ownerID: uid, groupID: gid, stableIdentity: .init(deviceID: dev, inode: inode)))
         }
         guard index == data.count else { throw BrewMDMInstallStateError.corrupt }
-        return .init(createdAccount: created == 1, ownership: .init(entries: entries))
+        let state = BrewMDMInstallState(
+            createdAccount: created == 1,
+            ownership: .init(entries: entries),
+            prefixVolumeUUID: prefixVolumeUUID
+        )
+        try state.validateFixedPrefixSnapshot()
+        return state
     }
 
     private func kindCode(_ kind: HomebrewOwnershipEntryKind) -> UInt8? { switch kind { case .directory: 1; case .regularFile: 2; case .symbolicLink: 3; case .other: nil } }

@@ -76,7 +76,11 @@ struct DaemonLaunchGateTests {
         let ownership = OwnershipSystemFixture(events: events)
         let state = InstallStateFixture(events: events)
 
-        try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+        try BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state
+        ).install()
 
         #expect(events.values == ["read-state", "create-account", "migrate-homebrew", "write-state"])
     }
@@ -108,7 +112,11 @@ struct DaemonLaunchGateTests {
         let state = InstallStateFixture(events: events)
 
         #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
-            try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state
+            ).install()
         }
         #expect(events.values == ["read-state"])
     }
@@ -121,9 +129,15 @@ struct DaemonLaunchGateTests {
         let state = InstallStateFixture(events: events)
 
         #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
-            try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state
+            ).install()
         }
-        #expect(events.values == ["read-state", "create-account", "migrate-homebrew", "restore-homebrew", "restore-homebrew", "remove-account"])
+        #expect(events.values == [
+            "read-state", "create-account", "migrate-homebrew", "restore-homebrew", "remove-account",
+        ])
     }
 
     @Test("a failed migration restore retains the created account and propagates the restore failure")
@@ -133,7 +147,7 @@ struct DaemonLaunchGateTests {
         let ownership = OwnershipSystemFixture(events: events, applyFails: true, restoreFails: true)
         let state = InstallStateFixture(events: events)
 
-        #expect(throws: FixtureError.restore) {
+        #expect(throws: HomebrewOwnershipMigrationError.rollbackFailed) {
             try BrewMDMInstallLifecycle(
                 serviceSystem: service,
                 ownershipSystem: ownership,
@@ -143,7 +157,7 @@ struct DaemonLaunchGateTests {
 
         #expect(service.removalCount == 0)
         #expect(events.values == [
-            "read-state", "create-account", "migrate-homebrew", "restore-homebrew", "restore-homebrew",
+            "read-state", "create-account", "migrate-homebrew", "restore-homebrew",
         ])
     }
 
@@ -151,7 +165,11 @@ struct DaemonLaunchGateTests {
     func installUninstallProvenance() throws {
         let events = LifecycleEvents(); let service = ServiceSystemFixture(events: events)
         let ownership = OwnershipSystemFixture(events: events); let state = InstallStateFixture(events: events)
-        let lifecycle = BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state)
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state
+        )
         try lifecycle.install(); try lifecycle.install(); try lifecycle.uninstall()
         #expect(events.values == [
             "read-state",
@@ -197,7 +215,11 @@ struct DaemonLaunchGateTests {
         let ownership = OwnershipSystemFixture(events: events)
         let state = InstallStateFixture(events: events, recordLocks: true)
 
-        try BrewMDMInstallLifecycle(serviceSystem: service, ownershipSystem: ownership, stateStore: state).install()
+        try BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state
+        ).install()
 
         #expect(events.values == [
             "lock-state",
@@ -281,8 +303,8 @@ private final class ServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecke
 }
 
 /// Models the post-wipe state where the fixed Homebrew tree is still owned by
-/// the former BrewMDM UID/GID. The Darwin inspector intentionally cannot map
-/// that pair until the exact fixed account has been recreated.
+/// the former BrewMDM UID/GID. The bound pre-account inspection preserves the
+/// numeric provenance while name resolution follows account recreation.
 private final class OrphanedManagedOwnershipFixture: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
     private let serviceAccountIsExact: @Sendable () -> Bool
     private(set) var applyCalls = 0
@@ -292,15 +314,13 @@ private final class OrphanedManagedOwnershipFixture: HomebrewOwnershipMigrationS
     }
 
     func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
-        guard serviceAccountIsExact() else {
-            throw HomebrewOwnershipMigrationError.preflightFailed
-        }
+        let owner = serviceAccountIsExact() ? "brewmdm" : ""
         return HomebrewOwnershipSnapshot(entries: [
             .init(
                 path: "/opt/homebrew",
                 kind: .directory,
-                owner: "brewmdm",
-                group: "brewmdm",
+                owner: owner,
+                group: owner,
                 ownerID: 502,
                 groupID: 502,
                 stableIdentity: .init(deviceID: 1, inode: 1)
@@ -308,13 +328,24 @@ private final class OrphanedManagedOwnershipFixture: HomebrewOwnershipMigrationS
             .init(
                 path: "/opt/homebrew/bin/brew",
                 kind: .regularFile,
-                owner: "brewmdm",
-                group: "brewmdm",
+                owner: owner,
+                group: owner,
                 ownerID: 502,
                 groupID: 502,
                 stableIdentity: .init(deviceID: 1, inode: 2)
             ),
         ])
+    }
+
+    func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection {
+        let snapshot = try inspectHomebrewOwnership()
+        return .init(
+            snapshot: snapshot,
+            prefixIdentity: .init(
+                stableIdentity: .init(deviceID: 1, inode: 1),
+                volumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+            )
+        )
     }
 
     func applyBrewMDMHomebrewOwnership(from snapshot: HomebrewOwnershipSnapshot) throws {
@@ -359,6 +390,16 @@ private final class OwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @u
                 stableIdentity: .init(deviceID: 1, inode: 2)
             ),
         ])
+    }
+
+    func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection {
+        .init(
+            snapshot: try inspectHomebrewOwnership(),
+            prefixIdentity: .init(
+                stableIdentity: .init(deviceID: 1, inode: 1),
+                volumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+            )
+        )
     }
 
     func applyBrewMDMHomebrewOwnership(from snapshot: HomebrewOwnershipSnapshot) throws {

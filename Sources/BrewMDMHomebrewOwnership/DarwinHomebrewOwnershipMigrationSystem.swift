@@ -23,6 +23,11 @@ package enum HomebrewOwnershipDirectoryEntryReader {
 /// operation uses an already-validated directory descriptor and a single
 /// directory-entry name with no-follow semantics.
 package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
+    private struct VolumeAttributes {
+        var length: UInt32 = 0
+        var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    }
+
     private static let fixedPrefixPath = "/opt/homebrew"
     private static let serviceAccount = "brewmdm"
     private static let maximumTraversalDepth = 128
@@ -50,7 +55,12 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     }
 
     package func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
+        try inspectBoundHomebrewOwnership().snapshot
+    }
+
+    package func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection {
         try withOpenPrefix { rootDescriptor, rootStatus in
+            let identity = try prefixIdentity(descriptor: rootDescriptor, status: rootStatus)
             var entries: [HomebrewOwnershipEntry] = []
             try appendEntry(
                 path: prefixPath,
@@ -65,13 +75,30 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 depth: 0,
                 into: &entries
             )
-            return HomebrewOwnershipSnapshot(entries: entries)
+            return HomebrewOwnershipInspection(
+                snapshot: HomebrewOwnershipSnapshot(entries: entries),
+                prefixIdentity: identity
+            )
         }
     }
 
-    package func applyBrewMDMHomebrewOwnership(from snapshot: HomebrewOwnershipSnapshot) throws {
+    package func applyBrewMDMHomebrewOwnership(from _: HomebrewOwnershipSnapshot) throws {
+        // Production Darwin mutations are never allowed through the legacy,
+        // identity-unbound protocol entry point.
+        throw HomebrewOwnershipMigrationError.preflightFailed
+    }
+
+    package func applyBrewMDMHomebrewOwnership(
+        from snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) throws {
         let account = try serviceAccountIDs()
         try withOpenPrefix { rootDescriptor, rootStatus in
+            try attestMutationDescriptor(
+                rootDescriptor,
+                status: rootStatus,
+                expected: expectedPrefixIdentity
+            )
             let journal = try journalIndex(snapshot, rootStatus: rootStatus)
             for entry in snapshot.entries {
                 try update(
@@ -85,8 +112,22 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         }
     }
 
-    package func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws {
+    package func restoreHomebrewOwnership(_: HomebrewOwnershipSnapshot) throws {
+        // Production Darwin mutations are never allowed through the legacy,
+        // identity-unbound protocol entry point.
+        throw HomebrewOwnershipMigrationError.preflightFailed
+    }
+
+    package func restoreHomebrewOwnership(
+        _ snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) throws {
         try withOpenPrefix { rootDescriptor, rootStatus in
+            try attestMutationDescriptor(
+                rootDescriptor,
+                status: rootStatus,
+                expected: expectedPrefixIdentity
+            )
             let journal = try journalIndex(snapshot, rootStatus: rootStatus)
             for entry in snapshot.entries {
                 guard let ownerID = entry.ownerID, let groupID = entry.groupID else {
@@ -103,10 +144,45 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         }
     }
 
+    private func attestMutationDescriptor(
+        _ descriptor: Int32,
+        status: stat,
+        expected: HomebrewOwnershipPrefixIdentity
+    ) throws {
+        guard try prefixIdentity(descriptor: descriptor, status: status) == expected else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+    }
+
+    private func prefixIdentity(
+        descriptor: Int32,
+        status: stat
+    ) throws -> HomebrewOwnershipPrefixIdentity {
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.volattr = UInt32(ATTR_VOL_INFO) | UInt32(ATTR_VOL_UUID)
+        var result = VolumeAttributes()
+        guard fgetattrlist(
+                  descriptor,
+                  &attributes,
+                  &result,
+                  MemoryLayout<VolumeAttributes>.size,
+                  0
+              ) == 0,
+              result.length == MemoryLayout<VolumeAttributes>.size
+        else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        return HomebrewOwnershipPrefixIdentity(
+            stableIdentity: stableIdentity(status),
+            volumeUUID: UUID(uuid: result.uuid)
+        )
+    }
+
     private func withOpenPrefix<Result>(
         _ body: (Int32, stat) throws -> Result
     ) throws -> Result {
-        let descriptor = open(prefixPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = open(prefixPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard descriptor >= 0 else { throw HomebrewOwnershipMigrationError.preflightFailed }
         defer { _ = close(descriptor) }
 
@@ -199,9 +275,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         into entries: inout [HomebrewOwnershipEntry]
     ) throws {
         guard status.st_dev == expectedDevice,
-              let kind = fileKind(status),
-              let owner = ownerName(status.st_uid),
-              let group = groupName(status.st_gid)
+              let kind = fileKind(status)
         else {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
@@ -209,8 +283,12 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             HomebrewOwnershipEntry(
                 path: path,
                 kind: kind,
-                owner: owner,
-                group: group,
+                // A first install must bind the snapshot before it creates
+                // the account. The former service UID/GID can therefore be
+                // intentionally unmapped at this point; numeric provenance
+                // remains authoritative for restoration.
+                owner: ownerName(status.st_uid) ?? "",
+                group: groupName(status.st_gid) ?? "",
                 ownerID: UInt32(status.st_uid),
                 groupID: UInt32(status.st_gid),
                 stableIdentity: stableIdentity(status)

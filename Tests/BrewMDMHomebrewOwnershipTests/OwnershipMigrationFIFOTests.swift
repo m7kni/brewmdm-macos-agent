@@ -18,11 +18,14 @@ struct OwnershipMigrationFIFOTests {
                 try fixture.replaceRegularLeafWithFIFO(at: path)
             }
         )
-        let snapshot = try system.inspectHomebrewOwnership()
+        let inspection = try system.inspectBoundHomebrewOwnership()
         let probe = OwnershipMigrationFIFOProbe()
         let operation = Task.detached {
             let result = Result {
-                try system.applyBrewMDMHomebrewOwnership(from: snapshot)
+                try system.applyBrewMDMHomebrewOwnership(
+                    from: inspection.snapshot,
+                    expectedPrefixIdentity: inspection.prefixIdentity
+                )
             }
             probe.finish(result)
         }

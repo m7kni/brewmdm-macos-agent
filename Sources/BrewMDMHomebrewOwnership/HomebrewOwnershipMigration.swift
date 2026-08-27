@@ -1,3 +1,5 @@
+import Foundation
+
 package enum HomebrewOwnershipEntryKind: Equatable, Sendable {
     case directory
     case regularFile
@@ -12,6 +14,16 @@ package struct HomebrewOwnershipStableIdentity: Equatable, Sendable {
     package init(deviceID: UInt64, inode: UInt64) {
         self.deviceID = deviceID
         self.inode = inode
+    }
+}
+
+package struct HomebrewOwnershipPrefixIdentity: Equatable, Sendable {
+    package let stableIdentity: HomebrewOwnershipStableIdentity
+    package let volumeUUID: UUID
+
+    package init(stableIdentity: HomebrewOwnershipStableIdentity, volumeUUID: UUID) {
+        self.stableIdentity = stableIdentity
+        self.volumeUUID = volumeUUID
     }
 }
 
@@ -51,6 +63,21 @@ package struct HomebrewOwnershipSnapshot: Equatable, Sendable {
     }
 }
 
+/// A prefix traversal and its descriptor-bound root provenance. Production
+/// callers must obtain both values from one no-follow root descriptor.
+package struct HomebrewOwnershipInspection: Equatable, Sendable {
+    package let snapshot: HomebrewOwnershipSnapshot
+    package let prefixIdentity: HomebrewOwnershipPrefixIdentity
+
+    package init(
+        snapshot: HomebrewOwnershipSnapshot,
+        prefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) {
+        self.snapshot = snapshot
+        self.prefixIdentity = prefixIdentity
+    }
+}
+
 package enum HomebrewOwnershipMigrationOutcome: Equatable, Sendable {
     case migrated
     case alreadyMigrated
@@ -69,8 +96,40 @@ package enum HomebrewOwnershipMigrationError: Error, Equatable, Sendable {
 /// An adapter can only inspect, apply, or restore the `/opt/homebrew` plan.
 package protocol HomebrewOwnershipMigrationSystem: Sendable {
     func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot
+    func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection
     func applyBrewMDMHomebrewOwnership(from snapshot: HomebrewOwnershipSnapshot) throws
     func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws
+    func applyBrewMDMHomebrewOwnership(
+        from snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) throws
+    func restoreHomebrewOwnership(
+        _ snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) throws
+}
+
+package extension HomebrewOwnershipMigrationSystem {
+    func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection {
+        // A conformer must opt into this stronger operation. Composing the
+        // legacy snapshot read with a second identity read would reintroduce
+        // the substitution window this boundary closes.
+        throw HomebrewOwnershipMigrationError.preflightFailed
+    }
+
+    func applyBrewMDMHomebrewOwnership(
+        from snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity _: HomebrewOwnershipPrefixIdentity
+    ) throws {
+        try applyBrewMDMHomebrewOwnership(from: snapshot)
+    }
+
+    func restoreHomebrewOwnership(
+        _ snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity _: HomebrewOwnershipPrefixIdentity
+    ) throws {
+        try restoreHomebrewOwnership(snapshot)
+    }
 }
 
 package struct HomebrewOwnershipMigration: Sendable {
@@ -84,7 +143,9 @@ package struct HomebrewOwnershipMigration: Sendable {
         self.system = system
     }
 
-    package func migrate() throws -> HomebrewOwnershipMigrationOutcome {
+    package func migrate(
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity? = nil
+    ) throws -> HomebrewOwnershipMigrationOutcome {
         let before = try preflight()
         if isMigrated(before) {
             let readback = try readBack()
@@ -95,9 +156,20 @@ package struct HomebrewOwnershipMigration: Sendable {
         }
 
         do {
-            try system.applyBrewMDMHomebrewOwnership(from: before)
+            if let expectedPrefixIdentity {
+                try system.applyBrewMDMHomebrewOwnership(
+                    from: before,
+                    expectedPrefixIdentity: expectedPrefixIdentity
+                )
+            } else {
+                try system.applyBrewMDMHomebrewOwnership(from: before)
+            }
+        } catch HomebrewOwnershipMigrationError.preflightFailed {
+            // Descriptor-bound identity rejection occurs before any fchown,
+            // so there is no ownership mutation to roll back.
+            throw HomebrewOwnershipMigrationError.preflightFailed
         } catch {
-            try rollback(to: before)
+            try rollback(to: before, expectedPrefixIdentity: expectedPrefixIdentity)
             throw HomebrewOwnershipMigrationError.applyFailed
         }
 
@@ -108,7 +180,7 @@ package struct HomebrewOwnershipMigration: Sendable {
             }
             return .migrated
         } catch {
-            try rollback(to: before)
+            try rollback(to: before, expectedPrefixIdentity: expectedPrefixIdentity)
             throw HomebrewOwnershipMigrationError.readbackFailed
         }
     }
@@ -140,9 +212,19 @@ package struct HomebrewOwnershipMigration: Sendable {
         }
     }
 
-    private func rollback(to before: HomebrewOwnershipSnapshot) throws {
+    private func rollback(
+        to before: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity?
+    ) throws {
         do {
-            try system.restoreHomebrewOwnership(before)
+            if let expectedPrefixIdentity {
+                try system.restoreHomebrewOwnership(
+                    before,
+                    expectedPrefixIdentity: expectedPrefixIdentity
+                )
+            } else {
+                try system.restoreHomebrewOwnership(before)
+            }
             let restored = try readBack()
             guard restored == before else {
                 throw HomebrewOwnershipMigrationError.rollbackFailed

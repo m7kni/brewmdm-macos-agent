@@ -21,6 +21,60 @@ struct BrewMDMInstallStateStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
     }
 
+    @Test("reads v1 device-and-inode provenance as a legacy record awaiting upgrade")
+    func readsLegacyRecordWithoutVolumeUUID() throws {
+        let fixture = try InstallStateFixture()
+        let state = fixture.state()
+        try fixture.writeLegacy(state)
+
+        let decoded = try fixture.store().read()
+        #expect(decoded.createdAccount == state.createdAccount)
+        #expect(decoded.ownership.entries.map(\.path) == state.ownership.entries.map(\.path))
+        #expect(decoded.ownership.entries.map(\.kind) == state.ownership.entries.map(\.kind))
+        #expect(decoded.ownership.entries.map(\.ownerID) == state.ownership.entries.map(\.ownerID))
+        #expect(decoded.ownership.entries.map(\.groupID) == state.ownership.entries.map(\.groupID))
+        #expect(decoded.ownership.entries.map(\.stableIdentity) == state.ownership.entries.map(\.stableIdentity))
+        #expect(decoded.prefixVolumeUUID == nil)
+    }
+
+    @Test("rejects a legacy snapshot containing an outside-prefix entry")
+    func rejectsLegacyOutsidePrefixSnapshot() throws {
+        let fixture = try InstallStateFixture()
+        let state = fixture.state().replacingOwnership(
+            entries: fixture.state().ownership.entries + [
+                .init(
+                    path: "/private/tmp/substitution",
+                    kind: .regularFile,
+                    owner: "installer",
+                    group: "staff",
+                    ownerID: UInt32(geteuid()),
+                    groupID: UInt32(getegid()),
+                    stableIdentity: .init(deviceID: 1, inode: 99)
+                ),
+            ]
+        )
+        try fixture.writeLegacy(state)
+
+        #expect(throws: BrewMDMInstallStateError.corrupt) {
+            _ = try fixture.store().read()
+        }
+    }
+
+    @Test("rejects a legacy snapshot missing the brew executable")
+    func rejectsLegacySnapshotMissingBrew() throws {
+        let fixture = try InstallStateFixture()
+        let state = fixture.state().replacingOwnership(
+            entries: fixture.state().ownership.entries.filter {
+                $0.path != "/opt/homebrew/bin/brew"
+            }
+        )
+        try fixture.writeLegacy(state)
+
+        #expect(throws: BrewMDMInstallStateError.corrupt) {
+            _ = try fixture.store().read()
+        }
+    }
+
     @Test(arguments: [InstallStateMutation.corrupt, .trailing, .unknownVersion, .duplicateEntry])
     func rejectsMalformedCodecData(_ mutation: InstallStateMutation) throws {
         let fixture = try InstallStateFixture()
@@ -209,6 +263,16 @@ struct BrewMDMInstallStateStoreTests {
     }
 }
 
+private extension BrewMDMInstallState {
+    func replacingOwnership(entries: [HomebrewOwnershipEntry]) -> BrewMDMInstallState {
+        BrewMDMInstallState(
+            createdAccount: createdAccount,
+            ownership: .init(entries: entries),
+            prefixVolumeUUID: prefixVolumeUUID
+        )
+    }
+}
+
 enum InstallStateMutation: CaseIterable {
     case corrupt
     case trailing
@@ -224,10 +288,10 @@ enum InstallStateMutation: CaseIterable {
         case .unknownVersion:
             data[4] = 0xFF
         case .duplicateEntry:
-            let headerLength = 10
+            let headerLength = 26
             guard data.count > headerLength else { throw FixtureError.invalidCodecData }
             let entry = data[headerLength...]
-            data.replaceSubrange(6..<10, with: [0, 0, 0, 2])
+            data.replaceSubrange(22..<26, with: [0, 0, 0, 2])
             data.append(contentsOf: entry)
         }
     }
@@ -273,7 +337,16 @@ private final class InstallStateFixture: @unchecked Sendable {
             createdAccount: createdAccount,
             ownership: HomebrewOwnershipSnapshot(entries: [
                 HomebrewOwnershipEntry(
-                    path: "/opt/homebrew/\(suffix)",
+                    path: "/opt/homebrew",
+                    kind: .directory,
+                    owner: "installer",
+                    group: "staff",
+                    ownerID: UInt32(geteuid()),
+                    groupID: UInt32(getegid()),
+                    stableIdentity: .init(deviceID: 1, inode: 1)
+                ),
+                HomebrewOwnershipEntry(
+                    path: "/opt/homebrew/bin/brew",
                     kind: .regularFile,
                     owner: "installer",
                     group: "staff",
@@ -281,8 +354,40 @@ private final class InstallStateFixture: @unchecked Sendable {
                     groupID: UInt32(getegid()),
                     stableIdentity: .init(deviceID: 1, inode: 2)
                 ),
-            ])
+                HomebrewOwnershipEntry(
+                    path: "/opt/homebrew/\(suffix)",
+                    kind: .regularFile,
+                    owner: "installer",
+                    group: "staff",
+                    ownerID: UInt32(geteuid()),
+                    groupID: UInt32(getegid()),
+                    stableIdentity: .init(deviceID: 1, inode: 3)
+                ),
+            ]),
+            prefixVolumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
         )
+    }
+
+    func writeLegacy(_ state: BrewMDMInstallState) throws {
+        var data = Data([0x42, 0x4D, 0x49, 0x53, 0x01, state.createdAccount ? 1 : 0])
+        append(UInt32(state.ownership.entries.count), to: &data)
+        for entry in state.ownership.entries {
+            guard let ownerID = entry.ownerID,
+                  let groupID = entry.groupID,
+                  let identity = entry.stableIdentity,
+                  let kind = legacyKindCode(entry.kind)
+            else { throw FixtureError.invalidCodecData }
+            let path = Data(entry.path.utf8)
+            data.append(kind)
+            append(ownerID, to: &data)
+            append(groupID, to: &data)
+            append(identity.deviceID, to: &data)
+            append(identity.inode, to: &data)
+            append(UInt32(path.count), to: &data)
+            data.append(path)
+        }
+        try data.write(to: stateURL)
+        try secureStateFile()
     }
 
     func systemCalls(
@@ -303,5 +408,19 @@ private final class InstallStateFixture: @unchecked Sendable {
 
     func secureStateFile(_ url: URL? = nil) throws {
         guard chmod((url ?? stateURL).path, S_IRUSR | S_IWUSR) == 0 else { throw POSIXError(.EPERM) }
+    }
+
+    private func legacyKindCode(_ kind: HomebrewOwnershipEntryKind) -> UInt8? {
+        switch kind {
+        case .directory: 1
+        case .regularFile: 2
+        case .symbolicLink: 3
+        case .other: nil
+        }
+    }
+
+    private func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+        var value = value.bigEndian
+        withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
     }
 }

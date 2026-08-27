@@ -33,9 +33,187 @@ struct BrewMDMInstallLifecycleTests {
         #expect(throws: BrewMDMHomebrewOwnershipRestorationPlanError.unsafeSnapshot) {
             try BrewMDMHomebrewOwnershipRestorationPlan.make(
                 original: original,
-                current: current
+                current: current,
+                recordedPrefixVolumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)),
+                currentPrefixVolumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
             )
         }
+    }
+
+    @Test("uninstall accepts a rebooted Homebrew volume with the recorded root inode")
+    func restorationAcceptsRootDeviceDriftWithMatchingInode() throws {
+        let original = BrewMDMInstallState.fixture(createdAccount: true).ownership
+        let current = HomebrewOwnershipSnapshot(entries: original.entries.map { entry in
+            HomebrewOwnershipEntry(
+                path: entry.path,
+                kind: entry.kind,
+                owner: "brewmdm",
+                group: "brewmdm",
+                ownerID: 502,
+                groupID: 702,
+                stableIdentity: entry.stableIdentity.map {
+                    .init(deviceID: $0.deviceID + 1, inode: $0.inode)
+                }
+            )
+        })
+
+        let restoration = try BrewMDMHomebrewOwnershipRestorationPlan.make(
+            original: original,
+            current: current,
+            recordedPrefixVolumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)),
+            currentPrefixVolumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+        )
+
+        #expect(restoration.entries.allSatisfy {
+            $0.ownerID == 501 && $0.groupID == 20
+        })
+    }
+
+    @Test("a legacy device-and-inode record upgrades once after reboot device drift")
+    func legacyRecordUpgradesOnceAfterDeviceDrift() throws {
+        let volumeUUID = UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: nil
+        ))
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(),
+            ownershipSystem: LifecycleOwnershipSystemFixture(
+                stableDeviceID: 2,
+                boundVolumeUUID: volumeUUID
+            ),
+            stateStore: state
+        )
+
+        try lifecycle.install()
+        #expect(try state.read().prefixVolumeUUID == volumeUUID)
+        #expect(state.writeCalls == 1)
+
+        try lifecycle.install()
+        #expect(state.writeCalls == 1)
+    }
+
+    @Test("a recorded inode cannot authorize a different volume UUID")
+    func recordedInodeRefusesDifferentVolumeUUID() {
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+        ))
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(),
+            ownershipSystem: LifecycleOwnershipSystemFixture(
+                stableDeviceID: 2,
+                boundVolumeUUID: UUID(uuid: (16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1))
+            ),
+            stateStore: state
+        )
+
+        #expect(throws: BrewMDMInstallLifecycleError.recordedPrefixIdentityMismatch) {
+            try lifecycle.install()
+        }
+        #expect(state.writeCalls == 0)
+    }
+
+    @Test("a split-point substitution rejects every installer mutation before account creation")
+    func splitPointSubstitutionRejectsEveryMutation() {
+        let service = LifecycleServiceSystemFixture()
+        let ownership = LifecycleOwnershipSystemFixture(boundIdentityStableDeviceID: 2)
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: nil
+        ))
+        let shim = ShimFixture()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state,
+            commandPathShim: shim
+        )
+
+        #expect(throws: BrewMDMInstallLifecycleError.recordedPrefixIdentityMismatch) {
+            try lifecycle.install()
+        }
+        #expect(state.writeCalls == 0)
+        #expect(ownership.applyCalls == 0)
+        #expect(service.createCalls == 0)
+        #expect(service.removalCalls == 0)
+        #expect(shim.events.isEmpty)
+    }
+
+    @Test("first install rejects a bound-inspection failure before creating an absent account")
+    func firstInstallBoundInspectionFailurePrecedesAccountCreation() {
+        let service = LifecycleServiceSystemFixture(initialState: .absent)
+        let ownership = LifecycleOwnershipSystemFixture(
+            initiallyMigrated: false,
+            stableDeviceID: 2,
+            boundInspectionFails: true
+        )
+        let state = LifecycleStateStoreFixture(state: nil)
+        let shim = ShimFixture()
+
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state,
+                commandPathShim: shim
+            ).install()
+        }
+        #expect(service.createCalls == 0)
+        #expect(service.removalCalls == 0)
+        #expect(ownership.applyCalls == 0)
+        #expect(state.writeCalls == 0)
+        #expect(shim.events.isEmpty)
+    }
+
+    @Test("mutation descriptor rejects a post-attestation substitution without mutation")
+    func mutationDescriptorRejectsPostAttestationSubstitution() {
+        let service = LifecycleServiceSystemFixture()
+        let ownership = LifecycleOwnershipSystemFixture(
+            initiallyMigrated: false,
+            mutationStableDeviceID: 2
+        )
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        ))
+        let shim = ShimFixture()
+
+        #expect(throws: Error.self) {
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state,
+                commandPathShim: shim
+            ).install()
+        }
+        #expect(service.createCalls == 0)
+        #expect(service.removalCalls == 0)
+        #expect(ownership.applyCalls == 0)
+        #expect(state.writeCalls == 0)
+        #expect(shim.events.isEmpty)
+    }
+
+    @Test("uninstall plans restoration before mutating the command shim")
+    func uninstallRestorationRejectionLeavesShimUntouched() {
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            ownerID: 702,
+            groupID: 703,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        ))
+        let shim = ShimFixture()
+
+        #expect(throws: BrewMDMHomebrewOwnershipRestorationPlanError.unsafeSnapshot) {
+            try BrewMDMInstallLifecycle(
+                serviceSystem: LifecycleServiceSystemFixture(),
+                ownershipSystem: LifecycleOwnershipSystemFixture(),
+                stateStore: state,
+                commandPathShim: shim
+            ).uninstall()
+        }
+        #expect(shim.events.isEmpty)
+        #expect(state.writeCalls == 0)
     }
 
     @Test("reinstall remigrates ownership after account removal interrupted uninstall")
@@ -239,6 +417,7 @@ struct BrewMDMInstallLifecycleTests {
         ).install()
 
         #expect(try state.read().createdAccount)
+        #expect(try state.read().prefixVolumeUUID != nil)
         #expect(service.createCalls == 1)
         #expect(ownership.applyCalls == 0)
     }
@@ -1310,18 +1489,55 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
     private let includesPostMigrationEntry: Bool
     private let addsEntryAfterRestore: Bool
     private let resolvesNamesAfterRestore: Bool
+    private let stableDeviceID: UInt64
+    private let mutationStableDeviceID: UInt64?
+    private let boundIdentityStableDeviceID: UInt64?
+    private let boundVolumeUUID: UUID
+    private let boundInspectionFails: Bool
     private var currentOverride: HomebrewOwnershipSnapshot?
 
     init(
         initiallyMigrated: Bool = true,
         includesPostMigrationEntry: Bool = false,
         addsEntryAfterRestore: Bool = false,
-        resolvesNamesAfterRestore: Bool = false
+        resolvesNamesAfterRestore: Bool = false,
+        stableDeviceID: UInt64 = 1,
+        mutationStableDeviceID: UInt64? = nil,
+        boundIdentityStableDeviceID: UInt64? = nil,
+        boundVolumeUUID: UUID = UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)),
+        boundInspectionFails: Bool = false
     ) {
         isMigrated = initiallyMigrated
         self.includesPostMigrationEntry = includesPostMigrationEntry
         self.addsEntryAfterRestore = addsEntryAfterRestore
         self.resolvesNamesAfterRestore = resolvesNamesAfterRestore
+        self.stableDeviceID = stableDeviceID
+        self.mutationStableDeviceID = mutationStableDeviceID
+        self.boundIdentityStableDeviceID = boundIdentityStableDeviceID
+        self.boundVolumeUUID = boundVolumeUUID
+        self.boundInspectionFails = boundInspectionFails
+    }
+
+    static let prefixVolumeUUID = UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+
+    func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection {
+        if boundInspectionFails {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        let snapshot = try inspectHomebrewOwnership()
+        guard let rootIdentity = snapshot.entries.first(where: { $0.path == "/opt/homebrew" })?.stableIdentity else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        return .init(
+            snapshot: snapshot,
+            prefixIdentity: .init(
+                stableIdentity: .init(
+                    deviceID: boundIdentityStableDeviceID ?? rootIdentity.deviceID,
+                    inode: rootIdentity.inode
+                ),
+                volumeUUID: boundVolumeUUID
+            )
+        )
     }
 
     func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
@@ -1336,7 +1552,9 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
                 group: group,
                 ownerID: isMigrated ? 702 : $0.ownerID,
                 groupID: isMigrated ? 703 : $0.groupID,
-                stableIdentity: $0.stableIdentity
+                stableIdentity: $0.stableIdentity.map {
+                    .init(deviceID: stableDeviceID, inode: $0.inode)
+                }
             )
         }
         if includesPostMigrationEntry {
@@ -1347,7 +1565,7 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
                 group: group,
                 ownerID: isMigrated ? 702 : 501,
                 groupID: isMigrated ? 703 : 20,
-                stableIdentity: .init(deviceID: 1, inode: 3)
+                stableIdentity: .init(deviceID: stableDeviceID, inode: 3)
             ))
         }
         return .init(entries: entries)
@@ -1357,6 +1575,18 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
         applyCalls += 1
         isMigrated = true
         currentOverride = nil
+    }
+
+    func applyBrewMDMHomebrewOwnership(
+        from snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) throws {
+        if let mutationStableDeviceID,
+           expectedPrefixIdentity.stableIdentity.deviceID != mutationStableDeviceID
+        {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        try applyBrewMDMHomebrewOwnership(from: snapshot)
     }
 
     func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws {
@@ -1386,11 +1616,24 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
         }
         currentOverride = .init(entries: entries)
     }
+
+    func restoreHomebrewOwnership(
+        _ snapshot: HomebrewOwnershipSnapshot,
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity
+    ) throws {
+        if let mutationStableDeviceID,
+           expectedPrefixIdentity.stableIdentity.deviceID != mutationStableDeviceID
+        {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        try restoreHomebrewOwnership(snapshot)
+    }
 }
 
 private final class LifecycleStateStoreFixture: BrewMDMInstallStateStoring, @unchecked Sendable {
     private var state: BrewMDMInstallState?
     var isAbsent: Bool { state == nil }
+    private(set) var writeCalls = 0
 
     init(state: BrewMDMInstallState?) { self.state = state }
 
@@ -1399,7 +1642,10 @@ private final class LifecycleStateStoreFixture: BrewMDMInstallStateStoring, @unc
         return state
     }
 
-    func write(_ state: BrewMDMInstallState) throws { self.state = state }
+    func write(_ state: BrewMDMInstallState) throws {
+        writeCalls += 1
+        self.state = state
+    }
     func remove() throws { state = nil }
     func withExclusiveOperation<Result>(_ body: () throws -> Result) throws -> Result { try body() }
 }
@@ -1408,7 +1654,8 @@ private extension BrewMDMInstallState {
     static func fixture(
         createdAccount: Bool,
         ownerID: UInt32 = 501,
-        groupID: UInt32 = 20
+        groupID: UInt32 = 20,
+        prefixVolumeUUID: UUID? = nil
     ) -> Self {
         .init(
             createdAccount: createdAccount,
@@ -1431,7 +1678,8 @@ private extension BrewMDMInstallState {
                     groupID: groupID,
                     stableIdentity: .init(deviceID: 1, inode: 2)
                 ),
-            ])
+            ]),
+            prefixVolumeUUID: prefixVolumeUUID
         )
     }
 }

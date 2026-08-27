@@ -31,6 +31,10 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case commandPathShimUninstall = "command-path-shim-uninstall"
 }
 
+package enum BrewMDMInstallLifecycleError: Error, Equatable, Sendable {
+    case recordedPrefixIdentityMismatch
+}
+
 package enum BrewCommandPathShimStatus: String, Equatable, Sendable {
     case available
     case externalManagerPresent = "external-manager-present"
@@ -1283,7 +1287,9 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
 
     package static func make(
         original: HomebrewOwnershipSnapshot,
-        current: HomebrewOwnershipSnapshot
+        current: HomebrewOwnershipSnapshot,
+        recordedPrefixVolumeUUID: UUID,
+        currentPrefixVolumeUUID: UUID
     ) throws -> HomebrewOwnershipSnapshot {
         let originalByPath = try index(original)
         let currentByPath = try index(current)
@@ -1291,7 +1297,10 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
               let currentRoot = currentByPath[prefix],
               originalRoot.kind == .directory,
               currentRoot.kind == .directory,
-              originalRoot.stableIdentity == currentRoot.stableIdentity,
+              let originalRootIdentity = originalRoot.stableIdentity,
+              let currentRootIdentity = currentRoot.stableIdentity,
+              recordedPrefixVolumeUUID == currentPrefixVolumeUUID,
+              originalRootIdentity.inode == currentRootIdentity.inode,
               currentByPath[brewExecutable]?.kind == .regularFile,
               let fallbackOwnerID = originalRoot.ownerID,
               let fallbackGroupID = originalRoot.groupID
@@ -1320,7 +1329,7 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
         let entries = try current.entries.map { currentEntry in
             let originalEntry = originalByPath[currentEntry.path]
             let retainsOriginalIdentity = originalEntry?.kind == currentEntry.kind
-                && originalEntry?.stableIdentity == currentEntry.stableIdentity
+                && originalEntry?.stableIdentity?.inode == currentEntry.stableIdentity?.inode
             let ownerSource = if retainsOriginalIdentity, let originalEntry {
                 originalEntry
             } else {
@@ -1525,30 +1534,40 @@ package struct BrewMDMInstallLifecycle: Sendable {
             return
         }
 
+        // Bind the full ownership traversal and all three identity values
+        // through one descriptor before any installer mutation.
+        stageRecorder.record(.homebrewOwnershipInspection)
+        let original = try ownershipSystem.inspectBoundHomebrewOwnership()
+        try validateCurrentPrefixIdentity(original)
         stageRecorder.record(.serviceAccountEnsure)
         let accountOutcome = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
-        let originalOwnership: HomebrewOwnershipSnapshot
+        stageRecorder.record(.homebrewOwnershipMigration)
         do {
-            stageRecorder.record(.homebrewOwnershipInspection)
-            originalOwnership = try ownershipSystem.inspectHomebrewOwnership()
-        } catch {
-            if accountOutcome == .created {
+            _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate(
+                expectedPrefixIdentity: original.prefixIdentity
+            )
+        } catch let operationError {
+            if accountOutcome == .created,
+               (operationError as? HomebrewOwnershipMigrationError) != .rollbackFailed
+            {
                 stageRecorder.record(.serviceAccountRemoval)
                 try serviceSystem.removeBrewMDMServiceAccountIfExact()
             }
-            throw error
+            throw operationError
         }
         do {
-            stageRecorder.record(.homebrewOwnershipMigration)
-            _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate()
             stageRecorder.record(.stateWrite)
             try stateStore.write(.init(
                 createdAccount: accountOutcome == .created,
-                ownership: originalOwnership
+                ownership: original.snapshot,
+                prefixVolumeUUID: original.prefixIdentity.volumeUUID
             ))
         } catch let operationError {
             stageRecorder.record(.installRollback)
-            try ownershipSystem.restoreHomebrewOwnership(originalOwnership)
+            try ownershipSystem.restoreHomebrewOwnership(
+                original.snapshot,
+                expectedPrefixIdentity: original.prefixIdentity
+            )
             if accountOutcome == .created {
                 stageRecorder.record(.serviceAccountRemoval)
                 try serviceSystem.removeBrewMDMServiceAccountIfExact()
@@ -1575,15 +1594,17 @@ package struct BrewMDMInstallLifecycle: Sendable {
     }
 
     private func reconcileRecordedInstall(_ state: BrewMDMInstallState) throws {
+        stageRecorder.record(.homebrewOwnershipInspection)
+        let current = try ownershipSystem.inspectBoundHomebrewOwnership()
+        let verifiedPrefix = try validateRecordedPrefixIdentity(state, current: current)
+        let recordedState = verifiedPrefix.state
         stageRecorder.record(.serviceAccountInspection)
         let accountState = try serviceSystem.inspectBrewMDMServiceAccount()
         if accountState == .exact {
-            stageRecorder.record(.homebrewOwnershipInspection)
-            let current = try ownershipSystem.inspectHomebrewOwnership()
-            if installationIsConverged(current) { return }
+            if installationIsConverged(current.snapshot) { return }
         }
         if accountState == .teardownInProgress {
-            guard state.createdAccount else {
+            guard recordedState.createdAccount else {
                 throw BrewMDMServiceAccountLifecycleError.conflictingAccount
             }
             stageRecorder.record(.serviceAccountRemoval)
@@ -1592,28 +1613,40 @@ package struct BrewMDMInstallLifecycle: Sendable {
 
         stageRecorder.record(.serviceAccountEnsure)
         let accountOutcome = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
-        if accountOutcome == .created, !state.createdAccount {
+        if accountOutcome == .created, !recordedState.createdAccount {
             stageRecorder.record(.stateWrite)
-            try stateStore.write(.init(createdAccount: true, ownership: state.ownership))
+            try stateStore.write(.init(
+                createdAccount: true,
+                ownership: recordedState.ownership,
+                prefixVolumeUUID: recordedState.prefixVolumeUUID
+            ))
         }
         stageRecorder.record(.homebrewOwnershipMigration)
-        _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate()
+        _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate(
+            expectedPrefixIdentity: verifiedPrefix.currentIdentity
+        )
     }
 
     private func uninstallLocked() throws {
         stageRecorder.record(.stateRead)
         let state = try stateStore.read()
-        stageRecorder.record(.commandPathShimUninstall)
-        try commandPathShimFactory().uninstallToTombstone()
         stageRecorder.record(.homebrewOwnershipInspection)
-        let currentOwnership = try ownershipSystem.inspectHomebrewOwnership()
+        let current = try ownershipSystem.inspectBoundHomebrewOwnership()
+        let verifiedPrefix = try validateRecordedPrefixIdentity(state, current: current)
         stageRecorder.record(.homebrewOwnershipRestorationPlanning)
         let restoration = try BrewMDMHomebrewOwnershipRestorationPlan.make(
-            original: state.ownership,
-            current: currentOwnership
+            original: verifiedPrefix.state.ownership,
+            current: current.snapshot,
+            recordedPrefixVolumeUUID: verifiedPrefix.state.prefixVolumeUUID!,
+            currentPrefixVolumeUUID: verifiedPrefix.currentIdentity.volumeUUID
         )
+        stageRecorder.record(.commandPathShimUninstall)
+        try commandPathShimFactory().uninstallToTombstone()
         stageRecorder.record(.homebrewOwnershipRestoration)
-        try ownershipSystem.restoreHomebrewOwnership(restoration)
+        try ownershipSystem.restoreHomebrewOwnership(
+            restoration,
+            expectedPrefixIdentity: verifiedPrefix.currentIdentity
+        )
         stageRecorder.record(.homebrewOwnershipRestorationReadback)
         let restoredOwnership: HomebrewOwnershipSnapshot
         do {
@@ -1635,6 +1668,48 @@ package struct BrewMDMInstallLifecycle: Sendable {
         try deviceIdentityKeyRemover.removeDeviceIdentityKeyIfPresent()
         stageRecorder.record(.stateRemoval)
         try stateStore.remove()
+    }
+
+    private func validateRecordedPrefixIdentity(
+        _ state: BrewMDMInstallState,
+        current: HomebrewOwnershipInspection
+    ) throws -> (state: BrewMDMInstallState, currentIdentity: HomebrewOwnershipPrefixIdentity) {
+        try state.validateFixedPrefixSnapshot()
+        let recordedRoot = state.ownership.entries.first { $0.path == Self.prefix }
+        guard recordedRoot?.kind == .directory,
+              let recordedInode = recordedRoot?.stableIdentity?.inode,
+              recordedInode == current.prefixIdentity.stableIdentity.inode
+        else {
+            throw BrewMDMInstallLifecycleError.recordedPrefixIdentityMismatch
+        }
+
+        try validateCurrentPrefixIdentity(current)
+        if let recordedVolumeUUID = state.prefixVolumeUUID {
+            guard recordedVolumeUUID == current.prefixIdentity.volumeUUID else {
+                throw BrewMDMInstallLifecycleError.recordedPrefixIdentityMismatch
+            }
+            return (state, current.prefixIdentity)
+        }
+
+        let upgraded = BrewMDMInstallState(
+            createdAccount: state.createdAccount,
+            ownership: state.ownership,
+            prefixVolumeUUID: current.prefixIdentity.volumeUUID
+        )
+        stageRecorder.record(.stateWrite)
+        try stateStore.write(upgraded)
+        return (upgraded, current.prefixIdentity)
+    }
+
+    private func validateCurrentPrefixIdentity(
+        _ inspection: HomebrewOwnershipInspection
+    ) throws {
+        guard let root = inspection.snapshot.entries.first(where: { $0.path == Self.prefix }),
+              root.kind == .directory,
+              root.stableIdentity == inspection.prefixIdentity.stableIdentity
+        else {
+            throw BrewMDMInstallLifecycleError.recordedPrefixIdentityMismatch
+        }
     }
 
     private func installationIsConverged(_ snapshot: HomebrewOwnershipSnapshot) -> Bool {
