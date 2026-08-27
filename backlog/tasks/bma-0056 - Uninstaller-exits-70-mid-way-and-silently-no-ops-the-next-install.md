@@ -4,7 +4,7 @@ title: Uninstaller exits 70 mid-way and silently no-ops the next install
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 07:09'
+updated_date: '2026-08-27 07:47'
 labels:
   - installer
 milestone: m-3
@@ -47,6 +47,8 @@ The exit-70 RED is proven: after reboot, APFS changed `st_dev` while the recorde
 Disposition: Parked; the two-file repair remains unstaged and must not land or enter Release A. Resume by designing a backwards-compatible install-state revision that records and validates a reboot-stable volume identity, migrates existing recorded installs without weakening custody, rejects equal-inode/different-volume substitutions, and preserves replacement/new-entry restoration semantics. Obtain a fresh review, full `Scripts/check.sh`, exact-head CI, then cut the authorised Release A and repeat the live uninstall/reinstall proof.
 
 Wave 70 endpoint recovery after the blocked repair: macos26 retained the 0.3.38 receipt, install state, service account and Homebrew. Readback found the fixed service account had drifted to NFSHomeDirectory /private/var/db/brewmdm; the narrow reversible correction restored /var/db/brewmdm and the already-installed lifecycle exited 0, recreating the exact runtime directory, socket and paths entry. No account, group, home, binding or install-state deletion occurred. This recovery does not authorize the inode-only source patch or Release A; resume remains the backwards-compatible reboot-stable volume-identity design and fresh review described above.
+
+Post-wave-70 (assistant, 2026-08-27): the two-file inode-only patch left unstaged at a618ade is now preserved as stash 044ea317d18227765c7e8e32702a996563f1a6d6 (message 'BMA-0056 inode-only restoration patch') so a checkout cannot sweep it; apply by SHA if the redesign wants its test scaffold. Recommended contract for the redesign (pending Rob's answer to wave-70 Q1): record a reboot-stable APFS volume identity alongside the inode — ATTR_VOL_UUID via getattrlist on the prefix root (statfs f_fsid and st_dev are both mount-order dependent and NOT stable) — and require volumeUUID+inode equality; for legacy install-state records that carry only deviceID+inode, accept an inode match ONCE while upgrading the record to carry the volume UUID inside the same lifecycle transaction, so the window in which an equal-inode different-volume substitution could pass is a single upgrade on an already-installed, root-owned prefix. Reject deviceID-only matching outright. Replacement/new-entry restoration semantics unchanged.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
