@@ -4,7 +4,7 @@ title: Blocking-process detection and deferral on the endpoint
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 06:49'
+updated_date: '2026-08-27 10:43'
 labels:
   - containment
   - ux
@@ -52,4 +52,10 @@ Wave 69 independent REVIEW verdict: BLOCK. Restrict terminal transitions to star
 Wave 70 D4 disposition — 2026-08-27
 
 The independent review of the exact upgrade-safety packet returned BLOCK. BMP-0020 records the unresolved findings. No protocol cut, generated binding, pin, endpoint implementation, release, or activation is authorised. Resume only after repairing the design and obtaining a fresh independent ALLOW.
+
+Wave 71 protocol cut boundary — 2026-08-27
+
+Fresh independent SECURITY/REVIEW verdict: ALLOW for the frozen design snapshot (SHA-256 db350715a9abb2d0b79d249bac310d8f576c39e3e717c32fd7a27fa3fef53563). BMP-0020 cut protocol revision 11ca2d8c9252a1fa377504d18c7eb718a8307efc. The seam permits optional upgradeSafety fields and freezes the endpoint state/report contracts, but Wave 71 lands no endpoint detector, producer, reader implementation, notification UX, release, activation, process interaction, or live deferral proof for this task. Existing v2 production emits no upgradeSafety member after the cut. Consumer repin evidence is compilation/conformance only, not proof that the endpoint reads or enforces the seam.
+
+Implementation resume boundary: coordinate with BMC-0095 so every target reader is capability-gated before any producer emits upgradeSafety, or cut a later revision that safely coordinates rollout. Then implement detection/deferral and reporting against 11ca2d8c9252a1fa377504d18c7eb718a8307efc (or that successor), preserve the existing containment and privilege boundaries, release to a lab endpoint, and prove defer, notification, deadline and convergence behavior live.
 <!-- SECTION:NOTES:END -->

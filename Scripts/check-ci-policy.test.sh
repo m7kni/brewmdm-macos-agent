@@ -45,11 +45,11 @@ perl -0pi -e 's/^  linux-neutral:\n.*?(?=^  installer:)//ms' "$temporary_root/ci
 expect_failure missing-linux-neutral-job "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/1b8999df67e7f45f3a2b829b042a6509a9a9949d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/11ca2d8c9252a1fa377504d18c7eb718a8307efc/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/5918583c2af48faa49faf180d95ed2aca39335af/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/0cac5ef7607f7639535d09a45e8d8a9f243dbac0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-agent-core-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -153,11 +153,11 @@ perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 10/$1 5/' "$t
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_AGENT_CORE_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/agent-core-5918583c2af48faa49faf180d95ed2aca39335af" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_AGENT_CORE_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/agent-core-0cac5ef7607f7639535d09a45e8d8a9f243dbac0" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
 expect_failure ci-only-agent-core-root "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/protocol-1b8999df67e7f45f3a2b829b042a6509a9a9949d" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/protocol-11ca2d8c9252a1fa377504d18c7eb718a8307efc" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
 expect_failure ci-only-protocol-root "$temporary_root/ci.yml"
 
 # A release-path regression must fail the policy job before CI allocates the
