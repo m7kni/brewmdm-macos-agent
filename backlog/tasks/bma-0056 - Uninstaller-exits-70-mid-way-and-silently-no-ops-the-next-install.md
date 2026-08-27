@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 20:17'
+updated_date: '2026-08-27 21:15'
 labels:
   - installer
 milestone: m-3
@@ -72,6 +72,18 @@ Frozen patch SHA-256: 76de17668be9a763c5db8c13eb73251a8b73f44336569fa59f3683da33
 Wave 72 release boundary, 2026-08-27: source landed at exact head 06d00f420a964ce795b8dacc6cd92bc4fe7566a1 after independent SECURITY attempt 2 ALLOW, CodeRabbit zero findings, full Scripts/check.sh pass, and exact-head CI 33110467681 success. Release A dispatches 33111185421 and 33111852569 each passed the workflow's complete repository gate, then failed before signing with curl exit 7 because the signing runner could not connect to openbao.saga-turtle.ts.net:443. Signing-material installation, package build, notarisation, and artifact upload were skipped on both; no package exists and floor 400 was not delivered. Both authorised dispatches are consumed. The uninstaller trap documentation now distinguishes packages through 0.3.38 from the unreleased 06d00f4 fix. AC1 and the repository DoD are proven; AC2/AC3 remain open. Exact resume: restore signing-runner connectivity to OpenBao, authorise a new release dispatch in a later wave, build this exact or a reviewed successor head, then run macos26 first through v1-to-v2 upgrade, full uninstall, safe/loud second attempt, reinstall, re-enrolment, socket and stage availability; touch macos27 only after macos26 passes.
 
 Documentation evidence: commit 0822b7d updates AGENTS.md to identify packages through 0.3.38 as carrying the old exit-70 trap, points to the BMA-0056 source fix at 06d00f4, and states that installed proof still awaits a signed release. The endpoint release ledger records both no-package dispatches. AC4 is proven; AC2/AC3 remain open.
+
+RELEASE BLOCKER DIAGNOSED AND CLEARED 2026-08-27 by the wave supervisor. The wave-72 report attributes both Release A failures to OpenBao connectivity; the real cause is narrower and is now fixed.
+
+NOT an OpenBao outage. OpenBao was up and unsealed throughout - read live afterwards: initialized true, sealed false, standby false, version 2.6.1, HTTP 200 from this Mac AND from mbp14.
+
+CAUSE: both dispatches landed on the macmini signing slot (run 33111185421 runner macmini-1-1787860530, run 33111852569 runner macmini-1-1787861279, Machine name 'macmini' in both logs), and macmini's Tailscale NETWORK EXTENSION had died - launchctl showed NetworkExtension.io.tailscale.ipn.macsys...network-extension with exit status -9, tailscale status listed only itself as offline with no peers, and the org runner registration stayed ONLINE the whole time because the GitHub runner needs only public internet. So the slot kept accepting signing jobs it structurally could not finish, and each attempt burned a full repository gate before failing at curl (7) to openbao.saga-turtle.ts.net:443.
+
+macmini's signing label is CORRECT and deliberate - BMA-0008 records Rob's AC3 decision that the mac minis should sign, macmini is at verified parity (_ghrunner uid 470, Apple G2 intermediate in the System keychain, byte-identical supervisor.sh) and it signed, notarised and stapled successfully on 2026-08-23 in run 32658684424. Do not remove that label.
+
+FIX APPLIED: brought the backend up on macmini preserving its existing prefs (never --reset, which would have discarded --accept-routes and the exit-node settings). Verified after: curl to https://openbao.saga-turtle.ts.net/v1/sys/health returns 200 from macmini in 24 ms, and macmini appears with peers from both ends. Prefs were intact throughout - ControlURL normal, no re-authentication needed, so this was a stuck service and not an expired node key.
+
+RESIDUAL RISK, unfixed and worth a task: nothing makes a signing slot stop advertising itself when it loses the tailnet, and nothing fails the release job fast when it lands on such a slot. A release dispatch is still a coin flip across three signing slots, and a slot that cannot reach OpenBao costs a full gate before saying so. See the new BMA task.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
