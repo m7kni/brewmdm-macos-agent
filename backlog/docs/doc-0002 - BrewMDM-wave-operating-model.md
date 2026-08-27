@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-27 07:48'
+updated_date: '2026-08-27 17:16'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `24b5690`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `3e37c32`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -640,6 +640,16 @@ rather than from a binding that points at dropped rows.
   browser proof. Before commissioning console lanes, establish the Owner browser session once and
   route every browser proof through that one session (serialise them), or sign in inside the lane
   and prove it with a 200 on an owner GET before starting.
+- **An SSO browser session cannot perform ANY fresh-gated mutation — by design, not a bug (wave 71,
+  re-derived from source).** Every mutation behind `auth.RequireFreshSessionCapability` with a
+  capability other than `ApproveDeviceEnrollment` — Brewfile create, operations create/cancel,
+  commands, vetted commands, device revoke, access mutate, mirror-assignment policy activate —
+  returns 403 to an OIDC session (`internal/authz/authz.go` `AllowsOIDCFreshAuthentication`).
+  Wave 71 burned a park on this as a suspected authorization bug. **For mutation proofs, establish
+  the ONE Owner browser session with the console's development-credential sign-in** (dev sessions
+  retain full fresh-credential capability rules, `internal/auth/capability_authority.go`); the
+  credential is read on the staging host and pasted via clipboard, never typed into a note. SSO
+  remains correct for reads and claim approval.
 - **`command_analytics_user_origin_statuses` is the live truth for the PATH shim's state**, per
   endpoint, refreshed every 300 s by the daemon. Read it before reasoning from the endpoint's
   marker file: wave 68's macos26 carried marker `available` while the daemon was reporting
