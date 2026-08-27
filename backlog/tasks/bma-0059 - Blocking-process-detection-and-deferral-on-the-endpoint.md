@@ -1,10 +1,10 @@
 ---
 id: BMA-0059
 title: Blocking-process detection and deferral on the endpoint
-status: In Progress
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 23:25'
+updated_date: '2026-08-27 06:49'
 labels:
   - containment
   - ux
@@ -48,4 +48,8 @@ Wave 69 Lane K owns only the reviewed design slice. No endpoint implementation, 
 Wave 69 design draft is brewmdm-control-plane/docs/design/upgrade-safety-policy-and-deferral-contract.md; exact Wave 70 schema/generated work is BMP-0020. No process-kill or new privilege authority is introduced. Live deferral and convergence remain unproven.
 
 Wave 69 independent REVIEW verdict: BLOCK. Restrict terminal transitions to started -> applied|failed, give deadline-blocked-detection-unavailable an outbound re-entry/supersession path, and clarify whether upgradeSafetyStates is an exact 13-state count or an upper bound before another review.
+
+Wave 70 D4 disposition — 2026-08-27
+
+The independent review of the exact upgrade-safety packet returned BLOCK. BMP-0020 records the unresolved findings. No protocol cut, generated binding, pin, endpoint implementation, release, or activation is authorised. Resume only after repairing the design and obtaining a fresh independent ALLOW.
 <!-- SECTION:NOTES:END -->

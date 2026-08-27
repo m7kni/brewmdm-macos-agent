@@ -1,7 +1,19 @@
 # Tap trust policy and endpoint contract
 
-Status: Wave 69 design freeze for BMC-0094 and BMA-0058. No schema, binding, pin, endpoint source,
+Status: Wave 70 SECURITY/REVIEW BLOCK for BMC-0094, BMA-0058 and BMP-0019. No schema, binding, pin, endpoint source,
 release, or host is changed by this document.
+
+The 2026-08-27 independent review found unresolved final-spawn trust binding, child write denial,
+omission/decommission semantics, shadow-conflict scope, row/state legality and aggregation, and numeric
+bounds. BMP-0019 records the full verdict and precise resume boundary.
+
+## Wave 69 BLOCK closure
+
+| Named gap | Frozen closure in this packet |
+| --- | --- |
+| direct-user mutation race around readback/untrust/subordinate restore | BrewMDM never opens or mutates a user trust store; one service-owned trust-only home makes revocation a single-store operation with no subordinate entries to restore |
+| exact report fields and remote handling contradicted each other | exact top-level and entry fields, required non-null remote provenance, digest preimage and conflict representation are frozen below |
+| multi-identity aggregation was undefined | entries key by `(identity, remote)`, include desired plus previously owned rows, sort canonically, and reduce to top-level state by the fixed precedence below |
 
 ## Decision and boundary
 
@@ -23,9 +35,17 @@ command trust. The daemon invokes only supported fixed no-shell `trust`, `untrus
 commands as `brewmdm`; no untrusted user can mutate the store. Because no subordinate entries exist,
 tap untrust is a complete scoped revocation and needs no unsafe preservation transaction.
 
-Launcher activation refuses with `user-config-shadow-conflict` when a supported user configuration
-needed by that invocation would be shadowed; Wave 70 must enumerate the exact supported config-file
-set before activation tests. It does not silently discard user configuration. New users inherit the
+This replaces, rather than repairs, the rejected journal/readback/untrust/restore design. External
+user trust stores are preserved byte-for-byte because BrewMDM never opens them. A command or test that
+mutates a user's store cannot evidence this contract. The managed store rejects any `Brewfile`,
+`services/<formula>.env`, `livecheck_watchlist.txt`, formula, cask, command or unrelated tap entry as
+`store-conflict`; it never tries to preserve that entry around `untrust`.
+
+Launcher activation refuses with `user-config-shadow-conflict` when rebinding
+`HOMEBREW_USER_CONFIG_HOME` would shadow any current supported user configuration: `Brewfile`,
+`services/<formula>.env`, or `livecheck_watchlist.txt`. The user's `trust.json` is deliberately
+replaced only for the managed child and is reported through the external-trust disposition below;
+it is never edited. No other path is inferred from arbitrary directory contents. New users inherit the
 shared signed desired set on their first managed invocation. Direct package-manager paths bypassing
 the launcher remain outside the managed-path claim and report `launcher-bypass-capable`; live proof
 cannot claim endpoint-wide revocation while a bypass exists.
@@ -64,19 +84,30 @@ strictly increasing when the desired set or provenance changes and stable otherw
 
 Add `schema/tap-trust.v1.schema.json`, identified by `urn:brewmdm:protocol:tap-trust:v1`, containing
 one closed `tapTrustApplicationReport` with exactly `schemaId`, `protocolVersion`, `reportId`, `instanceId`,
-`deviceId`, `observedAt`, `policyIdentity`, `generation`, `state`, `entries`, and `reportDigest`.
+`deviceId`, `observedAt`, `policyIdentity`, `generation`, `state`, `externalTrustDisposition`,
+`launcherBypassDisposition`, `entries`, and `reportDigest`.
 `policyIdentity` is the existing signed-policy coordinate tuple and envelope digest.
 
 Each entry is closed and contains `identity`, `remote`, `connectionTrust`, `desired`, `sources`,
 `ownership`, `applied`, and `outcome`. Ownership is `brewmdm | absent | unknown`. Outcome is
-`trusted | untrusted | apply-refused | revoke-refused | readback-unavailable |
-user-config-shadow-conflict | launcher-bypass-capable`. The exact policy-bound remote is reported;
+`trusted | untrusted | apply-refused | revoke-refused | readback-unavailable | store-conflict`.
+The exact policy- or ownership-ledger-bound remote is always required and never null or replaced by
+an observed remote. A repointed identity becomes a distinct `(identity, remote)` conflict row;
 no unrelated remote, repository content, credential, user name, UID, home path, trust-file bytes,
 command line, or process data is reported. `sources` is
 non-empty when desired and empty for a formerly owned entry reported after revocation.
 
 Top-level state is `converged | applying | revoking | policy-unavailable | store-unavailable |
 partial | conflict`. The endpoint state machine is:
+
+`externalTrustDisposition` is `preserved-uninspected | shadow-conflict`; it never enumerates a user
+entry. `launcherBypassDisposition` is `managed-path-only | bypass-capable`. The report entry set is
+the canonical union of current desired rows and every previously BrewMDM-owned ledger row not yet
+proven revoked, keyed and sorted bytewise by `(identity, remote)`. There is exactly one row per key.
+The top-level state is the worst result under this fixed precedence: `conflict`, `store-unavailable`,
+`policy-unavailable`, `partial`, `revoking`, `applying`, `converged`. Shadow conflict or an ownership/
+remote collision is `conflict`; bypass capability does not falsify managed-store convergence but
+prevents any endpoint-wide trust claim.
 
 1. Strict-decode a current or last-known-good signed `tapTrust` term and atomically reserve its policy
    identity, generation, deny set, ownership-ledger generation and report generation; absence leaves
@@ -87,7 +118,7 @@ partial | conflict`. The endpoint state machine is:
    apply only required tap additions/removals. Any subordinate or unrelated entry is store corruption,
    not state to preserve, and keeps launcher admission deny-only.
 4. Read back through the upstream JSON interface and require exact `(identity, remote)` equality for
-   every managed entry and no pending preservation journal.
+   every managed entry and no unowned entry in the service-owned store.
    Partial or truncated output is failure, never an empty set.
 5. Publish only if policy identity, desired generation, deny set and ledger generation still match.
    Restart reconstructs the same tuple before evaluation. Only exact readback is `converged`.
@@ -116,7 +147,8 @@ The report requires `schemaId=urn:brewmdm:protocol:tap-trust:v1`, `protocolVersi
 `reportId` UUID, the closed policy-identity tuple, generation, state, ordered unique entries,
 `observedAt` Unix seconds and `reportDigest`. The digest is SHA-256 over ASCII domain
 `brewmdm.tap-trust-report.v1`, one zero byte, and RFC 8785 canonical report bytes with the digest
-omitted, encoded as unpadded base64url. It covers managed entries only.
+omitted, encoded as unpadded base64url. It covers every exact top-level field and managed entry,
+including the two dispositions, and no user-store content.
 
 `tap-trust-limits.v1.json` freezes `outerIngressBytes=1048576`, `nestingDepth=8`,
 `aggregateJsonNodes=32768`, `tapTrustReportEntries=4096`, `tapIdentityUtf8Bytes=139`,
@@ -128,7 +160,17 @@ renders intended versus applied state. The endpoint applies and readbacks the te
 not evidence: focused tests must prove the control plane emits every field and the endpoint reads,
 enforces and reports every field and bound.
 
+| Consumer | Disposition required by the consolidated revision |
+| --- | --- |
+| protocol Go/Swift/TypeScript | generate the exact intent/report/disposition enums and reject unknown, duplicate, unsorted, over-bound and digest-mismatched values |
+| control plane | Go derives only explicit policy/Brewfile provenance, signs every field, ingests bounded managed-entry-only reports, and TypeScript renders intended/applied plus the two honest dispositions |
+| macOS agent | Swift owns the dedicated store, ledger, launcher binding, readback and deterministic aggregation; BMA-0047 final-spawn authority is revalidated unchanged |
+| agent-core | source is unaffected; the frozen three-deep equality contract still requires the protocol repin/new immutable core release before the product repin |
+
 ## BMA-0047 and future MDM attachment
+
+D5 attachment — MDM may add only a separately reviewed provenance case feeding the same signed
+desired state and service-owned store; it never creates a second store or bypasses BMA-0047.
 
 The BMA-0047 authority fence, immutable attempt coordinates, sealed one-use permit, receipt algebra,
 production-cycle entry point and complete dynamic corpus remain unchanged. Tap trust is a predecessor

@@ -1,10 +1,10 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: In Progress
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-08-25 23:25'
+updated_date: '2026-08-27 06:49'
 labels:
   - enrollment
   - security
@@ -48,4 +48,8 @@ Wave 69 Lane K owns only the reviewed design slice. No endpoint implementation, 
 Wave 69 design draft is brewmdm-control-plane/docs/design/pre-authorised-enrolment-trust-boundary.md; exact Wave 70 schema/generated work is BMP-0021. Endpoint custody is one-request volatile state with explicit interactive fallback and no secret-bearing logs or durable product record.
 
 Wave 69 independent SECURITY verdict: BLOCK. Freeze a valid reservation-replay wire outcome and the complete deployment-tool -> installer -> fixed protected file -> daemon secret handoff. Also bind idempotent proof replay to a durable exact request fingerprint, reconcile bodyDigest persistence, and define terminal placement-failure disposition before another review.
+
+Wave 70 D4 disposition — 2026-08-27
+
+The independent review of the exact pre-authorised-enrolment packet returned BLOCK. BMP-0021 records the unresolved findings. No protocol cut, generated binding, pin, endpoint implementation, release, or activation is authorised. Resume only after repairing the design and obtaining a fresh independent ALLOW.
 <!-- SECTION:NOTES:END -->
