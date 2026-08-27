@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-26 11:28'
+updated_date: '2026-08-27 07:48'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `c2188dd`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `24b5690`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -624,14 +624,22 @@ rather than from a binding that points at dropped rows.
   alone; the Postgres log on `brewmdm-db` held the truth (an SQL type error in the INSERT). Before
   writing any diagnosis of a stage 5xx: `docker logs brewmdm-stage-postgres-1 --since <window> |
   grep -E 'ERROR|STATEMENT'`, then source.
-- **SSO-established Owners cannot approve or reject enrolment claims** (403) until BMC-0154 lands:
-  `requireActiveOwner` accepts only a fresh credential of kind `passkey` or `development`. A stage
-  re-enrolment approves its claims through a development session minted **on the staging host** —
+- **SSO-established Owners CAN approve and reject enrolment claims since BMC-0154 landed at
+  control-plane `15e3429` (2026-08-27, SECURITY ALLOW, proven live as SSO Owner).** An OIDC-fresh
+  session inside its freshness window steps up ONLY `ApproveDeviceEnrollment` for Owners
+  (`authz.AllowsOIDCFreshAuthentication`); it is not a general passkey substitute. The
+  development-session path remains the API route for scripts: mint it **on the staging host** —
   `POST /api/v1/development/session` with `Authorization: BrewMDM-Dev <credential>` as a header
   (the body form returns 401), the exact `Origin`, `Sec-Fetch-Site: same-origin`,
   `Sec-Fetch-Mode: cors`, `Content-Type: application/json` and body `{}`; then the csrf cookie
   value as `X-CSRF-Token` on every call. The credential never leaves the host and never appears in
   a note.
+- **An unattended run has at most ONE signed-in browser, and console lanes that do not share it
+  park.** Wave 70's Lane J proved BMC-0154 through the signed-in Chrome integration while Lanes B
+  and D ran in an unauthenticated browser instance where SSO could not complete, and parked every
+  browser proof. Before commissioning console lanes, establish the Owner browser session once and
+  route every browser proof through that one session (serialise them), or sign in inside the lane
+  and prove it with a 200 on an owner GET before starting.
 - **`command_analytics_user_origin_statuses` is the live truth for the PATH shim's state**, per
   endpoint, refreshed every 300 s by the daemon. Read it before reasoning from the endpoint's
   marker file: wave 68's macos26 carried marker `available` while the daemon was reporting
@@ -645,6 +653,15 @@ rather than from a binding that points at dropped rows.
   status row to `available` with no code change. Sequence every daemon-dependent proof — socket,
   inventory, doctor — **after** enrolment is proven, and never diagnose agent code from an endpoint
   whose enrolment is refused.
+- **APFS `st_dev` is not reboot-stable; the inode is (BMA-0056, wave 70).** `/opt/homebrew`'s
+  device id changed across a reboot (`16777234`→`16777232`) while the root inode held, which is
+  what makes the uninstaller exit 70. Do not fix it by matching inode alone — a different volume
+  mounted at the same prefix can carry the same inode; the review BLOCKed that shape. Any identity
+  check on an installed prefix needs a reboot-stable volume identity (`ATTR_VOL_UUID`), not
+  `st_dev` or `statfs` `f_fsid`.
+- **User-origin counters reach stage only after enrolment AND several 300 s cycles; `accepted_at`
+  on the status row does not advance for an unchanged status.** Read
+  `command_analytics_user_origin_counters`/`_windows` for delivery proof, never the timestamp.
 - **Local checkout directories were renamed to match their GitHub repository names on 2026-08-19.**
   `~/repos/brewmdm/brewmdm-control-plane`, `-macos-agent`, `-protocol`, `-environments`, `-website`.
   The long-standing warning that the directory name is NOT the repository name is retired; the obvious
