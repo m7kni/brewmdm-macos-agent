@@ -4,7 +4,7 @@ title: Prove the fixed service-account home lifecycle on a disposable installed 
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-25 11:26'
+updated_date: '2026-08-27 07:10'
 labels: []
 dependencies: []
 priority: high
@@ -39,6 +39,8 @@ Wave 64 dependency park: the lane-5 installed-host fallback queue could not star
 WAVE 65 DEPENDENCY PARK, 2026-08-24. Lane 2 did not run because BMA-0045 parked at a binding Tests/ ownership conflict. No endpoint mutation or conformance run occurred. Resume only after BMA-0046 completes and releases exclusive use of macos26/macos27.
 
 WAVE 67 PHASE-2 PARK. Lane S did not start because Lane P stopped on macos26 before releasing both lab endpoints; macos27 was deliberately untouched. Resume only after BMA-0046 activation succeeds safely on macos26 and macos27 and Lane P explicitly releases both endpoints, then execute the installed-host acceptance criteria in order.
+
+Wave 70 Phase-2 park: Lane P released both endpoints after successful macos27 commissioning, but the strict BMA-0056 exit-70 reproduction then half-uninstalled macos26 and stopped the chain before this installed-host mutation began. macos26 has since been narrowly recovered to the exact 0.3.38 installed state and macos27 remains healthy, but no Phase-2 criterion was exercised. Resume after BMA-0056 lands and proves its reviewed uninstall/reinstall repair, with exclusive endpoint ownership and the task-specific reversible metadata evidence.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

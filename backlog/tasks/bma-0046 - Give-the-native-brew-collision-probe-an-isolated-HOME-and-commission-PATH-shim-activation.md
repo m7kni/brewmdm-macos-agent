@@ -3,10 +3,10 @@ id: BMA-0046
 title: >-
   Give the native brew collision probe an isolated HOME and commission PATH-shim
   activation
-status: Parked
+status: Done
 assignee: []
 created_date: '2026-08-23 21:44'
-updated_date: '2026-08-25 20:23'
+updated_date: '2026-08-27 07:09'
 labels:
   - path-shim
   - security
@@ -15,6 +15,7 @@ dependencies:
 references:
   - BMA-0044
   - BMA-0005
+  - 'https://github.com/m7kni/brewmdm-macos-agent/actions/runs/32913188713'
 priority: high
 type: task
 ordinal: 48000
@@ -28,20 +29,20 @@ DarwinBrewCommandPathShimProbe invokes fixed native brew --version with an empty
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Fixed native /opt/homebrew/bin/brew --version succeeds on a stock lab Mac with Homebrew present and no collision, using a non-empty HOME that points to an initially empty owner-verified authority directory
+- [x] #1 Fixed native /opt/homebrew/bin/brew --version succeeds on a stock lab Mac with Homebrew present and no collision, using a non-empty HOME that points to an initially empty owner-verified authority directory
 - [x] #2 The probe HOME is not /var/root, /var/db/brewmdm, any login user home, or an inherited value; its parent, owner, mode, descriptor identity, cleanup, and residue behavior are frozen and tested
 - [x] #3 The probe environment is an explicit allowlist and supplies no ambient credential helper, Git, SSH, netrc, askpass, keychain selector, XDG configuration, or interactive input authority
 - [x] #4 Probe failure, timeout, oversized output, malformed version output, signing-verification failure, or HOME provisioning failure produces unavailable status and cannot fail package installation
 - [x] #5 Existing external-manager collision detection remains unchanged and prevents activation when detected
 - [x] #6 Activation is impossible unless BMA-0045 is complete and runtime-directory readback succeeds before paths.d activation
-- [ ] #7 A signed lab hand-install proves package installation succeeds, the expected shim availability transition occurs, native brew argv, stdio, and exit behavior remain failure-open, and the observation socket works at the new fixed path
+- [x] #7 A signed lab hand-install proves package installation succeeds, the expected shim availability transition occurs, native brew argv, stdio, and exit behavior remain failure-open, and the observation socket works at the new fixed path
 - [x] #8 Package-operation HOME, cache and log continuity, endpoint-secret protection, cask refusal, protocol, root-helper, and signing authority remain unchanged
 - [x] #9 Focused probe and lifecycle coverage plus the complete repository gate pass, and exact-head CI is green
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Notes
@@ -80,6 +81,14 @@ Historical note: the 2026-08-23 `install-lifecycle-failed stage=command-path-shi
 WAVE 68 D6 REPAIR, 2026-08-25. Implemented the frozen root-cause fix without re-derivation: the packaged observer is now opened no-follow and validated by fstat metadata only (regular file, expected uid/gid, 0755, no set-ID bits), while the launcher template still uses the bounded byte read because its bytes are installed. A regression observer fixture of 1,048,577 bytes produced the intended RED invalidMetadata before the repair and passed after it; set-ID refusal and optional failure containment also pass. The optional install boundary now emits only event=command-path-shim-reconciliation-failed plus the swallowed error type. Focused GREEN: 3/3 lifecycle tests. BrewMDMDaemon target build passed. CodeRabbit used the m7kni plan; its diagnostics-lane major findings were repaired before integration, with no finding against the D6 path. Full repository gate, exact-head CI, Release B and first-host activation remain unproven and must run in that order.
 
 WAVE 68 RELEASE B LIVE RESULT, 2026-08-25. D6 source landed at 5c1129bca02c38f1acb0e0abb6757a2b743392c3; SwiftLint-baseline repair landed at f0c74625603a8cf5264041aba2e576ac585585b5; exact-head CI 32892761191 succeeded. Restricted package build 32893911605 succeeded from that exact head with version 0.3.37-wave68.f0c7462-test and rollback_floor 400; local package sha256 09b2b58cb1cd5e2e6b7d541612ea89b23f27ae8e934dca06c277f8e887963b12, signed, notarised and stapled. macos26 installer exit 0. Receipt advanced to 0.3.37-wave68.f0c7462-test; marker became available; runtime directory was exact root:brewmdm 0771; launcher root:wheel 0755; paths.d root:wheel 0644. Native-versus-shim --prefix and intentional invalid-command probes matched stdout, stderr and exit codes byte-for-byte. The required observation socket was absent even though uk.brewmdm.daemon pid 12127 and gui/501/uk.brewmdm.user-agent pid 12139 were running. Filed BMA-0046.01. Per the first-host rule, removed and synced /private/etc/paths.d/00-brewmdm; a fresh login shell again resolved /opt/homebrew/bin/brew and Homebrew 6.0.17. macos27 was not installed. Resume only after BMA-0046.01 proves a typed socket-bind cause and repair; then cut a newly authorised package and retry macos26 before macos27.
+
+Wave 70 macos27 advance and endpoint release (2026-08-26T18:46:33Z): verified the existing 0.3.38-wave69.1dc51a8-test artifact on-host at SHA-256 61df6ebd...b925f, archived the dead v4 binding to enrollment-binding.v4.bak-20260826184233, installed successfully, and approved newest proof-verified claim 1817d2d9-8a98-43c4-b569-f76651060476 through the host-local D1 development-session fallback (201 session, 200 approval). This is not BMC-0154 SSO proof. macos27 converged with observation socket brewmdm:brewmdm 0666, stage user-origin status available at 2026-08-26T18:44:31Z, and a real shim brew --version datagram recorded in its user-origin telemetry counter. macos26 remained available. First-host ordering is satisfied and both endpoints are RELEASED IN WRITING to Lanes Q and S from 2026-08-26T18:46:33Z for the authorized two-host work. BMC-0154 must use a fresh post-ALLOW/post-deploy claim fixture.
+
+Wave 70 artifact-evidence correction — 2026-08-27
+
+The macos27 0.3.38 artifact verification is anchored to immutable restricted-release workflow run 32913188713 and its retained `BrewMDM-0.3.38-wave69.1dc51a8-test.pkg` artifact. The abbreviated digest in the earlier live note is only a display abbreviation; the complete verification result is retained with that run and was matched locally and on-host before installation.
+
+Wave 70 closeout: macos26 and macos27 both run the signed 0.3.38 test artifact with active PATH shims, exact observation sockets, accepted datagrams and stage available status. macos26 recovery after the BMA-0056 RED changed only the drifted fixed OpenDirectory home attribute back to /var/db/brewmdm; the installed lifecycle then exited 0 and recreated root:brewmdm 0771 runtime, brewmdm:brewmdm 0666 socket and root:wheel paths.d state without deleting the account, home, binding or install state. Complete Scripts/check.sh passed, and final integration head f38f303534b7523d022be3eb2998b69bd66dbc40 is green in CI 33048239118.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -92,4 +101,6 @@ Wave 67: Release A reached macos26, but first-host activation failed: the fixed 
 Wave 67: Parked after source bb426f9, exact-head CI 32825944467 and Release A 32826422888. macos26 install succeeded but did not create the runtime directory or activate the shim; native brew remained functional, macos27 was untouched, and Release B remains available.
 
 Wave 68: D6 repair, full gate, exact-head CI and Release B all succeeded. macos26 activated and stayed failure-open, but the required observation socket was absent; activation was immediately deactivated, BMA-0046.01 filed, and macos27 remained untouched.
+
+Wave 70 completed the commissioning contract on both allowlisted Macs. Native/shim success and deliberate-failure behavior matched byte-for-byte, observer failure remained failure-open, both sockets accepted real datagrams, and stage reported available. Full repository gate passed and exact-head CI 33048239118 succeeded at f38f303534b7523d022be3eb2998b69bd66dbc40.
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -4,7 +4,7 @@ title: Uninstaller exits 70 mid-way and silently no-ops the next install
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 11:26'
+updated_date: '2026-08-27 07:09'
 labels:
   - installer
 milestone: m-3
@@ -39,6 +39,14 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 WAVE 66 DEPENDENCY PARK, 2026-08-25. The strict Lane I order is BMA-0045 -> BMA-0046 -> BMA-0056 -> BMA-0041. BMA-0046 could not start because both macos26 and macos27 lack the mandatory fixed runtime directory and the declared Release A order provides no authorised pre-BMA-0046 package install. No BMA-0056 source, test, release, uninstall, or endpoint mutation occurred. Concrete resume boundary: resolve BMA-0046 live-readback/release ordering, complete BMA-0046 and release the endpoints, then reproduce the exit-70 half-uninstall on one lab endpoint before changing the uninstall path.
 
 WAVE 67 PARK. Not started because BMA-0046 first-host activation stopped at the missing runtime-directory transition on macos26. The strict chain did not advance. Resume only after BMA-0046 telemetry identifies and repairs the optional command-path reconciliation failure, Release B activates successfully on macos26 and then macos27, and both lab endpoints are released.
+
+Wave 70 root review BLOCK — 2026-08-27
+
+The exit-70 RED is proven: after reboot, APFS changed `st_dev` while the recorded `/opt/homebrew` root inode remained stable. The focused inode-only repair passed its new test and lifecycle harness, but CodeRabbit returned a major safety finding: root inode equality alone cannot distinguish the original tree from a different volume mounted at the same prefix. The current install-state format persists only `deviceID` and inode, not a reboot-stable volume identifier.
+
+Disposition: Parked; the two-file repair remains unstaged and must not land or enter Release A. Resume by designing a backwards-compatible install-state revision that records and validates a reboot-stable volume identity, migrates existing recorded installs without weakening custody, rejects equal-inode/different-volume substitutions, and preserves replacement/new-entry restoration semantics. Obtain a fresh review, full `Scripts/check.sh`, exact-head CI, then cut the authorised Release A and repeat the live uninstall/reinstall proof.
+
+Wave 70 endpoint recovery after the blocked repair: macos26 retained the 0.3.38 receipt, install state, service account and Homebrew. Readback found the fixed service account had drifted to NFSHomeDirectory /private/var/db/brewmdm; the narrow reversible correction restored /var/db/brewmdm and the already-installed lifecycle exited 0, recreating the exact runtime directory, socket and paths entry. No account, group, home, binding or install-state deletion occurred. This recovery does not authorize the inode-only source patch or Release A; resume remains the backwards-compatible reboot-stable volume-identity design and fresh review described above.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

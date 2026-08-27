@@ -4,7 +4,7 @@ title: Device facts report zero free storage
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 11:26'
+updated_date: '2026-08-27 07:10'
 labels:
   - facts
 milestone: m-3
@@ -42,6 +42,8 @@ NO PROTOCOL CHANGE NEEDED: storageFreeBytes and storageCapacityBytes already exi
 Tests/BrewMDMInventoryCollectorTests/DeviceFactsCollectorTests.swift already pins the tuple-to-field mapping through an injected mock probe, but nothing pins the live probe's choice of resource key, so AC3 is genuinely open. AC1 and AC2 need a real Mac: a mocked probe cannot prove which key matches what the OS itself reports.
 
 Wave 67 source landed at af6f0488e1ce1fc12a60978db5675d2aca449526 and exact-head CI run 32835240003 succeeded. The collector now uses the documented filesystem-capacity semantic and focused tests pin the volume/key meaning. Parked because both lab endpoints remained reserved by the BMA-0046 chain and no OS-versus-reported tolerance read-back was performed. Resume by reading the same volume through the agent and OS on macos26 and macos27 and recording the delta.
+
+Wave 70 park: both endpoints were briefly released after macos27 commissioning, but the strict BMA-0056 reproduction then half-uninstalled macos26 and the two-host capacity comparison was not started. macos26 is now recovered to an exact running 0.3.38 state and macos27 remains healthy. Resume with an exclusive two-host read-only window and compare the agent fact with OS reporting on both hosts; no release is required for that evidence.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

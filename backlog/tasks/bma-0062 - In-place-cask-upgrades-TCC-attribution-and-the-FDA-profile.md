@@ -1,10 +1,10 @@
 ---
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
-status: To Do
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 07:04'
+updated_date: '2026-08-27 07:10'
 labels:
   - containment
   - docs
@@ -44,4 +44,6 @@ AC1, AC2 and AC4 need no protocol and can proceed: the live-Mac TCC investigatio
 Also verified: there is NO existing TCC, PPPC or FDA handling anywhere in Sources/ - a repo-wide search for TCC, PPPC, FDA and kTCCService returns only unrelated Keychain matches, and the containment executor's install/uninstall mapping has no TCC-aware branch. This is the most under-built of the current macOS queue and needs a real lab endpoint: TCC attribution across a privilege-elevation boundary is precisely what a mock cannot satisfy.
 
 BMA-0063's TCC/FDA doctor self-check has a hard dependency on this task shipping the detection function first.
+
+Wave 70 park: AC1, AC2 and AC4 were not started before the BMA-0056 strict-chain stop. AC3 also remains unavailable because all four Wave 70 protocol seams returned BLOCK and no device-fact seam was cut. Resume with an exclusive installed-host TCC/FDA investigation and PPPC artifact pass; keep AC3 separate until a future independently allowed protocol revision carries the fact.
 <!-- SECTION:NOTES:END -->

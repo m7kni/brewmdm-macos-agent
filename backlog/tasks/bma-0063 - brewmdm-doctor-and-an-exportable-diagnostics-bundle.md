@@ -1,10 +1,10 @@
 ---
 id: BMA-0063
 title: brewmdm doctor and an exportable diagnostics bundle
-status: In Progress
+status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 23:03'
+updated_date: '2026-08-27 07:09'
 labels:
   - diagnostics
   - ux
@@ -31,7 +31,7 @@ Endpoint troubleshooting today needs SSH and unified-log archaeology (with the k
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -62,10 +62,16 @@ WAVE 68 SOURCE CORRECTION, 2026-08-25. Audit found the literal AC2 was absent de
 WAVE 69 LANE Q SOURCE CONFIRMATION, 2026-08-26. Current main already contains AC1 source from 5c1129b: fixed `doctor` parsing and executable routing, six closed named checks (daemon/enrolment, policy trust, containment executable, PATH shim, Homebrew and control-plane check-in) and non-zero exit when any check fails. It deliberately omits the TCC/FDA check: BMA-0062 still owns and has not shipped the detector.
 
 Focused validation observed: `swift test --filter BrewMDMCLITests --no-parallel` passed 11 tests, including fixed command parsing and `doctor reports every named check and exits non-zero on any failure`. No full gate or installed-host proof ran. Release A can carry the existing source; post-activation work remains the real installed-host doctor/bundle run.
+
+Wave 70 installed-host partial proof on macos26: brewmdm doctor passed all six currently shipped checks and exited 0; CLI export-diagnostics exited 0 and produced the bounded sanitized bundle. The installed 0.3.38 bundle still rendered policy revision-id unavailable. Test-first source repair in BrewMDMCLI and BrewMDMApp now unwraps outer BMDMPTS2 framing, verifies the digest and record length, then reads inner BMDMPS02 tag 8 while rejecting trailing/malformed records. RED was captured in both focused suites; GREEN was CLI 12/12 and app 22/22 with git diff --check clean. No full Scripts/check.sh, CodeRabbit, commit, CI, release, app GUI export, or installed proof of the repaired reader yet. Resume by integrating/reviewing the four source/test files, include them in a permitted package release, and re-prove revision-id live; AC1 finalization also waits for the task DoD gate.
+
+Wave 70 integration landed the framed policy-trust reader repair at f38f303534b7523d022be3eb2998b69bd66dbc40; complete Scripts/check.sh passed and exact-head CI 33048239118 succeeded. CodeRabbit had no diagnostics finding. No authorized package remains to install this repair because BMA-0056 blocked Release A and Release B remains reserved. Resume with a later authorized package, then re-prove the repaired revision-id on an installed host and exercise the app GUI export; AC1 also remains incomplete until the BMA-0062 TCC/FDA detector exists.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 67: Parked after source, bundle/privacy tests, documentation and CI. Resume with one installed-host doctor and bundle run.
+
+Wave 70 proved the shipped six-check doctor and CLI bundle live on macos26 and landed the framed revision reader at f38f303 (CI 33048239118). Parked before installed repaired-reader and app GUI proof because no authorized release remained; the TCC/FDA doctor check still depends on BMA-0062.
 <!-- SECTION:FINAL_SUMMARY:END -->

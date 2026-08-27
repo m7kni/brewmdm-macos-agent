@@ -4,7 +4,7 @@ title: Verify proxy handling and publish network requirements
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-25 11:26'
+updated_date: '2026-08-27 07:10'
 labels:
   - network
   - docs
@@ -43,6 +43,8 @@ NO PROTOCOL CHANGE. Homebrew's own traffic goes through brew's networking via th
 Release needed: YES for the verification half. AC1 requires evidence in a daemon context, which means the actual launchd-managed daemon behind a real or simulated proxy or PAC. A unit test can exercise configuration construction but cannot prove what a non-login-session daemon resolves for system proxy settings on real macOS. Any code fix is unit-testable once the real behaviour is known.
 
 Wave 67 published the network-destination and allowlisting guide and added transport configuration regressions at af6f0488e1ce1fc12a60978db5675d2aca449526; exact-head CI 32835240003 succeeded. Parked because PAC and proxy resolution were not exercised from the non-login launchd daemon context and therefore no evidence exists yet to decide whether a configuration fix is required. Resume on a released lab endpoint behind controlled direct proxy and PAC fixtures, covering enrollment, agent API and Homebrew traffic.
+
+Wave 70 park: no controlled direct-proxy or PAC fixture was commissioned, so daemon-context proxy behavior could not be exercised even after both endpoints were released. Resume only with an authorized bounded proxy/PAC harness and exclusive endpoint window covering enrollment, agent API, update downloads and Homebrew traffic; current documentation evidence stands.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
