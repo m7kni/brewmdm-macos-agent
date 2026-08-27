@@ -2,9 +2,10 @@
 id: BMA-0064
 title: Verify proxy handling and publish network requirements
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 07:10'
+updated_date: '2026-08-27 09:37'
 labels:
   - network
   - docs
@@ -33,6 +34,12 @@ Corporate fleets sit behind proxies and egress allowlists, and neither the agent
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 71 Lane Q read-only phase: prove or refute daemon-context proxy and PAC behavior for the three transport paths; no uncommissioned proxy fixture or host mutation.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -45,10 +52,16 @@ Release needed: YES for the verification half. AC1 requires evidence in a daemon
 Wave 67 published the network-destination and allowlisting guide and added transport configuration regressions at af6f0488e1ce1fc12a60978db5675d2aca449526; exact-head CI 32835240003 succeeded. Parked because PAC and proxy resolution were not exercised from the non-login launchd daemon context and therefore no evidence exists yet to decide whether a configuration fix is required. Resume on a released lab endpoint behind controlled direct proxy and PAC fixtures, covering enrollment, agent API and Homebrew traffic.
 
 Wave 70 park: no controlled direct-proxy or PAC fixture was commissioned, so daemon-context proxy behavior could not be exercised even after both endpoints were released. Resume only with an authorized bounded proxy/PAC harness and exclusive endpoint window covering enrollment, agent API, update downloads and Homebrew traffic; current documentation evidence stands.
+
+Wave 71 read-only source/host evidence: all three agent HTTP transports construct URLSessionConfiguration.ephemeral and none assigns connectionProxyDictionary; both hosts currently have no HTTP/HTTPS proxy or PAC configured, so this cannot prove daemon behavior under a configured proxy. No proxy harness or mutation was authorized or attempted. Resume with a separately authorized bounded direct-proxy/PAC harness for control-plane, enrollment/update, and Homebrew traffic in the launchd daemon context.
+
+Wave 71 read-only evidence: all three endpoint HTTP transports use URLSessionConfiguration.ephemeral with no explicit connectionProxyDictionary. Neither macos26 nor macos27 currently has a direct proxy or PAC configured, so daemon-context proxy/PAC behavior could not be observed and no fix can be selected truthfully. No proxy, PAC, profile or host mutation occurred. Resume with a separately authorized controlled direct-proxy and PAC harness covering enrollment, agent API/update downloads and Homebrew traffic under launchd context.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 67: Parked after documentation, source checks and CI. Resume with daemon-context direct-proxy and PAC evidence on a released lab endpoint.
+
+Wave 71: Parked because neither host has proxy/PAC configuration and no harness was authorized; AC1/AC2 remain unproven.
 <!-- SECTION:FINAL_SUMMARY:END -->

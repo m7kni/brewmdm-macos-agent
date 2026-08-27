@@ -2,9 +2,10 @@
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 07:10'
+updated_date: '2026-08-27 09:37'
 labels:
   - containment
   - docs
@@ -34,6 +35,12 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 71 Lane Q: perform the installed-host TCC/FDA investigation and prepare the PPPC artifact/documentation for AC1, AC2 and AC4; AC3 remains excluded pending a future protocol seam.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -46,4 +53,16 @@ Also verified: there is NO existing TCC, PPPC or FDA handling anywhere in Source
 BMA-0063's TCC/FDA doctor self-check has a hard dependency on this task shipping the detection function first.
 
 Wave 70 park: AC1, AC2 and AC4 were not started before the BMA-0056 strict-chain stop. AC3 also remains unavailable because all four Wave 70 protocol seams returned BLOCK and no device-fact seam was cut. Resume with an exclusive installed-host TCC/FDA investigation and PPPC artifact pass; keep AC3 separate until a future independently allowed protocol revision carries the fact.
+
+Wave 71 read-only boundary: both hosts report no DEP/MDM enrollment. The installed CLI is signed uk.brewmdm.cli, Team ID YU65KTP3N8; any PPPC artifact must instead target the exact signed app.brewmdm.daemon binary inside its application bundle. Current protocol still has no FDA/TCC device fact, so AC3 remains excluded. No profile installation, TCC mutation, or cask upgrade was attempted. Resume with a commissioned signed-binary PPPC profile and exclusive installed-daemon TCC attribution proof.
+
+Wave 71 correction and TCC readback: both installed test daemons are launchd-managed as system/uk.brewmdm.daemon, running as brewmdm from the signed BrewMDMDaemon.app executable (Team ID YU65KTP3N8, version 0.3.38-wave69.1dc51a8-test). Read-only queries of each system TCC.db returned zero rows for client uk.brewmdm.daemon. This proves no recorded grant for that identifier, not cask behavior. A test PPPC artifact must target uk.brewmdm.daemon; production requires its distinct app.brewmdm.daemon identity. No profile or TCC mutation occurred.
+
+Wave 71 installed-host read-only evidence: both test daemons run as system/uk.brewmdm.daemon from the signed BrewMDMDaemon.app, Team ID YU65KTP3N8, version 0.3.38-wave69.1dc51a8-test, root:wheel mode 0755. Corrected root-readable queries of both system TCC databases returned zero rows for client uk.brewmdm.daemon. This proves no recorded grant row, not TCC attribution or in-place cask preservation. No PPPC profile, TCC/profile mutation or cask upgrade occurred; AC3 remains excluded because the protocol seam was not chosen. Resume with an exact-identity PPPC artifact/review and authorized profile install, then a natural cask upgrade preserving settings on macos26 before macos27.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 71: Parked after exact signed-identity and zero-TCC-row readback; PPPC and live cask behavior remain unproven.
+<!-- SECTION:FINAL_SUMMARY:END -->

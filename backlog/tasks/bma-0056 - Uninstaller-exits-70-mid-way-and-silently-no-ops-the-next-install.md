@@ -2,9 +2,10 @@
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 07:47'
+updated_date: '2026-08-27 09:37'
 labels:
   - installer
 milestone: m-3
@@ -33,6 +34,12 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 71 Lane P: implement D6 reboot-stable volume UUID plus inode identity test-first with one-time legacy upgrade, obtain fresh security review, pass Scripts/check.sh, then root lands Release A and performs the strict two-host uninstall/reinstall proof before BMA-0041.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -49,6 +56,10 @@ Disposition: Parked; the two-file repair remains unstaged and must not land or e
 Wave 70 endpoint recovery after the blocked repair: macos26 retained the 0.3.38 receipt, install state, service account and Homebrew. Readback found the fixed service account had drifted to NFSHomeDirectory /private/var/db/brewmdm; the narrow reversible correction restored /var/db/brewmdm and the already-installed lifecycle exited 0, recreating the exact runtime directory, socket and paths entry. No account, group, home, binding or install-state deletion occurred. This recovery does not authorize the inode-only source patch or Release A; resume remains the backwards-compatible reboot-stable volume-identity design and fresh review described above.
 
 Post-wave-70 (assistant, 2026-08-27): the two-file inode-only patch left unstaged at a618ade is now preserved as stash 044ea317d18227765c7e8e32702a996563f1a6d6 (message 'BMA-0056 inode-only restoration patch') so a checkout cannot sweep it; apply by SHA if the redesign wants its test scaffold. Recommended contract for the redesign (pending Rob's answer to wave-70 Q1): record a reboot-stable APFS volume identity alongside the inode — ATTR_VOL_UUID via getattrlist on the prefix root (statfs f_fsid and st_dev are both mount-order dependent and NOT stable) — and require volumeUUID+inode equality; for legacy install-state records that carry only deviceID+inode, accept an inode match ONCE while upgrading the record to carry the volume UUID inside the same lifecycle transaction, so the window in which an equal-inode different-volume substitution could pass is a single upgrade on an already-installed, root-owned prefix. Reject deviceID-only matching outright. Replacement/new-entry restoration semantics unchanged.
+
+Wave 71 D6 attempt, SECURITY BLOCK (2026-08-27). Unshipped patch SHA-256 bf2a314326cea9712ecb70c628d7ebbeb7b99acfe975135ed1f78781b4bf79ad added v2 UUID state and passed 50/50 lifecycle, 12/12 state-store and 12/12 launch-gate focused tests. Fresh independent SECURITY review BLOCKed it: the ownership snapshot inode and ATTR_VOL_UUID are read through separate /opt/homebrew pathname resolutions. FSOPT_NOFOLLOW_ANY prevents symlink traversal but does not bind both values to one opened object, so a substitution can construct mixed inode/UUID provenance; a v1 upgrade may persist it and v2 may authorize it. No commit, CI, Release A, host mutation, uninstall/reinstall, BMA-0041, post-release Q proof or Lane S action occurred. Exact resume: obtain attested volume UUID plus transient deviceID/inode from one no-follow opened prefix-root descriptor using fstat + fgetattrlist; require that transient identity to match the ownership snapshot for both first install and legacy upgrade; add a mismatch regression proving no state write, shim/account/ownership mutation; rerun focused/full gate; freeze a new patch hash; obtain a fresh independent SECURITY ALLOW before shipping.
+
+The blocked four-file patch is preserved recoverably as stash 73f4e72cd0b7c867dd0301865d6dbf90480abcd8 (message: Wave 71 BMA-0056 descriptor-binding SECURITY BLOCK). Apply by exact SHA for the next descriptor-bound redesign; do not pop or drop.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -57,4 +68,6 @@ Post-wave-70 (assistant, 2026-08-27): the two-file inode-only patch left unstage
 Wave 66: Parked before implementation behind the strict BMA-0046 predecessor. Resume only after BMA-0046 completes and releases a lab endpoint; first action is the live exit-70 reproduction required by AC1.
 
 Wave 67: Parked unstarted behind BMA-0046 first-host live failure; no source, package or uninstall mutation occurred.
+
+Wave 71: Parked at a fresh SECURITY BLOCK before landing. Resume only with descriptor-bound UUID/inode attestation and the specified substitution regression, then a new independent ALLOW. Release A and all host lifecycle proof remain unrun.
 <!-- SECTION:FINAL_SUMMARY:END -->

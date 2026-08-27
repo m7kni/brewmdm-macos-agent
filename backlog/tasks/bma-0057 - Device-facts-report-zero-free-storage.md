@@ -2,9 +2,10 @@
 id: BMA-0057
 title: Device facts report zero free storage
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 07:10'
+updated_date: '2026-08-27 09:37'
 labels:
   - facts
 milestone: m-3
@@ -32,6 +33,12 @@ The stage console shows '0 GB free of 131.5 GB' for the macos26 lab VM - a Mac w
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 71 Lane Q read-only phase: compare OS and agent free-space semantics on both released hosts and record exact deltas without endpoint mutation.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
@@ -44,10 +51,16 @@ Tests/BrewMDMInventoryCollectorTests/DeviceFactsCollectorTests.swift already pin
 Wave 67 source landed at af6f0488e1ce1fc12a60978db5675d2aca449526 and exact-head CI run 32835240003 succeeded. The collector now uses the documented filesystem-capacity semantic and focused tests pin the volume/key meaning. Parked because both lab endpoints remained reserved by the BMA-0046 chain and no OS-versus-reported tolerance read-back was performed. Resume by reading the same volume through the agent and OS on macos26 and macos27 and recording the delta.
 
 Wave 70 park: both endpoints were briefly released after macos27 commissioning, but the strict BMA-0056 reproduction then half-uninstalled macos26 and the two-host capacity comparison was not started. macos26 is now recovered to an exact running 0.3.38 state and macos27 remains healthy. Resume with an exclusive two-host read-only window and compare the agent fact with OS reporting on both hosts; no release is required for that evidence.
+
+Wave 71 two-host read-only evidence: at 2026-08-27T08:55:59Z macos26 df reported 128462848 KiB total and 95289460 KiB available (90.83 GiB); diskutil reported 131.5 GB total and 97.6 GB container free. At 08:56:00Z macos27 reported the same total and 94573684 KiB available (90.15 GiB); diskutil reported 96.8 GB container free. Source uses volumeTotalCapacityKey and volumeAvailableCapacityKey without unit conversion. The installed CLI does not expose agent-reported storage facts, so the numerical OS-versus-agent tolerance remains unproven. Resume after Release A by reading back the shipped inventory/status projection and comparing it to these OS figures.
+
+Wave 71 two-host read-only evidence: OS free space was 90.83 GiB on macos26 and 90.15 GiB on macos27. The installed 0.3.38 CLI/status surface does not expose agent-reported storage, so no OS-versus-agent delta or tolerance was measured. Release A was not cut after BMA-0056 SECURITY BLOCK. Resume after an installed build exposes the collected field: read the same APFS data volume through OS and agent on both hosts and record absolute/percentage deltas against the documented tolerance.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 67: Parked after source, semantics regression and exact-head CI. Resume with two-host live free-space comparison.
+
+Wave 71: Parked after OS-only two-host readback; agent-reported storage and AC2 remain unproven.
 <!-- SECTION:FINAL_SUMMARY:END -->
