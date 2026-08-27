@@ -139,8 +139,10 @@ invocation, and any design assuming otherwise needs a PATH shim that does not ex
   after a checkout-path change only `ci.yml` was updated, and every dispatch failed printing *nothing*
   because `test -f` under `set -eu` exits mute. After any dependency-path change, dispatch the manual
   workflows too, or move the resolution into the shared script.
-- The shipped uninstaller `exit 70`s on any endpoint that has run, and fails *after* restoring Homebrew
-  ownership but *before* clearing state — so the next install is a silent no-op. Reset by hand.
+- Packages through `0.3.38` carry an uninstaller that can `exit 70` after restoring Homebrew ownership
+  but before clearing state, leaving the next install as a silent no-op. BMA-0056 fixes this in source at
+  `06d00f4`; the fix is not installed proof until a signed package survives the release path. Reset older
+  packages by hand and follow BMA-0056's recorded resume boundary.
 
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 1.50.1 -->

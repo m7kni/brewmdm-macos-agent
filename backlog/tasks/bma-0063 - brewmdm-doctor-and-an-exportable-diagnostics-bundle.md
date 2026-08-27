@@ -4,7 +4,7 @@ title: brewmdm doctor and an exportable diagnostics bundle
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 09:37'
+updated_date: '2026-08-27 20:16'
 labels:
   - diagnostics
   - ux
@@ -68,6 +68,8 @@ Wave 70 installed-host partial proof on macos26: brewmdm doctor passed all six c
 Wave 70 integration landed the framed policy-trust reader repair at f38f303534b7523d022be3eb2998b69bd66dbc40; complete Scripts/check.sh passed and exact-head CI 33048239118 succeeded. CodeRabbit had no diagnostics finding. No authorized package remains to install this repair because BMA-0056 blocked Release A and Release B remains reserved. Resume with a later authorized package, then re-prove the repaired revision-id on an installed host and exercise the app GUI export; AC1 also remains incomplete until the BMA-0062 TCC/FDA detector exists.
 
 Wave 71 post-release proof did not run. Both hosts remain on 0.3.38-wave69.1dc51a8-test, whose installed diagnostics report revision-id: unavailable. Release A carrying f38f303 was prohibited by BMA-0056 SECURITY BLOCK. Resume only after an independently ALLOWed Release A is installed, then run doctor and bundle on both hosts and record the revision-id parser readback.
+
+Wave 72 post-release proof parked: Release A runs 33111185421 and 33111852569 both failed before signing/artifact creation because the signing runner could not connect to OpenBao. No 0.3.39 package exists, so neither host could run the installed repaired revision reader, doctor, or diagnostics bundle. Resume after a later authorised signed package carrying f38f303/its successor is installed; run doctor and CLI bundle on both hosts and record a non-unavailable policy revision ID. The TCC/FDA doctor check still depends on BMA-0062.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

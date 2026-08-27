@@ -1,11 +1,11 @@
 ---
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 19:44'
+updated_date: '2026-08-27 20:16'
 labels:
   - installer
 milestone: m-3
@@ -23,7 +23,7 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The failing exit path is reproduced and its cause recorded on this task
+- [x] #1 The failing exit path is reproduced and its cause recorded on this task
 - [ ] #2 Uninstall completes fully on an endpoint that has run the agent, and a subsequent install proceeds normally, proven on a lab endpoint
 - [ ] #3 Running the uninstaller twice is safe and reports clearly both times
 - [ ] #4 The AGENTS.md trap entry is updated to point at the fix
@@ -31,7 +31,7 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -68,6 +68,8 @@ Wave 72 launch drift: both hosts still have package 0.3.38 and running uk.brewmd
 Wave 72 SECURITY attempt 2 — ALLOW, 2026-08-27
 
 Frozen patch SHA-256: 76de17668be9a763c5db8c13eb73251a8b73f44336569fa59f3683da33798f41. Independent review verified that one O_NOFOLLOW_ANY root descriptor supplies traversal, fstat device/inode, fgetattrlist volume UUID, and the ownership snapshot before any account, state, shim, or ownership mutation for both first install and the legacy v1-to-v2 upgrade. Apply and restore re-attest the complete device/inode/UUID triple. Split-point and post-attestation mismatch regressions prove zero state writes, shim events, account creation/removal, or ownership apply calls. The attempt-1 independent reopen is removed. Focused tests and the full repository gate passed; CI, Release A, and two-host installed-runtime proof remain pending.
+
+Wave 72 release boundary, 2026-08-27: source landed at exact head 06d00f420a964ce795b8dacc6cd92bc4fe7566a1 after independent SECURITY attempt 2 ALLOW, CodeRabbit zero findings, full Scripts/check.sh pass, and exact-head CI 33110467681 success. Release A dispatches 33111185421 and 33111852569 each passed the workflow's complete repository gate, then failed before signing with curl exit 7 because the signing runner could not connect to openbao.saga-turtle.ts.net:443. Signing-material installation, package build, notarisation, and artifact upload were skipped on both; no package exists and floor 400 was not delivered. Both authorised dispatches are consumed. The uninstaller trap documentation now distinguishes packages through 0.3.38 from the unreleased 06d00f4 fix. AC1 and the repository DoD are proven; AC2/AC3 remain open. Exact resume: restore signing-runner connectivity to OpenBao, authorise a new release dispatch in a later wave, build this exact or a reviewed successor head, then run macos26 first through v1-to-v2 upgrade, full uninstall, safe/loud second attempt, reinstall, re-enrolment, socket and stage availability; touch macos27 only after macos26 passes.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

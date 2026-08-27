@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-27 07:10'
+updated_date: '2026-08-27 20:16'
 labels:
   - endpoint
   - containment
@@ -274,6 +274,8 @@ WAVE 66 DEPENDENCY PARK, 2026-08-25. The strict source-chain predecessors did no
 WAVE 67 PARK. The strict BMA-0046 -> BMA-0056 -> BMA-0041 chain stopped at BMA-0046 live activation, so the old conflicting stash was not applied and no current-main implementation landed. Resume only after BMA-0056 lands and proves complete uninstall/reinstall on the lab path, then re-derive the stash specification onto current main and obtain the required fresh independent SECURITY verdict.
 
 Wave 70 strict-chain park: BMA-0056 reproduced exit 70 but its inode-only repair was rejected as unsafe and did not land, so BMA-0041 did not start. Stash ffefc0bc702688720413c243762ec27b0b6529a6 and hidden third parent f51dc84b36ec2d8401df6a343fbd34c6dbe63cbf remain untouched. Resume only after BMA-0056 lands a reviewed reboot-stable volume-identity repair and proves complete uninstall/reinstall; then begin with the forced late-writer RED before applying the stash by SHA.
+
+Wave 72 predecessor park: BMA-0056 source and SECURITY ALLOW landed at 06d00f4, but both authorised Release A dispatches (33111185421 and 33111852569) failed before signing while connecting to OpenBao, so no package or written host release exists. The BMA-0041 stash ffefc0b and hidden third parent f51dc84 remain untouched. Resume only after BMA-0056's signed package completes the required macos26-then-macos27 lifecycle proof and the task records the written host release; then apply both preserved parents, capture the forced late-writer RED, repair, take an independent SECURITY verdict, and use a separately authorised future release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
