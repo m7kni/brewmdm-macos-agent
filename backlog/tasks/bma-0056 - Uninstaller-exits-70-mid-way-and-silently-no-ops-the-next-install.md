@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 21:15'
+updated_date: '2026-08-27 23:04'
 labels:
   - installer
 milestone: m-3
@@ -40,6 +40,8 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 Wave 71 Lane P: implement D6 reboot-stable volume UUID plus inode identity test-first with one-time legacy upgrade, obtain fresh security review, pass Scripts/check.sh, then root lands Release A and performs the strict two-host uninstall/reinstall proof before BMA-0041.
 
 Wave 72: apply the preserved descriptor-binding stash by exact SHA, replace pathname-split identity with one no-follow opened prefix-root descriptor feeding fstat and fgetattrlist, bind device/inode/volume UUID for first install and one-time v1 upgrade, add the no-mutation substitution regression, run focused and full gates, freeze the patch hash, then return for independent SECURITY review.
+
+Wave 73 Release A: dispatch 0.3.39-wave73.cbad91e from current clean main whose product source remains the independently ALLOWed 06d00f4; after a successful signed artifact, prove macos26 first through v1-to-v2 install-state upgrade, full uninstall, safe/loud second uninstall, reinstall, re-enrolment, socket, and stage available before touching macos27; then issue the written host release.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -84,6 +86,24 @@ macmini's signing label is CORRECT and deliberate - BMA-0008 records Rob's AC3 d
 FIX APPLIED: brought the backend up on macmini preserving its existing prefs (never --reset, which would have discarded --accept-routes and the exit-node settings). Verified after: curl to https://openbao.saga-turtle.ts.net/v1/sys/health returns 200 from macmini in 24 ms, and macmini appears with peers from both ends. Prefs were intact throughout - ControlURL normal, no re-authentication needed, so this was a stuck service and not an expired node key.
 
 RESIDUAL RISK, unfixed and worth a task: nothing makes a signing slot stop advertising itself when it loses the tailnet, and nothing fails the release job fast when it lands on such a slot. A release dispatch is still a coin flip across three signing slots, and a slot that cannot reach OpenBao costs a full gate before saying so. See the new BMA task.
+
+Wave 73 Release A first-host stop — 2026-08-27/28. Test release run 33123885044 at cbad91e succeeded on runner macmini-1-1787865654 (machine macmini): full repository gate, OpenBao read, signing, notarisation, stapling, artifact upload and cleanup all passed. Artifact 9667760328 is 18,411,606 bytes; package digest begins f3b9bc4e and ends d1117882. macos26 install succeeded and the legacy install-state upgraded from byte v1 to v2 with descriptor-bound volume UUID readback proven. The exact product uninstaller then exited 70 at stage service-account-removal. It restored Homebrew ownership to rob:admin and removed the service account and all four system services, but left the test package payload and v2 install-state present; AC2 and AC3 therefore fail and no second-uninstall/reinstall was attempted. Evidence is archived root-only at /private/var/db/brewmdm-installer-evidence/bma0056-uninstall-failed-20260827T225926Z/install-state.v1; its SHA-256 matches the live install state (474ce933…25125bf1). Safe-native posture: /private/etc/paths.d/00-brewmdm absent; native brew resolves /opt/homebrew/bin/brew; Homebrew root is rob:admin, inode 168991, device 16777232; /opt/brewmdm/bin/brew remains the intended root-owned forwarding tombstone and reports Homebrew 6.0.20. The brewmdm group remains while user/home are absent. macos27 was not installed or mutated and remains on 0.3.38 with live socket inode 1016756 and all services loaded. No written host release was issued. Exact resume: diagnose the service-account-removal failure from the archived/live state, repair test-first with a fresh review and full gate, dispatch a separately authorised future test package, then restart the strict macos26 lifecycle before touching macos27. The independently ALLOWed descriptor/UUID patch was not reopened in this wave.
+
+Wave 73 Release A evidence correction: the complete package SHA-256 is f3b9bc4ec3bdce791b56e42b99e376fc747aa881cd496e1c2bdad5f0d1117882. The bounded pre-install evidence established the legacy v1 header and metadata only; the root-only archive created after the failed uninstall contains the resulting v2 record, not a recoverable copy of the original v1 bytes. A literal future macos26 v1-to-v2 replay therefore needs separately authorised integrity-preserving legacy-state restoration or an approved first-host arrangement. No state surgery was performed. macos27 remains the only untouched v1 endpoint, but the first-host stop rule still forbids touching it before macos26 passes.
+
+WAVE 73 LANE P: RELEASE A SHIPPED, UNINSTALL FAILED AT A NEW STAGE. Verified live by the supervisor 2026-08-27 23:xx.
+
+Release A exists and is good: BrewMDM-0.3.39-wave73.cbad91e-test.pkg, run 33123885044 on macmini-1 (the restored signing slot), signed, notarised, stapled. AC1/AC4 hold. The v1-to-v2 install-state upgrade is PROVEN on macos26: header became 424d495302, recorded volume UUID 1f260d86-9dcb-446b-8c34-eee2a99883f6 matched a no-follow descriptor fgetattrlist read of /opt/homebrew, inode/device 168991/16777232. The descriptor-binding repair works.
+
+THE UNINSTALL STILL EXITS 70, now at stage=service-account-removal (was: mid-way). Unified log on macos26: event=install-lifecycle-failed command=uninstall stage=service-account-removal at 15:59:31.
+
+CODE PATH, re-derived from source: uninstallLocked() in Sources/BrewMDMDaemon/BrewMDMInstallLifecycle.swift runs stateRead, ownership inspection, prefix validation, restoration planning, shim uninstall to tombstone, ownership restoration and an exact readback - ALL of which succeeded - then, guarded by state.createdAccount, records .serviceAccountRemoval and calls serviceSystem.removeBrewMDMServiceAccountIfExact(). That threw, so .deviceIdentityKeyRemoval and .stateRemoval NEVER RAN.
+
+LIVE STATE ON macos26 PROVES THE REMOVAL IS NOT ATOMIC AND NOT IDEMPOTENT: the brewmdm USER is gone (id: no such user) while the brewmdm GROUP still exists. So the call deleted the user, then failed - on the group, or on an exactness re-check that can no longer pass because the user it wants to match is already deleted. On a retry, IfExact can never succeed again: the account is neither exact nor absent. That is the SAME defect class this task was opened for - a lifecycle step that fails mid-way and leaves state no subsequent run can reconcile - moved one stage later.
+
+CURRENT macos26 STATE (a preserved live reproduction; do not clean it up before diagnosis): receipt 0.3.39-wave73.cbad91e-test, ZERO brewmdm services loaded, no /private/etc/paths.d/00-brewmdm, forwarding tombstone at /opt/brewmdm/bin/brew (43 bytes, resolves to native Homebrew), /opt/homebrew back to rob:admin, /private/var/db/brewmdm/ ABSENT, /private/var/db/brewmdm-runtime/ ABSENT, brewmdm group present, evidence archive at /private/var/db/brewmdm-installer-evidence/bma0056-uninstall-failed-20260827T225926Z/install-state.v1. macos27 is UNTOUCHED and healthy on 0.3.38 with all four services - the first-host stop rule was correctly obeyed.
+
+AC2 and AC3 remain unchecked. The fix is a bounded, well-understood repair: make service-account teardown atomic and idempotent so a partial removal is reconcilable, with a negative regression that deletes the user, injects a group-removal failure, and proves the next uninstall AND the next install both still converge.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

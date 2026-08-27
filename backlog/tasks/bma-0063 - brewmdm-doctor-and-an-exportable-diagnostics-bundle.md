@@ -4,7 +4,7 @@ title: brewmdm doctor and an exportable diagnostics bundle
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 20:16'
+updated_date: '2026-08-27 23:04'
 labels:
   - diagnostics
   - ux
@@ -70,6 +70,10 @@ Wave 70 integration landed the framed policy-trust reader repair at f38f303534b7
 Wave 71 post-release proof did not run. Both hosts remain on 0.3.38-wave69.1dc51a8-test, whose installed diagnostics report revision-id: unavailable. Release A carrying f38f303 was prohibited by BMA-0056 SECURITY BLOCK. Resume only after an independently ALLOWed Release A is installed, then run doctor and bundle on both hosts and record the revision-id parser readback.
 
 Wave 72 post-release proof parked: Release A runs 33111185421 and 33111852569 both failed before signing/artifact creation because the signing runner could not connect to OpenBao. No 0.3.39 package exists, so neither host could run the installed repaired revision reader, doctor, or diagnostics bundle. Resume after a later authorised signed package carrying f38f303/its successor is installed; run doctor and CLI bundle on both hosts and record a non-unavailable policy revision ID. The TCC/FDA doctor check still depends on BMA-0062.
+
+Wave 73 dependency park: Release A installed on macos26 but its first product uninstall exited 70 at service-account-removal. Per the first-host stop rule, doctor and diagnostics-bundle proof ran on neither host; macos27 was untouched. Resume only after BMA-0056 is repaired, a separately authorised package completes the strict macos26 lifecycle and then macos27, and the written host release is issued. Then run doctor and export/inspect the diagnostics bundle on both released hosts.
+
+Wave 73: skipped again on both hosts. macos26 has no services loaded after the failed uninstall and macos27 was deliberately untouched under the first-host stop rule, so neither could run doctor or a diagnostics bundle. Depends on BMA-0056 completing a full host lifecycle first.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
