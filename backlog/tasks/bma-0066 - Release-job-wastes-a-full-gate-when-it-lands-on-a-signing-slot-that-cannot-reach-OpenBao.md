@@ -3,9 +3,11 @@ id: BMA-0066
 title: >-
   Release job wastes a full gate when it lands on a signing slot that cannot
   reach OpenBao
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-27 21:15'
+updated_date: '2026-08-27 23:40'
 labels:
   - ci
   - release
@@ -41,3 +43,36 @@ Do NOT fix this by removing macmini's brewmdm-signing label or by pinning runs-o
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add a first package-job shell preflight before checkout that probes the fixed OpenBao health endpoint without credentials, with curl connect and total timeouts bounded to seconds; classify failures and emit a named GitHub error containing RUNNER_NAME and the host.\n2. Extend the restricted release-workflow policy checker and its mutation fixtures to enforce first-step ordering, the fixed host and bounded request, and the value-free failure contract.\n3. Parse/lint the workflow and run focused policy checks/tests; source-audit that the preflight is the first executable step while preserving runs-on: brewmdm-signing and all runner-label decisions.\n4. Append implementation evidence and the runner-selection decision to BMA-0066; leave live re-dispatch/negative dispatch proof to root because dispatch and host mutation are outside this lane.
+
+Readable plan continuation:
+1. Add a first package-job shell preflight before checkout that probes the fixed OpenBao health endpoint without credentials, with curl connect and total timeouts bounded to seconds; classify failures and emit a named GitHub error containing RUNNER_NAME and the host.
+2. Extend the restricted release-workflow policy checker and its mutation fixtures to enforce first-step ordering, the fixed host and bounded request, and the value-free failure contract.
+3. Parse/lint the workflow and run focused policy checks/tests; source-audit that the preflight is the first executable step while preserving runs-on: brewmdm-signing and all runner-label decisions.
+4. Append implementation evidence and the runner-selection decision to BMA-0066; leave live re-dispatch/negative dispatch proof to root because dispatch and host mutation are outside this lane.
+
+Plan correction (Backlog CLI append): the preceding plan entry contains literal `\n` separators from an earlier invocation. This newline-delimited continuation is authoritative:
+1. Add a first package-job shell preflight before checkout that probes the fixed OpenBao health endpoint without credentials, with curl connect and total timeouts bounded to seconds; classify failures and emit a named GitHub error containing RUNNER_NAME and the host.
+2. Extend the restricted release-workflow policy checker and its mutation fixtures to enforce first-step ordering, the fixed host and bounded request, and the value-free failure contract.
+3. Parse/lint the workflow and run focused policy checks/tests; source-audit that the preflight is the first executable step while preserving runs-on: brewmdm-signing and all runner-label decisions.
+4. Append implementation evidence and the runner-selection decision to BMA-0066; leave live re-dispatch/negative dispatch proof to root because dispatch and host mutation are outside this lane.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Lane N implementation (2026-08-28):
+- Added `Preflight OpenBao reachability` as the package job's first executable step, before checkout, dependency setup, normalization, and `Scripts/check.sh`. It probes the unauthenticated `/v1/sys/health` endpoint with no credential inputs, discards the response body, and emits no secret values.
+- The probe has a one-minute step cap plus curl `--connect-timeout 5`, `--max-time 10`, and `--retry 0`. Network/TLS/DNS failures are named `cause=unreachable-host`; unexpected health responses are named `cause=unhealthy-response`; both errors include `RUNNER_NAME` and `openbao.saga-turtle.ts.net`.
+- Extended `Scripts/check-release-workflow-policy.sh` and its mutation suite to enforce first-step ordering, the fixed host, bounded request, runner context, and credential-free preflight. Narrowed one existing wildcard fixture to remain correct after adding the preflight case.
+- Decision: retain `runs-on: brewmdm-signing` and make no runner-label or host configuration change, per BMA-0008 and the lane contract. The workflow fast-fail is the selected mitigation; live re-dispatch landing elsewhere and the deliberate tailnet-down dispatch proof remain unproven and root-owned.
+- CodeRabbit skipped: this is a declarative CI YAML/policy-validation change, covered by parse/lint and focused validation per policy.
+
+Tracker correction: the original plan append used a quoting form that stored literal `\n` separators. The corrected plan continuation above is appended through Backlog CLI; task Markdown was not edited directly. The PreToolUse guard correctly rejects destructive plan replacement, so no existing plan entries were overwritten.
+
+Wave 74 CodeRabbit disposition: review completed with zero code findings. Minor tracker-only finding about the literal escaped duplicate plan entry is dismissed because Backlog task Markdown is append-only and the readable correction already follows it; destructive replacement is forbidden. The implementation date 2026-08-28 is retained because this overnight run uses Europe/London time, where the work occurred on 28 August, even though the UTC clock remained 27 August.
+<!-- SECTION:NOTES:END -->

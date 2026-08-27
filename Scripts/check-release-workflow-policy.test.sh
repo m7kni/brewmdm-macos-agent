@@ -102,6 +102,31 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/runs-on: brewmdm-signing/runs-on: macos-26/' "$temporary_root/workflow.yml"
 expect_failure hosted-runner "$temporary_root/workflow.yml" "$packager"
 
+# The signing-slot reachability probe must remain the first step and must not
+# drift to another host or lose its seconds-bounded timeout.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^      - name: Preflight OpenBao reachability$/      - name: Check out repository/m' "$temporary_root/workflow.yml"
+expect_failure preflight-not-first "$temporary_root/workflow.yml" "$packager"
+
+# A later compliant block must not satisfy checks for a first step that only
+# carries the expected name. Keep this regression because whole-file greps can
+# otherwise produce a false pass for the ordering contract.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's{      - name: Preflight OpenBao reachability\n.*?(?=      - name: Check out repository)}{      - name: Preflight OpenBao reachability\n        shell: bash\n        run: |\n          true\n\n$&}ms' "$temporary_root/workflow.yml"
+expect_failure first-step-body-not-late-match "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/openbao\.saga-turtle\.ts\.net/other.example/g' "$temporary_root/workflow.yml"
+expect_failure preflight-host "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/--max-time 10/--max-time 60/' "$temporary_root/workflow.yml"
+expect_failure preflight-timeout "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/runner=\$\{RUNNER_NAME:-unknown\}/runner=unknown/g' "$temporary_root/workflow.yml"
+expect_failure preflight-runner-context "$temporary_root/workflow.yml" "$packager"
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
 expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
@@ -209,7 +234,7 @@ expect_failure production-build-with-test-roots "$temporary_root/workflow.yml" "
 
 # Dropping the fail-closed arm would let an unknown build variant fall through.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/^            \*\).*\n//m' "$temporary_root/workflow.yml"
+perl -0pi -e 's/^            \*\) echo "::error::unknown build_variant=\$BREWMDM_BUILD_VARIANT for release key selection"; exit 1 ;;\n//m' "$temporary_root/workflow.yml"
 expect_failure missing-build-variant-consistency-check "$temporary_root/workflow.yml" "$packager"
 
 # The artifact name must carry the build kind so a test-signed package cannot be

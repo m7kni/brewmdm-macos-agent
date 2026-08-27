@@ -249,6 +249,39 @@ struct BrewMDMInstallLifecycleTests {
         #expect(service.createCalls == 1)
     }
 
+    @Test("a second uninstall and later install converge after group removal fails")
+    func uninstallAndInstallConvergeAfterGroupRemovalFailure() throws {
+        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
+        let service = LifecycleServiceSystemFixture(
+            removalError: .removeAccount,
+            stateAfterRemovalFailure: .teardownInProgress
+        )
+        let ownership = LifecycleOwnershipSystemFixture()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state
+        )
+
+        #expect(throws: LifecycleFixtureError.removeAccount) {
+            try lifecycle.uninstall()
+        }
+        #expect(!state.isAbsent)
+        #expect(try service.inspectBrewMDMServiceAccount() == .teardownInProgress)
+
+        service.removalError = nil
+        try lifecycle.uninstall()
+
+        #expect(state.isAbsent)
+        #expect(try service.inspectBrewMDMServiceAccount() == .absent)
+
+        try lifecycle.install()
+
+        #expect(ownership.isMigrated)
+        #expect(service.removalCalls == 2)
+        #expect(service.createCalls == 1)
+    }
+
     @Test("reinstall does not remove a partial account it did not create")
     func reinstallRejectsUnownedPartialAccount() {
         let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: false))

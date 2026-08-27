@@ -5,13 +5,13 @@ package enum BrewMDMServiceAccountState: Equatable, Sendable {
     case conflicting
 }
 
-/// Closed removal states for the fixed BrewMDM identity. The two partial
-/// states are reachable only in the removal order below and are therefore
+/// Closed removal states for the fixed BrewMDM identity. Partial states are
 /// safe to resume after a late failure.
 package enum BrewMDMServiceAccountRemovalState: Equatable, Sendable {
     case absent
     case exact(userID: UInt32, groupID: UInt32, homePresent: Bool)
     case exactGroupOnly(groupID: UInt32)
+    case exactUserOnly(userID: UInt32, groupID: UInt32, homePresent: Bool)
     case conflicting
 }
 
@@ -35,6 +35,12 @@ package enum BrewMDMServiceAccountRemoval {
             try verifyAbsent()
         case let .exactGroupOnly(groupID):
             try removeGroupRecord(groupID)
+            try verifyAbsent()
+        case let .exactUserOnly(userID, groupID, homePresent):
+            if homePresent {
+                try removeHomeDirectory(userID, groupID)
+            }
+            try removeUserRecord(userID, groupID)
             try verifyAbsent()
         case .conflicting:
             throw BrewMDMServiceAccountLifecycleError.readbackFailed

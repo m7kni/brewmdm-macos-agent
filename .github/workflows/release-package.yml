@@ -91,6 +91,43 @@ jobs:
       BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
       BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
+      - name: Preflight OpenBao reachability
+        # This must stay before checkout, dependency setup and the repository
+        # gate: an unreachable signing slot is an infrastructure failure, not
+        # a reason to spend the gate's 30-minute budget first.
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          openbao_host="openbao.saga-turtle.ts.net"
+          openbao_url="https://$openbao_host/v1/sys/health"
+          # The health endpoint is unauthenticated and the response body is
+          # discarded. No signing material or other credential enters this
+          # probe, its environment, or its log output.
+          set +e
+          http_status=$(curl \
+            --silent \
+            --output /dev/null \
+            --write-out '%{http_code}' \
+            --connect-timeout 5 \
+            --max-time 10 \
+            --retry 0 \
+            "$openbao_url" 2>/dev/null)
+          curl_exit=$?
+          set -e
+          if [ "$curl_exit" -ne 0 ]; then
+            echo "::error::OpenBao reachability preflight failed: cause=unreachable-host runner=${RUNNER_NAME:-unknown} host=$openbao_host curl_exit=$curl_exit"
+            exit 1
+          fi
+          case "$http_status" in
+            200|429|472|473) ;;
+            *)
+              echo "::error::OpenBao reachability preflight failed: cause=unhealthy-response runner=${RUNNER_NAME:-unknown} host=$openbao_host http_status=${http_status:-unknown}"
+              exit 1
+              ;;
+          esac
+          echo "OpenBao reachability preflight passed: runner=${RUNNER_NAME:-unknown} host=$openbao_host http_status=$http_status"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

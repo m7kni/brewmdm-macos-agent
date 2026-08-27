@@ -77,6 +77,45 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # too, so it says nothing about signing capability.
 test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 1 || fail
 
+# Reachability must be the first executable step, before checkout or any
+# repository work. It is deliberately credential-free: this probe only proves
+# that the signing slot can reach the fixed OpenBao health endpoint.
+first_step_name=$(
+    /usr/bin/awk '
+        /^    steps:$/ { in_steps = 1; next }
+        in_steps && /^      - name:/ { print; exit }
+    ' "$workflow"
+)
+test "$first_step_name" = '      - name: Preflight OpenBao reachability' || fail
+first_step=$(
+    /usr/bin/awk '
+        /^    steps:$/ { in_steps = 1; next }
+        in_steps && /^      - name:/ {
+            if (seen) exit
+            seen = 1
+        }
+        in_steps && seen { print }
+    ' "$workflow"
+)
+if printf '%s\n' "$first_step" | grep -Eq 'BREWMDM_|\$\{\{[[:space:]]*secrets\.'; then
+    fail
+fi
+first_step_count() {
+    printf '%s\n' "$first_step" | grep -Fxc "$1"
+}
+test "$(grep -Fxc '      - name: Preflight OpenBao reachability' "$workflow")" -eq 1 || fail
+test "$(first_step_count '        timeout-minutes: 1')" -eq 1 || fail
+test "$(first_step_count '          openbao_host="openbao.saga-turtle.ts.net"')" -eq 1 || fail
+test "$(first_step_count '          openbao_url="https://$openbao_host/v1/sys/health"')" -eq 1 || fail
+test "$(first_step_count '          http_status=$(curl \')" -eq 1 || fail
+test "$(first_step_count '            --connect-timeout 5 \')" -eq 1 || fail
+test "$(first_step_count '            --max-time 10 \')" -eq 1 || fail
+test "$(first_step_count '            --retry 0 \')" -eq 1 || fail
+test "$(first_step_count '            --output /dev/null \')" -eq 1 || fail
+test "$(first_step_count "            --write-out '%{http_code}' \\")" -eq 1 || fail
+test "$(first_step_count '            echo "::error::OpenBao reachability preflight failed: cause=unreachable-host runner=${RUNNER_NAME:-unknown} host=$openbao_host curl_exit=$curl_exit"')" -eq 1 || fail
+test "$(first_step_count '              echo "::error::OpenBao reachability preflight failed: cause=unhealthy-response runner=${RUNNER_NAME:-unknown} host=$openbao_host http_status=${http_status:-unknown}"')" -eq 1 || fail
+
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 3 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
 # Two uses: the shared Apple material, and the production-only release key from

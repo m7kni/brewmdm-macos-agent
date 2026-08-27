@@ -1,11 +1,11 @@
 ---
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 23:04'
+updated_date: '2026-08-27 23:40'
 labels:
   - installer
 milestone: m-3
@@ -42,6 +42,12 @@ Wave 71 Lane P: implement D6 reboot-stable volume UUID plus inode identity test-
 Wave 72: apply the preserved descriptor-binding stash by exact SHA, replace pathname-split identity with one no-follow opened prefix-root descriptor feeding fstat and fgetattrlist, bind device/inode/volume UUID for first install and one-time v1 upgrade, add the no-mutation substitution regression, run focused and full gates, freeze the patch hash, then return for independent SECURITY review.
 
 Wave 73 Release A: dispatch 0.3.39-wave73.cbad91e from current clean main whose product source remains the independently ALLOWed 06d00f4; after a successful signed artifact, prove macos26 first through v1-to-v2 install-state upgrade, full uninstall, safe/loud second uninstall, reinstall, re-enrolment, socket, and stage available before touching macos27; then issue the written host release.
+
+Wave 74 Lane P / D3 bounded repair:
+1. Preserve and read the macos26 half-uninstall evidence and unified log without mutating either endpoint.
+2. Add a focused RED regression for partial service-account removal: remove the user, inject group-removal failure, then require a later uninstall and a later install to converge.
+3. Make the smallest service-account teardown change so absent-user/present-group and present-user/absent-group reconcile atomically/idempotently, without a lifecycle rewrite.
+4. Run focused RED/GREEN validation only; leave full gate, CodeRabbit, SECURITY verdict, commit/release, and host lifecycle to root.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -104,6 +110,18 @@ LIVE STATE ON macos26 PROVES THE REMOVAL IS NOT ATOMIC AND NOT IDEMPOTENT: the b
 CURRENT macos26 STATE (a preserved live reproduction; do not clean it up before diagnosis): receipt 0.3.39-wave73.cbad91e-test, ZERO brewmdm services loaded, no /private/etc/paths.d/00-brewmdm, forwarding tombstone at /opt/brewmdm/bin/brew (43 bytes, resolves to native Homebrew), /opt/homebrew back to rob:admin, /private/var/db/brewmdm/ ABSENT, /private/var/db/brewmdm-runtime/ ABSENT, brewmdm group present, evidence archive at /private/var/db/brewmdm-installer-evidence/bma0056-uninstall-failed-20260827T225926Z/install-state.v1. macos27 is UNTOUCHED and healthy on 0.3.38 with all four services - the first-host stop rule was correctly obeyed.
 
 AC2 and AC3 remain unchecked. The fix is a bounded, well-understood repair: make service-account teardown atomic and idempotent so a partial removal is reconcilable, with a negative regression that deletes the user, injects a group-removal failure, and proves the next uninstall AND the next install both still converge.
+
+Wave 74 Lane P D3 source-ready evidence (no endpoint mutation): macos26 read-only inspection confirmed brewmdm group present; brewmdm user, state/runtime directories and paths entry absent; forwarding tombstone remains; archived v2 state remains root-only. The 7-day unified-log query for the known event returned no retained line, so no new log evidence is claimed.
+
+Test-first RED: `swift test --filter removalConvergesFromUserOnlyState` failed at ServiceAccountLifecycleTests.swift:229 because `BrewMDMServiceAccountRemovalState` had no `exactUserOnly` case.
+
+Implementation: the closed service-account removal state machine now treats an exactly validated user-present/group-absent state as resumable; the Darwin inspector validates the fixed POSIX/OpenDirectory user plus absent group record and exact/absent fixed home, and deletion retains the exact group check when the group is present. The lifecycle regression injects group-removal failure, then proves a next uninstall and a later install converge.
+
+Focused GREEN: `swift test --filter removalConvergesFromUserOnlyState` passed (1 test); `swift test --filter uninstallAndInstallConvergeAfterGroupRemovalFailure` passed (1 test); `swift test --filter removalResumesAfterUserRemoval` passed (1 test). `git diff --check` passed. Full Scripts/check.sh, CodeRabbit, independent SECURITY verdict, commit/release and live lifecycle are root-owned and unrun. Package.resolved remains only the pre-existing agent-core identity diff and is unstaged.
+
+Wave 74 independent SECURITY verdict attempt 1: ALLOW. No blocking findings. Review confirmed exact-group-only and exact-user-only partial states converge; Darwin revalidates fixed POSIX and OpenDirectory identity immediately before deletion and refuses conflicts; failure boundaries remain classifiable for retry; install finishes an owned partial teardown before recreation; tests cover user-deleted/group-removal-failure retry, user-only convergence, retry uninstall and direct reinstall convergence. No endpoint mutation was part of the verdict.
+
+Wave 74 validation correction after review: the complete Scripts/check.sh gate passed, CodeRabbit completed on the m7kni plan with zero code findings, and independent SECURITY attempt 1 ALLOWed the repair. Commit/release and live lifecycle remained unrun at this note.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

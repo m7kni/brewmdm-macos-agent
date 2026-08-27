@@ -223,6 +223,21 @@ struct ServiceAccountLifecycleTests {
         #expect(fixture.verifyCalls == 1)
     }
 
+    @Test("account removal converges when the group is already absent")
+    func removalConvergesFromUserOnlyState() throws {
+        let fixture = ServiceAccountRemovalFixture(
+            state: .exactUserOnly(userID: 502, groupID: 702, homePresent: true)
+        )
+
+        try fixture.remove()
+
+        #expect(fixture.state == .absent)
+        #expect(fixture.removeHomeCalls == 1)
+        #expect(fixture.removeUserCalls == 1)
+        #expect(fixture.removeGroupCalls == 0)
+        #expect(fixture.verifyCalls == 1)
+    }
+
     @Test("account removal refuses an unclassified partial record state")
     func removalRejectsConflictingPartialState() {
         let fixture = ServiceAccountRemovalFixture(state: .conflicting)
@@ -457,18 +472,34 @@ private final class ServiceAccountRemovalFixture {
                     userID: userID,
                     groupID: groupID,
                     homePresent: true
+                ) || self.state == .exactUserOnly(
+                    userID: userID,
+                    groupID: groupID,
+                    homePresent: true
                 ) else {
                     throw ServiceAccountRemovalFixtureError.invalidTransition
                 }
-                self.state = .exact(
-                    userID: userID,
-                    groupID: groupID,
-                    homePresent: false
-                )
+                if case .exactUserOnly(_, _, _) = self.state {
+                    self.state = .exactUserOnly(
+                        userID: userID,
+                        groupID: groupID,
+                        homePresent: false
+                    )
+                } else {
+                    self.state = .exact(
+                        userID: userID,
+                        groupID: groupID,
+                        homePresent: false
+                    )
+                }
             },
             removeUserRecord: { userID, groupID in
                 self.removeUserCalls += 1
                 guard self.state == .exact(
+                    userID: userID,
+                    groupID: groupID,
+                    homePresent: false
+                ) || self.state == .exactUserOnly(
                     userID: userID,
                     groupID: groupID,
                     homePresent: false
@@ -478,7 +509,11 @@ private final class ServiceAccountRemovalFixture {
                 if self.failure == .user {
                     throw ServiceAccountRemovalFixtureError.injected
                 }
-                self.state = .exactGroupOnly(groupID: groupID)
+                if case .exactUserOnly(_, _, _) = self.state {
+                    self.state = .absent
+                } else {
+                    self.state = .exactGroupOnly(groupID: groupID)
+                }
             },
             removeGroupRecord: { groupID in
                 self.removeGroupCalls += 1

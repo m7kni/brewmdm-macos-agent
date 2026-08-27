@@ -591,7 +591,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             return .absent
         case .exact(_, _, homePresent: true):
             return .exact
-        case .exact(_, _, homePresent: false), .exactGroupOnly:
+        case .exact(_, _, homePresent: false), .exactGroupOnly, .exactUserOnly:
             return .teardownInProgress
         case .conflicting:
             return .conflicting
@@ -755,8 +755,28 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
                 return .conflicting
             }
             return .exactGroupOnly(groupID: group.groupID)
-        case (nil, .some):
-            return .conflicting
+        case let (nil, .some(user)):
+            guard try directoryRecordIsAbsent(recordType: kODRecordTypeGroups),
+                  posixUserIsExact(user),
+                  try exactUserRecord(userID: user.userID, groupID: user.groupID) != nil
+            else {
+                return .conflicting
+            }
+            if homeDirectoryIsAbsent() {
+                return .exactUserOnly(
+                    userID: user.userID,
+                    groupID: user.groupID,
+                    homePresent: false
+                )
+            }
+            guard hasExactHomeDirectory(userID: user.userID, groupID: user.groupID) else {
+                return .conflicting
+            }
+            return .exactUserOnly(
+                userID: user.userID,
+                groupID: user.groupID,
+                homePresent: true
+            )
         }
     }
 
@@ -784,8 +804,12 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         user: POSIXUserSnapshot
     ) -> Bool {
         group.name == Self.accountName
-            && user.name == Self.accountName
+            && posixUserIsExact(user)
             && user.groupID == group.groupID
+    }
+
+    private func posixUserIsExact(_ user: POSIXUserSnapshot) -> Bool {
+        user.name == Self.accountName
             && user.homeDirectory == Self.homeDirectory
             && user.shell == Self.shell
     }
@@ -865,14 +889,22 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     private func deleteExactUserRecord(userID: uid_t, groupID: gid_t) throws {
-        guard let group = posixGroupSnapshot(),
-              let user = posixUserSnapshot(),
-              group.groupID == groupID,
+        guard let user = posixUserSnapshot(),
               user.userID == userID,
-              posixRecordsAreExact(group: group, user: user),
-              try exactGroupRecord(groupID: groupID) != nil,
+              user.groupID == groupID,
+              posixUserIsExact(user),
               let userRecord = try exactUserRecord(userID: userID, groupID: groupID)
         else {
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        if let group = posixGroupSnapshot() {
+            guard group.groupID == groupID,
+                  posixRecordsAreExact(group: group, user: user),
+                  try exactGroupRecord(groupID: groupID) != nil
+            else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+        } else if try !directoryRecordIsAbsent(recordType: kODRecordTypeGroups) {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         try userRecord.delete()
