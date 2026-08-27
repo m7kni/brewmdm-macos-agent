@@ -260,33 +260,63 @@ private enum BrewMDMAppDiagnosticsLogCollector {
   }
 }
 
-private enum BrewMDMAppPolicyRevisionReader {
+enum BrewMDMAppPolicyRevisionReader {
   static func current() -> String? {
     guard let data = try? Data(
       contentsOf: URL(fileURLWithPath: "/private/var/db/brewmdm/policy-trust-state.v2")
     ), data.count >= 42, data.count <= 1_000_000 else { return nil }
-    let body = data.dropLast(32)
-    guard Data(SHA256.hash(data: body)) == data.suffix(32),
-      body.prefix(8) == Data("BMDMPTS2".utf8), body[8] == 2, body[9] == 14
+    return revision(from: data)
+  }
+
+  static func revision(from data: Data) -> String? {
+    let digestBytes = 32
+    let outerMagic = Data("BMDMPTS2".utf8)
+    let recordMagic = Data("BMDMPS02".utf8)
+    let outerHeaderBytes = outerMagic.count + MemoryLayout<UInt32>.size
+    guard data.count >= outerHeaderBytes + recordMagic.count + 2 + digestBytes,
+      data.count <= 1_000_000
     else { return nil }
+
+    let digestOffset = data.count - digestBytes
+    let body = data.prefix(digestOffset)
+    guard Data(SHA256.hash(data: body)) == data.suffix(digestBytes),
+      body.prefix(outerMagic.count) == outerMagic
+    else { return nil }
+
+    let recordLength = UInt32(body[8]) << 24
+      | UInt32(body[9]) << 16
+      | UInt32(body[10]) << 8
+      | UInt32(body[11])
+    guard Int(recordLength) == body.count - outerHeaderBytes else { return nil }
+    let recordStart = outerHeaderBytes
+    let recordEnd = recordStart + Int(recordLength)
+    let record = Data(body[recordStart..<recordEnd])
+    guard record.count >= 10,
+      record.prefix(recordMagic.count) == recordMagic,
+      record[8] == 2,
+      record[9] == 14
+    else { return nil }
+
     var offset = 10
+    var effectiveRevision: UInt64?
     for expectedTag in UInt8(1)...UInt8(14) {
-      guard body.count - offset >= 5, body[offset] == expectedTag else { return nil }
-      let length = Int(UInt32(body[offset + 1]) << 24
-        | UInt32(body[offset + 2]) << 16
-        | UInt32(body[offset + 3]) << 8
-        | UInt32(body[offset + 4]))
+      guard record.count - offset >= 5, record[offset] == expectedTag else { return nil }
+      let length = UInt32(record[offset + 1]) << 24
+        | UInt32(record[offset + 2]) << 16
+        | UInt32(record[offset + 3]) << 8
+        | UInt32(record[offset + 4])
       offset += 5
-      guard length <= body.count - offset else { return nil }
+      guard Int(length) <= record.count - offset else { return nil }
       if expectedTag == 8, length == 8 {
         var value: UInt64 = 0
-        for byte in body[offset..<(offset + length)] {
+        for byte in record[offset..<(offset + Int(length))] {
           value = (value << 8) | UInt64(byte)
         }
-        return String(value)
+        effectiveRevision = value
       }
-      offset += length
+      offset += Int(length)
     }
-    return nil
+    guard offset == record.count else { return nil }
+    return effectiveRevision.map { String($0) }
   }
 }
