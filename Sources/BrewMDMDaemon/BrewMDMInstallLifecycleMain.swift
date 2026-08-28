@@ -64,7 +64,9 @@ struct BrewMDMInstallLifecycleMain {
         } catch {
             let message = BrewMDMInstallLifecycleFailureLog.message(
                 command: command,
-                stage: stages.stage
+                stage: stages.stage,
+                error: error,
+                rollbackError: (error as? BrewMDMInstallRollbackFailure)?.rollbackError
             )
             logger.error(
                 "\(message, privacy: .public)"

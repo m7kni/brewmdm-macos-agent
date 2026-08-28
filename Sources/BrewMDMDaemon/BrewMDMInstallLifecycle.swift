@@ -31,6 +31,25 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case commandPathShimUninstall = "command-path-shim-uninstall"
 }
 
+// A rollback that throws must not swallow the failure it was rolling back.
+// Every install rollback used to end `try removal()` then `throw operationError`,
+// so a throwing removal destroyed the originating error and the operator was
+// left with a stage name pointing at the account system for a fault that was
+// never in it. This carries both: `error` stays the real cause.
+package struct BrewMDMInstallRollbackFailure: Error, CustomStringConvertible {
+    package let originatingError: Error
+    package let rollbackError: Error
+
+    package init(originatingError: Error, rollbackError: Error) {
+        self.originatingError = originatingError
+        self.rollbackError = rollbackError
+    }
+
+    // The originating failure is the headline; the rollback is reported
+    // separately by the failure log rather than replacing it here.
+    package var description: String { String(describing: originatingError) }
+}
+
 package enum BrewMDMInstallLifecycleError: Error, Equatable, Sendable {
     case recordedPrefixIdentityMismatch
 }
@@ -1560,7 +1579,14 @@ package struct BrewMDMInstallLifecycle: Sendable {
                (operationError as? HomebrewOwnershipMigrationError) != .rollbackFailed
             {
                 stageRecorder.record(.serviceAccountRemoval)
-                try serviceSystem.removeBrewMDMServiceAccountIfExact()
+                do {
+                    try serviceSystem.removeBrewMDMServiceAccountIfExact()
+                } catch let rollbackError {
+                    throw BrewMDMInstallRollbackFailure(
+                        originatingError: operationError,
+                        rollbackError: rollbackError
+                    )
+                }
             }
             throw operationError
         }
@@ -1573,13 +1599,20 @@ package struct BrewMDMInstallLifecycle: Sendable {
             ))
         } catch let operationError {
             stageRecorder.record(.installRollback)
-            try ownershipSystem.restoreHomebrewOwnership(
-                original.snapshot,
-                expectedPrefixIdentity: original.prefixIdentity
-            )
-            if accountOutcome == .created {
-                stageRecorder.record(.serviceAccountRemoval)
-                try serviceSystem.removeBrewMDMServiceAccountIfExact()
+            do {
+                try ownershipSystem.restoreHomebrewOwnership(
+                    original.snapshot,
+                    expectedPrefixIdentity: original.prefixIdentity
+                )
+                if accountOutcome == .created {
+                    stageRecorder.record(.serviceAccountRemoval)
+                    try serviceSystem.removeBrewMDMServiceAccountIfExact()
+                }
+            } catch let rollbackError {
+                throw BrewMDMInstallRollbackFailure(
+                    originatingError: operationError,
+                    rollbackError: rollbackError
+                )
             }
             throw operationError
         }
