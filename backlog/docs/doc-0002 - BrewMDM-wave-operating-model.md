@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-28 19:04'
+updated_date: '2026-08-28 21:29'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `5614c2e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `d174819`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -354,6 +354,26 @@ marker surviving.
 
 Naming these is the highest-value thing any goal does. Every one has already bitten.
 
+- **A unix socket FILE proves nothing; only `sudo lsof -U` proves a listener.** The file survives the
+  process that bound it. Three consecutive waves concluded the observation socket mattered because
+  macos27 had the file at `/private/var/db/brewmdm-runtime/command-observation.v1.sock` — dated a day
+  before its running daemon — with nothing bound to it. `ls -l` is not evidence of a listener.
+- **The observation socket is NOT the cause of `containment-endpoint-log-loss`; that was disproven on
+  2026-08-28.** One ten-minute window: macos26 with a live bound listener lost 20 records, macos27
+  with no listener lost 18. Binding a real listener changed the rate by nothing. The defect is
+  downstream and belongs to BMA-0003.02.
+- **The lab Macs run SEVEN HOURS BEHIND UTC, and `log show --start` parses its argument in the host's
+  LOCAL time.** A UTC start stamp therefore asks for a window in the future and returns zero lines
+  with exit status 0 — a clean-looking false pass that reads as "the defect is fixed". Use
+  `log show --last 10m`, which carries no timezone.
+- **The control-plane container is distroless: `docker exec … cat` fails with an OCI error.** Capture
+  that in a shell variable and you are holding a 121-byte error string, not a credential — it then
+  401s and reads like a rotated secret. Read host-side files from the bind mount, not through
+  `docker exec`.
+- **The check that a socket, file or service is "absent" must name the real path first.** Waves 75–77
+  checked `/var/run/brewmdm/`, which exists on neither host. The conclusion was right by luck; the
+  evidence was worthless. Take the path from the source constant, not from a previous report.
+
 - **The defect class behind four consecutive tap review blocks:** a test exercises a double that is
   more permissive than its production counterpart. The question to carry into every lane is *for each
   test double, what rule does the real counterpart enforce that this double does not?*
@@ -594,6 +614,38 @@ path, in the same reply, both copy-paste ready. A launch prompt alone is not the
 is what survives compaction and the prompt is only the pointer. Never make the operator ask twice.
 
 ## Staging rebuild — proven end to end, and the traps in it
+
+**Owner mutations on stage do NOT need a browser.** Every fresh-gated Owner route is reachable from
+`brewmdm-app` with a dev-auth session, which removed the browser bottleneck that parked four tasks:
+
+```sh
+CRED=$(sudo cat /var/lib/brewmdm/stage/dev-auth/credential)   # host bind mount, never docker exec
+curl -c "$JAR" -X POST "$ORIGIN/api/v1/development/session" \
+  -H "Authorization: BrewMDM-Dev $CRED" -H 'Content-Type: application/json' \
+  -H "Origin: $ORIGIN" -H 'Sec-Fetch-Site: same-origin' -H 'Sec-Fetch-Mode: cors' --data '{}'
+CSRF=$(awk '$6=="__Host-brewmdm-csrf"{print $7}' "$JAR")
+```
+
+Then send `-b "$JAR"`, `X-CSRF-Token: $CSRF`, `Origin`, `Sec-Fetch-Site: same-origin`,
+`Sec-Fetch-Mode: cors` and `Content-Type: application/json`. Never echo the credential.
+Per-route quirks that each return a bare 400: `GET /api/v1/brewfiles` refuses ANY `Content-Type`
+header; `POST /api/v1/brewfiles/{id}/activate` REQUIRES an `Idempotency-Key` of >=16 visible
+characters; `POST /api/v1/device-retirements` requires one too.
+
+**The no-op Brewfile is the standard way to give an endpoint a policy without touching packages.**
+An empty fleet policy is what blocks half the board: `brewfiles` empty means
+`GET /agent/v1/policy/effective` 404s, the daemon fails closed at `main.swift:246` before it reaches
+the observation runtime at line 267, and no inventory is ever submitted. Create a Brewfile whose
+`source` is comment lines only, `authoritative:false`, with `targetDeviceId` set to ONE endpoint so
+the other stays an untouched reference. A comment-only source parses to zero entries
+(`internal/brewfile/brewfile.go:34-52`) and `Compile(false)` yields `admission:open` with empty
+`required`/`allowed`, so nothing is installed or removed. Setting `authoritative:true` switches
+admission to `allowlist` and would let the agent REMOVE packages — do not use it for an unblock.
+
+**Assigning the policy is not enough on its own: the daemon must be restarted.** The startup failure
+is terminal — `main.swift:246` sets `.failedClosed` and returns, so nothing re-attempts. macos26 sat
+on 200 responses for six minutes and changed nothing; `sudo launchctl kickstart -k
+system/uk.brewmdm.daemon` bound the socket within 45 seconds.
 
 Deploying a schema-bearing commit means dropping the database and re-enrolling both VMs. It is
 the assistant's job, not a lane's, and takes about 40 minutes. **A full drop and load is standing
