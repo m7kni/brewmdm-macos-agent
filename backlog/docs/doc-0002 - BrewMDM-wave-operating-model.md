@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-28 17:31'
+updated_date: '2026-08-28 19:04'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `4e997ee`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `5614c2e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -497,6 +497,32 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   control for install state. The consequence for the live proof: seeing the socket appear after a
   reinstall proves nothing about log loss. Compare before-and-after occurrence counts on the SAME
   host over comparable windows.
+- **The uninstaller is CONVERGENT but reports failure on every run that does work.** Measured on
+  macos26 on 2026-08-28 across three consecutive runs: run 1 deleted the service user and exited
+  **70 silently**; run 2 deleted the group and exited **70 silently** with an identical log line;
+  run 3 had nothing left to do and exited **0**. Each 70 came from `verifyAbsent` giving up before
+  the deletion became visible across the independent POSIX and OpenDirectory paths — moments later
+  both records read as absent. So "exits 70 mid-way and silently no-ops the next install" describes
+  an impatient *verification*, not a failed removal. **Do not park a half-uninstalled host as
+  unrecoverable: run the uninstaller again.** A fresh install then succeeds first time. BMA-0056's
+  AC3 fails on loudness, not safety.
+- **A reinstall creates a SECOND active endpoint row.** Uninstall, reinstall and re-enrol leaves the
+  old `managed_endpoints` row `active` and adds a new one, so the fleet count drifts upward with
+  every lab cycle and an operator picking a hostname cannot tell which row is live. BMC-0168.
+- **A freshly installed endpoint never converges while stage has no Brewfile, so it never creates
+  its observation socket.** The chain: no Brewfile → `GET /agent/v1/policy/effective` 404s on every
+  poll → the daemon maps that to `policyTrustUnavailable` and retries forever →
+  `event=convergence-blocked` → no `command-observation.v1.sock` → containment logs have nowhere to
+  go and `containment-endpoint-log-loss` fires ~2 per 60s cycle. **This makes BMA-0041's
+  installed-runtime proof impossible, and a measured "no improvement" there is NOT evidence the
+  repair failed** — a clean 0.3.44 install measured 20 occurrences against the unchanged reference
+  host's 20. Whether no-policy is an error or a legitimate converged state is BMA-0069.
+- **Take a package digest from the build's own `.sha256` sidecar, never from the upload step's log.**
+  A release run logs `SHA256 digest of uploaded artifact`, which is the digest of the whole uploaded
+  BUNDLE — the pkg plus its sidecar, provenance and three manifests — not of the `.pkg`. Recording
+  it as the package digest makes every later verification of a downloaded package fail and read like
+  tampering. This happened to 0.3.44 and reached the ledger, a task and two waves before it was
+  caught.
 - **"No remaining local delta, so no landing claim" is usually the opposite of what it sounds like.**
   Wave 74's Lane N reported its files had no delta to stash, declined to claim a landing, and asked
   whether to reconstruct the slice. The files had no delta because they were **already committed and
