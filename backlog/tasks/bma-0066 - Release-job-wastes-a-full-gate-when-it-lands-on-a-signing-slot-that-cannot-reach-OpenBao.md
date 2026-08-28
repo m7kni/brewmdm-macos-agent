@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-27 21:15'
-updated_date: '2026-08-28 08:37'
+updated_date: '2026-08-28 11:22'
 labels:
   - ci
   - release
@@ -90,4 +90,6 @@ AC1/AC2/AC3 are now checked on LIVE positive evidence, not source audit. Release
 AC4 remains the ONLY open criterion: the deliberate negative proof, with one slot's tailnet down, that a dispatch either avoids that slot or fails within a minute. That needs a host mutation plus a release dispatch and stays root-owned.
 
 Note also that 1d9fcb6's own CI run 33127091628 FAILED at the 'Installer service-bootstrap check' job. That failure is unrelated to this preflight - it was the service-account teardown work carried in the same commit - and was repaired by 432f944, whose CI run 33131900723 succeeded.
+
+AC4 evidence opportunity, 2026-08-28: two further release dispatches ran today (33163507482 and 33165845944), both on runner group macos-mbp14, and BOTH executed 'Preflight OpenBao reachability' as the first step successfully. That is three consecutive live positive proofs. AC4 still needs the deliberate negative - a slot with its tailnet down - which no ordinary dispatch will produce.
 <!-- SECTION:NOTES:END -->

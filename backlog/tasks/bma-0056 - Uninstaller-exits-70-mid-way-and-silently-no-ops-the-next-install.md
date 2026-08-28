@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 08:37'
+updated_date: '2026-08-28 11:22'
 labels:
   - installer
 milestone: m-3
@@ -159,6 +159,25 @@ VERIFIED LIVE STATE OF macos26 AT 2026-08-28 09:30 BST (unchanged since the wave
 - /private/var/db/brewmdm/ DOES NOT EXIST. The enrollment binding is already gone, so a reinstall will enrol FRESH and will need a claim approved inside the 10-minute window.
 
 Server side: macos26's row is status=active with last_seen_at 2026-08-27 22:59:24.748978+00, i.e. it has not checked in since BEFORE the wave-74 install. The 0.3.40 install did not bring the daemon back. An 'active' row is not availability.
+
+macos26 IS RECOVERED. Root thread, 2026-08-28, live.
+
+The half-uninstalled reproduction preserved since wave 73 is gone and the host is fully installed on 0.3.42-wave75.2cd4233-test. Verified live: service user PRESENT, group present, four launchd services, state directory recreated, /opt/homebrew migrated from rob:admin to brewmdm:brewmdm, /etc/paths.d/00-brewmdm active, re-enrolled via claim 30850601 and the server row is active with a fresh last_seen.
+
+It took TWO releases and the reason matters for the next reader:
+
+- Release 0.3.41-wave75.3ae0129 (run 33163507482), carrying 432f944's allowMissingRuntimeIdentity, still reported 'The upgrade failed' with 'command=install stage=service-account-removal'. That looks like the same defect and IS NOT. Line 1562 of uninstallLocked's sibling install path is the ROLLBACK for a failed HomebrewOwnershipMigration - not a normal step. The install failed in ownership migration; the account removal is merely its rollback, and the stage name pointed at the wrong subsystem.
+- That rollback SUCCEEDED and removed the partially-created account, which is precisely what let the next install converge.
+- Release 0.3.42-wave75.2cd4233 (run 33165845944) then returned 'The upgrade was successful' with no failure line at all.
+
+So the account/shim convergence work in 432f944 is PROVEN on the install path, but only across two attempts, and the first attempt's report was actively misleading. That masking is now fixed in 2cd4233: the failure log records error-type and the error, and a throwing rollback no longer destroys the originating error via a 'throw operationError' that never runs.
+
+STILL OPEN on this task - do not close it:
+- The uninstall sequence is UNPROVEN on the repaired build. The full lifecycle still owes: uninstall, a loud safe SECOND uninstall, reinstall, and re-enrolment.
+- The observation socket did NOT appear after enrolment and a daemon kickstart. brewmdm-containment logs event=containment-endpoint-log-loss roughly every 60 seconds with record_count=1. That is BMA-0041's subject, not an install fault, but it blocks any proof that depends on the socket.
+- macos27 was NOT touched by this recovery. It was independently re-enrolled after the stage database drop and is healthy on 0.3.38-wave69.1dc51a8-test with its socket present, so the first-host stop rule is still intact and macos27 remains the clean control.
+
+AC4 is checked because the reinstall-over-a-broken-state path is now proven live. AC5 stays open pending the uninstall half.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
