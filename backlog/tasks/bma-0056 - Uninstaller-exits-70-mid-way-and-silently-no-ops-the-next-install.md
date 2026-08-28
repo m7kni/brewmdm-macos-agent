@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 01:14'
+updated_date: '2026-08-28 08:37'
 labels:
   - installer
 milestone: m-3
@@ -132,6 +132,33 @@ Fix-forward 432f944 extends only the fresh-node deletion readback to a bounded 2
 PARK / exact resume: the four-dispatch decision authorises Release B, Release C, and two infrastructure-only retries; it explicitly forbids another repair attempt at this criterion. Do not dispatch 432f944 without new release authority. When authorised, build a new test package from 432f944 or a reviewed descendant, resume macos26 from receipt 0.3.40 with user absent/group present, and run install/reconcile, uninstall, safe loud second uninstall, reinstall, re-enrolment, socket and server available before touching macos27.
 
 Wave 74 exact-head CI follow-up (2026-08-28): CI run 33131900723 completed success for full head 432f944a2a3cfc6b45098696e99dc081a4812686 (https://github.com/m7kni/brewmdm-macos-agent/actions/runs/33131900723). This proves the landed fix-forward source under CI; it does not prove installed-host convergence and does not widen D2 release authority. The live resume boundary remains unchanged: obtain new release authority, build from 432f944 or reviewed descendant, resume macos26 from receipt 0.3.40/user absent/group present, complete the full lifecycle, then and only then touch macos27.
+
+ROOT LIVE DIAGNOSIS 2026-08-28, post-wave-74. The report understates the failure: it names ONE failing stage, macos26 recorded TWO, and the second is a DIFFERENT and EARLIER stage.
+
+Unified log on macos26 (host is on PDT; these are 2026-08-28 BST):
+- 01:43:36  command=install   stage=service-account-removal      FAILED
+- 01:44:25  command=uninstall stage=service-account-removal      FAILED
+- 01:44:32  command=uninstall stage=command-path-shim-uninstall  FAILED
+
+Read uninstallLocked() ordering at head 8e05a2b (Sources/BrewMDMDaemon/BrewMDMInstallLifecycle.swift:1639-1679): stateRead -> homebrewOwnershipInspection -> validateRecordedPrefixIdentity -> restorationPlanning -> commandPathShimUninstall (1652) -> ownershipRestoration -> readback -> serviceAccountRemoval -> deviceIdentityKeyRemoval -> stateRemoval.
+
+So the RETRY FAILED EARLIER IN THE SEQUENCE THAN THE FIRST ATTEMPT. Attempt 1 crossed shim-uninstall, ownership restoration and the exact readback, then died at service-account-removal. Attempt 2 could not even reach shim-uninstall's completion. That is the defining symptom of this bug and it is stronger evidence than a single stage name: the teardown is non-idempotent at MULTIPLE consecutive stages, and each failed attempt moves the boundary backwards.
+
+Cause of the second failure, traced to source: DarwinBrewCommandPathShimFileSystem resolved the runtime identity through getpwnam("brewmdm")/getgrnam("brewmdm") unconditionally. Attempt 1 had already deleted the service user, so attempt 2's shim stage threw a POSIX error before it could install the tombstone.
+
+THE FIX ON MAIN ALREADY COVERS BOTH STAGES - verified, do not re-derive. 432f944a2a3cfc6b45098696e99dc081a4812686 adds allowMissingRuntimeIdentity, wired at BrewMDMInstallLifecycleMain.swift:51 as 'allowMissingRuntimeIdentity: command == .uninstall' (uninstall path only, so the install path keeps its strict identity requirement), and serviceUserID/serviceGroupID return uid_t.max/gid_t.max instead of throwing when allowMissing is set. It also carries the service-account convergence change in DarwinBrewMDMServiceAccountSystem.swift. Exact-head CI 33131900723 succeeded at 432f944 and 33133906679 at head 8e05a2b.
+
+VERIFIED LIVE STATE OF macos26 AT 2026-08-28 09:30 BST (unchanged since the wave; preserved reproduction):
+- receipt uk.brewmdm.agent.test version 0.3.40-wave74.23dbae6-test, install-time 2026-08-28 01:43:58 BST
+- service user brewmdm ABSENT; group brewmdm PRESENT (1 match)
+- zero brewmdm launchd services, no observation socket
+- /opt/homebrew restored to rob:admin
+- /etc/paths.d entry REMOVED (only 10-cryptex, 10-pmk-global, homebrew remain)
+- /opt/brewmdm/bin/brew still present, sha256 a1d943b9020834a55b7d8f899c4d371e7b6430f9d9f5ce95fdd3e3e3b45da30e, BYTE-IDENTICAL to /Library/Application Support/BrewMDM/brew-command-tombstone. So the tombstone swap itself DID succeed on attempt 1; this residue is correct by design, not a defect. Do not 'fix' it.
+- /Library/Application Support/BrewMDM/brew-command-path-shim-state.v1 still reads {"version":1,"status":"available"} - inconsistent with the tombstoned shim and the removed paths.d entry. Worth asserting on during the repair.
+- /private/var/db/brewmdm/ DOES NOT EXIST. The enrollment binding is already gone, so a reinstall will enrol FRESH and will need a claim approved inside the 10-minute window.
+
+Server side: macos26's row is status=active with last_seen_at 2026-08-27 22:59:24.748978+00, i.e. it has not checked in since BEFORE the wave-74 install. The 0.3.40 install did not bring the daemon back. An 'active' row is not availability.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

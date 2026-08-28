@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-27 21:17'
+updated_date: '2026-08-28 08:41'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `d544153`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `03d6c6e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -428,6 +428,34 @@ Naming these is the highest-value thing any goal does. Every one has already bit
     `testing.T.Setenv`, which panics in a parallel test — that is the interlock. It only holds inside
     a process, so two package binaries would `Reset` the same cluster at the same moment. CI runs
     `go test` directly and is unaffected.
+
+- **`git stash show` printing nothing does not mean the stash is empty.** Wave 74 parked five lanes'
+  returned source in one control-plane stash. Its tracked diff and its index diff were both empty and
+  every one of the 47 files lived solely in the stash's **third (untracked) parent**, so
+  `git stash show` and `git stash show --name-only` printed nothing at all. A `git stash drop` — or a
+  `gc` after one — would have destroyed the lot silently, with no diff to warn anyone. A stash commit
+  has up to three parents; read all of them (`git log -1 --format=%P`, then
+  `git ls-tree -r --name-only <third parent>`) before believing a stash is empty or safe to discard.
+  **Anything a wave parks and a later wave must integrate belongs on a pushed branch, not a stash** —
+  a stash is one reflog expiry from gone and lives on one machine.
+- **There is no migration runner, so any schema change forces a full stage drop-and-recreate.**
+  `internal/schema/apply.go` concatenates every `db/schema` fragment, hashes it, and refuses an
+  existing database whose recorded digest differs — `ErrSchemaMismatch`, "drop and recreate the
+  BrewMDM database". There is no incremental path and the numbered prefixes are concatenation order,
+  not versions (gaps are harmless; ordering is numeric prefix with a lexicographic tiebreak, so even
+  a duplicate prefix is deterministic). **Before planning any deploy, compare
+  `db/schema/schema.sha256` on `main` against `SELECT digest FROM brewmdm_schema_state` on the
+  target.** If they differ, that deploy destroys every endpoint row, every enrolment claim, the Owner
+  user and credential, and the whole audit log — so sequence it against the agent lifecycle work
+  rather than discovering it mid-run. Dropping and reloading stage is standing-authorised; doing it
+  without noticing you were going to is what costs a wave.
+- **"No remaining local delta, so no landing claim" is usually the opposite of what it sounds like.**
+  Wave 74's Lane N reported its files had no delta to stash, declined to claim a landing, and asked
+  whether to reconstruct the slice. The files had no delta because they were **already committed and
+  pushed** — the preflight was on `main` and had already run and passed as the first step of a live
+  release dispatch. When a lane reports missing work, `git log -- <path>` and
+  `git merge-base --is-ancestor` against the final head **before** anyone rebuilds it. Re-landing work
+  that already landed is how a repaired defect gets reverted.
 
 ---
 
