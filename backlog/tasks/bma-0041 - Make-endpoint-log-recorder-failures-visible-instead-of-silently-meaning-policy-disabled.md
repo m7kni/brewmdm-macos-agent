@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-28 13:34'
+updated_date: '2026-08-28 14:35'
 labels:
   - endpoint
   - containment
@@ -42,14 +42,14 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 - [x] #4 The CONTAINMENT EXECUTOR residual is documented, not implemented: its construction failure is recorded as structurally unreportable from that process, with the reason and the compensating detection channel named
 - [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
-- [ ] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
+- [x] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
 - [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
 - [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -284,6 +284,12 @@ Wave 75 pre-uninstall live reproduction, 2026-08-28: before any BMA-0056 host mu
 Wave 75 integrated landing-byte gate evidence before commit: Scripts/check.sh exited 0 and ended with complete repository gate passed. The endpoint-log streaming target reported 49 tests passed; the daemon endpoint-log composition suite also passed. Fresh independent SECURITY review returned ALLOW C0/H0/M0/L1. The Low residual is that launchctl numeric absence status 113 was witnessed on macOS 27 but not macOS 26; any changed or operational status fails closed. CodeRabbit completed on the integrated diff with two minor findings: the valid failed-harness background-probe cleanup was fixed and re-verified; the UI health-label suggestion was dismissed because the pinned contract already exposes status-unavailable in the state field and correctly reports delivery health as not-applicable. AC9 remains open until exact-head CI exists.
 
 Wave 75 CodeRabbit reconciliation before landing: integrated review correctly found that AC8 had been checked from a pre-landing SECURITY verdict. AC8 is reopened until an independent verdict can name the landed commit. AC7 and DoD1 are also reopened until Scripts/check.sh is observed on the final landing bytes; prior focused and intermediate gate evidence is not final-head proof.
+
+WAVE 75 LANDING GATE 2026-08-28. The source landed at 7cc694e690dcb26f793dbc3d0fa1023dc54bab2d with no post-gate byte changes. Scripts/check.sh exited 0 and ended complete repository gate passed; the endpoint-log aggregate target reported 49 tests. AC7 and the repository-gate DoD are proven. AC8 and AC9 remain open pending the post-landing independent SECURITY verdict and exact-head GitHub Actions result.
+
+Wave 75 post-landing repair boundary: exact-head CI at 7cc694e690dcb26f793dbc3d0fa1023dc54bab2d exposed six new SwiftLint violations. The narrow repair changes source and Package.swift, so the earlier landing-byte gate no longer proves AC7 or DoD1. Both are reopened until Scripts/check.sh passes on the repaired final bytes; AC8 also requires a fresh independent SECURITY verdict against the new commit, and AC9 requires green exact-head CI for that commit.
+
+Wave 75 repaired landing-byte gate: after the SwiftLint-only extraction/wrapping repair and Package.swift source-list wiring, Scripts/check.sh exited 0 and ended complete repository gate passed. The endpoint-log aggregate reported 49 tests passed. CodeRabbit used the m7kni plan and completed with zero findings. AC7 and DoD1 are proven on the final pre-commit bytes; AC8 and AC9 remain open for a fresh independent SECURITY verdict and exact-head CI against the new commit.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

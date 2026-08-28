@@ -69,25 +69,23 @@ public struct BrewMDMDaemonEndpointLogStreamStatus: Equatable, Sendable {
     self.lastAcknowledgedSequence = lastAcknowledgedSequence
   }
 
-  public static let disabled: Self = {
+  private static func validatedConstant(
+    _ state: BrewMDMDaemonEndpointLogStreamState
+  ) -> Self {
     do {
-      return try Self(state: .disabled)
+      return try Self(state: state)
     } catch {
-      preconditionFailure("the disabled daemon status must be valid: \(error)")
+      preconditionFailure("the constant daemon status must be valid: \(error)")
     }
-  }()
+  }
 
-  public static let neverConfigured: Self = {
-    try! Self(state: .neverConfigured)
-  }()
+  public static let disabled = validatedConstant(.disabled)
 
-  public static let constructionFailed: Self = {
-    try! Self(state: .constructionFailed)
-  }()
+  public static let neverConfigured = validatedConstant(.neverConfigured)
 
-  public static let statusUnavailable: Self = {
-    try! Self(state: .statusUnavailable)
-  }()
+  public static let constructionFailed = validatedConstant(.constructionFailed)
+
+  public static let statusUnavailable = validatedConstant(.statusUnavailable)
 
   public var health: EndpointLogDeliveryHealthStateV1 { deliveryHealth }
 

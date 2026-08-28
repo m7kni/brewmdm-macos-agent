@@ -358,7 +358,9 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
             #expect(status.daemonStatus().endpointLogStream == expected)
         }
     }
+}
 
+extension BrewMDMDaemonEndpointLogStreamCompositionTests {
     @Test("production composition restores persisted enabled status when its first outbox read fails")
     func productionCompositionReadsPersistedStatusOnFirstReadFailure() async throws {
         let statusDirectory = try endpointLogStatusStoreTemporaryDirectory()

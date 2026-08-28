@@ -1,11 +1,11 @@
 ---
 id: BMA-0067
 title: DurableReadFIFO cleanup test fails only under full-suite load
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-28 10:53'
-updated_date: '2026-08-28 13:28'
+updated_date: '2026-08-28 14:22'
 labels:
   - tests
 dependencies: []
@@ -64,4 +64,6 @@ Implementation and verification, 2026-08-28:
 - Five-file git diff --check passed. Scripts/check.sh has not been run for this slice and both DoD items remain open for the integrated root gate.
 
 Wave 75 integrated final gate after CodeRabbit review: Scripts/check.sh exited 0 and ended with complete repository gate passed. The repaired FIFO tests passed in the full matrix, and the previously unrelated continuous-output cleanup-deadline test also passed in this run. Both duplicate DoD entries are now proven by the same observed integrated gate; exact landing and CI evidence will be added after commit.
+
+WAVE 75 LANDING 2026-08-28. The deterministic FIFO repairs landed in 7cc694e690dcb26f793dbc3d0fa1023dc54bab2d. The pre-landing complete Scripts/check.sh gate exited 0 with the committed bytes unchanged; the task is complete. Exact-head CI remains tracked as run-end evidence rather than an acceptance criterion.
 <!-- SECTION:NOTES:END -->

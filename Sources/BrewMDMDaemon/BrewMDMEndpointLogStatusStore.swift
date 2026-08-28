@@ -375,9 +375,12 @@ package final class BrewMDMEndpointLogStatusStore: @unchecked Sendable {
 
     private static func encode(_ status: BrewMDMDaemonEndpointLogStreamStatus) throws -> Data {
         let expiry = status.expiresAt.map { "\"\($0)\"" } ?? "null"
-        let payload = Data(
-            "{\"deliveryHealth\":\"\(status.deliveryHealth.rawValue)\",\"expiresAt\":\(expiry),\"lastAcknowledgedSequence\":\"\(status.lastAcknowledgedSequence)\",\"state\":\"\(status.state.rawValue)\"}".utf8
-        )
+        let json =
+            "{\"deliveryHealth\":\"\(status.deliveryHealth.rawValue)\"," +
+            "\"expiresAt\":\(expiry)," +
+            "\"lastAcknowledgedSequence\":\"\(status.lastAcknowledgedSequence)\"," +
+            "\"state\":\"\(status.state.rawValue)\"}"
+        let payload = Data(json.utf8)
         guard payload.count <= maximumBytes - magic.count - 4 - SHA256.Digest.byteCount else {
             throw BrewMDMEndpointLogStatusStoreError.persistenceFailure
         }
