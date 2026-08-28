@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-28 14:40'
+updated_date: '2026-08-28 17:29'
 labels:
   - endpoint
   - containment
@@ -292,6 +292,17 @@ Wave 75 post-landing repair boundary: exact-head CI at 7cc694e690dcb26f793dbc3d0
 Wave 75 repaired landing-byte gate: after the SwiftLint-only extraction/wrapping repair and Package.swift source-list wiring, Scripts/check.sh exited 0 and ended complete repository gate passed. The endpoint-log aggregate reported 49 tests passed. CodeRabbit used the m7kni plan and completed with zero findings. AC7 and DoD1 are proven on the final pre-commit bytes; AC8 and AC9 remain open for a fresh independent SECURITY verdict and exact-head CI against the new commit.
 
 Wave 75 final source proof at 0955bdf34a5eba9a62d5590925f4932875b60cb5. Fresh independent SECURITY verdict: ALLOW C0/H0/M0/L1. The SwiftLint repair is semantic-preserving; the Low residual remains that launchctl absence status 113 was not independently observed on macOS 26, while any unknown launchctl or pgrep result fails closed before cleanup. Exact-head GitHub Actions CI run 33180909029 completed successfully across all eight jobs. AC8 and AC9 are proven and the task is Done.
+
+ROOT-THREAD CORRECTION 2026-08-28, measured live on BOTH hosts over the same 10-minute window.
+
+macos26: 20 occurrences of event=containment-endpoint-log-loss.
+macos27: 20 occurrences. IDENTICAL.
+
+macos27 HAS its observation socket at /private/var/db/brewmdm-runtime/command-observation.v1.sock; macos26's runtime directory is empty. The socket therefore makes NO difference to this loss, and the wave 75 framing - macos26 as the reproduction, macos27 as the clean control - is wrong for this defect specifically. It remains a valid control for INSTALL STATE, but not for endpoint-log loss.
+
+Why this matters for the next attempt at the live proof: both hosts run builds that PREDATE the repair (macos26 0.3.42, macos27 0.3.38; the repair ships first in 0.3.44), so this is consistent with the fix being untested rather than ineffective. But it changes the acceptance shape. Reinstalling macos26 on 0.3.44 and observing the socket appear proves nothing on its own about log loss, because the socket was never the discriminator. The proof must be a BEFORE and AFTER occurrence count on the SAME host over comparable windows, with macos27 left on 0.3.38 as the unchanged reference that should still show roughly 2 per 60-second cycle.
+
+Also recorded because it is cheap to lose: the loss arrives as two events per roughly 60-second containment cycle, each with record_count=1, on both hosts.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-28 15:56'
+updated_date: '2026-08-28 17:31'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `8c93979`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `4e997ee`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -476,6 +476,27 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   protected by a branch; the rest exist solely as `refs/stash` reflog entries, so one
   `git stash clear` destroys all of them at once. Inspect every parent before concluding a stash is
   empty, and never drop one to tidy up.
+- **After a stage drop the fleet has NO POLICY, so every package-facing surface is legitimately
+  empty — and looks broken.** Verified end to end on 2026-08-28. The drop leaves `brewfiles` at zero
+  rows; with no Brewfile there is no effective policy; so `GET /agent/v1/policy/effective` returns
+  **404 on every poll**; so the agents never progress past policy resolution. Over one container's
+  whole life both endpoints had called exactly three routes — `authentication/challenges`,
+  `authentication/session`, `policy/effective`, 462 times each — and had **never once submitted
+  inventory**. `homebrew_inventory_observations`, `device_homebrew_inventory_heads` and
+  `device_homebrew_inventory_current_packages` were all 0, `/packages` said "No packages found" and
+  `/version-locks` said "There is no attributable current inventory to compare yet". **Restore a
+  Brewfile and an assignment before judging any package, taxonomy, drift, effective-policy or
+  lifecycle-deadline surface**, and never record one of them as unbuilt or broken on the strength of
+  an empty table. Inventory is not operator-triggerable from Operations, which offers only install,
+  upgrade and uninstall.
+- **macos27 is NOT a clean control for BMA-0041.** Measured on both hosts over the same 10-minute
+  window on 2026-08-28: `containment-endpoint-log-loss` fired **20 times on macos26 and 20 times on
+  macos27**, two per roughly 60-second cycle with `record_count=1`. macos27 HAS its observation
+  socket and macos26 does not, so **the socket is not the discriminator** and the wave 75 framing of
+  macos26-as-reproduction against macos27-as-control is wrong for this defect. It remains a valid
+  control for install state. The consequence for the live proof: seeing the socket appear after a
+  reinstall proves nothing about log loss. Compare before-and-after occurrence counts on the SAME
+  host over comparable windows.
 - **"No remaining local delta, so no landing claim" is usually the opposite of what it sounds like.**
   Wave 74's Lane N reported its files had no delta to stash, declined to claim a landing, and asked
   whether to reconstruct the slice. The files had no delta because they were **already committed and
