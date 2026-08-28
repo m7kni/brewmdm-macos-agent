@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 23:40'
+updated_date: '2026-08-28 01:14'
 labels:
   - installer
 milestone: m-3
@@ -122,6 +122,16 @@ Focused GREEN: `swift test --filter removalConvergesFromUserOnlyState` passed (1
 Wave 74 independent SECURITY verdict attempt 1: ALLOW. No blocking findings. Review confirmed exact-group-only and exact-user-only partial states converge; Darwin revalidates fixed POSIX and OpenDirectory identity immediately before deletion and refuses conflicts; failure boundaries remain classifiable for retry; install finishes an owned partial teardown before recreation; tests cover user-deleted/group-removal-failure retry, user-only convergence, retry uninstall and direct reinstall convergence. No endpoint mutation was part of the verdict.
 
 Wave 74 validation correction after review: the complete Scripts/check.sh gate passed, CodeRabbit completed on the m7kni plan with zero code findings, and independent SECURITY attempt 1 ALLOWed the repair. Commit/release and live lifecycle remained unrun at this note.
+
+Wave 74 Release B and live fix-forward, 2026-08-28. Restricted package run 33130081165 at 23dbae6 succeeded on runner mbp14-1-1787877130: OpenBao preflight, complete repository gate, signing, notarisation, stapling, protected artifact upload and cleanup all passed. Artifact 9670066231 produced BrewMDM-0.3.40-wave74.23dbae6-test.pkg, 18,665,915 bytes, SHA-256 9e1f659fffbb3ef9741d0565bacfa4b9960719a421948f4f98cc62a079b8c54c; local checksum, Developer ID signature, Apple notarisation, staple and provenance readback all passed.
+
+macos26 preserved pre-state was receipt 0.3.39, user absent, group present. The first Release B install removed the group but exited 70 at service-account-removal because fresh OpenDirectory absence remained stale beyond the existing 500 ms bound. A second install converged and installed 0.3.40 with v2 state intact, all four services loaded and the forwarding shim active. The first product uninstall then again exited 70 at service-account-removal after deleting the user, leaving the exact group-only retry state. The second product uninstall reached command-path-shim-uninstall and exited 70 because constructing the shim filesystem still required the now-absent service user. This disproves Release B installed-runtime acceptance; AC2/AC3 remain open, macos27 stayed untouched on 0.3.38, and no written host release was issued.
+
+Fix-forward 432f944 extends only the fresh-node deletion readback to a bounded 20 seconds per record and permits only the root uninstall command to substitute impossible UID/GID sentinels when the service identity is already missing. Surviving runtime artifacts cannot match those sentinels and fail closed; absent runtime state can converge. A focused regression proves absent runtime succeeds and any surviving runtime directory is refused. Focused service-account tests passed 18/18, lifecycle tests passed 55/55 plus the sentinel regression, complete Scripts/check.sh passed, CodeRabbit found zero issues, and fresh independent SECURITY returned ALLOW. Exact-head CI is pending.
+
+PARK / exact resume: the four-dispatch decision authorises Release B, Release C, and two infrastructure-only retries; it explicitly forbids another repair attempt at this criterion. Do not dispatch 432f944 without new release authority. When authorised, build a new test package from 432f944 or a reviewed descendant, resume macos26 from receipt 0.3.40 with user absent/group present, and run install/reconcile, uninstall, safe loud second uninstall, reinstall, re-enrolment, socket and server available before touching macos27.
+
+Wave 74 exact-head CI follow-up (2026-08-28): CI run 33131900723 completed success for full head 432f944a2a3cfc6b45098696e99dc081a4812686 (https://github.com/m7kni/brewmdm-macos-agent/actions/runs/33131900723). This proves the landed fix-forward source under CI; it does not prove installed-host convergence and does not widen D2 release authority. The live resume boundary remains unchanged: obtain new release authority, build from 432f944 or reviewed descendant, resume macos26 from receipt 0.3.40/user absent/group present, complete the full lifecycle, then and only then touch macos27.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
