@@ -90,12 +90,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       let replacement = try await acquireSession()
       response = try await requestEffectivePolicy(credential: replacement)
     }
-    if response.statusCode == 404 {
-      throw PolicyRefreshError.noPolicyAssigned
-    }
-    if response.statusCode == 503 {
-      throw PolicyRefreshError.unavailable
-    }
+    try Self.classifyEffectivePolicyStatus(response.statusCode)
     guard response.statusCode == 200 else {
       throw PolicyRefreshError.responseRejected
     }
@@ -132,6 +127,17 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
         break
       }
       throw refreshError
+    }
+  }
+
+  private static func classifyEffectivePolicyStatus(_ statusCode: Int) throws {
+    switch statusCode {
+    case 404:
+      throw PolicyRefreshError.noPolicyAssigned
+    case 503:
+      throw PolicyRefreshError.unavailable
+    default:
+      return
     }
   }
 
