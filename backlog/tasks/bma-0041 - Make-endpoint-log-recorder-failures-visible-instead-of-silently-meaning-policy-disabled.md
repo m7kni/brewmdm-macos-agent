@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-28 18:23'
+updated_date: '2026-08-28 19:03'
 labels:
   - endpoint
   - containment
@@ -305,6 +305,21 @@ Why this matters for the next attempt at the live proof: both hosts run builds t
 Also recorded because it is cheap to lose: the loss arrives as two events per roughly 60-second containment cycle, each with record_count=1, on both hosts.
 
 Wave 76 installed-runtime proof did not complete. Before the first macos26 mutation, a comparable ten-minute UTC window counted 20 exact containment-endpoint-log-loss occurrences on macos26 and 20 on untouched macos27 using /usr/bin/log; both installed builds predate the repair, so macos27 is an unchanged reference rather than a clean control. The first BMA-0056 uninstall on macos26 then exited 70 at service-account-removal readbackFailed. Per the first-host stop rule, no second uninstall, 0.3.44 reinstall, re-enrolment, socket check, after-window count, or macos27 mutation ran. Source completion remains valid, but the installed 0.3.44 same-host before/after zero-loss proof is unproven. Resume only after a reviewed/released BMA-0056 repair recovers macos26 and the strict lifecycle reaches the ten-minute after window.
+
+INSTALLED-RUNTIME PROOF ATTEMPTED AND IS STILL UNPROVEN 2026-08-28, root thread. Recording the measurement so the next attempt does not repeat it.
+
+0.3.44 - which carries this repair - was installed on macos26 and the endpoint enrolled and went active. Then one clean ten-minute window with the agent up continuously throughout:
+
+- macos26 on 0.3.44-test (repaired): 20 occurrences of containment-endpoint-log-loss
+- macos27 on 0.3.38-wave69 (unchanged reference): 20 occurrences
+
+IDENTICAL. The same-host before/after is also unchanged: macos26 measured 20 before the uninstall and 20 after installing the repair.
+
+DO NOT READ THIS AS THE REPAIR FAILING. It is not evaluable on this host, because the repair's mechanism never engages. macos26 has NO observation socket even after a clean install: /private/var/db/brewmdm-runtime/ exists and is empty. The daemon logs event=policy-reconciliation-refused cause=policy-trust-unavailable and event=convergence-blocked cause=policy-trust-unavailable, because stage has no Brewfile, so GET /agent/v1/policy/effective returns 404 on every poll, so convergence never completes and the socket is never created. Full chain and the product decision it forces are on BMA-0069.
+
+So the loss being measured here is the no-socket loss, which is what BOTH hosts are exhibiting for the same reason. The repair addresses delivery across transient recorder failure, and there is no delivery path at all right now.
+
+EXACT RESUME: this cannot be proven until an endpoint actually converges. That needs BMA-0069 settled - either an endpoint with no policy converges to an empty desired state, or stage gets a Brewfile and an assignment. Only then is a same-host before/after window meaningful. An earlier plan to prove this by reinstalling and watching the socket appear is void: the socket does not appear.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

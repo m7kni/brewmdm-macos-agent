@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-27 21:15'
-updated_date: '2026-08-28 17:51'
+updated_date: '2026-08-28 19:03'
 labels:
   - ci
   - release
@@ -94,4 +94,6 @@ Note also that 1d9fcb6's own CI run 33127091628 FAILED at the 'Installer service
 AC4 evidence opportunity, 2026-08-28: two further release dispatches ran today (33163507482 and 33165845944), both on runner group macos-mbp14, and BOTH executed 'Preflight OpenBao reachability' as the first step successfully. That is three consecutive live positive proofs. AC4 still needs the deliberate negative - a slot with its tailnet down - which no ordinary dispatch will produce.
 
 Wave 76 §9.4 disposition: AC4 was inspected but not dispatched. Goal D2 authorises a further test-variant release only if Lane A proves the 0.3.44 package itself is at fault; Lane A instead failed on the installed 0.3.42 uninstaller at service-account-removal readbackFailed. A deliberate tailnet-down release would therefore violate this wave's dispatch boundary. Exact resume remains a future explicitly authorised negative dispatch with one signing slot's tailnet down, proving avoidance or failure within one minute.
+
+STATUS NOTE 2026-08-28, root thread. The wave 76 report lists this in its section 9 disposition as 'Parked'. The tracker status is In Progress and has not been changed. The substance of the report's claim is correct - AC4's deliberate tailnet-down dispatch was not authorised and did not run, because D2 permitted a further dispatch only if Lane A proved the 0.3.44 package at fault, and Lane A failed in the installed 0.3.42 uninstaller before ever reaching the package. Only the status word was wrong.
 <!-- SECTION:NOTES:END -->

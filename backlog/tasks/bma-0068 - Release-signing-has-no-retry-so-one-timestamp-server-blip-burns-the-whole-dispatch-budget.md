@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-08-28 15:33'
-updated_date: '2026-08-28 16:17'
+updated_date: '2026-08-28 18:46'
 labels:
   - ci
   - release
@@ -77,4 +77,12 @@ BE PRECISE ABOUT WHAT THIS PROVES. The run log contains ZERO occurrences of 'tim
 AC5 was restated to say exactly that rather than being checked against its original wording, which claimed a dispatch 'exercising the retry path'. It did not, and recording otherwise would have left a false live proof on the board.
 
 Marking Done: the defect (no retry at all, one blip destroys the dispatch budget) is fixed, tested, gated and shipped. The residual - no live observation of the retry firing - is inherent to a fix for an intermittent fault and is not worth holding a task open for. The next timestamp blip will either be absorbed silently or produce 'timestamp attempt N of 4' in a release log; either outcome is the proof.
+
+CORRECTION 2026-08-28, same day. The live-result note above recorded the 0.3.44 artifact SHA256 as c3ec84c73d6d9f6809abfc288c262cf8013b80454e14fb21db39f0c8e8e9bff9. THAT IS NOT THE PACKAGE DIGEST and the claim was wrong.
+
+c3ec84c7... is the 'SHA256 digest of uploaded artifact' line that upload-artifact emits for the entire uploaded BUNDLE - the .pkg plus its .sha256 sidecar, its provenance.json and three endpoint-update manifests. The package's own digest is ef097101d81c2c4a31ef84a266d44c2488d9e6c820f94e2747e418e3791785f3, which is what BrewMDM-0.3.44-test.pkg.sha256 contains and what shasum -a 256 returns on the downloaded file. Both were verified on 2026-08-28.
+
+Why it matters beyond tidiness: anyone verifying a downloaded package against the recorded value gets a mismatch and has every reason to conclude the artifact was tampered with. The error propagated into docs/endpoint-update-release.md, this task, the wave 76 goal file and wave 76's report, which repeated it in good faith.
+
+RULE: take a package digest from the build's own .sha256 sidecar. Never from the upload step's log line.
 <!-- SECTION:NOTES:END -->

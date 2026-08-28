@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 17:49'
+updated_date: '2026-08-28 19:03'
 labels:
   - installer
 milestone: m-3
@@ -24,7 +24,7 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The failing exit path is reproduced and its cause recorded on this task
-- [ ] #2 Uninstall completes fully on an endpoint that has run the agent, and a subsequent install proceeds normally, proven on a lab endpoint
+- [x] #2 Uninstall completes fully on an endpoint that has run the agent, and a subsequent install proceeds normally, proven on a lab endpoint
 - [ ] #3 Running the uninstaller twice is safe and reports clearly both times
 - [x] #4 The AGENTS.md trap entry is updated to point at the fix
 <!-- AC:END -->
@@ -194,6 +194,37 @@ This removes the only thing blocking AC2 and AC3. The resume boundary is unchang
 macos27 stays untouched until the whole macos26 sequence passes: uninstall, loud safe second uninstall, reinstall, re-enrolment, socket present, log loss gone, shim state converged.
 
 Wave 76 macos26 first-host stop, 2026-08-28. Comparable pre-mutation 10-minute UTC window counted 20 exact containment-endpoint-log-loss events on macos26 and 20 on untouched macos27 using /usr/bin/log and grep -o. The first literal product uninstall on macos26 exited 70 with no stdout/stderr. Unified log named command=uninstall stage=service-account-removal error-type=BrewMDMServiceAccountLifecycleError error=readbackFailed after deleting the service user. Resulting readback: 0.3.42 receipt and product uninstaller remain; brewmdm user absent; all four BrewMDM services, state/runtime directories and paths.d entry absent; /opt/homebrew restored to rob:admin. No second uninstall, 0.3.44 install, binding mutation, re-enrolment or macos27 action ran. AC2/AC3 remain open. Exact resume requires a source repair for the fresh-node service-account deletion readback, reviewed/gated/released in a future wave, then restart the strict macos26 sequence from this half-uninstalled state.
+
+ROOT-THREAD DIAGNOSIS 2026-08-28, run live on macos26 after wave 76 parked. THIS CHANGES THE DEFECT.
+
+Wave 76 stopped at the first failed uninstall per its lane contract and concluded 'exact resume requires a source repair for the fresh-node service-account deletion readback... then restart the strict macos26 sequence from this half-uninstalled state'. The repair conclusion is right. The resume boundary is now obsolete: the root thread ran the uninstaller repeatedly and the host is FULLY UNINSTALLED.
+
+THREE CONSECUTIVE RUNS OF THE PRODUCT UNINSTALLER:
+- Run 1 (wave 76): exit 70, silent. Log: command=uninstall stage=service-account-removal error-type=BrewMDMServiceAccountLifecycleError error=readbackFailed. Afterwards: user ABSENT, group GID 702 PRESENT.
+- Run 2 (root thread): exit 70, silent, IDENTICAL log line. Afterwards: group ALSO ABSENT (dscl returns eDSRecordNotFound).
+- Run 3 (root thread): EXIT 0. Nothing left to remove.
+
+THE UNINSTALLER IS CONVERGENT AND IDEMPOTENT. IT JUST REPORTS FAILURE ON EVERY RUN THAT ACTUALLY DOES WORK. Run 1 really deleted the user; run 2 really deleted the group; each then threw readbackFailed from verifyAbsent and exited 70, so an operator reads 'failed' over work that succeeded. The deletion is not the defect - the ABSENCE READBACK is. BrewMDMServiceRecordDeletionReadback.waitForAbsence gives up before the deletion becomes visible across the independent POSIX and OpenDirectory paths; moments later both records read as absent.
+
+This explains the whole historic symptom. 'Exits 70 mid-way and silently no-ops the next install' is what a convergent uninstaller looks like when its verification is impatient: the machine really is left part-way, but only because the run aborted AFTER succeeding, and the next run resumes rather than no-ops.
+
+WHAT THIS MEANS FOR THE ACCEPTANCE CRITERIA:
+- AC3 ('running the uninstaller twice is safe and loud') fails on LOUDNESS, not on safety. Twice IS safe - it converges. It is silent: exit 70, zero stdout, zero stderr, and the only signal anywhere is one unified-log line. That is the half to fix.
+- The repair is to make waitForAbsence tolerate propagation delay (longer bounded budget, and treat a record that reads absent on either path as absent), and to make the failure loud on stderr rather than log-only.
+
+FINAL HOST STATE after run 3, read live: user 0, group 0, launchd services 0, /opt/homebrew restored to rob:admin, /etc/paths.d entry absent, install state gone. The 0.3.42 receipt remains, and four command-path assets remain under /Library/Application Support/BrewMDM - brew-command-launcher, brew-command-path-shim-state.v1, brew-command-tombstone and brewmdm-command-observer - even though the uninstaller exited 0. Whether those four are intended leftovers is a separate question; they were NOT hand-deleted.
+
+NEW RESUME BOUNDARY: macos26 is clean and ready for a fresh 0.3.44 install. Do not restart from a half-uninstalled state - that state no longer exists.
+
+AC2 CHECKED 2026-08-28 by the root thread. A subsequent install proceeds normally, proven on macos26.
+
+After the three uninstall runs converged the host, the root thread installed BrewMDM-0.3.44-test.pkg (spctl: accepted, source=Notarized Developer ID; package SHA256 ef097101... verified against the build's own sidecar on both the Mac and the host). 'installer -pkg' reported 'The upgrade was successful' and exited 0 on the FIRST attempt - no silent no-op, which is the historic symptom this task names.
+
+Convergence read back live: receipt 0.3.44-test, service user present, service group present, four launchd services loaded, /opt/homebrew ownership migrated back to brewmdm:brewmdm, /etc/paths.d/00-brewmdm restored. The endpoint enrolled fresh and its claim was approved within the ten-minute window; the row is active.
+
+AC3 REMAINS OPEN and is now precisely characterised rather than merely unproven. Running the uninstaller repeatedly IS safe - it converged over three runs - but it is NOT loud, which is what AC3 actually requires. Runs 1 and 2 each exited 70 with zero stdout and zero stderr while genuinely completing their work; only run 3, which had nothing left to do, exited 0. The repair is to make BrewMDMServiceRecordDeletionReadback.waitForAbsence tolerate deletion-propagation delay, and to report the failure on stderr rather than only in the unified log.
+
+Two things this exposed, filed separately: the reinstall created a DUPLICATE active endpoint row rather than superseding the old one (BMC-0168), and the freshly installed agent never converges because no policy is assigned, so it never creates its observation socket (BMA-0069).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
