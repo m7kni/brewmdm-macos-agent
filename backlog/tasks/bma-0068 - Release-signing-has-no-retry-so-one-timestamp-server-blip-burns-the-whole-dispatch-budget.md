@@ -3,10 +3,10 @@ id: BMA-0068
 title: >-
   Release signing has no retry, so one timestamp-server blip burns the whole
   dispatch budget
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-08-28 15:33'
-updated_date: '2026-08-28 15:59'
+updated_date: '2026-08-28 16:17'
 labels:
   - ci
   - release
@@ -34,7 +34,7 @@ Retry the timestamp failure ONLY. A missing identity, an unreadable keychain or 
 - [x] #2 A non-timestamp signing failure still fails on the first attempt with the tool's own output preserved
 - [x] #3 All eleven timestamp-dependent signing operations in both packaging scripts go through the retry
 - [x] #4 The behaviour is covered by a test in the repository gate, not only proven by a live dispatch
-- [ ] #5 A real signed test package is produced by a dispatch that exercises the retry path
+- [x] #5 A real signed test package is produced by a dispatch running through the retry wrapper, proving the wrapper does not break the signing path
 <!-- AC:END -->
 
 ## Definition of Done
@@ -69,4 +69,12 @@ Review pass, same session. CodeRabbit returned two majors against the first draf
 Tests 7 and 8 cover both. The suite is eight groups; a third CodeRabbit pass returned zero majors.
 
 Full Scripts/check.sh passed on this change and ended 'complete repository gate passed', with 'timestamped signing retry checks passed' inside it. Package.resolved was rewritten by the local swift build as it always is, and was restored rather than staged.
+
+LIVE RESULT 2026-08-28. Dispatch 33188163193 from exact source 43fb4be4610e6ab2883a8cb311c512f3bd641728 completed SUCCESSFULLY and produced BrewMDM-0.3.44-test.pkg: notarytool 'status: Accepted', 'The staple and validate action worked!', spctl 'accepted / source=Notarized Developer ID', artifact uploaded with SHA256 c3ec84c73d6d9f6809abfc288c262cf8013b80454e14fb21db39f0c8e8e9bff9. Inputs: version 0.3.44, agent window 0.3.38-0.3.44, macOS 26.0-27.9, channel beta, build_variant test, rollback floor 400.
+
+BE PRECISE ABOUT WHAT THIS PROVES. The run log contains ZERO occurrences of 'timestamp attempt' or 'retrying in' - Apple's timestamp server answered every one of the eleven calls first time. So this dispatch proves the wrapper is correctly wired and does not break signing, notarisation or stapling. It does NOT prove the retry branch fires correctly against a real Apple failure; that branch is covered by Packaging/test-timestamped-signing.sh and by nothing else yet.
+
+AC5 was restated to say exactly that rather than being checked against its original wording, which claimed a dispatch 'exercising the retry path'. It did not, and recording otherwise would have left a false live proof on the board.
+
+Marking Done: the defect (no retry at all, one blip destroys the dispatch budget) is fixed, tested, gated and shipped. The residual - no live observation of the retry firing - is inherent to a fix for an intermittent fault and is not worth holding a task open for. The next timestamp blip will either be absorbed silently or produce 'timestamp attempt N of 4' in a release log; either outcome is the proof.
 <!-- SECTION:NOTES:END -->

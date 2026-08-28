@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 15:33'
+updated_date: '2026-08-28 16:18'
 labels:
   - installer
 milestone: m-3
@@ -186,6 +186,12 @@ ROOT-THREAD CORRECTION 2026-08-28, verifying the wave 75 report.
 The wave 75 report states 'BMA-0056 remains Parked with AC2, AC3 and AC5 open'. There is no AC5 on this task - it has four acceptance criteria. AC1 and AC4 are checked; AC2 and AC3 are open. The park is real and correctly placed; only the criterion count was invented. Do not go looking for a fifth criterion.
 
 Why the release failed, since the report's framing invites the wrong repair: run 33169696175 did not fail for any reason to do with this task's uninstall path. Both attempts died at Apple's timestamp server (-67882, 'A timestamp was expected but was not found') - attempt 1 in pkgbuild, attempt 2 signing brewmdm-command-observer. That is now BMA-0068, fixed with a bounded retry on that specific failure. This task's resume boundary is unchanged: the first uninstall on macos26, once a signed package exists.
+
+PACKAGE NOW EXISTS 2026-08-28, root thread. BrewMDM-0.3.44-test.pkg from run 33188163193, exact source 43fb4be4610e6ab2883a8cb311c512f3bd641728, notarised and stapled. It carries the BMA-0041 endpoint-log repair, the install-lifecycle failure diagnostics and the BMA-0068 signing retry.
+
+This removes the only thing blocking AC2 and AC3. The resume boundary is unchanged and exact: the FIRST uninstall on macos26, which is on 0.3.42-wave75.2cd4233-test, fully installed, ownership migrated, shim active, row active, and currently reproducing BMA-0041's log loss (24 occurrences in 12 minutes). Capture that before-state first; the uninstall destroys it.
+
+macos27 stays untouched until the whole macos26 sequence passes: uninstall, loud safe second uninstall, reinstall, re-enrolment, socket present, log loss gone, shim state converged.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
