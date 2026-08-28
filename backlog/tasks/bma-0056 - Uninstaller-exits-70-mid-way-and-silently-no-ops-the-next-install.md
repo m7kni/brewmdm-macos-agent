@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 16:18'
+updated_date: '2026-08-28 17:49'
 labels:
   - installer
 milestone: m-3
@@ -192,6 +192,8 @@ PACKAGE NOW EXISTS 2026-08-28, root thread. BrewMDM-0.3.44-test.pkg from run 331
 This removes the only thing blocking AC2 and AC3. The resume boundary is unchanged and exact: the FIRST uninstall on macos26, which is on 0.3.42-wave75.2cd4233-test, fully installed, ownership migrated, shim active, row active, and currently reproducing BMA-0041's log loss (24 occurrences in 12 minutes). Capture that before-state first; the uninstall destroys it.
 
 macos27 stays untouched until the whole macos26 sequence passes: uninstall, loud safe second uninstall, reinstall, re-enrolment, socket present, log loss gone, shim state converged.
+
+Wave 76 macos26 first-host stop, 2026-08-28. Comparable pre-mutation 10-minute UTC window counted 20 exact containment-endpoint-log-loss events on macos26 and 20 on untouched macos27 using /usr/bin/log and grep -o. The first literal product uninstall on macos26 exited 70 with no stdout/stderr. Unified log named command=uninstall stage=service-account-removal error-type=BrewMDMServiceAccountLifecycleError error=readbackFailed after deleting the service user. Resulting readback: 0.3.42 receipt and product uninstaller remain; brewmdm user absent; all four BrewMDM services, state/runtime directories and paths.d entry absent; /opt/homebrew restored to rob:admin. No second uninstall, 0.3.44 install, binding mutation, re-enrolment or macos27 action ran. AC2/AC3 remain open. Exact resume requires a source repair for the fresh-node service-account deletion readback, reviewed/gated/released in a future wave, then restart the strict macos26 sequence from this half-uninstalled state.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

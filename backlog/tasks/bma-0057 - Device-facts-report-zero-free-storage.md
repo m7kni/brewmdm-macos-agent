@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 09:37'
+updated_date: '2026-08-28 17:50'
 labels:
   - facts
 milestone: m-3
@@ -55,6 +55,8 @@ Wave 70 park: both endpoints were briefly released after macos27 commissioning, 
 Wave 71 two-host read-only evidence: at 2026-08-27T08:55:59Z macos26 df reported 128462848 KiB total and 95289460 KiB available (90.83 GiB); diskutil reported 131.5 GB total and 97.6 GB container free. At 08:56:00Z macos27 reported the same total and 94573684 KiB available (90.15 GiB); diskutil reported 96.8 GB container free. Source uses volumeTotalCapacityKey and volumeAvailableCapacityKey without unit conversion. The installed CLI does not expose agent-reported storage facts, so the numerical OS-versus-agent tolerance remains unproven. Resume after Release A by reading back the shipped inventory/status projection and comparing it to these OS figures.
 
 Wave 71 two-host read-only evidence: OS free space was 90.83 GiB on macos26 and 90.15 GiB on macos27. The installed 0.3.38 CLI/status surface does not expose agent-reported storage, so no OS-versus-agent delta or tolerance was measured. Release A was not cut after BMA-0056 SECURITY BLOCK. Resume after an installed build exposes the collected field: read the same APFS data volume through OS and agent on both hosts and record absolute/percentage deltas against the documented tolerance.
+
+Wave 76 §9.2 disposition: no source/test work remains. AC1 and AC3 are already landed/proven; AC2 needs agent-versus-OS storage readback on both endpoints. Stage has no Brewfile/effective policy and therefore zero submitted inventory, macos26 is half-uninstalled at BMA-0056 service-account-removal readbackFailed, and macos27 remains untouched. Exact resume after BMA-0056 recovery and policy/inventory availability: compare the same APFS data volume through OS and agent on both hosts and record absolute/percentage deltas.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

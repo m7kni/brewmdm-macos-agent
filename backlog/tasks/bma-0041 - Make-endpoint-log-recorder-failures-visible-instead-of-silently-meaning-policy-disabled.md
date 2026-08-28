@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-28 17:29'
+updated_date: '2026-08-28 18:23'
 labels:
   - endpoint
   - containment
@@ -303,6 +303,8 @@ macos27 HAS its observation socket at /private/var/db/brewmdm-runtime/command-ob
 Why this matters for the next attempt at the live proof: both hosts run builds that PREDATE the repair (macos26 0.3.42, macos27 0.3.38; the repair ships first in 0.3.44), so this is consistent with the fix being untested rather than ineffective. But it changes the acceptance shape. Reinstalling macos26 on 0.3.44 and observing the socket appear proves nothing on its own about log loss, because the socket was never the discriminator. The proof must be a BEFORE and AFTER occurrence count on the SAME host over comparable windows, with macos27 left on 0.3.38 as the unchanged reference that should still show roughly 2 per 60-second cycle.
 
 Also recorded because it is cheap to lose: the loss arrives as two events per roughly 60-second containment cycle, each with record_count=1, on both hosts.
+
+Wave 76 installed-runtime proof did not complete. Before the first macos26 mutation, a comparable ten-minute UTC window counted 20 exact containment-endpoint-log-loss occurrences on macos26 and 20 on untouched macos27 using /usr/bin/log; both installed builds predate the repair, so macos27 is an unchanged reference rather than a clean control. The first BMA-0056 uninstall on macos26 then exited 70 at service-account-removal readbackFailed. Per the first-host stop rule, no second uninstall, 0.3.44 reinstall, re-enrolment, socket check, after-window count, or macos27 mutation ran. Source completion remains valid, but the installed 0.3.44 same-host before/after zero-loss proof is unproven. Resume only after a reviewed/released BMA-0056 repair recovers macos26 and the strict lifecycle reaches the ten-minute after window.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

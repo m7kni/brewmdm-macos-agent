@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 09:37'
+updated_date: '2026-08-28 17:50'
 labels:
   - network
   - docs
@@ -56,6 +56,8 @@ Wave 70 park: no controlled direct-proxy or PAC fixture was commissioned, so dae
 Wave 71 read-only source/host evidence: all three agent HTTP transports construct URLSessionConfiguration.ephemeral and none assigns connectionProxyDictionary; both hosts currently have no HTTP/HTTPS proxy or PAC configured, so this cannot prove daemon behavior under a configured proxy. No proxy harness or mutation was authorized or attempted. Resume with a separately authorized bounded direct-proxy/PAC harness for control-plane, enrollment/update, and Homebrew traffic in the launchd daemon context.
 
 Wave 71 read-only evidence: all three endpoint HTTP transports use URLSessionConfiguration.ephemeral with no explicit connectionProxyDictionary. Neither macos26 nor macos27 currently has a direct proxy or PAC configured, so daemon-context proxy/PAC behavior could not be observed and no fix can be selected truthfully. No proxy, PAC, profile or host mutation occurred. Resume with a separately authorized controlled direct-proxy and PAC harness covering enrollment, agent API/update downloads and Homebrew traffic under launchd context.
+
+Wave 76 §9.3 disposition: no controlled direct-proxy or PAC fixture is authorised or present, so daemon-context proxy behaviour cannot be exercised truthfully. macos26 is half-uninstalled at BMA-0056 service-account-removal readbackFailed and macos27 remains untouched. Existing published network requirements and source regressions stand. Exact resume requires a separately authorised bounded direct-proxy/PAC harness and an exclusive released-endpoint window covering enrollment, agent API/update downloads and Homebrew traffic.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
