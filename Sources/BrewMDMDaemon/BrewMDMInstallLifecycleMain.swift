@@ -3,6 +3,7 @@ import BrewMDMDaemon
 import BrewMDMHomebrewOwnership
 import BrewMDMServiceLifecycle
 import Darwin
+import Foundation
 import OSLog
 
 @main
@@ -21,6 +22,7 @@ struct BrewMDMInstallLifecycleMain {
             logger.error(
                 "\(message, privacy: .public)"
             )
+            FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(EX_USAGE)
         }
         guard geteuid() == 0 else {
@@ -31,6 +33,7 @@ struct BrewMDMInstallLifecycleMain {
             logger.error(
                 "\(message, privacy: .public)"
             )
+            FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(EX_USAGE)
         }
 
@@ -62,6 +65,8 @@ struct BrewMDMInstallLifecycleMain {
             case .install: try lifecycle.install()
             case .uninstall: try lifecycle.uninstall()
             }
+            let message = BrewMDMInstallLifecycleConsoleMessage.success(command: command)
+            FileHandle.standardOutput.write(Data((message + "\n").utf8))
         } catch {
             let message = BrewMDMInstallLifecycleFailureLog.message(
                 command: command,
@@ -72,6 +77,7 @@ struct BrewMDMInstallLifecycleMain {
             logger.error(
                 "\(message, privacy: .public)"
             )
+            FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(EX_SOFTWARE)
         }
     }

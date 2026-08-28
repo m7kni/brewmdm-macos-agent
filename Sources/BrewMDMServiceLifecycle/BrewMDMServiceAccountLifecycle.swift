@@ -61,8 +61,16 @@ package enum BrewMDMServiceRecordDeletionReadback {
         }
 
         for attempt in 1...maximumAttempts {
-            if try isAbsent() {
-                return
+            do {
+                // A failed independent lookup is not evidence of absence. Keep
+                // retrying so transient POSIX/OpenDirectory propagation or
+                // lookup failures can settle within the bounded window.
+                if try isAbsent() {
+                    return
+                }
+            } catch {
+                // Fail closed after the bound below; an unavailable lookup
+                // must never be converted into a successful read-back.
             }
             if attempt < maximumAttempts {
                 pause()

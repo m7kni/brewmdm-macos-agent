@@ -505,8 +505,8 @@ struct PolicyRefreshClientTests {
     #expect(await transport.requests == ["bootstrap"])
   }
 
-  @Test("missing initial effective policy remains retryable after trust bootstrap")
-  func missingInitialEffectivePolicyCanRetry() async throws {
+  @Test("missing initial effective policy is an explicit empty desired state after trust bootstrap")
+  func missingInitialEffectivePolicyConvergesToNoAssignedPolicy() async throws {
     let fixture = try PolicyTestFixture()
     let sessions = PolicyTestSessions()
     let transport = PolicyTestTransport(
@@ -523,8 +523,13 @@ struct PolicyRefreshClientTests {
       store: InMemoryPolicyTrustStore()
     )
 
-    await #expect(throws: PolicyRefreshError.unavailable) {
+    do {
       _ = try await client.refresh(authority: fixture.authority)
+      Issue.record("expected no assigned policy result")
+    } catch let error as PolicyRefreshError {
+      #expect(error == .noPolicyAssigned)
+    } catch {
+      Issue.record("unexpected policy refresh error: \(error)")
     }
     #expect(await sessions.count == 2)
     #expect(await transport.requests == ["bootstrap", "effective"])

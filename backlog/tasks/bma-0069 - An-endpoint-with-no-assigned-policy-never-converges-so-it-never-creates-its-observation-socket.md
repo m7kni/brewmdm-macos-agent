@@ -3,9 +3,11 @@ id: BMA-0069
 title: >-
   An endpoint with no assigned policy never converges, so it never creates its
   observation socket
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-28 18:51'
+updated_date: '2026-08-28 20:01'
 labels:
   - bug
   - daemon
@@ -37,13 +39,25 @@ Consequence for other work, recorded so it is not re-derived: this blocks BMA-00
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Whether an endpoint with no assigned policy is an error state or a legitimate converged state is decided and the reasoning recorded
-- [ ] #2 The agent's behaviour matches that decision rather than retrying policy trust forever
-- [ ] #3 The protocol or API contract states what a consumer must do when no policy is assigned, rather than leaving it implicit in a 404
+- [x] #1 Whether an endpoint with no assigned policy is an error state or a legitimate converged state is decided and the reasoning recorded
+- [x] #2 The agent's behaviour matches that decision rather than retrying policy trust forever
+- [x] #3 The protocol or API contract states what a consumer must do when no policy is assigned, rather than leaving it implicit in a 404
 - [ ] #4 Proven live on stage: a freshly enrolled endpoint with no assigned policy reaches its decided steady state, and its observation socket state matches that decision
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 77 Lane A: decide the no-policy steady-state contract from current API and daemon semantics, record the reasoning, add a failing regression, implement the narrowest contract-consistent agent/API behavior, and run focused checks. Root owns tracker finalization, commits, CI, and any live host proof.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 77 source disposition, 2026-08-28. Decision: an authenticated effective-policy 404 is the explicit no-assignment signal and a legitimate empty desired state. Only that 404 maps to no-policy-assigned; 503, malformed or unauthenticated responses, authority changes and corrupt state remain fail-closed. The daemon maps no-policy-assigned to converged, and the control-plane route records the consumer contract. Focused tests passed (18 policy-refresh, 6 convergence, and internal/httpapi), CodeRabbit completed on the m7kni plan with one minor test-name correction, and the complete Scripts/check.sh gate ended complete repository gate passed. AC1-AC3 and the repository DoD are proven. AC4 is unproven because no release or deploy is authorised: macos26 still runs 0.3.44, which predates this repair. Resume after an authorised signed package is installed on macos26; require policy-less convergence and the observation socket, without touching macos27.
+<!-- SECTION:NOTES:END -->

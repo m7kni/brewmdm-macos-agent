@@ -320,6 +320,45 @@ struct ServiceAccountLifecycleTests {
         #expect(observations == 3)
         #expect(pauses == 2)
     }
+
+    @Test("record deletion read-back retries a temporarily unavailable lookup")
+    func recordDeletionReadbackRetriesUnavailableLookup() throws {
+        var observations = 0
+        var pauses = 0
+
+        try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+            maximumAttempts: 3,
+            pause: { pauses += 1 },
+            isAbsent: {
+                observations += 1
+                if observations == 1 {
+                    throw FixtureError.lookupUnavailable
+                }
+                return observations == 3
+            }
+        )
+
+        #expect(observations == 3)
+        #expect(pauses == 2)
+    }
+
+    @Test("record deletion read-back never treats an unavailable lookup as absence")
+    func recordDeletionReadbackFailsClosedWhenLookupStaysUnavailable() {
+        var observations = 0
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+                maximumAttempts: 3,
+                pause: {},
+                isAbsent: {
+                    observations += 1
+                    throw FixtureError.lookupUnavailable
+                }
+            )
+        }
+
+        #expect(observations == 3)
+    }
 }
 
 private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
@@ -352,6 +391,7 @@ private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @u
 
 private enum FixtureError: Error {
     case exhausted
+    case lookupUnavailable
 }
 
 private final class ServiceAccountCreationFixture {

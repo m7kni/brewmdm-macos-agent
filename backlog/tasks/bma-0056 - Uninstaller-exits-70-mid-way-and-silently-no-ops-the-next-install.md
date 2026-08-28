@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 19:03'
+updated_date: '2026-08-28 20:01'
 labels:
   - installer
 milestone: m-3
@@ -48,6 +48,8 @@ Wave 74 Lane P / D3 bounded repair:
 2. Add a focused RED regression for partial service-account removal: remove the user, inject group-removal failure, then require a later uninstall and a later install to converge.
 3. Make the smallest service-account teardown change so absent-user/present-group and present-user/absent-group reconcile atomically/idempotently, without a lifecycle rewrite.
 4. Run focused RED/GREEN validation only; leave full gate, CodeRabbit, SECURITY verdict, commit/release, and host lifecycle to root.
+
+Wave 77 Lane C: add a focused failing regression for deletion propagation beyond the current readback budget and for operator-visible stderr on failure/no-op, then extend the bounded absence readback and lifecycle CLI reporting without weakening exact identity checks. Root owns commits, CI, release decisions, and endpoint mutation.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -225,6 +227,8 @@ Convergence read back live: receipt 0.3.44-test, service user present, service g
 AC3 REMAINS OPEN and is now precisely characterised rather than merely unproven. Running the uninstaller repeatedly IS safe - it converged over three runs - but it is NOT loud, which is what AC3 actually requires. Runs 1 and 2 each exited 70 with zero stdout and zero stderr while genuinely completing their work; only run 3, which had nothing left to do, exited 0. The repair is to make BrewMDMServiceRecordDeletionReadback.waitForAbsence tolerate deletion-propagation delay, and to report the failure on stderr rather than only in the unified log.
 
 Two things this exposed, filed separately: the reinstall created a DUPLICATE active endpoint row rather than superseding the old one (BMC-0168), and the freshly installed agent never converges because no policy is assigned, so it never creates its observation socket (BMA-0069).
+
+Wave 77 loudness repair, 2026-08-28. Deletion readback now retries transient POSIX/OpenDirectory lookup failures within a bounded 60-second agreement window and still fails closed after exhaustion. The lifecycle executable writes admission/runtime failures to stderr and prints explicit success for install and for an uninstall with no managed state remaining. Focused validation passed: 20 service-account lifecycle tests and 58 install-lifecycle tests. CodeRabbit completed on the m7kni plan with no warning or critical finding, and the complete Scripts/check.sh gate ended complete repository gate passed. AC3 remains unchecked: prior live evidence proves repeated uninstall is safe, but installed-runtime clear output on both runs requires a future authorised signed package; source tests are not that proof. No release dispatch or host mutation occurred.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

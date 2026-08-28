@@ -88,6 +88,8 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         switch error {
         case .unavailable:
             .retryableFailure(.policyTrustUnavailable)
+        case .noPolicyAssigned:
+            .converged
         case .authorityChanged:
             .retryableFailure(.policyAuthorityChanged)
         case .stateUnavailable:

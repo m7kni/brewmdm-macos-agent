@@ -9,6 +9,12 @@ import Testing
 
 @Suite("BrewMDM resumable install lifecycle")
 struct BrewMDMInstallLifecycleTests {
+    @Test("lifecycle console success messages are clear for install and no remaining uninstall state")
+    func lifecycleConsoleSuccessMessagesAreClear() {
+        #expect(BrewMDMInstallLifecycleConsoleMessage.success(command: .install) == "BrewMDM install completed.")
+        #expect(BrewMDMInstallLifecycleConsoleMessage.success(command: .uninstall) == "BrewMDM uninstall completed; no managed install state remains.")
+    }
+
     @Test("lifecycle failures render only a closed command and named stage")
     func lifecycleFailureLogIsClosed() {
         #expect(BrewMDMInstallLifecycleFailureLog.message(

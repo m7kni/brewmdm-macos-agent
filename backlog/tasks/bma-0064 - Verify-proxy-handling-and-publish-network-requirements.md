@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 17:50'
+updated_date: '2026-08-28 20:01'
 labels:
   - network
   - docs
@@ -38,6 +38,8 @@ Corporate fleets sit behind proxies and egress allowlists, and neither the agent
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 71 Lane Q read-only phase: prove or refute daemon-context proxy and PAC behavior for the three transport paths; no uncommissioned proxy fixture or host mutation.
+
+Wave 77 fallback verification: re-run the already-landed transport/documentation regressions and re-check current host proxy/PAC prerequisites read-only. No proxy fixture, endpoint mutation, release, browser, or deploy is authorised; park AC1/AC2 at the exact empirical-harness boundary if prerequisites remain absent.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -58,6 +60,8 @@ Wave 71 read-only source/host evidence: all three agent HTTP transports construc
 Wave 71 read-only evidence: all three endpoint HTTP transports use URLSessionConfiguration.ephemeral with no explicit connectionProxyDictionary. Neither macos26 nor macos27 currently has a direct proxy or PAC configured, so daemon-context proxy/PAC behavior could not be observed and no fix can be selected truthfully. No proxy, PAC, profile or host mutation occurred. Resume with a separately authorized controlled direct-proxy and PAC harness covering enrollment, agent API/update downloads and Homebrew traffic under launchd context.
 
 Wave 76 §9.3 disposition: no controlled direct-proxy or PAC fixture is authorised or present, so daemon-context proxy behaviour cannot be exercised truthfully. macos26 is half-uninstalled at BMA-0056 service-account-removal readbackFailed and macos27 remains untouched. Existing published network requirements and source regressions stand. Exact resume requires a separately authorised bounded direct-proxy/PAC harness and an exclusive released-endpoint window covering enrollment, agent API/update downloads and Homebrew traffic.
+
+Wave 77 read-only follow-through, 2026-08-28. Source and documentation remain intact: enrollment and agent transports use ephemeral URLSession configuration without an explicit proxy dictionary, endpoint-update downloads reuse the authenticated agent transport, and docs/network-requirements.md states destinations and proxy/PAC limitations. No additional tests were credited. AC1/AC2 remain parked at the separately authorised direct-proxy and PAC harness boundary under launchd daemon context; no browser, host mutation or proxy fixture was used.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

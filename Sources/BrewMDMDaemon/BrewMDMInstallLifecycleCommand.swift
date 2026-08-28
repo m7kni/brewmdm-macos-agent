@@ -50,3 +50,14 @@ package enum BrewMDMInstallLifecycleFailureLog {
         return message
     }
 }
+
+package enum BrewMDMInstallLifecycleConsoleMessage {
+    package static func success(command: BrewMDMInstallLifecycleCommand) -> String {
+        switch command {
+        case .install:
+            "BrewMDM install completed."
+        case .uninstall:
+            "BrewMDM uninstall completed; no managed install state remains."
+        }
+    }
+}

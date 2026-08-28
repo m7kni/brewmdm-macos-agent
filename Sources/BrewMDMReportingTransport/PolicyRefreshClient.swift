@@ -6,6 +6,7 @@ package enum PolicyRefreshError: String, Error, Equatable, Sendable,
   CustomStringConvertible, CustomDebugStringConvertible
 {
   case unavailable
+  case noPolicyAssigned = "no-policy-assigned"
   case authorityChanged = "policy-authority-changed"
   case stateUnavailable = "state-unavailable"
   case responseRejected = "response-rejected"
@@ -89,7 +90,10 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       let replacement = try await acquireSession()
       response = try await requestEffectivePolicy(credential: replacement)
     }
-    if response.statusCode == 404 || response.statusCode == 503 {
+    if response.statusCode == 404 {
+      throw PolicyRefreshError.noPolicyAssigned
+    }
+    if response.statusCode == 503 {
       throw PolicyRefreshError.unavailable
     }
     guard response.statusCode == 200 else {
@@ -124,7 +128,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
           outcome: .failed,
           reason: Self.failureReason(error)
         )
-      case .authorityChanged, .cancelled:
+      case .noPolicyAssigned, .authorityChanged, .cancelled:
         break
       }
       throw refreshError

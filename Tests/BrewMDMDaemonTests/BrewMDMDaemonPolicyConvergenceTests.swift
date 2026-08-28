@@ -12,6 +12,35 @@ import Testing
 
 @Suite("daemon startup policy convergence")
 struct BrewMDMDaemonPolicyConvergenceTests {
+    @Test("a no-policy refresh attempt converges without retry")
+    func noAssignedPolicyConvergesWithoutRetry() async {
+        let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        let logger = EndpointLogRecorder()
+        let attempts = AttemptRecorder()
+        let convergence = BrewMDMDaemonPolicyConvergence(
+            statusUpdater: statusStore,
+            logger: logger
+        )
+
+        let outcome = await convergence.run {
+            await attempts.record()
+            return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: .noPolicyAssigned)
+        }
+
+        #expect(outcome == .converged)
+        #expect(await attempts.count == 1)
+        #expect(logger.records == [
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .policyReconciliationAttempt
+            ),
+            BrewMDMEndpointLogRecord(
+                component: .daemon,
+                event: .policyConverged
+            ),
+        ])
+    }
+
     @Test("stale different-instance trust records its authority-change cause after retry exhaustion")
     func staleDifferentInstanceTrustTerminatesWithAuthorityChanged() async throws {
         let stale = try PolicyAuthorityFixture(
