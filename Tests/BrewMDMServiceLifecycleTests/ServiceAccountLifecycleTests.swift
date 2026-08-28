@@ -479,7 +479,7 @@ private final class ServiceAccountRemovalFixture {
                 ) else {
                     throw ServiceAccountRemovalFixtureError.invalidTransition
                 }
-                if case .exactUserOnly(_, _, _) = self.state {
+                if case .exactUserOnly = self.state {
                     self.state = .exactUserOnly(
                         userID: userID,
                         groupID: groupID,
@@ -509,7 +509,7 @@ private final class ServiceAccountRemovalFixture {
                 if self.failure == .user {
                     throw ServiceAccountRemovalFixtureError.injected
                 }
-                if case .exactUserOnly(_, _, _) = self.state {
+                if case .exactUserOnly = self.state {
                     self.state = .absent
                 } else {
                     self.state = .exactGroupOnly(groupID: groupID)
