@@ -47,7 +47,9 @@ struct BrewMDMInstallLifecycleMain {
                 commandPathShimFactory: {
                     BrewCommandPathShimLifecycle(
                         probe: DarwinBrewCommandPathShimProbe(),
-                        files: try DarwinBrewCommandPathShimFileSystem()
+                        files: try DarwinBrewCommandPathShimFileSystem(
+                            allowMissingRuntimeIdentity: command == .uninstall
+                        )
                     )
                 },
                 commandPathShimFailureRecorder: { message in

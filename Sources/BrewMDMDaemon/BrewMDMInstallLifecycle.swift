@@ -515,6 +515,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         expectedGroupID: gid_t = 0,
         runtimeUserID: uid_t? = nil,
         runtimeGroupID: gid_t? = nil,
+        allowMissingRuntimeIdentity: Bool = false,
         legacyRuntimeParentGroupID: gid_t? = nil,
         legacyRetirementBeforeFinalReadback: @escaping @Sendable () throws -> Void = {}
     ) throws {
@@ -534,8 +535,10 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         let resolvedRuntimeGroupID: gid_t
         let resolvedLegacyParentGroupID: gid_t
         do {
-            resolvedRuntimeUserID = try runtimeUserID ?? Self.serviceUserID()
-            resolvedRuntimeGroupID = try runtimeGroupID ?? Self.serviceGroupID()
+            resolvedRuntimeUserID = try runtimeUserID
+                ?? Self.serviceUserID(allowMissing: allowMissingRuntimeIdentity)
+            resolvedRuntimeGroupID = try runtimeGroupID
+                ?? Self.serviceGroupID(allowMissing: allowMissingRuntimeIdentity)
             resolvedLegacyParentGroupID = try legacyRuntimeParentGroupID
                 ?? Self.legacyRuntimeParentGroupID()
         } catch {
@@ -1068,13 +1071,19 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         POSIXError(.init(rawValue: errno) ?? .EIO)
     }
 
-    private static func serviceUserID() throws -> uid_t {
-        guard let user = getpwnam("brewmdm") else { throw posixError() }
+    private static func serviceUserID(allowMissing: Bool) throws -> uid_t {
+        guard let user = getpwnam("brewmdm") else {
+            if allowMissing { return uid_t.max }
+            throw posixError()
+        }
         return user.pointee.pw_uid
     }
 
-    private static func serviceGroupID() throws -> gid_t {
-        guard let group = getgrnam("brewmdm") else { throw posixError() }
+    private static func serviceGroupID(allowMissing: Bool) throws -> gid_t {
+        guard let group = getgrnam("brewmdm") else {
+            if allowMissing { return gid_t.max }
+            throw posixError()
+        }
         return group.pointee.gr_gid
     }
 

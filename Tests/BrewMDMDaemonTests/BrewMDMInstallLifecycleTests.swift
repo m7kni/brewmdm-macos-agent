@@ -1191,6 +1191,40 @@ struct BrewMDMInstallLifecycleTests {
             "legacy-runtime-removal",
         ])
     }
+
+    @Test("shim uninstall with missing service identities accepts only absent runtime state")
+    func shimUninstallWithMissingServiceIdentityFailsClosedOnRuntimeState() throws {
+        let absent = try ShimRootFixture()
+        let absentFiles = try DarwinBrewCommandPathShimFileSystem(
+            root: absent.root,
+            expectedUserID: getuid(),
+            expectedGroupID: getgid(),
+            runtimeUserID: uid_t.max,
+            runtimeGroupID: gid_t.max,
+            legacyRuntimeParentGroupID: getgid()
+        )
+        try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .unavailable),
+            files: absentFiles
+        ).uninstallToTombstone()
+
+        let survivingRuntime = try ShimRootFixture()
+        try survivingRuntime.makeDirectory("private/var/db/brewmdm-runtime", mode: 0o771)
+        let refusingFiles = try DarwinBrewCommandPathShimFileSystem(
+            root: survivingRuntime.root,
+            expectedUserID: getuid(),
+            expectedGroupID: getgid(),
+            runtimeUserID: uid_t.max,
+            runtimeGroupID: gid_t.max,
+            legacyRuntimeParentGroupID: getgid()
+        )
+        #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
+            try BrewCommandPathShimLifecycle(
+                probe: ShimProbeFixture(collision: .unavailable),
+                files: refusingFiles
+            ).uninstallToTombstone()
+        }
+    }
 }
 
 private final class DeactivationFailingShimFileSystemFixture:

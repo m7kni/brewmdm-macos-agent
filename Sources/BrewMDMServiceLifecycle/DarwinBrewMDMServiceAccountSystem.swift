@@ -576,7 +576,11 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     private static let shell = "/usr/bin/false"
     private static let hiddenAttribute = "dsAttrTypeNative:IsHidden"
     private static let disabledAuthenticationAuthority = ";DisabledUser;"
-    private static let deletionReadbackMaximumAttempts = 3
+    // OpenDirectory on macOS 26 can retain a deleted local record in fresh
+    // nodes for substantially longer than the historical 500 ms window.
+    // Keep the wait bounded, but allow up to 20 seconds for POSIX and a fresh
+    // OpenDirectory node to agree before failing closed.
+    private static let deletionReadbackMaximumAttempts = 81
     private static let deletionReadbackPauseSeconds = 0.25
 
     private let node: ODNode
