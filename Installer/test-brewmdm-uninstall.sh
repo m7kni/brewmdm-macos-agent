@@ -13,7 +13,11 @@ state="$temporary_root/services"
 events="$temporary_root/events"
 lifecycle="$temporary_root/lifecycle"
 fake_launchctl="$temporary_root/launchctl"
+fake_pgrep="$temporary_root/pgrep"
+fake_sleep="$temporary_root/sleep"
 fake_rm="$temporary_root/rm"
+late_writer_signal="$temporary_root/daemon-booted"
+late_writer_artifact="$temporary_root/db/brewmdm/endpoint-log-status.v1"
 
 printf '%s\n' \
   "system/$identifier_prefix.apply" \
@@ -40,7 +44,11 @@ command=$1
 shift
 case "$command" in
   print)
-    grep -Fx "$1" "$state" >/dev/null
+    target=$1
+    if [ "${BREWMDM_TEST_PRINT_FAILURE:-}" = "$target" ]; then
+      exit "${BREWMDM_TEST_PRINT_STATUS:-70}"
+    fi
+    grep -Fx "$target" "$state" >/dev/null || exit 113
     ;;
   bootout)
     target=$1
@@ -48,11 +56,37 @@ case "$command" in
     if [ "${BREWMDM_TEST_BOOTOUT_FAILURE:-}" = "$target" ]; then exit 71; fi
     grep -Fxv "$target" "$state" > "$state.next" || true
     mv "$state.next" "$state"
+    if [ "$target" = "system/app.brewmdm.daemon" ] && [ -n "${BREWMDM_TEST_LATE_WRITER_SIGNAL:-}" ]; then
+      : > "$BREWMDM_TEST_LATE_WRITER_SIGNAL"
+    fi
     ;;
   *) exit 64 ;;
 esac
 EOF
 chmod 700 "$fake_launchctl"
+
+cat > "$fake_pgrep" <<'EOF'
+#!/bin/sh
+set -eu
+test "$1" = -f
+test "$2" = "${BREWMDM_TEST_EXPECTED_PGREP_PATTERN:?}"
+if [ -n "${BREWMDM_TEST_PGREP_STATUS:-}" ]; then
+  exit "$BREWMDM_TEST_PGREP_STATUS"
+fi
+test -e "${BREWMDM_TEST_LATE_WRITER_SIGNAL:?}"
+late_writer_pid=${BREWMDM_TEST_LATE_WRITER_PID:-}
+test -n "$late_writer_pid"
+/bin/kill -0 "$late_writer_pid" >/dev/null 2>&1
+EOF
+chmod 700 "$fake_pgrep"
+
+cat > "$fake_sleep" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "${BREWMDM_TEST_FAST_SLEEP:-}" = 1 ]; then exit 0; fi
+exec /bin/sleep "$@"
+EOF
+chmod 700 "$fake_sleep"
 
 cat > "$fake_rm" <<'EOF'
 #!/bin/sh
@@ -66,6 +100,8 @@ transform_uninstaller() {
   output=$1
   sed \
     -e "s|/bin/launchctl|$fake_launchctl|g" \
+    -e "s|/usr/bin/pgrep|$fake_pgrep|g" \
+    -e "s|/bin/sleep|$fake_sleep|g" \
     -e "s|/bin/rm|$fake_rm|g" \
     -e "s|/usr/bin/id -u|printf 0|g" \
     -e "s|/usr/bin/stat -f '%u' /dev/console|printf 501|g" \
@@ -111,9 +147,14 @@ make_assets() {
 run_uninstaller() {
   script=$1
   lifecycle_status=$2
-  printf '#!/bin/sh\nprintf "lifecycle uninstall\\n" >> "%s"\nexit %s\n' "$events" "$lifecycle_status" > "$lifecycle"
+  printf '#!/bin/sh\nprintf "lifecycle uninstall\\n" >> "%s"\n/bin/rm -f -- "%s"\nexit %s\n' \
+    "$events" "$late_writer_artifact" "$lifecycle_status" > "$lifecycle"
   chmod 700 "$lifecycle"
-  BREWMDM_TEST_SERVICE_STATE="$state" BREWMDM_TEST_EVENTS="$events" "$script"
+  BREWMDM_TEST_SERVICE_STATE="$state" BREWMDM_TEST_EVENTS="$events" \
+    BREWMDM_TEST_LATE_WRITER_PID="${late_writer_pid:-}" \
+    BREWMDM_TEST_LATE_WRITER_SIGNAL="$late_writer_signal" \
+    BREWMDM_TEST_EXPECTED_PGREP_PATTERN="^$temporary_root/library/BrewMDMDaemon\\.app/Contents/MacOS/brewmdmd([[:space:]]|$)" \
+    "$script"
 }
 
 assert_ordered_success() {
@@ -153,6 +194,36 @@ assert_lifecycle_failure_stops_removal() {
   test -e "$temporary_root/helpers/$identifier_prefix.root-helper"
 }
 
+# The daemon may still hold a status-store write after launchd accepts bootout.
+# Its late write must finish before lifecycle cleanup, or it recreates endpoint
+# state that the uninstaller has just proved absent.
+assert_late_writer_is_quiesced_before_lifecycle_cleanup() {
+  script=$1
+  : > "$events"
+  reset_services
+  make_assets
+  rm -f -- "$late_writer_signal" "$late_writer_artifact"
+  (
+    while [ ! -e "$late_writer_signal" ]; do /bin/sleep 0.01; done
+    /bin/sleep 5
+    : > "$late_writer_artifact"
+  ) &
+  late_writer_pid=$!
+  set +e
+  run_uninstaller "$script" 0
+  uninstaller_status=$?
+  set -e
+  if [ "$uninstaller_status" -ne 0 ]; then
+    /bin/kill "$late_writer_pid" >/dev/null 2>&1 || true
+    wait "$late_writer_pid" >/dev/null 2>&1 || true
+    unset late_writer_pid
+    return "$uninstaller_status"
+  fi
+  wait "$late_writer_pid"
+  unset late_writer_pid
+  test ! -e "$late_writer_artifact"
+}
+
 uninstaller="$temporary_root/brewmdm-uninstall"
 transform_uninstaller "$uninstaller"
 
@@ -170,7 +241,54 @@ echo 'red: uninstaller lifecycle-failure mutant was rejected'
 
 assert_lifecycle_failure_stops_removal "$uninstaller"
 assert_ordered_success "$uninstaller"
+assert_late_writer_is_quiesced_before_lifecycle_cleanup "$uninstaller"
 echo 'green: full transformed uninstaller preserves failure and removes derived assets in order'
+
+# launchctl inspection errors other than the observed missing-service status
+# must not become evidence that a KeepAlive service is absent.
+: > "$events"
+reset_services
+make_assets
+set +e
+BREWMDM_TEST_PRINT_FAILURE="system/$identifier_prefix.containment" \
+  BREWMDM_TEST_PRINT_STATUS=70 run_uninstaller "$uninstaller" 0
+print_failure_status=$?
+set -e
+unset BREWMDM_TEST_PRINT_FAILURE BREWMDM_TEST_PRINT_STATUS
+[ "$print_failure_status" -eq 70 ] || { echo "print failure exited $print_failure_status" >&2; exit 1; }
+! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after print failure' >&2; exit 1; }
+! grep -q '^rm ' "$events" || { echo 'removal ran after print failure' >&2; exit 1; }
+
+# pgrep distinguishes absence (1) from invocation/internal errors (2/3). An
+# internal error must fail before cleanup rather than proving quiescence.
+: > "$events"
+reset_services
+make_assets
+set +e
+BREWMDM_TEST_PGREP_STATUS=3 run_uninstaller "$uninstaller" 0
+pgrep_failure_status=$?
+set -e
+unset BREWMDM_TEST_PGREP_STATUS
+[ "$pgrep_failure_status" -eq 75 ] || { echo "pgrep failure exited $pgrep_failure_status" >&2; exit 1; }
+! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after pgrep failure' >&2; exit 1; }
+! grep -q '^rm ' "$events" || { echo 'removal ran after pgrep failure' >&2; exit 1; }
+
+# A writer that never exits reaches the fixed 30-second logical budget. The
+# harness skips real sleeping while preserving every poll and the exit path.
+: > "$events"
+reset_services
+make_assets
+: > "$late_writer_signal"
+late_writer_pid=$$
+set +e
+BREWMDM_TEST_FAST_SLEEP=1 run_uninstaller "$uninstaller" 0
+quiescence_timeout_status=$?
+set -e
+unset BREWMDM_TEST_FAST_SLEEP
+unset late_writer_pid
+[ "$quiescence_timeout_status" -eq 75 ] || { echo "quiescence timeout exited $quiescence_timeout_status" >&2; exit 1; }
+! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after quiescence timeout' >&2; exit 1; }
+! grep -q '^rm ' "$events" || { echo 'removal ran after quiescence timeout' >&2; exit 1; }
 
 # A bootout failure must stop before lifecycle and removals, preserving its
 # native non-zero status instead of continuing into destructive cleanup.

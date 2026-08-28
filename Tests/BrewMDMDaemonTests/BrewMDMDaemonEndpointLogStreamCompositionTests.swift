@@ -263,8 +263,7 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         )
 
         #expect(await composition.runOnce() == .retrying)
-        #expect(status.daemonStatus().endpointLogStream.state == .disabled)
-        #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .transportRetrying)
+        #expect(status.daemonStatus().endpointLogStream == .neverConfigured)
     }
 
     @Test("production endpoint-log outbox construction failure has a distinct local status")
@@ -286,8 +285,7 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         )
 
         #expect(rootHelperSigner.identityLoadCount == 3)
-        #expect(status.daemonStatus().endpointLogStream.state == .disabled)
-        #expect(status.daemonStatus().endpointLogStream.deliveryHealth == .signingUnavailable)
+        #expect(status.daemonStatus().endpointLogStream == .constructionFailed)
     }
 
     @Test("a refresh failure retains an already verified endpoint-log status")
@@ -357,6 +355,105 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
             defer { _ = flock(descriptor, LOCK_UN) }
 
             #expect(await composition.runOnce() == .retrying)
+            #expect(status.daemonStatus().endpointLogStream == expected)
+        }
+    }
+
+    @Test("production composition restores persisted enabled status when its first outbox read fails")
+    func productionCompositionReadsPersistedStatusOnFirstReadFailure() async throws {
+        let statusDirectory = try endpointLogStatusStoreTemporaryDirectory()
+        let persistence = BrewMDMEndpointLogStatusStore(
+            testDirectory: statusDirectory,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let expected = try BrewMDMDaemonEndpointLogStreamStatus(
+            state: .enabled,
+            expiresAt: 100,
+            deliveryHealth: .transportRetrying,
+            lastAcknowledgedSequence: 7
+        )
+        try persistence.persist(expected)
+        let status = BrewMDMDaemonStatusStore(
+            operationProjection: { nil },
+            endpointLogStatusStore: persistence
+        )
+        let directory = try temporaryDirectory()
+        let outbox = try EndpointLogStreamOutbox(
+            location: directory.appendingPathComponent("outbox.json"),
+            signingKey: EndpointLogCompositionTestKey()
+        )
+        try await outbox.apply(configuration: configuration(), now: 10)
+        let composition = BrewMDMDaemonEndpointLogStreamComposition(
+            outbox: outbox,
+            sessionAcquirer: EndpointLogCompositionTestSessions(),
+            transport: EndpointLogCompositionTestTransport(
+                configurations: [.failure(.transportFailed)],
+                batches: []
+            ),
+            statusStore: status,
+            now: { 10 }
+        )
+        let descriptor = open(
+            directory.appendingPathComponent(".outbox.json.lock").path,
+            O_RDWR | O_CLOEXEC
+        )
+        guard descriptor >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw POSIXError(.EIO) }
+        defer { _ = flock(descriptor, LOCK_UN) }
+
+        #expect(await composition.runOnce() == .retrying)
+        #expect(status.daemonStatus().endpointLogStream == expected)
+    }
+
+    @Test("a persisted expired fallback with a future expiry fails closed")
+    func persistedFutureExpiredFallbackIsUnavailable() throws {
+        let statusDirectory = try endpointLogStatusStoreTemporaryDirectory()
+        let persistence = BrewMDMEndpointLogStatusStore(
+            testDirectory: statusDirectory,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        try persistence.persist(try BrewMDMDaemonEndpointLogStreamStatus(
+            state: .expired,
+            expiresAt: 100,
+            deliveryHealth: .transportRetrying,
+            lastAcknowledgedSequence: 7
+        ))
+        let status = BrewMDMDaemonStatusStore(
+            operationProjection: { nil },
+            endpointLogStatusStore: persistence
+        )
+
+        status.recordEndpointLogStreamReadFailure(now: 10)
+
+        #expect(status.daemonStatus().endpointLogStream == .statusUnavailable)
+    }
+
+    @Test("a persisted expired fallback is accepted at and past its expiry")
+    func persistedExpiredFallbackRespectsBoundary() throws {
+        for now in [UInt64(100), 101] {
+            let statusDirectory = try endpointLogStatusStoreTemporaryDirectory()
+            let persistence = BrewMDMEndpointLogStatusStore(
+                testDirectory: statusDirectory,
+                expectedOwnerID: geteuid(),
+                expectedGroupID: getegid()
+            )
+            let expected = try BrewMDMDaemonEndpointLogStreamStatus(
+                state: .expired,
+                expiresAt: 100,
+                deliveryHealth: .transportRetrying,
+                lastAcknowledgedSequence: 7
+            )
+            try persistence.persist(expected)
+            let status = BrewMDMDaemonStatusStore(
+                operationProjection: { nil },
+                endpointLogStatusStore: persistence
+            )
+
+            status.recordEndpointLogStreamReadFailure(now: now)
+
             #expect(status.daemonStatus().endpointLogStream == expected)
         }
     }
@@ -1058,6 +1155,18 @@ private func temporaryDirectory() throws -> URL {
         withIntermediateDirectories: false,
         attributes: [.posixPermissions: 0o700]
     )
+    return directory
+}
+
+private func endpointLogStatusStoreTemporaryDirectory() throws -> URL {
+    let directory = URL(fileURLWithPath: "/private/var/tmp").appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(
+        at: directory,
+        withIntermediateDirectories: false,
+        attributes: nil
+    )
+    guard chown(directory.path, geteuid(), getegid()) == 0 else { throw POSIXError(.EPERM) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
     return directory
 }
 

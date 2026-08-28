@@ -94,17 +94,39 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
 {
     private let lock = NSLock()
     private let operationProjection: @Sendable () -> BrewMDMDaemonOperationProjection?
+    private let endpointLogStatusStore: BrewMDMEndpointLogStatusStore?
+    private var restartEndpointLogStatus: BrewMDMDaemonEndpointLogStreamStatus?
+    private var endpointLogBootstrapResolved: Bool
     private var snapshot = BrewMDMDaemonStatusSnapshot(state: .starting)
 
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
-            = BrewMDMDaemonOperationProjection.readFromJournal
+            = BrewMDMDaemonOperationProjection.readFromJournal,
+        endpointLogStatusStore: BrewMDMEndpointLogStatusStore? = nil
     ) {
         self.operationProjection = operationProjection
+        self.endpointLogStatusStore = endpointLogStatusStore
+        restartEndpointLogStatus = endpointLogStatusStore.flatMap { try? $0.read() }
+        endpointLogBootstrapResolved = endpointLogStatusStore == nil
     }
 
     package func update(_ snapshot: BrewMDMDaemonStatusSnapshot) {
         lock.withLock {
+            if snapshot.state == .awaitingApproval,
+               let verificationURI = snapshot.verificationURI,
+               let locatorCode = snapshot.locatorCode,
+               let expiresAt = snapshot.expiresAt,
+               let merged = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
+                verificationURI: verificationURI,
+                locatorCode: locatorCode,
+                expiresAt: expiresAt,
+                locatorRotated: snapshot.locatorRotated,
+                endpointLogStream: self.snapshot.endpointLogStream
+               )
+            {
+                self.snapshot = merged
+                return
+            }
             guard snapshot.state != .awaitingApproval,
                   snapshot.lastCheckInAt == nil,
                   snapshot.compliance == .notEvaluated,
@@ -234,21 +256,97 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     package func recordEndpointLogStream(
         _ endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
     ) throws {
-        try replace { snapshot in
-            try BrewMDMDaemonStatusSnapshot.status(
-                state: snapshot.state,
-                blockingReason: snapshot.blockingReason,
-                lastCheckInAt: snapshot.lastCheckInAt,
-                compliance: snapshot.compliance,
-                complianceOutcome: snapshot.complianceOutcome,
-                activeOperation: snapshot.activeOperation,
-                recentOperation: snapshot.recentOperation,
-                operationHistory: snapshot.operationHistory,
-                installedVersions: snapshot.installedVersions,
-                administratorContact: snapshot.administratorContact,
+        do {
+            if endpointLogStream.state != .statusUnavailable {
+                try endpointLogStatusStore?.persist(endpointLogStream)
+            }
+            try replaceEndpointLogStreamInMemory(endpointLogStream, resolvingBootstrap: true)
+        } catch {
+            try replaceEndpointLogStreamInMemory(.statusUnavailable, resolvingBootstrap: true)
+        }
+    }
+
+    /// Resolves the one launch-time fallback only when the first durable
+    /// outbox status read fails. Configured enabled/expired evidence may be
+    /// presented; every other persisted or absent state remains unavailable.
+    package func recordEndpointLogStreamReadFailure(now: UInt64) {
+        try? lock.withLock {
+            guard !endpointLogBootstrapResolved else { return }
+            endpointLogBootstrapResolved = true
+            defer { restartEndpointLogStatus = nil }
+            let fallback: BrewMDMDaemonEndpointLogStreamStatus
+            switch restartEndpointLogStatus?.state {
+            case .enabled:
+                guard let stored = restartEndpointLogStatus,
+                      let expiry = stored.expiresAt
+                else {
+                    return try replaceEndpointLogStreamLocked(.statusUnavailable)
+                }
+                fallback = try BrewMDMDaemonEndpointLogStreamStatus(
+                    state: expiry <= now ? .expired : .enabled,
+                    expiresAt: expiry,
+                    deliveryHealth: stored.deliveryHealth,
+                    lastAcknowledgedSequence: stored.lastAcknowledgedSequence
+                )
+            case .expired:
+                guard let stored = restartEndpointLogStatus,
+                      let expiry = stored.expiresAt,
+                      expiry <= now
+                else {
+                    return try replaceEndpointLogStreamLocked(.statusUnavailable)
+                }
+                fallback = stored
+            case .disabled, .neverConfigured, .constructionFailed,
+                 .statusUnavailable, .none:
+                fallback = .statusUnavailable
+            }
+            try replaceEndpointLogStreamLocked(fallback)
+        }
+    }
+
+    private func replaceEndpointLogStreamInMemory(
+        _ endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus,
+        resolvingBootstrap: Bool
+    ) throws {
+        try lock.withLock {
+            if resolvingBootstrap {
+                endpointLogBootstrapResolved = true
+                restartEndpointLogStatus = nil
+            }
+            try replaceEndpointLogStreamLocked(endpointLogStream)
+        }
+    }
+
+    private func replaceEndpointLogStreamLocked(
+        _ endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
+    ) throws {
+        if snapshot.state == .awaitingApproval,
+           let verificationURI = snapshot.verificationURI,
+           let locatorCode = snapshot.locatorCode,
+           let expiresAt = snapshot.expiresAt
+        {
+            snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+                verificationURI: verificationURI,
+                locatorCode: locatorCode,
+                expiresAt: expiresAt,
+                locatorRotated: snapshot.locatorRotated,
                 endpointLogStream: endpointLogStream
             )
+            return
         }
+        snapshot = try BrewMDMDaemonStatusSnapshot.status(
+            state: snapshot.state,
+            blockingReason: snapshot.blockingReason,
+            lastCheckInAt: snapshot.lastCheckInAt,
+            compliance: snapshot.compliance,
+            complianceOutcome: snapshot.complianceOutcome,
+            activeOperation: snapshot.activeOperation,
+            recentOperation: snapshot.recentOperation,
+            operationHistory: snapshot.operationHistory,
+            installedVersions: snapshot.installedVersions,
+            administratorContact: snapshot.administratorContact,
+            endpointLogStream: endpointLogStream
+        )
     }
 
     package func daemonStatus() -> BrewMDMDaemonStatusSnapshot {

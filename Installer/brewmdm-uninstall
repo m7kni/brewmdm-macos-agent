@@ -9,14 +9,47 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
 fi
 
 identifier_prefix="__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__"
+daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'
+
+wait_for_daemon_exit() {
+    waited_seconds=0
+    while :; do
+        set +e
+        /usr/bin/pgrep -f "$daemon_process_pattern" >/dev/null 2>&1
+        daemon_probe_status=$?
+        set -e
+        case "$daemon_probe_status" in
+            0) ;;
+            1) return 0 ;;
+            *) exit 75 ;;
+        esac
+        if [ "$waited_seconds" -ge 30 ]; then
+            exit 75
+        fi
+        /bin/sleep 1
+        waited_seconds=$((waited_seconds + 1))
+    done
+}
 
 # All launchd targets derive from the installed build variant. A loaded root service must stop successfully
 # before ownership is restored; an absent service is already safely stopped.
 for suffix in apply containment root-helper daemon
 do
     label="$identifier_prefix.$suffix"
-    if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
-        /bin/launchctl bootout "system/$label"
+    launchd_target="system/$label"
+    set +e
+    /bin/launchctl print "$launchd_target" >/dev/null 2>&1
+    launchd_probe_status=$?
+    set -e
+    case "$launchd_probe_status" in
+        0) /bin/launchctl bootout "$launchd_target" ;;
+        113) ;;
+        *) exit "$launchd_probe_status" ;;
+    esac
+    if [ "$suffix" = daemon ]; then
+        # bootout prevents another launchd start, then the fixed executable
+        # identity closes the inspection-to-bootout race before state cleanup.
+        wait_for_daemon_exit
     fi
 done
 

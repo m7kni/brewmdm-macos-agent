@@ -109,11 +109,7 @@ package func constructOptionalEndpointLogStream<Value: Sendable>(
 package func publishEndpointLogStreamConstructionFailure(
     to statusStore: BrewMDMDaemonStatusStore
 ) {
-    guard let fault = try? BrewMDMDaemonEndpointLogStreamStatus(
-        state: .disabled,
-        deliveryHealth: .signingUnavailable
-    ) else { return }
-    try? statusStore.recordEndpointLogStream(fault)
+    try? statusStore.recordEndpointLogStream(.constructionFailed)
 }
 
 private enum EndpointLogStreamConstructionAttemptResult<Value: Sendable>: Sendable {
@@ -504,8 +500,10 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
                 }
             } catch {
                 // Verification is fallible because it reads the same durable
-                // outbox state as every other operation. A failed read cannot
-                // disprove the last verified policy, so preserve its status.
+                // outbox state as every other operation. On the first read of
+                // this launch, only an eligible persisted configured fallback
+                // may replace unavailable; later failures preserve live truth.
+                statusStore.recordEndpointLogStreamReadFailure(now: now())
             }
             return .retrying
         case .cancelled:
@@ -614,7 +612,10 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
     private func publishStatus() async {
         guard let state = try? await outbox.status(now: now()),
               let health = try? await outbox.deliveryHealth()
-        else { return }
+        else {
+            statusStore.recordEndpointLogStreamReadFailure(now: now())
+            return
+        }
         let status: BrewMDMDaemonEndpointLogStreamStatus?
         switch state {
         case .disabled:
@@ -644,11 +645,7 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
     }
 
     private func publishConfigurationRefreshFailure() {
-        guard let status = try? BrewMDMDaemonEndpointLogStreamStatus(
-            state: .disabled,
-            deliveryHealth: .transportRetrying
-        ) else { return }
-        try? statusStore.recordEndpointLogStream(status)
+        try? statusStore.recordEndpointLogStream(.neverConfigured)
     }
 
     private static func configuration(_ data: Data) -> EndpointLogStreamConfigurationV1? {

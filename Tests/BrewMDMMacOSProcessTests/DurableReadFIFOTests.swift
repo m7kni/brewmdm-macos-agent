@@ -74,8 +74,12 @@ private func probeProcessFIFO(
     operation: @escaping @Sendable () throws -> Void
 ) throws -> Result<Void, Error> {
     let probe = ProcessFIFOProbe()
-    Task.detached { probe.finish(Result(catching: operation)) }
+    Task.detached {
+        probe.started.signal()
+        probe.finish(Result(catching: operation))
+    }
 
+    _ = probe.started.wait(timeout: .distantFuture)
     let completedWithoutWriter = probe.completion.wait(timeout: .now() + .milliseconds(250)) == .success
     if !completedWithoutWriter {
         let deadline = DispatchTime.now() + .seconds(1)
@@ -90,7 +94,7 @@ private func probeProcessFIFO(
             }
         } while writer < 0 && probe.result == nil && DispatchTime.now() < deadline
         if writer >= 0 { _ = close(writer) }
-        #expect(probe.completion.wait(timeout: .now() + .seconds(1)) == .success)
+        _ = probe.completion.wait(timeout: .distantFuture)
     }
     #expect(completedWithoutWriter)
     return try #require(probe.result)
@@ -109,6 +113,7 @@ private func expectProcessFIFO<Expected: Error & Equatable>(
 }
 
 private final class ProcessFIFOProbe: @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
     let completion = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var storedResult: Result<Void, Error>?

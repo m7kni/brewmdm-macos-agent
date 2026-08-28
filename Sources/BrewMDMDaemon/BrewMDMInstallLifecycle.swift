@@ -23,6 +23,7 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case installRollback = "install-rollback"
     case serviceAccountRemoval = "service-account-removal"
     case deviceIdentityKeyRemoval = "device-identity-key-removal"
+    case endpointLogStatusRemoval = "endpoint-log-status-removal"
     case stateWrite = "state-write"
     case stateRemoval = "state-removal"
     case commandPathShimReconciliation = "command-path-shim-reconciliation"
@@ -1488,6 +1489,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private let ownershipSystem: any HomebrewOwnershipMigrationSystem
     private let stateStore: any BrewMDMInstallStateStoring
     private let deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving
+    private let endpointLogStatusArtifactRemover: any BrewMDMEndpointLogStatusArtifactRemoving
     private let stageRecorder: any BrewMDMInstallLifecycleStageRecording
     private let commandPathShimFactory:
         @Sendable () throws -> any BrewCommandPathShimReconciling
@@ -1499,6 +1501,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
         stateStore: any BrewMDMInstallStateStoring,
         deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
             BrewMDMDiscardingDeviceIdentityKeyRemover(),
+        endpointLogStatusArtifactRemover: any BrewMDMEndpointLogStatusArtifactRemoving =
+            BrewMDMDiscardingEndpointLogStatusArtifactRemover(),
         commandPathShim: any BrewCommandPathShimReconciling = BrewMDMNoopCommandPathShimLifecycle(),
         commandPathShimFailureRecorder: @escaping @Sendable (String) -> Void = { _ in },
         stageRecorder: any BrewMDMInstallLifecycleStageRecording =
@@ -1508,6 +1512,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.ownershipSystem = ownershipSystem
         self.stateStore = stateStore
         self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
+        self.endpointLogStatusArtifactRemover = endpointLogStatusArtifactRemover
         self.stageRecorder = stageRecorder
         self.commandPathShimFailureRecorder = commandPathShimFailureRecorder
         commandPathShimFactory = { commandPathShim }
@@ -1519,6 +1524,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
         stateStore: any BrewMDMInstallStateStoring,
         deviceIdentityKeyRemover: any BrewMDMDeviceIdentityKeyRemoving =
             BrewMDMDiscardingDeviceIdentityKeyRemover(),
+        endpointLogStatusArtifactRemover: any BrewMDMEndpointLogStatusArtifactRemoving =
+            BrewMDMDiscardingEndpointLogStatusArtifactRemover(),
         commandPathShimFactory: @escaping @Sendable () throws -> any BrewCommandPathShimReconciling,
         commandPathShimFailureRecorder: @escaping @Sendable (String) -> Void = { _ in },
         stageRecorder: any BrewMDMInstallLifecycleStageRecording =
@@ -1528,6 +1535,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.ownershipSystem = ownershipSystem
         self.stateStore = stateStore
         self.deviceIdentityKeyRemover = deviceIdentityKeyRemover
+        self.endpointLogStatusArtifactRemover = endpointLogStatusArtifactRemover
         self.stageRecorder = stageRecorder
         self.commandPathShimFailureRecorder = commandPathShimFailureRecorder
         self.commandPathShimFactory = commandPathShimFactory
@@ -1702,6 +1710,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
         ) else {
             throw HomebrewOwnershipMigrationError.readbackFailed
         }
+        stageRecorder.record(.endpointLogStatusRemoval)
+        try endpointLogStatusArtifactRemover.removeEndpointLogStatusArtifacts()
         if state.createdAccount {
             stageRecorder.record(.serviceAccountRemoval)
             try serviceSystem.removeBrewMDMServiceAccountIfExact()

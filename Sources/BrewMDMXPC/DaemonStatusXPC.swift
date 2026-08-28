@@ -31,6 +31,9 @@ public enum BrewMDMDaemonEndpointLogStreamState: String, Equatable, Sendable {
   case disabled
   case enabled
   case expired
+  case neverConfigured = "never-configured"
+  case constructionFailed = "construction-failed"
+  case statusUnavailable = "status-unavailable"
 }
 
 public struct BrewMDMDaemonEndpointLogStreamStatus: Equatable, Sendable {
@@ -47,13 +50,15 @@ public struct BrewMDMDaemonEndpointLogStreamStatus: Equatable, Sendable {
   ) throws {
     let stateHasExpectedExpiry: Bool
     switch state {
-    case .disabled:
+    case .disabled, .neverConfigured, .constructionFailed, .statusUnavailable:
       stateHasExpectedExpiry = expiresAt == nil
     case .enabled, .expired:
       stateHasExpectedExpiry = expiresAt != nil
     }
     guard
       stateHasExpectedExpiry,
+      ![.neverConfigured, .constructionFailed, .statusUnavailable].contains(state)
+        || (deliveryHealth == .healthy && lastAcknowledgedSequence == 0),
       expiresAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds }) ?? true
     else {
       throw BrewMDMDaemonStatusError.invalidSnapshot
@@ -70,6 +75,18 @@ public struct BrewMDMDaemonEndpointLogStreamStatus: Equatable, Sendable {
     } catch {
       preconditionFailure("the disabled daemon status must be valid: \(error)")
     }
+  }()
+
+  public static let neverConfigured: Self = {
+    try! Self(state: .neverConfigured)
+  }()
+
+  public static let constructionFailed: Self = {
+    try! Self(state: .constructionFailed)
+  }()
+
+  public static let statusUnavailable: Self = {
+    try! Self(state: .statusUnavailable)
   }()
 
   public var health: EndpointLogDeliveryHealthStateV1 { deliveryHealth }
@@ -186,7 +203,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory = []
     installedVersions = []
     administratorContact = nil
-    endpointLogStream = .disabled
+    endpointLogStream = .statusUnavailable
   }
 
   public static func enrolled(
@@ -198,7 +215,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .disabled
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable
   ) throws -> Self {
     try status(
       state: .enrolled,
@@ -240,7 +257,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .disabled
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable
   ) throws -> Self {
     guard state != .awaitingApproval,
       (state == .enrolledNotConverging) == (blockingReason != nil),
@@ -279,7 +296,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     verificationURI: String,
     locatorCode: String,
     expiresAt: UInt64,
-    locatorRotated: Bool
+    locatorRotated: Bool,
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable
   ) throws -> Self {
     guard
       verificationURI.utf8.count
@@ -306,7 +324,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       verificationURI: verificationURI,
       locatorCode: locatorCode,
       expiresAt: expiresAt,
-      locatorRotated: locatorRotated
+      locatorRotated: locatorRotated,
+      endpointLogStream: endpointLogStream
     )
   }
 
@@ -317,7 +336,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     verificationURI: String,
     locatorCode: String,
     expiresAt: UInt64,
-    locatorRotated: Bool
+    locatorRotated: Bool,
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
   ) {
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -334,7 +354,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory = []
     installedVersions = []
     administratorContact = nil
-    endpointLogStream = .disabled
+    self.endpointLogStream = endpointLogStream
   }
 
   private init(
@@ -797,8 +817,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         activeOperation == nil,
         recentOperation == nil,
         operationHistory.isEmpty,
-        administratorContact == nil,
-        endpointLogStream == .disabled
+        administratorContact == nil
       else {
         return nil
       }
@@ -807,7 +826,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           verificationURI: uri,
           locatorCode: code,
           expiresAt: expiry.uint64Value,
-          locatorRotated: coder.decodeBool(forKey: "locatorRotated")
+          locatorRotated: coder.decodeBool(forKey: "locatorRotated"),
+          endpointLogStream: endpointLogStream
         )
       else {
         return nil

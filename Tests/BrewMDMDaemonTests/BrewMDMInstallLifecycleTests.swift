@@ -363,6 +363,24 @@ struct BrewMDMInstallLifecycleTests {
         #expect(key.removalCalls == 2)
     }
 
+    @Test("uninstall removes endpoint-log status before removing a created service account")
+    func uninstallRemovesEndpointLogStatusArtifacts() throws {
+        let events = LifecycleUninstallEvents()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(events: events),
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: LifecycleStateStoreFixture(state: .fixture(createdAccount: true)),
+            endpointLogStatusArtifactRemover: LifecycleEndpointLogStatusArtifactRemover(events: events)
+        )
+
+        try lifecycle.uninstall()
+
+        let values = events.values
+        let removal = try #require(values.firstIndex(of: "endpoint-log-status-removal"))
+        let account = try #require(values.firstIndex(of: "service-account-removal"))
+        #expect(removal < account)
+    }
+
     @Test("System-keychain removal uses the application tag and treats absent as success")
     func systemKeychainDeviceIdentityRemovalIsIdempotent() throws {
         var keyIsPresent = true
@@ -1516,6 +1534,7 @@ private final class LifecycleDeviceIdentityKeyFixture:
 }
 
 private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
+    private let events: LifecycleUninstallEvents?
     var removalError: LifecycleFixtureError?
     private let stateAfterRemovalFailure: BrewMDMServiceAccountState?
     private var state: BrewMDMServiceAccountState
@@ -1525,11 +1544,13 @@ private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, 
     init(
         initialState: BrewMDMServiceAccountState = .exact,
         removalError: LifecycleFixtureError? = nil,
-        stateAfterRemovalFailure: BrewMDMServiceAccountState? = nil
+        stateAfterRemovalFailure: BrewMDMServiceAccountState? = nil,
+        events: LifecycleUninstallEvents? = nil
     ) {
         state = initialState
         self.removalError = removalError
         self.stateAfterRemovalFailure = stateAfterRemovalFailure
+        self.events = events
     }
 
     func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState { state }
@@ -1541,11 +1562,30 @@ private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, 
 
     func removeBrewMDMServiceAccountIfExact() throws {
         removalCalls += 1
+        events?.append("service-account-removal")
         if let removalError {
             if let stateAfterRemovalFailure { state = stateAfterRemovalFailure }
             throw removalError
         }
         state = .absent
+    }
+}
+
+private final class LifecycleUninstallEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+
+    var values: [String] { lock.withLock { stored } }
+    func append(_ value: String) { lock.withLock { stored.append(value) } }
+}
+
+private struct LifecycleEndpointLogStatusArtifactRemover:
+    BrewMDMEndpointLogStatusArtifactRemoving,
+    Sendable
+{
+    let events: LifecycleUninstallEvents
+    func removeEndpointLogStatusArtifacts() throws {
+        events.append("endpoint-log-status-removal")
     }
 }
 

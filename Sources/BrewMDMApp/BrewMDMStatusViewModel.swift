@@ -304,7 +304,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
   }
 
   var endpointLogStreamDeliveryHealthText: String {
-    endpointLogStreamStatus?.deliveryHealth.rawValue ?? "not-supplied"
+    guard let status = endpointLogStreamStatus else { return "not-supplied" }
+    switch status.state {
+    case .neverConfigured, .constructionFailed, .statusUnavailable:
+      return "not-applicable"
+    case .disabled, .enabled, .expired:
+      return status.deliveryHealth.rawValue
+    }
   }
 
   var endpointLogStreamLastAcknowledgedSequenceText: String {
@@ -339,6 +345,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
       "enabled"
     case .expired:
       "expired"
+    case .neverConfigured:
+      "never-configured"
+    case .constructionFailed:
+      "construction-failed"
+    case .statusUnavailable:
+      "status-unavailable"
     }
   }
 

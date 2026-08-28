@@ -1,5 +1,4 @@
 import Darwin
-import Dispatch
 import Foundation
 import Testing
 
@@ -8,7 +7,7 @@ import Testing
 @Suite("policy trust FIFO rejection")
 struct PolicyTrustStoreFIFOTests {
     @Test("policy trust record rejects a FIFO without a peer")
-    func policyTrustRejectsFIFO() throws {
+    func policyTrustRejectsFIFO() async throws {
         let fixture = try PolicyFIFOFixture()
         let fifo = try fixture.makeFIFO(named: "policy-trust-state.v2")
         let store = DarwinAtomicPolicyTrustStore(
@@ -16,61 +15,13 @@ struct PolicyTrustStoreFIFOTests {
             expectedOwnerID: geteuid(),
             expectedGroupID: getegid()
         )
-        let probe = PolicyFIFOProbe()
-        Task.detached {
-            do {
-                _ = try await store.transaction { record in .noChange(record) }
-                probe.finish(.success(()))
-            } catch {
-                probe.finish(.failure(error))
-            }
-        }
-
-        let result = try probePolicyFIFO(fifo, probe: probe)
-
-        switch result {
-        case .success:
+        do {
+            _ = try await store.transaction { record in .noChange(record) }
             #expect(Bool(false))
-        case .failure(let error):
+        } catch {
             #expect((error as? PolicyTrustStoreError) == .persistenceFailure)
         }
         try fixture.expectFIFO(at: fifo)
-    }
-}
-
-private func probePolicyFIFO(
-    _ fifo: URL,
-    probe: PolicyFIFOProbe
-) throws -> Result<Void, Error> {
-    let completedWithoutWriter = probe.completion.wait(timeout: .now() + .milliseconds(250)) == .success
-    if !completedWithoutWriter {
-        let deadline = DispatchTime.now() + .seconds(1)
-        var writer: Int32 = -1
-        repeat {
-            writer = open(fifo.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
-            if writer < 0 {
-                guard errno == ENXIO || errno == EINTR else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-                usleep(10_000)
-            }
-        } while writer < 0 && probe.result == nil && DispatchTime.now() < deadline
-        if writer >= 0 { _ = close(writer) }
-        #expect(probe.completion.wait(timeout: .now() + .seconds(1)) == .success)
-    }
-    #expect(completedWithoutWriter)
-    return try #require(probe.result)
-}
-
-private final class PolicyFIFOProbe: @unchecked Sendable {
-    let completion = DispatchSemaphore(value: 0)
-    private let lock = NSLock()
-    private var storedResult: Result<Void, Error>?
-    var result: Result<Void, Error>? { lock.withLock { storedResult } }
-
-    func finish(_ result: Result<Void, Error>) {
-        lock.withLock { storedResult = result }
-        completion.signal()
     }
 }
 

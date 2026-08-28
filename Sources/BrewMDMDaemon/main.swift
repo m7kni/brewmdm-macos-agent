@@ -41,7 +41,9 @@ do {
   exit(EX_CONFIG)
 }
 
-let statusStore = BrewMDMDaemonStatusStore()
+let statusStore = BrewMDMDaemonStatusStore(
+  endpointLogStatusStore: BrewMDMEndpointLogStatusStore()
+)
 let endpointLogRecorder = BrewMDMEndpointLogStreamRecorderCell()
 let endpointLogger = BrewMDMEndpointLogStreamingLogger(
   base: DarwinDiagnosticsLevelLogger(

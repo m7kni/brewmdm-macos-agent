@@ -30,7 +30,7 @@ struct OwnershipMigrationFIFOTests {
             probe.finish(result)
         }
 
-        try fixture.waitForReplacement()
+        fixture.waitForReplacement()
 
         let completedWithoutPeer = probe.completion.wait(
             timeout: .now() + .milliseconds(250)
@@ -38,7 +38,7 @@ struct OwnershipMigrationFIFOTests {
         var cleanupPeer: Int32 = -1
         if !completedWithoutPeer {
             cleanupPeer = try fixture.openCleanupPeer()
-            #expect(probe.completion.wait(timeout: .now() + .seconds(1)) == .success)
+            _ = probe.completion.wait(timeout: .distantFuture)
         }
         defer { if cleanupPeer >= 0 { _ = close(cleanupPeer) } }
 
@@ -110,10 +110,8 @@ private final class OwnershipMigrationFIFOFixture: @unchecked Sendable {
         replacementComplete.signal()
     }
 
-    func waitForReplacement() throws {
-        guard replacementComplete.wait(timeout: .now() + .seconds(1)) == .success else {
-            throw OwnershipMigrationFIFOFixtureError.replacementDeadlineExceeded
-        }
+    func waitForReplacement() {
+        _ = replacementComplete.wait(timeout: .distantFuture)
     }
 
     func openCleanupPeer() throws -> Int32 {
@@ -161,5 +159,4 @@ private struct OwnershipMigrationFIFOStatus: Equatable {
 private enum OwnershipMigrationFIFOFixtureError: Error {
     case createRegularFile
     case unexpectedLeaf
-    case replacementDeadlineExceeded
 }

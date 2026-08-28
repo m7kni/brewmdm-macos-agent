@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-27 23:03'
+updated_date: '2026-08-28 13:34'
 labels:
   - endpoint
   - containment
@@ -278,6 +278,12 @@ Wave 70 strict-chain park: BMA-0056 reproduced exit 70 but its inode-only repair
 Wave 72 predecessor park: BMA-0056 source and SECURITY ALLOW landed at 06d00f4, but both authorised Release A dispatches (33111185421 and 33111852569) failed before signing while connecting to OpenBao, so no package or written host release exists. The BMA-0041 stash ffefc0b and hidden third parent f51dc84 remain untouched. Resume only after BMA-0056's signed package completes the required macos26-then-macos27 lifecycle proof and the task records the written host release; then apply both preserved parents, capture the forced late-writer RED, repair, take an independent SECURITY verdict, and use a separately authorised future release.
 
 Wave 73 dependency park: BMA-0056 did not issue the written host release because Release A failed at the first macos26 uninstall. Stash ffefc0b and hidden third parent f51dc84 remain untouched; no late-writer RED, source change, review, commit, CI or Release B dispatch occurred. Resume only after a separately authorised BMA-0056 package completes the macos26-then-macos27 lifecycle and the task records the written host release; then apply both preserved parents and continue from the forced late-writer RED.
+
+Wave 75 pre-uninstall live reproduction, 2026-08-28: before any BMA-0056 host mutation, macos26 was running 0.3.42-wave75.2cd4233-test with the daemon active, no socket anywhere under /private/var/db/brewmdm or /private/var/db/brewmdm-runtime, and a process-scoped unified-log query counted 20 exact event=containment-endpoint-log-loss occurrences in 10 minutes using grep -o. The events arrived as two per roughly 60-second containment cycle, each record_count=1. macos27 remained untouched on 0.3.38-wave69.1dc51a8-test with /private/var/db/brewmdm-runtime/command-observation.v1.sock present. This is the first continuous live reproduction captured before the lifecycle sequence; it strengthens the prior one-per-minute note and is the evidence input for the required fresh SECURITY pass.
+
+Wave 75 integrated landing-byte gate evidence before commit: Scripts/check.sh exited 0 and ended with complete repository gate passed. The endpoint-log streaming target reported 49 tests passed; the daemon endpoint-log composition suite also passed. Fresh independent SECURITY review returned ALLOW C0/H0/M0/L1. The Low residual is that launchctl numeric absence status 113 was witnessed on macOS 27 but not macOS 26; any changed or operational status fails closed. CodeRabbit completed on the integrated diff with two minor findings: the valid failed-harness background-probe cleanup was fixed and re-verified; the UI health-label suggestion was dismissed because the pinned contract already exposes status-unavailable in the state field and correctly reports delivery health as not-applicable. AC9 remains open until exact-head CI exists.
+
+Wave 75 CodeRabbit reconciliation before landing: integrated review correctly found that AC8 had been checked from a pre-landing SECURITY verdict. AC8 is reopened until an independent verdict can name the landed commit. AC7 and DoD1 are also reopened until Scripts/check.sh is observed on the final landing bytes; prior focused and intermediate gate evidence is not final-head proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

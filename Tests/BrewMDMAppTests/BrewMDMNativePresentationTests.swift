@@ -560,7 +560,8 @@ struct BrewMDMNativePresentationTests {
       lastCheckInAt: nil,
       compliance: .compliant,
       activeOperation: nil,
-      recentOperation: nil
+      recentOperation: nil,
+      endpointLogStream: .disabled
     )
     let enabled = try BrewMDMDaemonStatusSnapshot.enrolled(
       lastCheckInAt: nil,
@@ -585,6 +586,13 @@ struct BrewMDMNativePresentationTests {
         deliveryHealth: .terminalRefusal,
         lastAcknowledgedSequence: UInt64.max
       )
+    )
+    let unavailable = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: nil,
+      recentOperation: nil,
+      endpointLogStream: .statusUnavailable
     )
 
     let disabledModel = BrewMDMStatusViewModel(client: StatusFixture(snapshot: disabled))
@@ -621,6 +629,11 @@ struct BrewMDMNativePresentationTests {
     #expect(expiredModel.endpointLogStreamExpiresAtText == "1785751700")
     #expect(expiredModel.diagnosticsText.contains("endpointLogStreamState: expired"))
     #expect(expiredModel.diagnosticsText.contains("endpointLogStreamExpiresAt: 1785751700"))
+
+    let unavailableModel = BrewMDMStatusViewModel(client: StatusFixture(snapshot: unavailable))
+    await unavailableModel.refresh()
+    #expect(unavailableModel.endpointLogStreamStateText == "status-unavailable")
+    #expect(unavailableModel.endpointLogStreamDeliveryHealthText == "not-applicable")
   }
 
   @Test("records endpoint log stream state and health transitions without records")

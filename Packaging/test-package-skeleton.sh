@@ -684,7 +684,13 @@ check_extracted_uninstaller() {
     check_mode "$path" 755
     /bin/sh -n "$path"
     /usr/bin/grep -Fx 'for suffix in apply containment root-helper daemon' "$path" >/dev/null
-    /usr/bin/grep -Fx '        /bin/launchctl bootout "system/$label"' "$path" >/dev/null
+    /usr/bin/grep -Fx "daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'" "$path" >/dev/null
+    /usr/bin/grep -Fx 'wait_for_daemon_exit() {' "$path" >/dev/null
+    /usr/bin/grep -Fx '        /usr/bin/pgrep -f "$daemon_process_pattern" >/dev/null 2>&1' "$path" >/dev/null
+    /usr/bin/grep -Fx '    launchd_target="system/$label"' "$path" >/dev/null
+    /usr/bin/grep -Fx '        0) /bin/launchctl bootout "$launchd_target" ;;' "$path" >/dev/null
+    /usr/bin/grep -Fx '        113) ;;' "$path" >/dev/null
+    /usr/bin/grep -Fx '        wait_for_daemon_exit' "$path" >/dev/null
     /usr/bin/grep -Fx '    /bin/launchctl bootout "gui/$console_uid/$identifier_prefix.user-agent"' "$path" >/dev/null
     /usr/bin/grep -Fx '"$lifecycle" uninstall' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent() {' "$path" >/dev/null

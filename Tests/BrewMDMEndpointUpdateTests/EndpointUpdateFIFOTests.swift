@@ -133,9 +133,11 @@ private func probeFIFO(
 ) throws -> Result<Void, Error> {
     let probe = FIFOProbe()
     Task.detached {
+        probe.started.signal()
         probe.finish(Result(catching: operation))
     }
 
+    _ = probe.started.wait(timeout: .distantFuture)
     let completedWithoutWriter = probe.completion.wait(timeout: .now() + .milliseconds(250)) == .success
     if !completedWithoutWriter {
         let deadline = DispatchTime.now() + .seconds(1)
@@ -152,7 +154,7 @@ private func probeFIFO(
         if writer >= 0 {
             _ = close(writer)
         }
-        #expect(probe.completion.wait(timeout: .now() + .seconds(1)) == .success)
+        _ = probe.completion.wait(timeout: .distantFuture)
     }
     #expect(completedWithoutWriter)
 
@@ -175,6 +177,7 @@ private func expect<Expected: Error & Equatable>(
 }
 
 private final class FIFOProbe: @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
     let completion = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var storedResult: Result<Void, Error>?

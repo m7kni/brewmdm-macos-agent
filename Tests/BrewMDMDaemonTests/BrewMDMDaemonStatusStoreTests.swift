@@ -79,6 +79,26 @@ struct BrewMDMDaemonStatusStoreTests {
         }
     }
 
+    @Test("an awaiting-approval presentation preserves durable endpoint-log truth")
+    func pendingEnrollmentPreservesEndpointLogStatus() throws {
+        let store = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        let enabled = try BrewMDMDaemonEndpointLogStreamStatus(
+            state: .enabled,
+            expiresAt: 1_785_751_900
+        )
+        try store.recordEndpointLogStream(enabled)
+
+        store.update(try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+            locatorCode: "01HJKMNP",
+            expiresAt: 1_785_751_800,
+            locatorRotated: false
+        ))
+
+        #expect(store.daemonStatus().endpointLogStream == enabled)
+    }
+
     @Test("projects the retained daemon operation through the existing status provider")
     func projectsJournalOperation() throws {
         let active = try BrewMDMDaemonOperationSummary(

@@ -36,7 +36,7 @@ struct DaemonStatusXPCTests {
             #expect(snapshot.locatorCode == nil)
             #expect(snapshot.expiresAt == nil)
             #expect(!snapshot.locatorRotated)
-            #expect(snapshot.endpointLogStream == .disabled)
+            #expect(snapshot.endpointLogStream == .statusUnavailable)
             #expect(snapshot.endpointLogStream.deliveryHealth == .healthy)
             #expect(snapshot.endpointLogStream.lastAcknowledgedSequence == 0)
         }
@@ -46,6 +46,9 @@ struct DaemonStatusXPCTests {
     func endpointLogStreamStatusRoundTrips() throws {
         let statuses = [
             BrewMDMDaemonEndpointLogStreamStatus.disabled,
+            .neverConfigured,
+            .constructionFailed,
+            .statusUnavailable,
             try BrewMDMDaemonEndpointLogStreamStatus(
                 state: .enabled,
                 expiresAt: 1_785_751_800,
@@ -85,6 +88,31 @@ struct DaemonStatusXPCTests {
                   == status.lastAcknowledgedSequenceString
             )
         }
+    }
+
+    @Test("awaiting approval round-trips the supplied endpoint-log status")
+    func awaitingApprovalEndpointLogStatusRoundTrips() throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+            locatorCode: "01HJKMNP",
+            expiresAt: 1_785_751_800,
+            locatorRotated: false,
+            endpointLogStream: .statusUnavailable
+        )
+        let data = try NSKeyedArchiver.archivedData(
+            withRootObject: BrewMDMDaemonStatusXPCReply(
+                requestIdentifier: UUID(),
+                snapshot: snapshot
+            ),
+            requiringSecureCoding: true
+        )
+
+        let decoded = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonStatusXPCReply.self,
+            from: data
+        )
+
+        #expect(decoded?.snapshot.endpointLogStream == .statusUnavailable)
     }
 
     @Test("endpoint log stream status accepts every closed delivery health state")

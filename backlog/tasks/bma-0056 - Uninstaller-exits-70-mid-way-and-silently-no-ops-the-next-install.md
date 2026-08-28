@@ -1,11 +1,11 @@
 ---
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 11:22'
+updated_date: '2026-08-28 12:28'
 labels:
   - installer
 milestone: m-3
@@ -178,6 +178,8 @@ STILL OPEN on this task - do not close it:
 - macos27 was NOT touched by this recovery. It was independently re-enrolled after the stage database drop and is healthy on 0.3.38-wave69.1dc51a8-test with its socket present, so the first-host stop rule is still intact and macos27 remains the clean control.
 
 AC4 is checked because the reinstall-over-a-broken-state path is now proven live. AC5 stays open pending the uninstall half.
+
+Wave 75 release boundary, 2026-08-28: authorised test release run 33169696175 attempt 2 is terminally failed. The complete repository gate and signing-material step passed, then signing brewmdm-command-observer failed: A timestamp was expected but was not found. Package creation stopped; notarisation and artifact upload did not run, so no 0.3.43 package exists. No further dispatch is authorised. No macos26 uninstall, second uninstall, reinstall, or re-enrolment command ran; macos26 remains recovered on 0.3.42 and macos27 remains untouched. Resume only after a separately authorised signed test package exists; start D4 on macos26 with uninstall, loud safe second uninstall, reinstall, self-service re-enrolment, and brew-command-path-shim-state.v1 assertion before any macos27 action.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

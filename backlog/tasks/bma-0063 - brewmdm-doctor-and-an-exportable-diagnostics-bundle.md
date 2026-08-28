@@ -4,7 +4,7 @@ title: brewmdm doctor and an exportable diagnostics bundle
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 23:04'
+updated_date: '2026-08-28 13:17'
 labels:
   - diagnostics
   - ux
@@ -74,6 +74,10 @@ Wave 72 post-release proof parked: Release A runs 33111185421 and 33111852569 bo
 Wave 73 dependency park: Release A installed on macos26 but its first product uninstall exited 70 at service-account-removal. Per the first-host stop rule, doctor and diagnostics-bundle proof ran on neither host; macos27 was untouched. Resume only after BMA-0056 is repaired, a separately authorised package completes the strict macos26 lifecycle and then macos27, and the written host release is issued. Then run doctor and export/inspect the diagnostics bundle on both released hosts.
 
 Wave 73: skipped again on both hosts. macos26 has no services loaded after the failed uninstall and macos27 was deliberately untouched under the first-host stop rule, so neither could run doctor or a diagnostics bundle. Depends on BMA-0056 completing a full host lifecycle first.
+
+Wave 75 installed-host read-only proof on macos26 (0.3.42-wave75.2cd4233-test): /usr/local/bin/brewmdm doctor emitted all six shipped named checks and exited 1. FAIL daemon-running-and-enrolled (daemon did not reply enrolled); FAIL policy-trust-state-present (trusted policy unavailable); PASS containment-executor-launchable, path-shim-intact, homebrew-reachable, and control-plane-reachable. This proves per-check output and non-zero failure behavior; it is not a green doctor result. /usr/local/bin/brewmdm export-diagnostics exited 0 and exposed status, applied-policy, versions, recent-agent-logs, and the full closed exclusion list. The live bundle reported connection connected, state enrolled-not-converging, revision-id unavailable, and test build variant. No host mutation, app GUI export, or TCC/FDA detector proof occurred. Keep parked: BMA-0062 is still required for the TCC/FDA check, and the policy revision remains unavailable while the endpoint is not converging.
+
+Wave 75 CodeRabbit evidence correction: AC1 was checked although the required TCC/FDA grant-state check is deliberately absent pending BMA-0062’s detector. The macos26 doctor run proved the six shipped named checks and non-zero failure behaviour only; it did not prove the required seventh check. AC1 is therefore unchecked. Keep the task Parked: resume after BMA-0062 supplies the detector, then prove the TCC/FDA result and the complete doctor contract on an installed endpoint.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

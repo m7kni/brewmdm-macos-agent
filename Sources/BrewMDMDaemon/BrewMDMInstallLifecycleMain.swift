@@ -44,6 +44,7 @@ struct BrewMDMInstallLifecycleMain {
                 ownershipSystem: DarwinHomebrewOwnershipMigrationSystem(),
                 stateStore: DarwinBrewMDMInstallStateStore(),
                 deviceIdentityKeyRemover: DarwinBrewMDMSystemKeychainDeviceIdentityKeyRemover(),
+                endpointLogStatusArtifactRemover: DarwinBrewMDMEndpointLogStatusArtifactRemover(),
                 commandPathShimFactory: {
                     BrewCommandPathShimLifecycle(
                         probe: DarwinBrewCommandPathShimProbe(),
