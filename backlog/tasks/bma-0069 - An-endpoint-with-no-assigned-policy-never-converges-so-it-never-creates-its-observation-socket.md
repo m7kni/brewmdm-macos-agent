@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-28 20:01'
+updated_date: '2026-08-28 21:17'
 labels:
   - bug
   - daemon
@@ -60,4 +60,58 @@ Wave 77 Lane A: decide the no-policy steady-state contract from current API and 
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 77 source disposition, 2026-08-28. Decision: an authenticated effective-policy 404 is the explicit no-assignment signal and a legitimate empty desired state. Only that 404 maps to no-policy-assigned; 503, malformed or unauthenticated responses, authority changes and corrupt state remain fail-closed. The daemon maps no-policy-assigned to converged, and the control-plane route records the consumer contract. Focused tests passed (18 policy-refresh, 6 convergence, and internal/httpapi), CodeRabbit completed on the m7kni plan with one minor test-name correction, and the complete Scripts/check.sh gate ended complete repository gate passed. AC1-AC3 and the repository DoD are proven. AC4 is unproven because no release or deploy is authorised: macos26 still runs 0.3.44, which predates this repair. Resume after an authorised signed package is installed on macos26; require policy-less convergence and the observation socket, without touching macos27.
+
+Root thread, 2026-08-28 — LIVE INVESTIGATION. AC4 still open, and the mechanism wave 77 recorded is INCOMPLETE. Two corrections and one new defect below.
+
+CORRECTION 1 — the socket path checked in waves 75–77 does not exist and never did.
+The real path is /private/var/db/brewmdm-runtime/command-observation.v1.sock, from
+Sources/BrewMDMReportingTransport/BrewCommandObservationV1.swift:8. Waves 75–77 (and the root thread)
+checked /var/run/brewmdm/, which is absent on both hosts. The conclusion 'macos26 has no socket'
+happened to be right; the evidence for it was not. macos27 has had a socket at the real path since
+27 Aug 13:24.
+
+CORRECTION 2 — 'no socket causes containment-endpoint-log-loss' is WRONG.
+macos27 HAS the socket and wave 76 still measured 20 log-loss events on it in ten minutes. Socket
+presence and log loss are independent. Any plan that expects the socket to fix log loss is chasing
+the wrong defect; that belongs to BMA-0003.02 / BMA-0041.
+
+WHAT ACTUALLY CREATES THE SOCKET. The daemon binds it, not a separate service:
+Sources/BrewMDMDaemon/main.swift:267-279 starts BrewCommandObservationRuntime, whose factory calls
+BrewCommandObservationSocket() (bind at BrewCommandObservationRuntime.swift:40). There is NO launchd
+job for brewmdm-command-observer and there is no plist for one — Launchd/ ships exactly five
+(daemon, apply, containment, root-helper, user-agent). The observer binary is staged, signed and
+installed but nothing ever execs it. That is deliberate-looking rather than broken: the daemon owns
+the socket. Do not 'fix' it by adding a plist without settling what the observer binary is for.
+
+THE CHAIN, NOW VERIFIED END TO END:
+  brewfiles empty -> GET /agent/v1/policy/effective 404 -> daemon startup fails closed in the
+  do/catch at main.swift:246 (statusStore .failedClosed; return) BEFORE reaching line 267 -> the
+  observation task never starts -> the socket is never bound.
+
+PROOF, on stage today with the wave 77 control-plane deployed:
+1. Created a no-op Brewfile c244e523-84e8-4889-9732-bda9c8a597aa via POST /api/v1/brewfiles,
+   authoritative=false, source is two comment lines so it parses to ZERO entries, targetDeviceId
+   a47208e2 (macos26) only. Activated it: POST /api/v1/brewfiles/{id}/activate with
+   expectedRevision 0 and an Idempotency-Key, HTTP 200, policy revision 1.
+   Compile(false) with zero entries yields admission=open and empty required/allowed
+   (internal/brewfile/brewfile.go:72-100), so NO package is installed or removed on any host.
+2. Control-plane logs then show macos26 (a47208e2) getting 200 on /agent/v1/policy/effective and
+   macos27 (5ca3babd) still getting 404. macos27 stays the untouched reference.
+3. The socket did NOT appear for the next ~6 minutes, over at least six 200 polls.
+4. sudo launchctl kickstart -k system/uk.brewmdm.daemon -> the socket appeared within 45 seconds:
+   srw-rw-rw- brewmdm:brewmdm /private/var/db/brewmdm-runtime/command-observation.v1.sock, 14:15.
+
+NEW DEFECT, and it is the important half: THE DAEMON DOES NOT RECOVER WITHOUT A RESTART.
+Assigning the policy was not enough. The startup failure at main.swift:246 is terminal for the
+process — it returns, so every later task (observation socket, inventory, device facts, endpoint-log
+stream, endpoint update) is never started, and nothing re-attempts. An endpoint enrolled before a
+policy exists stays half-dead indefinitely, while still polling and still looking alive to the
+control plane. Wave 77's fix maps 404 to .converged, which stops the retry loop, but it does not
+address a daemon that has already failed closed. AC4 should not be checked on a build that only
+handles the fresh-start case; the ordering case (enrol, then assign) needs its own proof.
+
+AC4 remains UNCHECKED. What is proven: with a policy assigned and a restart, macos26 binds the
+socket. What is NOT proven: that a freshly enrolled endpoint with NO policy reaches a converged
+steady state and creates its socket, which is what AC4 actually asks and what release
+0.3.45-wave77.e519499 exists to test.
 <!-- SECTION:NOTES:END -->
