@@ -3,11 +3,11 @@ id: BMA-0041
 title: >-
   Make endpoint-log recorder failures visible instead of silently meaning
   policy-disabled
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-20 07:06'
-updated_date: '2026-08-28 14:35'
+updated_date: '2026-08-28 14:40'
 labels:
   - endpoint
   - containment
@@ -43,8 +43,8 @@ FROZEN, and a lane proposing any of these has misread the task: do NOT add a cou
 - [x] #5 Every window opened within one operation deadline is represented in the flushed output, including the terminal record, whatever the wall-clock span between first and last record
 - [x] #6 A window that has been selected for emission cannot subsequently change its contents or reuse its observation interval
 - [x] #7 Scripts/check.sh passes at the landing bytes with its exit status quoted, and the endpoint-log aggregate target reports its full pass count
-- [ ] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
-- [ ] #9 Exact-head CI is green at the landing commit with the run id quoted
+- [x] #8 A fresh independent SECURITY verdict is obtained against the landed source, by a reviewer given this task and NOT given BMA-0003.02 review history
+- [x] #9 Exact-head CI is green at the landing commit with the run id quoted
 <!-- AC:END -->
 
 ## Definition of Done
@@ -290,6 +290,8 @@ WAVE 75 LANDING GATE 2026-08-28. The source landed at 7cc694e690dcb26f793dbc3d0f
 Wave 75 post-landing repair boundary: exact-head CI at 7cc694e690dcb26f793dbc3d0fa1023dc54bab2d exposed six new SwiftLint violations. The narrow repair changes source and Package.swift, so the earlier landing-byte gate no longer proves AC7 or DoD1. Both are reopened until Scripts/check.sh passes on the repaired final bytes; AC8 also requires a fresh independent SECURITY verdict against the new commit, and AC9 requires green exact-head CI for that commit.
 
 Wave 75 repaired landing-byte gate: after the SwiftLint-only extraction/wrapping repair and Package.swift source-list wiring, Scripts/check.sh exited 0 and ended complete repository gate passed. The endpoint-log aggregate reported 49 tests passed. CodeRabbit used the m7kni plan and completed with zero findings. AC7 and DoD1 are proven on the final pre-commit bytes; AC8 and AC9 remain open for a fresh independent SECURITY verdict and exact-head CI against the new commit.
+
+Wave 75 final source proof at 0955bdf34a5eba9a62d5590925f4932875b60cb5. Fresh independent SECURITY verdict: ALLOW C0/H0/M0/L1. The SwiftLint repair is semantic-preserving; the Low residual remains that launchctl absence status 113 was not independently observed on macOS 26, while any unknown launchctl or pgrep result fails closed before cleanup. Exact-head GitHub Actions CI run 33180909029 completed successfully across all eight jobs. AC8 and AC9 are proven and the task is Done.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
