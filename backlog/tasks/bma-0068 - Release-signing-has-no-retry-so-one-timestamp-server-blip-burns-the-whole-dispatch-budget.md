@@ -1,0 +1,72 @@
+---
+id: BMA-0068
+title: >-
+  Release signing has no retry, so one timestamp-server blip burns the whole
+  dispatch budget
+status: In Progress
+assignee: []
+created_date: '2026-08-28 15:33'
+updated_date: '2026-08-28 15:59'
+labels:
+  - ci
+  - release
+dependencies: []
+priority: high
+type: bug
+ordinal: 75000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Every release makes eleven network calls to Apple's secure timestamp server - two bundle signings in Packaging/sign-daemon-bundle.sh, six sign_payload calls, one sign_app_bundle, pkgbuild and productbuild in Packaging/build-package.sh - and until now not one of them was retried. Signing happens only AFTER the complete repository gate, so a single transient failure costs a full gate and produces no package.
+
+Wave 75 lost its only authorised dispatch to exactly this. Run 33169696175 attempt 1 passed OpenBao preflight and the whole gate, signed every application binary, then pkgbuild failed with -67882 'A timestamp was expected but was not found'. The rerun passed the gate again and died signing brewmdm-command-observer with the same error. Two full gates, no package, and BMA-0056 could not start.
+
+This is the same SHAPE as BMA-0066 (OpenBao unreachable) but a different dependency, and BMA-0066's preflight cannot see it: the timestamp server is contacted per-signature, long after any preflight could run. A preflight is the wrong instrument here; a bounded retry on that specific failure is the right one.
+
+Retry the timestamp failure ONLY. A missing identity, an unreadable keychain or a rejected entitlement is deterministic - retrying it spends the dispatch budget the retry exists to protect, and could ship a wrongly signed article after hiding the reason.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 A transient timestamp failure is retried with bounded attempts and backoff, and the signing completes
+- [x] #2 A non-timestamp signing failure still fails on the first attempt with the tool's own output preserved
+- [x] #3 All eleven timestamp-dependent signing operations in both packaging scripts go through the retry
+- [x] #4 The behaviour is covered by a test in the repository gate, not only proven by a live dispatch
+- [ ] #5 A real signed test package is produced by a dispatch that exercises the retry path
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+<!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+ROOT THREAD 2026-08-28, post-wave-75.
+
+Implemented test-first. Packaging/test-timestamped-signing.sh was written first and failed for the right reason (the helper did not exist), then Packaging/timestamped-signing.sh made it pass.
+
+The helper is sourced, never executed: brewmdm_run_timestamped_signing runs the signing tool with its stderr captured, and only retries when that stderr matches one of Apple's two phrasings for an unreachable timestamp server. Anything else is re-emitted verbatim and fails on attempt one. Defaults are 4 attempts with 5s doubling backoff, both overridable via BREWMDM_SIGNING_TIMESTAMP_ATTEMPTS and BREWMDM_SIGNING_TIMESTAMP_BACKOFF_SECONDS so the gate's own test runs at zero backoff.
+
+Six tests pin the contract. The load-bearing one is #3: a keychain failure must be attempted EXACTLY once. A retry loop that swallowed a missing identity would be worse than no retry at all. #6 pins argument pass-through including the deliberately word-split $brewmdm_keychain_option the callers rely on.
+
+All eleven timestamp-dependent operations now route through it: 2 in Packaging/sign-daemon-bundle.sh (containment bundle, daemon bundle) and 9 in Packaging/build-package.sh (sign_payload x6, sign_app_bundle, pkgbuild, productbuild). Counted, not assumed: grep -c brewmdm_run_timestamped_signing returns 4 wrapped call sites in build-package.sh (sign_payload and sign_app_bundle are functions) and 2 in sign-daemon-bundle.sh.
+
+Packaging/test-timestamped-signing.sh is wired into Scripts/check.sh before check-license.sh.
+
+Verified green: the new test, plus check-package-policy, check-release-workflow-policy, check-build-variant-consistency, check-ci-policy and test-product-identifiers all pass unchanged. sh -n clean on all four files; shellcheck adds no new error-level finding (the SC1007 CDPATH= notes are the existing house idiom and appear in untouched files too).
+
+AC5 is deliberately left open: it needs a real dispatch, which is the next action.
+
+Review pass, same session. CodeRabbit returned two majors against the first draft, both real and both fixed:
+
+1. A non-numeric BREWMDM_SIGNING_TIMESTAMP_ATTEMPTS would make the exhaustion comparison FAIL rather than compare, so the loop would never take its exit branch and a timestamp server that stayed down would retry forever inside a release job - the exact opposite of the bound this exists to provide. Both bounds are now validated at source before anything is signed, and reject with exit 64 naming the offending variable. An EMPTY value is deliberately still accepted: ${VAR:-4} treats it as unset and falls back to the bounded default, which is already the safe outcome.
+2. Called with no arguments, "$@" expanded to nothing, the shell ran an empty command and the helper returned SUCCESS having signed nothing. In a signing path a silent no-op is the worst available failure. It now refuses with exit 64.
+
+Tests 7 and 8 cover both. The suite is eight groups; a third CodeRabbit pass returned zero majors.
+
+Full Scripts/check.sh passed on this change and ended 'complete repository gate passed', with 'timestamped signing retry checks passed' inside it. Package.resolved was rewritten by the local swift build as it always is, and was restored rather than staged.
+<!-- SECTION:NOTES:END -->

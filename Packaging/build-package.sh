@@ -33,6 +33,9 @@ fi
 : "${BREWMDM_CONTAINMENT_RUNTIME_LIMITS:?set BREWMDM_CONTAINMENT_RUNTIME_LIMITS}"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# Every signing call below contacts Apple's timestamp server. Retry that one
+# failure and nothing else - see Packaging/timestamped-signing.sh.
+. "$repo_root/Packaging/timestamped-signing.sh"
 endpoint_update_limits_directory=$(
     CDPATH= cd -- "$(dirname -- "$BREWMDM_ENDPOINT_UPDATE_LIMITS")" && pwd
 )
@@ -130,7 +133,8 @@ sign_payload() {
     executable=$1
     identifier=$2
     test -f "$executable"
-    /usr/bin/codesign --force --options runtime --timestamp \
+    brewmdm_run_timestamped_signing \
+        /usr/bin/codesign --force --options runtime --timestamp \
         --identifier "$identifier" \
         $brewmdm_keychain_option \
         --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$executable"
@@ -144,7 +148,8 @@ sign_app_bundle() {
     test -f "$bundle/Contents/MacOS/BrewMDM"
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$bundle/Contents/Info.plist")" = true
     test ! -e "$bundle/Contents/embedded.provisionprofile"
-    /usr/bin/codesign --force --options runtime --timestamp \
+    brewmdm_run_timestamped_signing \
+        /usr/bin/codesign --force --options runtime --timestamp \
         --identifier "$product_identifier_prefix.app" \
         $brewmdm_keychain_option \
         --sign "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$bundle"
@@ -172,7 +177,8 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/$product_identifier_prefix.root-helper" "$product_identifier_prefix.root-helper"
 sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" "$product_identifier_prefix.cli"
 
-/usr/bin/pkgbuild \
+brewmdm_run_timestamped_signing \
+    /usr/bin/pkgbuild \
     --root "$BREWMDM_PACKAGE_ROOT" \
     --component-plist "$repo_root/Packaging/BrewMDM-components.plist" \
     --scripts "$package_scripts" \
@@ -184,7 +190,8 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" "$product_identifier_
     --sign "$BREWMDM_SIGNING_IDENTITY" \
     "$component_pkg"
 
-/usr/bin/productbuild \
+brewmdm_run_timestamped_signing \
+    /usr/bin/productbuild \
     --distribution "$distribution" \
     --package-path "$BREWMDM_PACKAGE_OUTPUT" \
     $brewmdm_keychain_option \

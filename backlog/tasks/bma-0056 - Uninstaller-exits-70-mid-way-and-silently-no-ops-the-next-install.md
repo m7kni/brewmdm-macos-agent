@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 12:28'
+updated_date: '2026-08-28 15:33'
 labels:
   - installer
 milestone: m-3
@@ -180,6 +180,12 @@ STILL OPEN on this task - do not close it:
 AC4 is checked because the reinstall-over-a-broken-state path is now proven live. AC5 stays open pending the uninstall half.
 
 Wave 75 release boundary, 2026-08-28: authorised test release run 33169696175 attempt 2 is terminally failed. The complete repository gate and signing-material step passed, then signing brewmdm-command-observer failed: A timestamp was expected but was not found. Package creation stopped; notarisation and artifact upload did not run, so no 0.3.43 package exists. No further dispatch is authorised. No macos26 uninstall, second uninstall, reinstall, or re-enrolment command ran; macos26 remains recovered on 0.3.42 and macos27 remains untouched. Resume only after a separately authorised signed test package exists; start D4 on macos26 with uninstall, loud safe second uninstall, reinstall, self-service re-enrolment, and brew-command-path-shim-state.v1 assertion before any macos27 action.
+
+ROOT-THREAD CORRECTION 2026-08-28, verifying the wave 75 report.
+
+The wave 75 report states 'BMA-0056 remains Parked with AC2, AC3 and AC5 open'. There is no AC5 on this task - it has four acceptance criteria. AC1 and AC4 are checked; AC2 and AC3 are open. The park is real and correctly placed; only the criterion count was invented. Do not go looking for a fifth criterion.
+
+Why the release failed, since the report's framing invites the wrong repair: run 33169696175 did not fail for any reason to do with this task's uninstall path. Both attempts died at Apple's timestamp server (-67882, 'A timestamp was expected but was not found') - attempt 1 in pkgbuild, attempt 2 signing brewmdm-command-observer. That is now BMA-0068, fixed with a bounded retry on that specific failure. This task's resume boundary is unchanged: the first uninstall on macos26, once a signed package exists.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-28 08:41'
+updated_date: '2026-08-28 15:56'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `03d6c6e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `8c93979`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -449,6 +449,33 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   user and credential, and the whole audit log — so sequence it against the agent lifecycle work
   rather than discovering it mid-run. Dropping and reloading stage is standing-authorised; doing it
   without noticing you were going to is what costs a wave.
+  **The corollary is the half wave 75 missed: when the digests MATCH, the deploy carries no
+  drop and no schema data loss.** It is still an ordinary deploy — reconcile it, then run
+  `make verify ENV=stage` and re-check the endpoint rows, because plenty else can fail. What it
+  cannot do is destroy the enrolments. Wave 75 integrated a large control-plane slice, correctly
+  recorded that existing stage health did not prove the new source was deployed, and then left it
+  undeployed — so six tasks stayed unprovable. Check the digests before deciding *either* way:
+  "a deploy is destructive" is true only when they differ.
+- **A release-signing failure names the stage it stopped at, not the thing that is broken.** Every
+  release makes **eleven** baseline network calls to Apple's secure timestamp server, plus whatever
+  the bounded retries add — two bundle signings in
+  `Packaging/sign-daemon-bundle.sh`, and six `sign_payload`, one `sign_app_bundle`, `pkgbuild` and
+  `productbuild` in `Packaging/build-package.sh` — and signing happens only *after* the complete
+  repository gate. Wave 75 lost its only authorised dispatch when two attempts died at that server
+  (-67882, "A timestamp was expected but was not found"), one in `pkgbuild` and one on
+  `brewmdm-command-observer`. BMA-0068 added a bounded retry on that specific failure and nothing
+  else; a missing identity or rejected entitlement must still fail on attempt one. **Read the actual
+  error before attributing a release failure to the code being released** — and note this is the
+  second dependency of this shape, after BMA-0066's OpenBao reachability, so suspect the pipeline's
+  network dependencies first.
+- **Six control-plane stashes carry real work behind an empty-looking `git stash show`.** Named by
+  object id, because a `stash@{N}` position is not an identity — it shifts the moment any stash is
+  pushed or dropped, so resolve the id and confirm it before you act on it: `eaceade2` (46 untracked
+  files — also preserved as the pushed branch `wave74-parked-slices`), and `d255b7a4`, `32e79de2`,
+  `49060d7d`, `91022590`, `067cc2a9` from wave 20, carrying 3 to 11 files each. Only `eaceade2` is
+  protected by a branch; the rest exist solely as `refs/stash` reflog entries, so one
+  `git stash clear` destroys all of them at once. Inspect every parent before concluding a stash is
+  empty, and never drop one to tidy up.
 - **"No remaining local delta, so no landing claim" is usually the opposite of what it sounds like.**
   Wave 74's Lane N reported its files had no delta to stash, declined to claim a landing, and asked
   whether to reconstruct the slice. The files had no delta because they were **already committed and

@@ -4,7 +4,7 @@ title: brewmdm doctor and an exportable diagnostics bundle
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 13:17'
+updated_date: '2026-08-28 15:33'
 labels:
   - diagnostics
   - ux
@@ -78,6 +78,8 @@ Wave 73: skipped again on both hosts. macos26 has no services loaded after the f
 Wave 75 installed-host read-only proof on macos26 (0.3.42-wave75.2cd4233-test): /usr/local/bin/brewmdm doctor emitted all six shipped named checks and exited 1. FAIL daemon-running-and-enrolled (daemon did not reply enrolled); FAIL policy-trust-state-present (trusted policy unavailable); PASS containment-executor-launchable, path-shim-intact, homebrew-reachable, and control-plane-reachable. This proves per-check output and non-zero failure behavior; it is not a green doctor result. /usr/local/bin/brewmdm export-diagnostics exited 0 and exposed status, applied-policy, versions, recent-agent-logs, and the full closed exclusion list. The live bundle reported connection connected, state enrolled-not-converging, revision-id unavailable, and test build variant. No host mutation, app GUI export, or TCC/FDA detector proof occurred. Keep parked: BMA-0062 is still required for the TCC/FDA check, and the policy revision remains unavailable while the endpoint is not converging.
 
 Wave 75 CodeRabbit evidence correction: AC1 was checked although the required TCC/FDA grant-state check is deliberately absent pending BMA-0062’s detector. The macos26 doctor run proved the six shipped named checks and non-zero failure behaviour only; it did not prove the required seventh check. AC1 is therefore unchecked. Keep the task Parked: resume after BMA-0062 supplies the detector, then prove the TCC/FDA result and the complete doctor contract on an installed endpoint.
+
+ROOT-THREAD NOTE 2026-08-28. The wave 75 report describes this as receiving 'partial read-only evidence' and remaining Parked, which the tracker confirms (3/4, AC1 open). Recording the blocker plainly so it is not re-derived: the doctor contract cannot be completed until BMA-0062 supplies the TCC/FDA grant-state detector. The live doctor run exiting 1 on an installed host is evidence that per-check output and non-zero failure behaviour work; it is not a green doctor result and must not be recorded as one.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

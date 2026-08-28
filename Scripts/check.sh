@@ -22,6 +22,7 @@ Scripts/resolve-protocol-root.test.sh
 Scripts/resolve-agent-core-root.test.sh
 Scripts/normalize-endpoint-update-window.test.sh
 Scripts/check-containment-composition.test.sh
+Packaging/test-timestamped-signing.sh
 Scripts/check-license.sh
 Packaging/test-package-skeleton-protocol-root.test.sh
 Packaging/test-package-skeleton-agent-core-root.test.sh

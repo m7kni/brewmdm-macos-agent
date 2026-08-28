@@ -8,6 +8,10 @@ set -eu
 : "${BREWMDM_DAEMON_PROVISIONING_PROFILE:?set BREWMDM_DAEMON_PROVISIONING_PROFILE}"
 : "${BREWMDM_PRODUCT_IDENTIFIER_PREFIX:?set BREWMDM_PRODUCT_IDENTIFIER_PREFIX}"
 
+# Both bundle signings below contact Apple's timestamp server. Retry that one
+# failure and nothing else - see Packaging/timestamped-signing.sh.
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/timestamped-signing.sh"
+
 # Optional, mirrors build-package.sh: point codesign at an explicit keychain
 # instead of the ambient search list, which a launchd-managed runner does not
 # reliably see. Unset for local builds.
@@ -92,7 +96,8 @@ containment_profile_certificate_sha256=$(
         | /usr/bin/awk -F= '{ print $2 }' | /usr/bin/tr -d ':'
 )
 test "$containment_profile_certificate_sha256" = "$expected_certificate_sha256"
-/usr/bin/codesign --force --options runtime --timestamp \
+brewmdm_run_timestamped_signing \
+    /usr/bin/codesign --force --options runtime --timestamp \
     $brewmdm_keychain_option \
     --identifier "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.containment" \
     --entitlements "$entitlements" \
@@ -115,7 +120,8 @@ containment_certificate_sha256=$(
         | /usr/bin/awk -F= '{ print $2 }' | /usr/bin/tr -d ':'
 )
 test "$containment_certificate_sha256" = "$expected_certificate_sha256"
-/usr/bin/codesign --force --options runtime --timestamp \
+brewmdm_run_timestamped_signing \
+    /usr/bin/codesign --force --options runtime --timestamp \
     $brewmdm_keychain_option \
     --identifier "$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.daemon" \
     --entitlements "$entitlements" \
