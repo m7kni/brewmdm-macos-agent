@@ -4,7 +4,7 @@ title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scr
 status: In Progress
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 00:07'
+updated_date: '2026-08-29 00:24'
 labels: []
 dependencies: []
 priority: medium
@@ -683,4 +683,6 @@ inside a recipe hangs the same way `[confirm]` does when stdin is an open-but-si
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 78 integration reached GitHub Actions run 33222491349 at source head e233946, but GitHub rejected the workflow before creating jobs because the repository selected-actions policy did not allow the task-frozen SHA-pinned extractions/setup-just action. The repository policy was updated narrowly to retain full-SHA pinning and add only extractions/setup-just at the frozen commit; API read-back confirmed the prior four patterns plus that exact fifth pattern. GitHub does not permit rerunning a startup_failure run, so a tracker-only follow-up commit will create the next exact-head CI attempt. Keep this task In Progress: source CI and the authorised test-variant release gate still require live proof, and Scripts/check.sh remains present per the task order until that release gate is proven.
+
+Wave 78 CI continuation: run 33222606316 attempt 1 reached workflow startup after the exact setup-just allowance, then GitHub rejected setup-just's sole composite dependency, setup-crate, at its exact pinned SHA. Repository policy was narrowed again to add only that exact dependency and API read-back retained full-SHA pinning plus the original allowlist. Attempt 2 then ran all eight jobs: Workflow lint, Policy checks, Linux-neutral Swift build, Installer uninstall, and Packaging checks passed; both Swift matrices continued; Installer service-bootstrap stopped before its tests because just lint counted 235 violations against the frozen 234 baseline. The one new violation was function_parameter_count on the Wave 78 upgrade-safety evaluator. A local next-line SwiftLint suppression now documents why the evaluator keeps its four independent authorities explicit. Focused just lint passed at 234/234, focused UpgradeSafetyDeferral tests passed 8/8, CodeRabbit reported zero findings, and the full required Scripts/check.sh gate subsequently exited 0 with complete repository gate passed. Keep In Progress until the corrected exact-head eight-job CI run is terminal green and the authorised test-variant release reaches the end of its gate; Scripts/check.sh remains until that proof.
 <!-- SECTION:NOTES:END -->

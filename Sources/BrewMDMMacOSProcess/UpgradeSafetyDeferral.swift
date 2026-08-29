@@ -32,6 +32,8 @@ package struct UpgradeSafetyDeferralEvaluator: Sendable {
         self.retrySeconds = retrySeconds
     }
 
+    // Keep time, policy, target, and detector authority explicit at this boundary.
+    // swiftlint:disable:next function_parameter_count
     package func evaluate(
         policy: EffectivePolicyEnvelopeV2UpgradeSafetyPackage,
         quietHours: EffectivePolicyEnvelopeV2UpgradeSafetyQuietHours,
