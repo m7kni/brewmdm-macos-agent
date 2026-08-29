@@ -29,8 +29,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          just --version | grep -Fx 'just 1.58.0'
-          actionlint -version | grep -Fx '1.7.12'
+          just_have="$(just --version)"
+          if [ "${just_have}" != "just 1.58.0" ]; then
+            echo "::error::runner image carries ${just_have}; expected just 1.58.0. Update m7kni/ci-tools runner-image/Dockerfile (JUST_VERSION) or this assertion together."
+            exit 1
+          fi
+          actionlint_have="$(actionlint -version | head -1)"
+          if [ "${actionlint_have}" != "v1.7.11" ]; then
+            echo "::error::runner image carries actionlint ${actionlint_have}; expected v1.7.11. Update m7kni/ci-tools runner-image/Dockerfile (ACTIONLINT_VERSION) or this assertion together."
+            exit 1
+          fi
+          echo "${just_have}; actionlint ${actionlint_have}"
 
       - name: Lint GitHub Actions workflows
         shell: bash
