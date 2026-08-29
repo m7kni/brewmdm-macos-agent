@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-29 19:12'
+updated_date: '2026-08-29 19:16'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `28cfaf9`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `3796ace`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -386,8 +386,10 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   artifact.** Wave 79's authorised dispatch failed at step 4 of the signing job; every signing,
   notarisation and upload step reads `skipped` and the artifacts list is empty. So the wave's one
   authorised dispatch was **not** spent and the floor it declared is still available. Check
-  `gh api repos/.../actions/runs/<id>/artifacts` before recording a dispatch as consumed — the
-  ledger in `docs/endpoint-update-release.md` should not gain a row for a run that produced no package.
+  `gh api repos/.../actions/runs/<id>/artifacts` before recording a dispatch as consumed. The ledger
+  in `docs/endpoint-update-release.md` **does** get a row either way — several already read
+  "NO PACKAGE" with the reason — because the value of the row is that the floor was declared and not
+  delivered. What it must never do is record a package digest for a run that produced no package.
 - **"A second schema rebuild was not authorised" is never a valid park.** A full stage drop and load is
   standing-authorised — the staging section says do it and report it, never ask. Wave 79 parked
   BMC-0171's live proof and BMA-0071's migration on this, costing two lanes. The goal file said the
