@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-29 19:09'
+updated_date: '2026-08-29 20:02'
 labels:
   - bug
   - daemon
@@ -169,4 +169,6 @@ Wave 79 source landed in macOS-agent 3cfc2b2. The startup decision now explicitl
 Root thread re-verified AC4 live on 2026-08-29T19:06Z, after wave 79, on the UNCHANGED installed package. macos27 runs 0.3.45-wave77.e519499 with endpoint 30dc7f4c active and no assigned policy; sudo lsof -U shows brewmdmd PID 58347 holding only its distnoted socket and NO listener on command-observation.v1.sock, and /private/var/db/brewmdm-runtime/ is empty - the socket file itself was never created. The control is macos26 on 0.3.44 with endpoint 287fdcab and an assigned policy: brewmdmd PID 24957 holds fd 7u bound to /private/var/db/brewmdm-runtime/command-observation.v1.sock, mode srw-rw-rw- brewmdm:brewmdm. Same binary family, same minutes, policy is the only difference.
 
 So AC4 still fails and the A/B is intact and reproducible. The wave 79 source repair at 3cfc2b2 is not disproven - it is untested, because no package carrying it was ever built. See BMA-0073 for why the build failed. Resume by installing a package built from a main SHA containing 3cfc2b2 on macos27 ONLY, restarting the daemon, and re-running exactly the lsof and runtime-dir checks above.
+
+UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 <!-- SECTION:NOTES:END -->

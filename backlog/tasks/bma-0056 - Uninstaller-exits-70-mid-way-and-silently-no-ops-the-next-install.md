@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 19:09'
+updated_date: '2026-08-29 20:02'
 labels:
   - installer
 milestone: m-3
@@ -282,6 +282,8 @@ have been wearing the same exit code.
 Wave 79 D4 park. The single authorised test release run 33267653799 at exact source 3cfc2b2 failed before the release gate during private dependency checkout; no package or sidecar exists. Repository secrets for protocol and agent-core are present, but brewmdm-protocol exposes only the control-plane CI deploy key and brewmdm-agent-core exposes none, so their stored private keys have no registered public counterparts. No credential was minted or replaced. AC3 remains open. Resume only after explicit credential authority restores both read-only deploy keys, then rerun the existing dispatch and execute uninstall, safe loud second uninstall, and reinstall on macos27 before any conformance work.
 
 Root cause of the parked release dispatch is now diagnosed and tracked as BMA-0073: three CI read-only deploy keys were deleted on 2026-08-29 and only control-plane was repaired. Dispatch 33267653799 failed at step 4 of the signing job on the private protocol checkout; every signing, notarisation and upload step is skipped and the run produced zero artifacts, so rollback_floor 400 was NOT consumed and remains available. Resume boundary is unchanged in substance but now has a named cause: clear BMA-0073, then re-dispatch.
+
+UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
