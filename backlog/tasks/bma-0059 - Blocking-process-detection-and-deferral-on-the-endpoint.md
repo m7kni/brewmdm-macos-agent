@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 23:39'
+updated_date: '2026-08-29 01:12'
 labels:
   - containment
   - ux
@@ -63,4 +63,10 @@ Wave 71 protocol cut boundary — 2026-08-27
 Fresh independent SECURITY/REVIEW verdict: ALLOW for the frozen design snapshot (SHA-256 db350715a9abb2d0b79d249bac310d8f576c39e3e717c32fd7a27fa3fef53563). BMP-0020 cut protocol revision 11ca2d8c9252a1fa377504d18c7eb718a8307efc. The seam permits optional upgradeSafety fields and freezes the endpoint state/report contracts, but Wave 71 lands no endpoint detector, producer, reader implementation, notification UX, release, activation, process interaction, or live deferral proof for this task. Existing v2 production emits no upgradeSafety member after the cut. Consumer repin evidence is compilation/conformance only, not proof that the endpoint reads or enforces the seam.
 
 Implementation resume boundary: coordinate with BMC-0095 so every target reader is capability-gated before any producer emits upgradeSafety, or cut a later revision that safely coordinates rollout. Then implement detection/deferral and reporting against 11ca2d8c9252a1fa377504d18c7eb718a8307efc (or that successor), preserve the existing containment and privilege boundaries, release to a lab endpoint, and prove defer, notification, deadline and convergence behavior live.
+
+Wave 78 source boundary — 2026-08-29
+
+Darwin blocking-process detection and the bounded deferral/deadline evaluator landed in e233946. UpgradeSafetyDeferralTests exercised eight defer, detection-unavailable, retry, quiet-hours and post-deadline transitions; exact-head CI 33223437610 passed and later exact-head runs remained green. The slice adds no process-kill API or privilege path.
+
+This is not end-to-end integration or live proof. No mutating package-operation caller invokes the evaluator, no durable deferral report reaches the control plane, and no companion notification surface consumes it. The sole authorised test-package dispatch was consumed by the repository-gate failure before signing, so no Wave 78 package carried this source to a lab endpoint. AC1-AC3 remain open and AC4 remains unchecked pending the integrated authority review. Resume by coordinating BMC-0095 reader capability gating, wiring the evaluator into the existing mutation path plus report/companion surfaces, then build an authorised test package and exercise defer, retry, notification and forced-deadline convergence live.
 <!-- SECTION:NOTES:END -->
