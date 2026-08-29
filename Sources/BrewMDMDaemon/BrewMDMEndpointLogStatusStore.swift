@@ -42,19 +42,38 @@ package struct DarwinBrewMDMEndpointLogStatusArtifactRemover:
     BrewMDMEndpointLogStatusArtifactRemoving,
     Sendable
 {
-    package init() {}
+    private let directory: String
+    private let resolveIdentity: @Sendable () -> (uid_t, gid_t)?
+
+    package init() {
+        directory = BrewMDMEndpointLogStatusStore.productionDirectory
+        resolveIdentity = {
+            guard let user = getpwnam("brewmdm"),
+                  let group = getgrnam("brewmdm")
+            else { return nil }
+            return (user.pointee.pw_uid, group.pointee.gr_gid)
+        }
+    }
+
+    package init(
+        directory: String,
+        resolveIdentity: @escaping @Sendable () -> (uid_t, gid_t)?
+    ) {
+        self.directory = directory
+        self.resolveIdentity = resolveIdentity
+    }
 
     package func removeEndpointLogStatusArtifacts() throws {
-        guard let user = getpwnam("brewmdm") else {
+        var directoryMetadata = stat()
+        guard lstat(directory, &directoryMetadata) == 0 else {
+            if errno == ENOENT { return }
+            throw BrewMDMEndpointLogStatusStoreError.directory
+        }
+        guard let (ownerID, groupID) = resolveIdentity() else {
             throw BrewMDMEndpointLogStatusStoreError.metadata
         }
-        let ownerID = user.pointee.pw_uid
-        guard let group = getgrnam("brewmdm") else {
-            throw BrewMDMEndpointLogStatusStoreError.metadata
-        }
-        let groupID = group.pointee.gr_gid
         try BrewMDMEndpointLogStatusStore(
-            directory: BrewMDMEndpointLogStatusStore.productionDirectory,
+            directory: directory,
             expectedOwnerID: ownerID,
             expectedGroupID: groupID
         ).removeArtifacts()

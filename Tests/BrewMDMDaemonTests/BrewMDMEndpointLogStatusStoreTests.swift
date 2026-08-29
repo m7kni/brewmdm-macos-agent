@@ -7,6 +7,21 @@ import Testing
 
 @Suite("endpoint-log status persistence")
 struct BrewMDMEndpointLogStatusStoreTests {
+    @Test("uninstall cleanup needs no service identity after the status directory is gone")
+    func uninstallCleanupConvergesAfterServiceIdentityRemoval() throws {
+        let missingDirectory = URL(fileURLWithPath: "/private/var/tmp")
+            .appendingPathComponent(UUID().uuidString)
+        let remover = DarwinBrewMDMEndpointLogStatusArtifactRemover(
+            directory: missingDirectory.path,
+            resolveIdentity: {
+                Issue.record("absent status directory must not require a removed service identity")
+                return nil
+            }
+        )
+
+        try remover.removeEndpointLogStatusArtifacts()
+    }
+
     @Test("uninstall cleanup removes and proves absence of every fixed artifact")
     func uninstallCleanupRemovesAllArtifacts() throws {
         let directory = try endpointLogStatusTemporaryDirectory()

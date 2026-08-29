@@ -6,7 +6,7 @@ fail() {
   exit 1
 }
 
-test "$#" -ge 1 && test "$#" -le 2 || fail
+test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
 test -f "$workflow" || fail
 
@@ -14,9 +14,22 @@ revision='11ca2d8c9252a1fa377504d18c7eb718a8307efc'
 core_revision='0cac5ef7607f7639535d09a45e8d8a9f243dbac0'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
-reclaim_disk_step='        run: Scripts/reclaim-ci-disk.sh'
+reclaim_disk_step='        run: just reclaim-disk'
 package_skeleton=${2:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh}
+justfile=${3:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/justfile}
 test -f "$package_skeleton" || fail
+test -f "$justfile" || fail
+
+just_recipe_section() {
+  awk -v recipe="$1" '
+    $0 == recipe ":" { capture = 1; print; next }
+    capture && /^[a-z][a-z0-9_-]*([^:]*)?:/ { exit }
+    capture { print }
+  ' "$justfile"
+}
+
+policy_recipe=$(just_recipe_section policy)
+packaging_recipe=$(just_recipe_section packaging-check)
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
@@ -28,7 +41,8 @@ test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflo
 test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 4 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
-test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '          Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
+test "$(printf '%s\n' "$policy_recipe" | grep -Fxc '    Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    container: swift:6.3@sha256:f2c50c083788a59d534a26c5d90b54023494a1c7d875aa6ef8c5837b0e08c7aa')" -eq 1 || fail
@@ -40,7 +54,9 @@ test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 10')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 13 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 19 || fail
+test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 6 || fail
+test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 6 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
@@ -86,21 +102,24 @@ test "$(grep -Fxc '            scratch_path_disk_size_kib=0' "$workflow")" -eq 1
 test "$(grep -Fxc "$swiftpm_scratch_log" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          mkdir -p "$scratch_path"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          printf '\''path=%s\n'\'' "$scratch_path" >> "$GITHUB_OUTPUT"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '        run: swift test --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache --no-parallel' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
 test "$(grep -Fxc "          printf '%s  %s\\n' '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6' \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/*.yml' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test -x /bin/mkdir' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test -x /usr/bin/touch' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test -x /usr/bin/sed' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test -x /bin/chmod' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test -x /bin/sh' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          Installer/test-brewmdm-uninstall.sh' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          Installer/test-service-bootstrap.sh' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          Scripts/check-package-policy.test.sh' "$workflow")" -eq 1 || fail
-test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '          Scripts/check-package-policy.test.sh')" -eq 1 || fail
+test "$(grep -Fxc '        run: PATH="$RUNNER_TEMP/actionlint:$PATH" just lint-workflows' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "    {{ require('actionlint') }} .github/workflows/*.yml" "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    test -x /bin/mkdir' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    test -x /usr/bin/touch' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    test -x /usr/bin/sed' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    test -x /bin/chmod' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    test -x /bin/sh' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    Installer/test-brewmdm-uninstall.sh' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    Installer/test-service-bootstrap.sh' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc '    Scripts/check-package-policy.test.sh' "$justfile")" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '        run: just policy-macos')" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '        run: just installer-check')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '      - name: Enforce SwiftLint baseline')" -eq 1 || fail
-test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '          swiftlint lint --config .swiftlint.yml Sources Tests --reporter json > "$swiftlint_output"')" -eq 1 || fail
+test "$(grep -Fxc '    swiftlint lint --config .swiftlint.yml Sources Tests --reporter json > "$report"' "$justfile")" -eq 1 || fail
 
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
@@ -148,10 +167,10 @@ test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private-dependencies/agent-core-$core_revision")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '          Packaging/test-package-skeleton.sh')" -eq 1 || fail
+test "$(printf '%s\n' "$packaging_recipe" | grep -Fxc '    Packaging/test-package-skeleton.sh')" -eq 1 || fail
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
-test "$(grep -Fxc "          BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" Packaging/test-release-metadata.sh" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail
 
 assert_reclaim_before() {
   section_start=$1

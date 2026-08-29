@@ -50,6 +50,10 @@ package struct PolicyEnforcementContext: Sendable {
   package let effectiveRevision: UInt64
   package let authenticatedEnvelopeDigest: String
   package let catalogueFormulaIdentities: [String]
+  /// This is the sole additive policy projection consumed by containment for
+  /// upgrade-safety enforcement. The payload remains authenticated by the
+  /// existing last-known-good policy record.
+  package let upgradeSafety: EffectivePolicyEnvelopeV2UpgradeSafety?
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
@@ -263,7 +267,8 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,
           catalogueFormulaIdentities: Self.catalogueFormulaIdentities(
             lastKnownGood.payload.formulae
-          )
+          ),
+          upgradeSafety: lastKnownGood.payload.upgradeSafety
         ))
       }
     } catch {

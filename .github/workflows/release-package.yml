@@ -155,6 +155,11 @@ jobs:
           ssh-strict: true
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
       - name: Configure immutable private dependency mirrors
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-11ca2d8c9252a1fa377504d18c7eb718a8307efc" rev-parse HEAD)" = \
@@ -189,7 +194,7 @@ jobs:
         # which is the part that genuinely needs a long budget because it waits
         # on Apple.
         timeout-minutes: 30
-        run: Scripts/check.sh
+        run: just check
 
       - name: Read protected signing material from OpenBao
         # Custody lives in OpenBao, not in GitHub. The role pins this
@@ -204,7 +209,7 @@ jobs:
         #
         # Placed AFTER the repository gate on purpose: reading earlier would
         # fail faster when OpenBao is down, but would hold the signing identity
-        # in the job environment while Scripts/check.sh runs repository test
+        # in the job environment while just check runs repository test
         # code. Minimising that window is worth a slower failure.
         #
         # join-tailnet is false because this runner is already on the tailnet

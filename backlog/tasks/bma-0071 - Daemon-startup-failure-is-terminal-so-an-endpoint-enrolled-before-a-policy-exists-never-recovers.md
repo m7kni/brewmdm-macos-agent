@@ -3,9 +3,11 @@ id: BMA-0071
 title: >-
   Daemon startup failure is terminal, so an endpoint enrolled before a policy
   exists never recovers
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-28 21:31'
+updated_date: '2026-08-28 22:16'
 labels:
   - agent
   - daemon
@@ -39,3 +41,9 @@ BMA-0069's fix maps a 404 to a converged empty desired state, which prevents a d
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 78: write a failing regression for startup failure followed by dependency recovery; implement bounded re-attempt and an explicit degraded-runtime signal without widening privilege; run focused tests and return the control-plane wire requirement to root.
+<!-- SECTION:PLAN:END -->

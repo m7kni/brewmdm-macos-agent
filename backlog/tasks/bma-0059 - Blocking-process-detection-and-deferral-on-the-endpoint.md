@@ -1,10 +1,11 @@
 ---
 id: BMA-0059
 title: Blocking-process detection and deferral on the endpoint
-status: Parked
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 10:43'
+updated_date: '2026-08-28 23:39'
 labels:
   - containment
   - ux
@@ -38,6 +39,10 @@ Endpoint half of the control-plane task 'Upgrade safety policy' (BMC-0095). Toda
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 69 design slice only: freeze the endpoint blocking-process and deferral state model, fail-closed detection behavior, deadlines/quiet hours, reporting seam, exact wave-70 protocol delta, and future-MDM attachment; obtain an independent upgrade-safety review verdict.
+
+Wave 78: implement blocking-process detection, bounded deferral state, retry/deadline transition and companion reporting against the frozen BMP-0020 seam; add focused regressions; do not add process-kill or privilege paths; return live-install proof as unproven unless the authorised package path is actually exercised.
+
+Wave 78 capability-gate correction: retain the rollout gate. No producer may emit upgradeSafety until every target reader is capability-gated, unless a successor protocol revision coordinates the rollout. Authorization against BMP-0020 remains contingent on that reader-readiness proof.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

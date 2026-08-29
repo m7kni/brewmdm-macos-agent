@@ -131,8 +131,8 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
 expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
 
-# Four pinned actions is the supply-chain bound on a job holding the Apple
-# signing identity. A fifth must fail even when it is itself SHA-pinned.
+# Seven pinned actions is the supply-chain bound on a job holding the Apple
+# signing identity. An eighth must fail even when it is itself SHA-pinned.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's/^      - name: Run complete repository gate$/      - name: Sneak in an extra action\n        uses: actions\/cache\@0000000000000000000000000000000000000000\n\n      - name: Run complete repository gate/m' \

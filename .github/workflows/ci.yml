@@ -25,6 +25,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
       - name: Install checksum-verified actionlint
         shell: bash
         run: |
@@ -43,9 +48,7 @@ jobs:
 
       - name: Lint GitHub Actions workflows
         shell: bash
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/*.yml
+        run: PATH="$RUNNER_TEMP/actionlint:$PATH" just lint-workflows
 
   policy:
     name: Policy checks
@@ -57,16 +60,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
+      - name: Verify formatting
+        run: just fmt-check
+
       - name: Run policy checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          Scripts/check-ci-policy.test.sh
-          Scripts/reclaim-ci-disk.test.sh
-          Scripts/check-release-workflow-policy.test.sh
-          Scripts/check-containment-composition.test.sh
-          Scripts/check-license.sh
-          git diff --check
+        run: just policy
 
   linux-neutral:
     name: Linux-neutral Swift build
@@ -175,30 +178,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
       - name: Reclaim named runner disk and preflight capacity
         shell: bash
-        run: Scripts/reclaim-ci-disk.sh
+        run: just reclaim-disk
 
       - name: Enforce SwiftLint baseline
         shell: bash
-        run: |
-          set -euo pipefail
-          swiftlint_output="$RUNNER_TEMP/swiftlint.json"
-          set +e
-          swiftlint lint --config .swiftlint.yml Sources Tests --reporter json > "$swiftlint_output"
-          swiftlint_status=$?
-          set -e
-          test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
-          violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$swiftlint_output")
-          test "$violations" -le 234
-          printf 'SwiftLint violations: %s (baseline: 234)\n' "$violations"
+        run: just lint
 
       - name: Run installer checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          Scripts/check-package-policy.test.sh
-          Installer/test-service-bootstrap.sh
+        run: just policy-macos
+
+      - name: Run service-bootstrap checks
+        run: just installer-check
 
   installer-uninstall:
     name: Installer uninstall check
@@ -210,16 +207,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
       - name: Run portable installer check
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -x /bin/mkdir
-          test -x /usr/bin/touch
-          test -x /usr/bin/sed
-          test -x /bin/chmod
-          test -x /bin/sh
-          Installer/test-brewmdm-uninstall.sh
+        run: just uninstall-check
 
   packaging:
     name: Packaging checks
@@ -231,9 +225,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
       - name: Reclaim named runner disk and preflight capacity
         shell: bash
-        run: Scripts/reclaim-ci-disk.sh
+        run: just reclaim-disk
 
       - name: Check out private protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -275,10 +274,7 @@ jobs:
       # accept the mirror-rewritten lockfile identities without CI-only roots.
       - name: Run packaging gate under release mirror topology
         shell: bash
-        run: |
-          set -euo pipefail
-          Packaging/test-package-skeleton.sh
-          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-11ca2d8c9252a1fa377504d18c7eb718a8307efc" Packaging/test-release-metadata.sh
+        run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-11ca2d8c9252a1fa377504d18c7eb718a8307efc" just packaging-check
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})
@@ -296,9 +292,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.58.0'
+
       - name: Reclaim named runner disk and preflight capacity
         shell: bash
-        run: Scripts/reclaim-ci-disk.sh
+        run: just reclaim-disk
 
       - name: Check out private protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -384,4 +385,4 @@ jobs:
           swift --version
 
       - name: Run Swift tests
-        run: swift test --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache --no-parallel
+        run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache

@@ -4,14 +4,34 @@ import Foundation
 
 package final class BrewCommandObservationSocket: @unchecked Sendable {
   package static let defaultPath = BrewCommandObservationV1.socketPath
+  private static let defaultLockPath =
+    "/private/var/db/brewmdm/.command-observation.v1.sock.lock"
+
+  private struct SocketPathIdentity {
+    let device: dev_t
+    let inode: ino_t
+  }
 
   private let lock = NSLock()
   private var descriptor: Int32
   private let path: String
+  private let pathLock: String
+  private let beforeExistingLockOpen: @Sendable () -> Void
+  private let afterCloseIdentityCheck: @Sendable () -> Void
+  private var boundPathIdentity: SocketPathIdentity?
 
-  package init(path: String = defaultPath) throws {
+  package init(
+    path: String = defaultPath,
+    pathLock: String? = nil,
+    beforeExistingLockOpen: @escaping @Sendable () -> Void = {},
+    afterCloseIdentityCheck: @escaping @Sendable () -> Void = {}
+  ) throws {
     self.path = path
+    self.pathLock = pathLock ?? (path == Self.defaultPath ? Self.defaultLockPath : "\(path).lock")
+    self.beforeExistingLockOpen = beforeExistingLockOpen
+    self.afterCloseIdentityCheck = afterCloseIdentityCheck
     descriptor = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
+    boundPathIdentity = nil
     guard descriptor >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     let descriptorFlags = fcntl(descriptor, F_GETFD)
     guard descriptorFlags >= 0,
@@ -34,20 +54,38 @@ package final class BrewCommandObservationSocket: @unchecked Sendable {
       close()
       throw POSIXError(.ENAMETOOLONG)
     }
-    _ = unlink(path)
-    let result = withUnsafePointer(to: &address) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    do {
+      try withPathLock {
+        var result = Self.bind(descriptor: descriptor, address: &address)
+        if result != 0 {
+          let bindError = POSIXErrorCode(rawValue: errno) ?? .EIO
+          guard bindError == .EADDRINUSE,
+            Self.isStaleSocket(path: path, address: address)
+          else { throw POSIXError(bindError) }
+          guard unlink(path) == 0 || errno == ENOENT else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+          }
+          result = Self.bind(descriptor: descriptor, address: &address)
+        }
+        guard result == 0 else {
+          throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        var metadata = stat()
+        guard lstat(path, &metadata) == 0 else {
+          throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        let identity = SocketPathIdentity(device: metadata.st_dev, inode: metadata.st_ino)
+        guard chmod(path, 0o666) == 0 else {
+          let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+          if Self.path(path, hasIdentity: identity) { _ = unlink(path) }
+          throw error
+        }
+        boundPathIdentity = identity
       }
-    }
-    guard result == 0 else {
-      let error = POSIXError(.init(rawValue: errno) ?? .EIO)
-      close()
-      throw error
-    }
-    guard chmod(path, 0o666) == 0 else {
-      let error = POSIXError(.init(rawValue: errno) ?? .EIO)
-      close()
+    } catch {
+      let current = descriptor
+      descriptor = -1
+      if current >= 0 { Darwin.close(current) }
       throw error
     }
     let flags = fcntl(descriptor, F_GETFL)
@@ -77,11 +115,100 @@ package final class BrewCommandObservationSocket: @unchecked Sendable {
   package func close() {
     lock.lock()
     let current = descriptor
+    let identity = boundPathIdentity
     descriptor = -1
+    boundPathIdentity = nil
+    if current >= 0, let identity {
+      try? withPathLock {
+        if Self.path(path, hasIdentity: identity) {
+          afterCloseIdentityCheck()
+          if Self.path(path, hasIdentity: identity) { _ = unlink(path) }
+        }
+      }
+    }
     lock.unlock()
     guard current >= 0 else { return }
     Darwin.close(current)
-    _ = unlink(path)
+  }
+
+  private func withPathLock<Result>(_ body: () throws -> Result) throws -> Result {
+    var lockDescriptor: Int32 = -1
+    for attempt in 0..<3 {
+      lockDescriptor = open(
+        pathLock,
+        O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+        S_IRUSR | S_IWUSR
+      )
+      if lockDescriptor >= 0 {
+        guard fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0 else {
+          let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+          Darwin.close(lockDescriptor)
+          throw error
+        }
+        break
+      }
+      guard errno == EEXIST else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+      beforeExistingLockOpen()
+      lockDescriptor = open(pathLock, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+      if lockDescriptor >= 0 { break }
+      guard errno == ENOENT, attempt < 2 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+    }
+    guard lockDescriptor >= 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    defer { Darwin.close(lockDescriptor) }
+
+    var metadata = stat()
+    guard fstat(lockDescriptor, &metadata) == 0,
+      (metadata.st_mode & S_IFMT) == S_IFREG,
+      metadata.st_nlink == 1,
+      metadata.st_uid == geteuid(),
+      (metadata.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
+    else { throw POSIXError(.EACCES) }
+    guard flock(lockDescriptor, LOCK_EX) == 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    defer { _ = flock(lockDescriptor, LOCK_UN) }
+    return try body()
+  }
+
+  private static func bind(descriptor: Int32, address: inout sockaddr_un) -> Int32 {
+    withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+  }
+
+  private static func isStaleSocket(path: String, address: sockaddr_un) -> Bool {
+    let probe = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
+    guard probe >= 0 else { return false }
+    defer { Darwin.close(probe) }
+
+    var probeAddress = address
+    let result = withUnsafePointer(to: &probeAddress) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+    guard result != 0,
+      let error = POSIXErrorCode(rawValue: errno),
+      error == .ECONNREFUSED || error == .ENOENT
+    else { return false }
+
+    var metadata = stat()
+    guard lstat(path, &metadata) == 0 else { return false }
+    return (metadata.st_mode & S_IFMT) == S_IFSOCK
+  }
+
+  private static func path(_ path: String, hasIdentity identity: SocketPathIdentity) -> Bool {
+    var metadata = stat()
+    guard lstat(path, &metadata) == 0 else { return false }
+    return metadata.st_dev == identity.device && metadata.st_ino == identity.inode
   }
 }
 

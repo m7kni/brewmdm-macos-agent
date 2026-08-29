@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+
+@testable import BrewMDMDaemonExecutable
+
+@Suite("Daemon startup recovery", .serialized)
+struct DaemonStartupRecoveryTests {
+  @Test("a failed startup retries once the dependency becomes available")
+  func retriesAfterDependencyRecovery() async {
+    let probe = StartupRecoveryProbe(outcomes: [.failure, .success])
+    let recovery = DaemonStartupRecovery(
+      retryDelay: .seconds(30),
+      sleep: { duration in await probe.recordSleep(duration) }
+    )
+
+    let started: Bool? = await recovery.acquire(
+      attempt: { try await probe.attempt() },
+      updateHealth: { health in await probe.recordHealth(health) }
+    )
+
+    #expect(started == true)
+    #expect(await probe.attemptCount() == 2)
+    #expect(await probe.sleeps() == [.seconds(30)])
+    #expect(await probe.healthStates() == [.runtimeNotStarted, .runtimeStarted])
+  }
+
+  @Test("a cancelled retry does not make another startup attempt")
+  func cancellationStopsRetrySchedule() async {
+    let probe = StartupRecoveryProbe(outcomes: [.failure])
+    let recovery = DaemonStartupRecovery(
+      retryDelay: .seconds(30),
+      sleep: { duration in
+        await probe.recordSleep(duration)
+        throw CancellationError()
+      }
+    )
+
+    let started: Bool? = await recovery.acquire(
+      attempt: { try await probe.attempt() },
+      updateHealth: { health in await probe.recordHealth(health) }
+    )
+
+    #expect(started == nil)
+    #expect(await probe.attemptCount() == 1)
+    #expect(await probe.sleeps() == [.seconds(30)])
+    #expect(await probe.healthStates() == [.runtimeNotStarted])
+  }
+
+  @Test("runtime-not-started health uses the failed-closed endpoint state")
+  func healthStatesAreUnambiguous() {
+    #expect(RuntimeStartupHealth.runtimeNotStarted.snapshot.state == .failedClosed)
+    #expect(RuntimeStartupHealth.runtimeStarted.snapshot.state == .enrolled)
+  }
+
+  @Test("a terminal policy status survives until the next retry")
+  func preservesSpecificTerminalStatus() async {
+    let probe = StartupRecoveryProbe(outcomes: [.preservedFailure])
+    let recovery = DaemonStartupRecovery(
+      retryDelay: .seconds(30),
+      sleep: { duration in
+        await probe.recordSleep(duration)
+        throw CancellationError()
+      }
+    )
+
+    let started: Bool? = await recovery.acquire(
+      attempt: { try await probe.attempt() },
+      updateHealth: { health in await probe.recordHealth(health) }
+    )
+
+    #expect(started == nil)
+    #expect(await probe.healthStates().isEmpty)
+  }
+}
+
+private actor StartupRecoveryProbe {
+  enum Outcome: Sendable { case failure, preservedFailure, success }
+
+  private var outcomes: [Outcome]
+  private var recordedSleeps: [Duration] = []
+  private var recordedHealth: [RuntimeStartupHealth] = []
+  private var attempts = 0
+
+  init(outcomes: [Outcome]) {
+    self.outcomes = outcomes
+  }
+
+  func attempt() throws -> Bool {
+    attempts += 1
+    switch outcomes.removeFirst() {
+    case .failure: throw StartupRecoveryError.unavailable
+    case .preservedFailure: throw StartupRecoveryPreservedError.policyNotConverging
+    case .success: return true
+    }
+  }
+
+  func recordSleep(_ duration: Duration) {
+    recordedSleeps.append(duration)
+  }
+
+  func recordHealth(_ health: RuntimeStartupHealth) {
+    recordedHealth.append(health)
+  }
+
+  func attemptCount() -> Int { attempts }
+  func sleeps() -> [Duration] { recordedSleeps }
+  func healthStates() -> [RuntimeStartupHealth] { recordedHealth }
+}
+
+private enum StartupRecoveryError: Error { case unavailable }
+private enum StartupRecoveryPreservedError: RuntimeStartupHealthPreservingError {
+  case policyNotConverging
+}

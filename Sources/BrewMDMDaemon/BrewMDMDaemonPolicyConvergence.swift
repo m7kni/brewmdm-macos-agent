@@ -5,7 +5,7 @@ import BrewMDMXPC
 import Foundation
 
 package enum BrewMDMDaemonPolicyRefreshAttempt: Equatable, Sendable {
-    case converged
+    case converged(policyAssigned: Bool)
     case retryableFailure(BrewMDMDaemonBlockingReason)
     case terminalFailure(BrewMDMDaemonBlockingReason)
     case terminalFailureWithCause(
@@ -16,7 +16,7 @@ package enum BrewMDMDaemonPolicyRefreshAttempt: Equatable, Sendable {
 }
 
 package enum BrewMDMDaemonPolicyConvergenceOutcome: Equatable, Sendable {
-    case converged
+    case converged(policyAssigned: Bool)
     case notConverging
     case cancelled
 }
@@ -52,9 +52,9 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         for attemptIndex in 0 ..< maximumAttempts {
             logger.record(.init(component: .daemon, event: .policyReconciliationAttempt))
             switch await attempt() {
-            case .converged:
+            case .converged(let policyAssigned):
                 logger.record(.init(component: .daemon, event: .policyConverged))
-                return .converged
+                return .converged(policyAssigned: policyAssigned)
             case .cancelled:
                 return .cancelled
             case .terminalFailure(let reason):
@@ -89,7 +89,7 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         case .unavailable:
             .retryableFailure(.policyTrustUnavailable)
         case .noPolicyAssigned:
-            .converged
+            .converged(policyAssigned: false)
         case .authorityChanged:
             .retryableFailure(.policyAuthorityChanged)
         case .stateUnavailable:

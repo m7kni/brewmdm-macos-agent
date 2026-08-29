@@ -27,7 +27,7 @@ struct BrewMDMDaemonPolicyConvergenceTests {
             return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: .noPolicyAssigned)
         }
 
-        #expect(outcome == .converged)
+        #expect(outcome == .converged(policyAssigned: false))
         #expect(await attempts.count == 1)
         #expect(logger.records == [
             BrewMDMEndpointLogRecord(
@@ -73,7 +73,7 @@ struct BrewMDMDaemonPolicyConvergenceTests {
         let outcome = await convergence.run {
             do {
                 _ = try await refresh.refresh(authority: presentingAuthority)
-                return .converged
+                return .converged(policyAssigned: true)
             } catch let error as PolicyRefreshError {
                 return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
             } catch {

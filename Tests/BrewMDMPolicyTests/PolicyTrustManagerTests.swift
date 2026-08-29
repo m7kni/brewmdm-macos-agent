@@ -427,6 +427,7 @@ struct PolicyTrustManagerTests {
       identity: "homebrew/core/git",
       isLocalPath: false
     )) == .admitted)
+    #expect(context.upgradeSafety == nil)
 
     for staleAuthority in [
       fixture.authority(substitution: .instance),

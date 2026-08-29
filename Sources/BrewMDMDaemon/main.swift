@@ -18,6 +18,71 @@ private struct SystemHomebrewInventoryClock: HomebrewInventoryClock {
   func now() async -> Date { Date() }
 }
 
+enum RuntimeStartupHealth: Equatable, Sendable {
+  case runtimeNotStarted
+  case runtimeStarted
+
+  var snapshot: BrewMDMDaemonStatusSnapshot {
+    switch self {
+    case .runtimeNotStarted:
+      BrewMDMDaemonStatusSnapshot(state: .failedClosed)
+    case .runtimeStarted:
+      BrewMDMDaemonStatusSnapshot(state: .enrolled)
+    }
+  }
+}
+
+struct DaemonStartupRecovery: Sendable {
+  typealias Sleep = @Sendable (Duration) async throws -> Void
+
+  let retryDelay: Duration
+  private let sleep: Sleep
+
+  init(
+    retryDelay: Duration = .seconds(30),
+    sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+  ) {
+    precondition(retryDelay > .zero)
+    self.retryDelay = retryDelay
+    self.sleep = sleep
+  }
+
+  func acquire<Value: Sendable>(
+    attempt: @escaping @Sendable () async throws -> Value,
+    updateHealth: @escaping @Sendable (RuntimeStartupHealth) async -> Void
+  ) async -> Value? {
+    while !Task.isCancelled {
+      do {
+        let value = try await attempt()
+        await updateHealth(.runtimeStarted)
+        return value
+      } catch is CancellationError {
+        return nil
+      } catch is any RuntimeStartupHealthPreservingError {
+        do {
+          try await sleep(retryDelay)
+        } catch {
+          return nil
+        }
+      } catch {
+        await updateHealth(.runtimeNotStarted)
+        do {
+          try await sleep(retryDelay)
+        } catch {
+          return nil
+        }
+      }
+    }
+    return nil
+  }
+}
+
+protocol RuntimeStartupHealthPreservingError: Error {}
+
+private enum DaemonStartupRecoveryError: RuntimeStartupHealthPreservingError {
+  case policyDidNotConverge
+}
+
 guard let account = getpwuid(geteuid()) else {
   exit(EX_NOUSER)
 }
@@ -107,12 +172,6 @@ let inventoryCollector = HomebrewInventoryCollector(
 
 statusListener.activate()
 Task {
-  do {
-    try await custodian.establishSession()
-    try statusStore.recordCheckIn(at: currentUnixSeconds())
-  } catch {
-    return
-  }
   guard
     let agentVersion = Bundle.main.object(
       forInfoDictionaryKey: "CFBundleShortVersionString"
@@ -124,12 +183,6 @@ Task {
     statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
     return
   }
-  let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
-  let dependencyEdgeBuffer = HomebrewDependencyEdgePublicationBuffer()
-  let inventoryReporter: HomebrewInventoryReportClient
-  let dependencyEdgesReporter: HomebrewDependencyEdgesReportClient
-  let customAttributeReporter: CustomAttributeReportClient
-  let deviceFactsReporter: DeviceFactsReportClient
   let userOriginRecorder = BrewCommandTelemetryRecorder.userOrigin(
     directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
   )
@@ -139,114 +192,148 @@ Task {
   } catch {
     userOriginStatus = .shimInvalid
   }
-  let userOriginReporter: BrewCommandUserOriginReportClient
   let policyStore = DarwinAtomicPolicyTrustStore()
-  do {
-    let origin = try await custodian.reportingOrigin()
-    let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-    userOriginReporter = BrewCommandUserOriginReportClient(
-      recorder: userOriginRecorder,
-      sessionAcquirer: custodian,
-      transport: transport
-    )
-    let policyApplicationAcknowledgementReporter = PolicyApplicationAcknowledgementReporter(
-      sessionAcquirer: custodian,
-      transport: transport,
-      journal: DarwinPolicyApplicationAcknowledgementJournal.shared
-    )
-    let signingKey = try await deviceIdentityKeyProvider.loadOrCreateSigningKey()
-    let authority = try bindingStore.read(
-      verifyingWith: try await signingKey.publicKeyX963()
-    ).policyBootstrapAuthority()
-    let policyRefresh = PolicyRefreshClient(
-      sessionAcquirer: custodian,
-      transport: transport,
-      store: policyStore,
-      acknowledgementReporter: policyApplicationAcknowledgementReporter
-    )
-    let convergence = BrewMDMDaemonPolicyConvergence(
-      statusUpdater: statusStore,
-      logger: endpointLogger
-    )
-    await policyApplicationAcknowledgementReporter.flushPending()
-    let convergenceOutcome = await convergence.run {
+  let startupRecovery = DaemonStartupRecovery()
+  let startup = await startupRecovery.acquire(
+    attempt: {
       do {
-        _ = try await policyRefresh.refresh(authority: authority)
-        return .converged
-      } catch let error as PolicyRefreshError {
-        return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
-      } catch is CancellationError {
-        return .cancelled
-      } catch {
-        return .terminalFailure(.policyTrustUnavailable)
-      }
-    }
-    guard convergenceOutcome == .converged else {
-      await custodian.releaseEstablishedSession()
-      return
-    }
-    try statusStore.recordCheckIn(at: currentUnixSeconds())
-    await custodian.releaseEstablishedSession()
-    let policyTrustManager = PolicyTrustManager(store: policyStore)
-    let enforcementContext = try await policyTrustManager.enforcementContext(authority: authority)
-    try statusStore.recordAdministratorContact(
-      try await VerifiedPolicyAdministratorContactPresentationProvider(
-        store: policyStore
-      ).administratorContact(enforcementContext: enforcementContext)
-    )
-    endpointLogger.record(.init(
-      component: .daemon,
-      event: .policyTrustRoots,
-      policyTrustRoots: .pinnedPolicyRoot
-    ))
-    let dependencyEdgeCollector = HomebrewDependencyEdgeCollector(
-      runner: MacOSHomebrewProcessRunner(),
-      clock: SystemHomebrewInventoryClock()
-    )
-    customAttributeReporter = CustomAttributeReportClient(
-      sessionAcquirer: custodian,
-      transport: transport,
-      now: { ISO8601DateFormatter().string(from: Date()) }
-    )
-    dependencyEdgesReporter = HomebrewDependencyEdgesReportClient(
-      collect: {
-        try await dependencyEdgeCollector.collect(
-          inventoryFormulae: await dependencyEdgeBuffer.consume()
+        try await custodian.establishSession()
+        try statusStore.recordCheckIn(at: currentUnixSeconds())
+        statusStore.update(RuntimeStartupHealth.runtimeNotStarted.snapshot)
+        let origin = try await custodian.reportingOrigin()
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        let userOriginReporter = BrewCommandUserOriginReportClient(
+          recorder: userOriginRecorder,
+          sessionAcquirer: custodian,
+          transport: transport
         )
-      },
-      sessionAcquirer: custodian,
-      transport: transport
-    )
-    inventoryReporter = HomebrewInventoryReportClient(
-      collect: {
-        let snapshot = try await HomebrewInventoryCollectionLoggingBoundary(
+        let policyApplicationAcknowledgementReporter = PolicyApplicationAcknowledgementReporter(
+          sessionAcquirer: custodian,
+          transport: transport,
+          journal: DarwinPolicyApplicationAcknowledgementJournal.shared
+        )
+        let signingKey = try await deviceIdentityKeyProvider.loadOrCreateSigningKey()
+        let authority = try bindingStore.read(
+          verifyingWith: try await signingKey.publicKeyX963()
+        ).policyBootstrapAuthority()
+        let policyRefresh = PolicyRefreshClient(
+          sessionAcquirer: custodian,
+          transport: transport,
+          store: policyStore,
+          acknowledgementReporter: policyApplicationAcknowledgementReporter
+        )
+        let convergence = BrewMDMDaemonPolicyConvergence(
+          statusUpdater: statusStore,
           logger: endpointLogger
-        ).collect {
-          try await inventoryCollector.collect(
-            agentVersion: agentVersion,
-            catalogueFormulaIdentities: enforcementContext.catalogueFormulaIdentities
-          )
-        }
-        try statusStore.recordInstalledVersions(
-          brewMDMDaemonInstalledVersionProjection(snapshot.content.installed) ?? []
         )
-        await reportedSignatureLatch.record(snapshot)
-        await dependencyEdgeBuffer.record(snapshot)
-        return snapshot
-      },
-      sessionAcquirer: custodian,
-      transport: transport
-    )
-    let deviceFactsCollector = MacOSDeviceFactsCollector()
-    deviceFactsReporter = DeviceFactsReportClient(
-      collect: { try deviceFactsCollector.collect() },
-      sessionAcquirer: custodian,
-      transport: transport
-    )
-  } catch {
-    statusStore.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
-    return
-  }
+        await policyApplicationAcknowledgementReporter.flushPending()
+        let convergenceOutcome = await convergence.run {
+          do {
+            _ = try await policyRefresh.refresh(authority: authority)
+            return .converged(policyAssigned: true)
+          } catch let error as PolicyRefreshError {
+            return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
+          } catch is CancellationError {
+            return .cancelled
+          } catch {
+            return .terminalFailure(.policyTrustUnavailable)
+          }
+        }
+        guard case .converged(let policyAssigned) = convergenceOutcome else {
+          throw DaemonStartupRecoveryError.policyDidNotConverge
+        }
+        try statusStore.recordCheckIn(at: currentUnixSeconds())
+        await custodian.releaseEstablishedSession()
+        let catalogueFormulaIdentities: [String]
+        if policyAssigned {
+          let enforcementContext = try await PolicyTrustManager(store: policyStore)
+            .enforcementContext(authority: authority)
+          catalogueFormulaIdentities = enforcementContext.catalogueFormulaIdentities
+          try statusStore.recordAdministratorContact(
+            try await VerifiedPolicyAdministratorContactPresentationProvider(
+              store: policyStore
+            ).administratorContact(enforcementContext: enforcementContext)
+          )
+          endpointLogger.record(.init(
+            component: .daemon,
+            event: .policyTrustRoots,
+            policyTrustRoots: .pinnedPolicyRoot
+          ))
+        } else {
+          catalogueFormulaIdentities = []
+        }
+        let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
+        let dependencyEdgeBuffer = HomebrewDependencyEdgePublicationBuffer()
+        let dependencyEdgeCollector = HomebrewDependencyEdgeCollector(
+          runner: MacOSHomebrewProcessRunner(),
+          clock: SystemHomebrewInventoryClock()
+        )
+        let customAttributeReporter = CustomAttributeReportClient(
+          sessionAcquirer: custodian,
+          transport: transport,
+          now: { ISO8601DateFormatter().string(from: Date()) }
+        )
+        let dependencyEdgesReporter = HomebrewDependencyEdgesReportClient(
+          collect: {
+            try await dependencyEdgeCollector.collect(
+              inventoryFormulae: await dependencyEdgeBuffer.consume()
+            )
+          },
+          sessionAcquirer: custodian,
+          transport: transport
+        )
+        let inventoryReporter = HomebrewInventoryReportClient(
+          collect: {
+            let snapshot = try await HomebrewInventoryCollectionLoggingBoundary(
+              logger: endpointLogger
+            ).collect {
+              try await inventoryCollector.collect(
+                agentVersion: agentVersion,
+                catalogueFormulaIdentities: catalogueFormulaIdentities
+              )
+            }
+            try statusStore.recordInstalledVersions(
+              brewMDMDaemonInstalledVersionProjection(snapshot.content.installed) ?? []
+            )
+            await reportedSignatureLatch.record(snapshot)
+            await dependencyEdgeBuffer.record(snapshot)
+            return snapshot
+          },
+          sessionAcquirer: custodian,
+          transport: transport
+        )
+        let deviceFactsCollector = MacOSDeviceFactsCollector()
+        let deviceFactsReporter = DeviceFactsReportClient(
+          collect: { try deviceFactsCollector.collect() },
+          sessionAcquirer: custodian,
+          transport: transport
+        )
+        return (
+          reportedSignatureLatch,
+          dependencyEdgeBuffer,
+          inventoryReporter,
+          dependencyEdgesReporter,
+          customAttributeReporter,
+          deviceFactsReporter,
+          userOriginReporter
+        )
+      } catch {
+        await custodian.releaseEstablishedSession()
+        throw error
+      }
+    },
+    updateHealth: { health in statusStore.update(health.snapshot) }
+  )
+  guard let startup else { return }
+  let (
+    reportedSignatureLatch,
+    _,
+    inventoryReporter,
+    dependencyEdgesReporter,
+    customAttributeReporter,
+    deviceFactsReporter,
+    userOriginReporter
+  ) = startup
   let inventoryPublisher = HomebrewInventoryPublicationPublisher(
     report: { _ in
       await reportedSignatureLatch.clear()

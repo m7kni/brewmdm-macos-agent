@@ -39,7 +39,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     }
     let knownKeys = Set([
       "schemaRevision", "formulae", "casks", "forbiddenLicences",
-      "forbiddenPackages", "allowedTaps",
+      "forbiddenPackages", "allowedTaps", "upgradeSafety",
     ])
     let knownPayload = rawPayload.filter { knownKeys.contains($0.key) }
     let knownPayloadBytes = try canonicalJSON(knownPayload)
@@ -126,7 +126,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
     let knownKeys = Set([
       "schemaRevision", "formulae", "casks", "forbiddenLicences",
-      "forbiddenPackages", "allowedTaps",
+      "forbiddenPackages", "allowedTaps", "upgradeSafety",
     ])
     return try EffectivePolicyProtocolV2.decodePayload(
       from: canonicalJSON(object.filter { knownKeys.contains($0.key) })

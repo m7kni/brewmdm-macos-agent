@@ -14,13 +14,25 @@ expect_failure() {
   name=$1
   workflow=$2
   package_skeleton=${3:-}
+  justfile=${4:-}
   if cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" && \
-      { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; }; then
+      { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; } && \
+      { test -z "$justfile" || cmp -s "$repo_root/justfile" "$justfile"; }; then
     echo "policy mutation made no change: $name" >&2
     exit 1
   fi
   if test -n "$package_skeleton"; then
-    if "$checker" "$workflow" "$package_skeleton" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
+    if test -n "$justfile"; then
+      if "$checker" "$workflow" "$package_skeleton" "$justfile" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
+        echo "policy unexpectedly accepted $name" >&2
+        exit 1
+      fi
+    elif "$checker" "$workflow" "$package_skeleton" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
+      echo "policy unexpectedly accepted $name" >&2
+      exit 1
+    fi
+  elif test -n "$justfile"; then
+    if "$checker" "$workflow" "" "$justfile" >"$temporary_root/$name.stdout" 2>"$temporary_root/$name.stderr"; then
       echo "policy unexpectedly accepted $name" >&2
       exit 1
     fi
@@ -61,12 +73,12 @@ perl -0pi -e 's/variant: \[production, test\]/variant: [production]/' "$temporar
 expect_failure dropped-test-build-variant "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^        run: Scripts\/reclaim-ci-disk\.sh$/        run: true/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^        run: just reclaim-disk$/        run: true/m' "$temporary_root/ci.yml"
 expect_failure missing-disk-reclamation "$temporary_root/ci.yml"
 
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          Scripts\/reclaim-ci-disk\.test\.sh\n//m' "$temporary_root/ci.yml"
-expect_failure missing-disk-reclamation-test "$temporary_root/ci.yml"
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/^    Scripts\/reclaim-ci-disk\.test\.sh\n//m; s/\z/\n# decoy recipe must not satisfy policy\ndecoy-reclaim:\n    Scripts\/reclaim-ci-disk.test.sh\n/' "$temporary_root/justfile"
+expect_failure missing-disk-reclamation-test "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
@@ -117,7 +129,7 @@ perl -0pi -e 's/325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
 expect_failure changed-actionlint-checksum "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#\"\$RUNNER_TEMP/actionlint/actionlint\" \.github/workflows/\*\.yml#true#' "$temporary_root/ci.yml"
+perl -0pi -e 's#^        run: PATH="\$RUNNER_TEMP/actionlint:\$PATH" just lint-workflows$#        run: true#m' "$temporary_root/ci.yml"
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -144,21 +156,25 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
 expect_failure unpinned-extra-action "$temporary_root/ci.yml"
 
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          Scripts\/check-package-policy\.test\.sh\n//m' "$temporary_root/ci.yml"
-expect_failure missing-package-policy-check "$temporary_root/ci.yml"
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/^    Scripts\/check-package-policy\.test\.sh\n//m' "$temporary_root/justfile"
+expect_failure missing-package-policy-check "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh\n//m; s/\z/\n# decoy recipe must not satisfy packaging-check\ndecoy-packaging:\n    Packaging\/test-package-skeleton.sh\n/' "$temporary_root/justfile"
+expect_failure misplaced-package-skeleton "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 10/$1 5/' "$temporary_root/ci.yml"
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_AGENT_CORE_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/agent-core-0cac5ef7607f7639535d09a45e8d8a9f243dbac0" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
-expect_failure ci-only-agent-core-root "$temporary_root/ci.yml"
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh$/    BREWMDM_AGENT_CORE_ROOT="\/tmp\/agent-core" Packaging\/test-package-skeleton.sh/m' "$temporary_root/justfile"
+expect_failure ci-only-agent-core-root "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^          Packaging\/test-package-skeleton\.sh$/          BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE\/.private-dependencies\/protocol-11ca2d8c9252a1fa377504d18c7eb718a8307efc" Packaging\/test-package-skeleton.sh/m' "$temporary_root/ci.yml"
-expect_failure ci-only-protocol-root "$temporary_root/ci.yml"
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh$/    BREWMDM_PROTOCOL_ROOT="\/tmp\/protocol" Packaging\/test-package-skeleton.sh/m' "$temporary_root/justfile"
+expect_failure ci-only-protocol-root "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 # A release-path regression must fail the policy job before CI allocates the
 # signing runner: a plain checkout name cannot resolve a revision-named mirror.

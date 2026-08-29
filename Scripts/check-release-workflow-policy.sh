@@ -19,6 +19,7 @@ core_revision='0cac5ef7607f7639535d09a45e8d8a9f243dbac0'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
+just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
 
 trigger_count=$(
     /usr/bin/awk '
@@ -121,10 +122,13 @@ test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
 # Two uses: the shared Apple material, and the production-only release key from
 # its own path. Both pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
-# Exactly six pinned actions: three checkout, one upload-artifact, two bao-secret.
+# Exactly seven pinned actions: three checkout, one setup-just, one
+# upload-artifact, and two bao-secret.
 # This is the supply-chain bound on a job that holds the Apple signing identity;
 # raising it is a deliberate decision, not a convenience.
-test "$(grep -Fc 'uses:' "$workflow")" -eq 6 || fail
+test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 1 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 7 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
 # Both secret reads stay off the tailnet join path; this runner is already on it.
@@ -210,7 +214,7 @@ test "$(grep -Fxc '          security import Packaging/apple-developer-id-g2-ca.
 test "$(grep -Fxc '          security unlock-keychain -p '"'"''"'"' "$signing_keychain"' "$workflow")" -eq 3 || fail
 
 test "$(grep -Fxc '      - name: Run complete repository gate' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '        run: Scripts/check.sh' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        run: just check' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      - name: Upload protected package artifacts' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          if-no-files-found: error' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: ${{ runner.temp }}/release-artifact/' "$workflow")" -eq 1 || fail
@@ -265,7 +269,7 @@ test "$(grep -Fxc '          . "$RUNNER_TEMP/endpoint-update-window.env"' "$work
 # Apple notarisation. Discovering an unmatchable window afterwards costs a real
 # notarisation and leaves a release that can never be applied.
 test "$(grep -n 'Scripts/normalize-endpoint-update-window.sh' "$workflow" | head -1 | cut -d: -f1)" \
-    -lt "$(grep -n 'run: Scripts/check.sh' "$workflow" | head -1 | cut -d: -f1)" || fail
+    -lt "$(grep -n 'run: just check' "$workflow" | head -1 | cut -d: -f1)" || fail
 normalizer=$(dirname -- "$0")/normalize-endpoint-update-window.sh
 test -x "$normalizer" || fail
 if grep -Fq 'rollout_ring:' "$workflow" || grep -Fq 'inputs.rollout_ring' "$workflow"; then

@@ -4,12 +4,15 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-08-27 06:49'
+updated_date: '2026-08-28 23:12'
 labels:
   - enrollment
   - security
 milestone: m-3
 dependencies: []
+references:
+  - >-
+    https://github.com/m7kni/brewmdm-control-plane/blob/505c6048ff0da254f84c8758142fef4a8f8b0f04/docs/design/pre-authorised-enrolment-trust-boundary.md
 priority: high
 type: feature
 ordinal: 67000
@@ -23,10 +26,12 @@ Endpoint half of the control-plane task 'Pre-authorised enrolment for zero-touch
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A device with a valid pre-authorisation enrols with no human interaction, proven on a lab endpoint
-- [ ] #2 Refused authorisations fall back to the interactive flow with a clear user-visible explanation
-- [ ] #3 Authorisation material is gone from the endpoint after use and absent from all logs, verified
-- [ ] #4 The companion app states the device enrolled under an organisational authorisation
+- [ ] #1 A device with a valid pre-authorisation enrols with no human interaction, proven on a lab endpoint.
+- [ ] #2 Refused authorisations fall back to the interactive flow with a clear generic user-visible explanation and no refusal cause disclosure.
+- [ ] #3 Authorisation material is gone from the endpoint after use and absent from product logs, diagnostics, command lines, environment, preferences, receipts and durable retry state, verified across relevant restart and failure paths.
+- [ ] #4 The companion app states that the device enrolled under an organisational authorisation using public approval provenance only, never authorisation material or a secret-derived value.
+- [ ] #5 The implemented claim path preserves the frozen reservation-replay result, durable exact proof-request fingerprint, secret-safe bodyDigest projection, descriptor-safe deployment-tool to installer to daemon handoff, and replay-stable terminal placement-unavailable disposition.
+- [ ] #6 A fresh independent adversarial SECURITY ALLOW validates the exact repaired packet before any protocol cut, source implementation, release or deployment.
 <!-- AC:END -->
 
 ## Definition of Done
@@ -37,7 +42,14 @@ Endpoint half of the control-plane task 'Pre-authorised enrolment for zero-touch
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Wave 69 design slice only: freeze one-use pre-authorisation presentation, memory/file/log custody, refused-token fallback, enrolment binding and placement behavior, exact wave-70 protocol delta, and future-MDM attachment; obtain an adversarial SECURITY verdict.
+Wave 78 design-repair only.
+
+1. Treat /Users/rob/repos/brewmdm/brewmdm-control-plane/docs/design/pre-authorised-enrolment-trust-boundary.md as the frozen review packet and preserve the Wave 69/Wave 70 BLOCK history.
+2. Keep the task Parked: no schema, generated binding, database, control-plane route, endpoint source, release, deployment, credential or host action is authorised.
+3. Before any implementation cut, obtain a fresh independent adversarial SECURITY ALLOW against the exact packet, including capability theft, reservation and proof replay, concurrent consumption, revocation/expiry races, audit atomicity, scope and placement authority, oracle resistance, endpoint residue and unchanged device-key/final proof authority.
+4. Only after that ALLOW, execute the paired BMP-0021 protocol cut and separately authorised control-plane and endpoint implementation; all live enrolment and residue proof remains future evidence.
+
+Wave 78 review correction: implementation-plan item 1 is superseded. The only authorised review-packet locator is https://github.com/m7kni/brewmdm-control-plane/blob/505c6048ff0da254f84c8758142fef4a8f8b0f04/docs/design/pre-authorised-enrolment-trust-boundary.md. Do not use a machine-local or checkout-relative path.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -52,4 +64,16 @@ Wave 69 independent SECURITY verdict: BLOCK. Freeze a valid reservation-replay w
 Wave 70 D4 disposition — 2026-08-27
 
 The independent review of the exact pre-authorised-enrolment packet returned BLOCK. BMP-0021 records the unresolved findings. No protocol cut, generated binding, pin, endpoint implementation, release, or activation is authorised. Resume only after repairing the design and obtaining a fresh independent ALLOW.
+
+Wave 78 §9.8 design repair — 2026-08-28
+
+The previous BLOCK is retained as history. The review-ready packet at /Users/rob/repos/brewmdm/brewmdm-control-plane/docs/design/pre-authorised-enrolment-trust-boundary.md now closes every named paper gap: (1) equal live-reservation replay reconstructs the same created claim response from the persisted keyed reservation request digest and coordinates; unequal presentation remains an opaque refusal. (2) Custody is exact: deployment tooling writes one protected staging file; the installer descriptor-validates, unlinks while open, transfers through memory to the fixed daemon file, and the non-root daemon descriptor-validates, locks, unlinks while open and consumes it once; no secret uses argv, environment, URLs, receipts or logs. (3) The proof transaction persists a domain-separated exact request fingerprint over method, route, claim/challenge/device/key coordinates, public bodyDigest and exact request bytes, so only an exact replay receives the replay disposition. (4) The secret-bearing initiation body is equality-bound by keyed HMAC while bodyDigest is a defined secret-free canonical projection. (5) Placement loss is a terminal replay-stable 409 pre-authorised-placement-unavailable result: it creates no endpoint, restores no use and drives a fresh interactive fallback.
+
+The packet also freezes opaque refusal handling, serializable reserve/proof/revoke transitions, expiry and audit behavior, immutable source-aware approval provenance, no-residue endpoint uncertainty handling, numeric bounds, strict generated types and the future-MDM delivery-only boundary. No source, schema, binding, database, route, pin, release, deployment, credential or live-host evidence was produced here.
+
+Fresh independent adversarial SECURITY ALLOW is still required. It was not commissioned by this lane because independent child review is not authorised under the current no-delegation constraint. Resume exactly by giving an independent security reviewer the unchanged packet and the preserved Wave 70 BLOCK, then record a new verdict before authorising BMP-0021 or any control-plane/endpoint cut.
+
+Review packet reference correction: the repository-stable, revision-pinned reference above is authoritative for the next independent SECURITY review. Machine-local absolute paths in earlier wave history identify the same packet but are not the handoff reference.
+
+Wave 78 review correction: every earlier Wave 69, Wave 70 and Wave 78 machine-local or checkout-relative packet mention is superseded by https://github.com/m7kni/brewmdm-control-plane/blob/505c6048ff0da254f84c8758142fef4a8f8b0f04/docs/design/pre-authorised-enrolment-trust-boundary.md. That revision-pinned repository reference is the sole handoff to the fresh independent SECURITY review; the task remains Parked and no implementation authority is added.
 <!-- SECTION:NOTES:END -->
