@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-29 01:22'
+updated_date: '2026-08-29 08:53'
 labels:
   - bug
   - daemon
@@ -120,4 +120,45 @@ Wave 78 installed-runtime boundary — 2026-08-29
 The authorised 0.3.45-wave77 package was installed only on macos27, which still had no assigned policy. The first install failed at service-account-removal/readbackFailed; the retry succeeded, the receipt reported 0.3.45-wave77.e519499-test, the daemon was running, and sudo lsof -U proved the daemon owned /private/var/db/brewmdm-runtime/command-observation.v1.sock while effective-policy remained the no-assignment 404 shape. This is positive installed-runtime evidence for fresh startup under no policy.
 
 AC4 remains unchecked because its complete contract requires a freshly enrolled endpoint and the later controlled lifecycle could not establish that state: both uninstalls failed, and the reinstall failed and rolled back. macos27 ended without a running daemon or listener. Resume after BMA-0056 restores a convergent install/uninstall path; freshly enrol macos27 with no policy, then require no-policy convergence and descriptor-owned socket state without a manual restart.
+
+Root thread, 2026-08-29 — AC4 TESTED LIVE AND IT FAILS. The wave 77 fix does not satisfy it.
+
+This is the exact experiment AC4 asks for, and wave 78 said it could not establish the state. It is
+established now, and the answer is negative.
+
+SETUP, all verified:
+- macos27 runs 0.3.45-wave77.e519499-test, the package that contains the noPolicyAssigned ->
+  .converged mapping (PolicyRefreshClient maps a 404 to .noPolicyAssigned;
+  BrewMDMDaemonPolicyConvergence maps that to .converged).
+- macos27 was reinstalled and re-enrolled FRESH today as endpoint dfdcc0a5-2e19-4d2c-938b-
+  422c1ecdec9e. Its state directory carried no prior binding.
+- macos27 has NO assigned policy. Control-plane logs show a clean 404 on every
+  GET /agent/v1/policy/effective poll for dfdcc0a5.
+- The daemon was then restarted with launchctl kickstart -k, so startup ran fresh AFTER enrolment
+  succeeded. New PID 53451. That removes BMA-0071's failed-closed-at-startup confound.
+
+RESULT: no listener, and no error either. sudo lsof -U returns nothing for
+/private/var/db/brewmdm-runtime/command-observation.v1.sock; the runtime directory is empty; and a
+unified-log read over the last four minutes, predicate subsystem BEGINSWITH uk.brewmdm, prints
+NOTHING at all for the new process — no commandObservationSocketBindFailed, no convergence event, no error. It is silent.
+
+CONTROL, measured in the same minutes: macos26 has an assigned policy (no-op Brewfile c244e523), gets
+200 on the same route, and brewmdmd PID 48379 holds fd 8 bound to that exact socket path.
+
+So: policy assigned -> socket bound. No policy assigned, with the fix installed, freshly enrolled,
+freshly started -> no socket, silently. Mapping the 404 to .converged stops the retry loop, which is
+real progress, but it does not make the daemon create its runtime surfaces. Something downstream of
+the convergence decision still gates socket creation on a policy existing, or startup still returns
+before Sources/BrewMDMDaemon/main.swift:267 for a different reason. AC4 stays UNCHECKED.
+
+CORRECTION to the wave 78 report. It recorded a 'narrow positive observation' — that after the retry
+install, macos27 had a running daemon and a listener proven by lsof 'while the endpoint still had no
+assigned policy'. That observation cannot be reproduced on a freshly enrolled endpoint, which is the
+state AC4 actually specifies and which the report itself said it never reached. Whatever was
+observed, it does not generalise to the fresh case. Do not treat it as partial credit for AC4.
+
+NEXT STEP for whoever picks this up: instrument or read the startup path to find what silently
+prevents the observation task from running when the policy refresh returns .converged with an empty
+desired state. The silence is itself a defect — a daemon that decides not to create its runtime
+surfaces must say so.
 <!-- SECTION:NOTES:END -->

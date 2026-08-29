@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-08-29 00:51'
+updated_date: '2026-08-29 08:54'
 labels:
   - agent
   - daemon
@@ -56,4 +56,26 @@ Wave 78 source/live boundary — 2026-08-29
 Bounded startup recovery landed in e233946 and is covered by DaemonStartupRecoveryTests: failure retries when the dependency becomes available, cancellation suppresses another attempt, and local status remains failed-closed until recovery. The focused 3-test suite passed, the integrated just check passed, and exact-head CI 33223437610 was green at 773311d. This proves AC1 and AC4 in source.
 
 AC2 remains open because the endpoint-only XPC state is not yet reported through an authenticated control-plane wire. AC3 remains unproven installed-runtime: the sole authorised Wave 78 release run 33223660962 failed in the repository gate before signing because actionlint was absent, so no package carrying this repair existed. The later macos27 install used the older 0.3.45-wave77.e519499 package and cannot prove this source change. Resume with a separately authorised signed package from e233946 or a reviewed descendant, add the control-plane runtime-startup signal, then exercise enrol-before-policy recovery without a manual restart.
+
+Root thread, 2026-08-29 — observed live again, and it masked another defect for most of an hour.
+
+macos27's daemon PID 53167 started while the endpoint had no enrolment, failed closed, and recorded
+launchd status 78. Enrolment then SUCCEEDED at 08:44 UTC — the refusal loop stopped and the process
+began polling GET /agent/v1/policy/effective normally — yet the observation runtime was still never
+started, because that same long-lived process had already returned from startup and nothing
+re-attempts. Only 'sudo launchctl kickstart -k system/uk.brewmdm.daemon' gave a process that had run
+startup after enrolment existed.
+
+That is the enrol-then-assign ordering in AC3, reproduced without anyone arranging it, and it is the
+ordinary operator sequence.
+
+The masking cost is the part worth recording: while investigating BMA-0069 AC4, the absent socket was
+initially attributable to EITHER this defect or to BMA-0069's fix not working. The two are only
+separable by restarting the daemon first and re-measuring. Anyone testing a convergence or runtime-
+surface behaviour on an endpoint whose daemon predates the state change is measuring this bug, not
+theirs. Restart first, then measure.
+
+AC2 remains the criterion that would have saved the time: the daemon was polling, updating
+last_seen_at and looking healthy to the control plane while having started none of its runtime
+surfaces, and nothing anywhere distinguished it from the healthy host.
 <!-- SECTION:NOTES:END -->

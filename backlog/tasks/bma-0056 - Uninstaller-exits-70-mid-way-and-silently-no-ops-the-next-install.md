@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 00:51'
+updated_date: '2026-08-29 08:53'
 labels:
   - installer
 milestone: m-3
@@ -235,6 +235,49 @@ Wave 78 macos27 installed-runtime result — FAIL, 2026-08-29
 The verified notarised 0.3.45-wave77.e519499-test package was installed only on macos27. The first attempt failed at service-account-removal/readbackFailed but removed the stale group; the bounded retry then succeeded, producing receipt uk.brewmdm.agent.test version 0.3.45-wave77.e519499-test, a running daemon and a listener proven with sudo lsof -U.
 
 The first product uninstall then failed at service-account-removal/readbackFailed after removing the user. The automatically continued second product uninstall failed at endpoint-log-status-removal with BrewMDMEndpointLogStatusStoreError metadata. Readback after both: receipt present, user absent, group still initially present then later absent after the controlled reinstall rollback, service/runtime directories absent, paths entry absent, no service listener. A controlled reinstall failed at service-account-removal/readbackFailed. Therefore AC3 remains open and is now disproven on this installed build; BMC-0168 reinstall convergence is also unproven. Resume with a separately authorised signed package carrying a reviewed lifecycle repair, from this preserved no-service/no-listener state.
+
+Root thread, 2026-08-29 — the wedge is DIAGNOSED, wave 78 already FIXED it in source without saying so, and AC3's loudness half is now proven live.
+
+THE DEFECT THAT WEDGED macos27, and it is not the account read-back.
+In the installed 0.3.45 (e519499), DarwinBrewMDMEndpointLogStatusArtifactRemover.
+removeEndpointLogStatusArtifacts() resolves the service identity FIRST and has no directory check:
+
+    guard let user = getpwnam("brewmdm") else { throw ...metadata }
+    guard let group = getgrnam("brewmdm") else { throw ...metadata }
+
+Once the brewmdm user and group are gone — which happens whenever a failed install rolls back, or a
+partial uninstall gets past this stage — every subsequent uninstall throws .metadata at
+stage=endpoint-log-status-removal and can never proceed. It is a PERMANENT, NON-CONVERGENT wedge, not
+a transient. That is why macos27 sat half-uninstalled: receipt present, four launchd plists present,
+binaries present, no accounts, no /private/var/db/brewmdm, no runtime directory, /opt/homebrew handed
+back to rob:admin, daemon and containment exiting 78 (EX_CONFIG) because their user did not exist.
+
+Reproduced deliberately today: sudo brewmdm-install-lifecycle uninstall -> exit 70 with
+'event=install-lifecycle-failed command=uninstall stage=endpoint-log-status-removal
+error-type=BrewMDMEndpointLogStatusStoreError error=metadata'. Identical every run.
+
+WAVE 78 FIXED THIS AT e233946 AND ITS REPORT NEVER CONNECTED THE TWO. The current source lstats the
+directory first and returns cleanly on ENOENT before resolving identity, which is exactly right.
+The wave reported the uninstall failures as an unexplained lifecycle failure and parked AC3, while
+having landed the repair in the same wave. Nothing is wrong with the code; the report simply did not
+join it up.
+
+AC3's LOUDNESS HALF IS PROVEN LIVE, on the installed 0.3.45:
+- a failing run wrote its failure line to STDERR where an operator sees it — that is how the wedge
+  above was diagnosed at all, rather than from the unified log;
+- a succeeding run printed 'BrewMDM install completed.' to STDOUT and exited 0.
+Both are the wave 77 BrewMDMInstallLifecycleConsoleMessage / FileHandle.standardError work. Before
+it, both runs were silent.
+
+WHAT AC3 STILL NEEDS, and why it stays UNCHECKED: the criterion is two consecutive uninstalls plus a
+convergent reinstall, and that has not been run on a package containing e233946. macos27 was
+recovered by a plain 'install' (exit 0, accounts and prefix restored, re-enrolled as
+dfdcc0a5-2e19-4d2c-938b-422c1ecdec9e), so it is healthy but the double-uninstall sequence was NOT
+exercised. Do not check AC3 off the loudness evidence alone.
+
+The wave 76 conclusion — 'exit 70 is an impatient verification, the deletion actually worked' —
+remains true for the service-account read-back and is unrelated to this wedge. Two different faults
+have been wearing the same exit code.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
