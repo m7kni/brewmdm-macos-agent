@@ -54,9 +54,17 @@ test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 10')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 19 || fail
-test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 6 || fail
-test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 6 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 16 || fail
+test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 3 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
+test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
+test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
+test "$(grep -Fxc "          just --version | grep -Fx 'just 1.58.0'" "$workflow")" -eq 3 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc "          actionlint -version | grep -Fx '1.7.12'")" -eq 1 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
@@ -104,9 +112,7 @@ test "$(grep -Fxc '          mkdir -p "$scratch_path"' "$workflow")" -eq 1 || fa
 test "$(grep -Fxc '          printf '\''path=%s\n'\'' "$scratch_path" >> "$GITHUB_OUTPUT"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc "          printf '%s  %s\\n' '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6' \\" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '        run: PATH="$RUNNER_TEMP/actionlint:$PATH" just lint-workflows' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        run: just lint-workflows' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "    {{ require('actionlint') }} .github/workflows/*.yml" "$justfile")" -eq 1 || fail
 test "$(grep -Fxc '    test -x /bin/mkdir' "$justfile")" -eq 1 || fail
 test "$(grep -Fxc '    test -x /usr/bin/touch' "$justfile")" -eq 1 || fail
@@ -188,6 +194,9 @@ assert_reclaim_before installer '/^  installer-uninstall:/' '      - name: Enfor
 assert_reclaim_before packaging '/^  swift-test:/' '      - name: Check out private protocol dependency'
 assert_reclaim_before swift-test '$' '      - name: Check out private protocol dependency'
 
+if grep -F 'actionlint/releases/download/' "$workflow" >/dev/null; then fail; fi
+if grep -F 'RUNNER_TEMP/actionlint' "$workflow" >/dev/null; then fail; fi
+if grep -F 'go install ' "$workflow" >/dev/null; then fail; fi
 if grep -Eq 'macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)' "$workflow"; then fail; fi
 
 echo 'private dependency CI policy passed'

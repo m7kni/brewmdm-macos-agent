@@ -4,7 +4,7 @@ title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scr
 status: In Progress
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 10:42'
+updated_date: '2026-08-29 12:54'
 labels:
   - 'wave:2-fleet'
 dependencies: []
@@ -679,6 +679,12 @@ inside a recipe hangs the same way `[confirm]` does when stdin is an open-but-si
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Ratified standard correction: remove arc-arm64 setup-just and duplicate actionlint download; assert baked runner-tool versions; update the byte-exact CI policy checker and mutation suite. Revalidate locally, capture release-gate proof, then obtain an exact-final-head green CI run before finalization.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

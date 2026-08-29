@@ -25,30 +25,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: '1.58.0'
-
-      - name: Install checksum-verified actionlint
+      - name: Assert runner-provided task tools
         shell: bash
         run: |
           set -euo pipefail
-          actionlint_version='1.7.12'
-          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_linux_arm64.tar.gz"
-          actionlint_directory="$RUNNER_TEMP/actionlint"
-          curl --fail --location --silent --show-error \
-            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_linux_arm64.tar.gz" \
-            --output "$actionlint_archive"
-          printf '%s  %s\n' '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6' \
-            "$actionlint_archive" | shasum -a 256 --check
-          mkdir -p "$actionlint_directory"
-          tar -xzf "$actionlint_archive" -C "$actionlint_directory"
-          "$actionlint_directory/actionlint" -version
+          just --version | grep -Fx 'just 1.58.0'
+          actionlint -version | grep -Fx '1.7.12'
 
       - name: Lint GitHub Actions workflows
         shell: bash
-        run: PATH="$RUNNER_TEMP/actionlint:$PATH" just lint-workflows
+        run: just lint-workflows
 
   policy:
     name: Policy checks
@@ -60,10 +46,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: '1.58.0'
+      - name: Assert runner-provided just
+        shell: bash
+        run: |
+          set -euo pipefail
+          just --version | grep -Fx 'just 1.58.0'
 
       - name: Verify formatting
         run: just fmt-check
@@ -207,10 +194,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: '1.58.0'
+      - name: Assert runner-provided just
+        shell: bash
+        run: |
+          set -euo pipefail
+          just --version | grep -Fx 'just 1.58.0'
 
       - name: Run portable installer check
         run: just uninstall-check

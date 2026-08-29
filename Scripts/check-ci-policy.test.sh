@@ -125,11 +125,19 @@ perl -0pi -e 's/persist-credentials: false/persist-credentials: true/' "$tempora
 expect_failure persisted-credentials "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
-expect_failure changed-actionlint-checksum "$temporary_root/ci.yml"
+perl -0pi -e "s#just --version \\| grep -Fx 'just 1\\.58\\.0'#just --version | grep -Fx 'just 0.0.0'#" "$temporary_root/ci.yml"
+expect_failure changed-baked-just-version "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#^        run: PATH="\$RUNNER_TEMP/actionlint:\$PATH" just lint-workflows$#        run: true#m' "$temporary_root/ci.yml"
+perl -0pi -e "s#actionlint -version \\| grep -Fx '1\\.7\\.12'#actionlint -version | grep -Fx '0.0.0'#" "$temporary_root/ci.yml"
+expect_failure changed-baked-actionlint-version "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's#(  actionlint:\n)#$1      - name: Reinstall task tools\n        run: go install example.invalid/actionlint\n#' "$temporary_root/ci.yml"
+expect_failure duplicate-runner-tool-install "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's#^        run: just lint-workflows$#        run: true#m' "$temporary_root/ci.yml"
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
