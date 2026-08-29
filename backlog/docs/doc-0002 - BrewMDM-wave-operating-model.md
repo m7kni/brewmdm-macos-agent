@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-29 08:55'
+updated_date: '2026-08-29 19:12'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `6869799`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `28cfaf9`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -360,6 +360,40 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   or a device fact that is missing on a long-lived daemon is measuring THAT bug, not yours. On
   2026-08-29 this masked BMA-0069's real result for most of an hour. `sudo launchctl kickstart -k
   system/uk.brewmdm.daemon`, then measure.
+- **And then measure AGAIN. A convergence install takes minutes, and one reading is not a result.**
+  Wave 79 assigned a one-formula policy to macos26, read the inventory at two observations timestamped
+  18:20:59Z and 18:21:18Z, found no `hello` and no row in
+  `device_homebrew_inventory_package_changes`, and wrote up a live negative result that parked
+  BMC-0113 and BMC-0142. The install landed in the very next observation, `baf88364` at **18:23:32Z** —
+  two minutes and fourteen seconds later — and another observation arrived at 18:39:57Z. The report was
+  written after 19:41Z, so the evidence was sitting in the database the whole time it was being
+  described as absent. Inventory publication is **change-triggered**, not per-poll, so an empty table
+  right after an assignment means *not yet*, never *no*. Poll until `projection_outcome` advances, or
+  re-read before writing the finding up. **An empty table is the single most expensive false negative
+  on this project** — it is also what the post-drop no-policy trap below produces.
+- **`Permission denied (publickey)` on a private-dependency checkout is an ORPHANED DEPLOY KEY, and it
+  breaks every consumer at once.** On 2026-08-29 the public halves of three read-only deploy keys were
+  deleted from `brewmdm-protocol` and `brewmdm-agent-core` while the private halves stayed in the
+  consumers' repository secrets, so each checkout kept offering a key the target no longer knew.
+  control-plane, macos-agent and agent-core all broke inside one hour. Someone re-minted
+  control-plane's and stopped, which is the shape that makes this hard to see: **one consumer goes
+  green again and the rest look like they have a workflow regression.** Read
+  `gh api repos/m7kni/<repo>/keys` on the TARGET, not the consumer — a repository secret proves
+  nothing, because the half that gets deleted is the half you cannot list from the consumer side. The
+  org audit log is Enterprise-only and 404s, so the deletion mechanism is not recoverable after the
+  fact. Tracked as BMA-0073.
+- **A release dispatch that dies before the release gate consumes no `rollback_floor` and produces no
+  artifact.** Wave 79's authorised dispatch failed at step 4 of the signing job; every signing,
+  notarisation and upload step reads `skipped` and the artifacts list is empty. So the wave's one
+  authorised dispatch was **not** spent and the floor it declared is still available. Check
+  `gh api repos/.../actions/runs/<id>/artifacts` before recording a dispatch as consumed — the
+  ledger in `docs/endpoint-update-release.md` should not gain a row for a run that produced no package.
+- **"A second schema rebuild was not authorised" is never a valid park.** A full stage drop and load is
+  standing-authorised — the staging section says do it and report it, never ask. Wave 79 parked
+  BMC-0171's live proof and BMA-0071's migration on this, costing two lanes. The goal file said the
+  schema batch runs "once at start", which meant *do it as one uninterleaved batch before lanes*, and
+  was read as *at most one, ever*. **That is a goal defect, not a lane defect.** When a goal orders a
+  destructive step, say explicitly whether the count is a cap or just the ordering.
 - **A released package built before macos-agent `e233946` PERMANENTLY WEDGES a host it fails on.**
   `removeEndpointLogStatusArtifacts` resolved the `brewmdm` user and group before checking whether
   the directory existed, so once a rollback removed the accounts, every later uninstall threw
@@ -941,10 +975,19 @@ The fan-out protocol doc is harness-generic and predates this board, so it descr
 enumerates the work. Three things changed when this project moved onto Backlog.md, and **only** these
 three:
 
-1. **The goal file stops enumerating the work.** The queue is
-   `backlog task list --plain -m <wave> -s "To Do"`, run in each repository the wave touches. One
-   source of truth for what is left, and it survives the run instead of sitting in a file nobody
-   opens again.
+1. **The goal file stops enumerating the work.** The queue is a `backlog task list --plain` query per
+   repository the wave touches, filtered by status. One source of truth for what is left, and it
+   survives the run instead of sitting in a file nobody opens again.
+
+   **Do NOT filter it with `-m <wave>`. That flag does closest-match fuzzy filtering, and no wave
+   milestone exists.** This document said `-m <wave> -s "To Do"` for many waves and it could never
+   have worked. Verified 2026-08-29 across all six boards: the `milestone:` field only ever holds
+   `m-0`..`m-4` plus the historical `wave36`, `wave38`, `wave39`, `wave40`. Asking for `wave79`
+   returns a **non-empty list of unrelated wave39 and wave40 tasks** rather than nothing, so the
+   failure reads as a populated queue and a wave can commission the wrong work believing it read the
+   board. Wave numbers live in task notes as free text and in `labels:`, never in `milestone:`.
+   Filter on status, or on a real label, and confirm any `-m` result against
+   `grep -h '^milestone:' backlog/tasks/*.md`.
 2. **Acceptance criteria move into the task.** The goal stops restating them; a lane reads its own
    contract with `backlog task view <id> --plain`.
 3. **The run-end report stops being a file.** Task state is the record. The run's closing message is
@@ -977,8 +1020,8 @@ The tracker is the record, so the run-end report is not a file any more.
   HTML-comment markers; break one and the section is silently dropped at exit 0, still in the file but
   invisible to the CLI, until the next write destroys it for real. There is no repair command.
   `backlog/config.yml` is the one file edited by hand.
-- Waves span three repositories, so a wave is a **milestone of the same name on each board**. The
-  queue is `backlog task list --plain -m <wave> -s "To Do"` in each repo, not one query.
+- Waves span three repositories, so the queue is one `backlog task list --plain` per repo, not one
+  query. **Not filtered by `-m <wave>`** — see the fuzzy-match trap above; there is no wave milestone.
 
 ### The decisions block has a required shape
 

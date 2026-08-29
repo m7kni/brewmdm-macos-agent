@@ -4,7 +4,7 @@ title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scr
 status: Parked
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 18:21'
+updated_date: '2026-08-29 19:10'
 labels:
   - 'wave:2-fleet'
 dependencies: []
@@ -706,6 +706,8 @@ FIXED: actionlint. The assertion demanded 1.7.12 while m7kni/ci-tools bakes ACTI
 BLOCKED, needs Rob: the private dependency SSH denial. The only deploy key on m7kni/brewmdm-protocol is titled brewmdm-control-plane-ci-2026-08-29 and was created at 16:48:08Z, after every failing run; m7kni/brewmdm-agent-core has ZERO deploy keys. So the private half in BREWMDM_PROTOCOL_DEPLOY_KEY and BREWMDM_AGENT_CORE_DEPLOY_KEY has no matching public key registered. Both repo secrets exist, so it is not an unset-secret problem. Resume needs read-only deploy keys registered on both repos. Note GitHub rejects the same public key as a deploy key on two repositories, which is the likely cause if a consolidation reused one.
 
 BLOCKED, capacity: the sub-5GiB disk failures are on macos-pool, not arc-arm64. macos-pool is one Tart VM on host gfmbp serving four runner slots (gfmbpvm-1..4) off a single disk with no per-slot reservation, so free space swung between ~190MB and ~183GB within the same run. Last hard measurement was 117GB free on 2026-08-19. Either grow the VM disk, give slots their own disks, cut the slot count, or add a job-level concurrency gate so macos-pool jobs from different runs stop stacking. BME-0004 says do not rebuild or reconfigure those VMs without reading current gfmbp free space first.
+
+The private-checkout SSH denial named in this task is diagnosed and tracked as BMA-0073 - three deleted deploy keys, not a workflow defect. Confirmed the task-surface migration is NOT implicated: the only diff to .github/workflows/ci.yml between the last green run (4386791, 33244270630) and c4505a9 replaces extractions/setup-just and the checksum-verified actionlint download with runner-image assertions, and touches no ssh-key, repository or checkout input. AC6 stays unchecked; clear BMA-0073 first, then re-run exact-head CI. Note the separate second failure mode seen at c96d594 in run 33265163237: the Policy checks job failed on Scripts/check-ci-policy.test.sh with "private dependency CI policy failed", which is NOT a publickey error. That job passed again at c4505a9, so it is either fixed or intermittent - confirm which once CI can run.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
