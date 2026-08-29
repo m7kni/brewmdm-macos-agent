@@ -1,9 +1,10 @@
 ---
 id: BMA-0070
 title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scripts
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-08-28 19:06'
+updated_date: '2026-08-29 00:07'
 labels: []
 dependencies: []
 priority: medium
@@ -677,3 +678,9 @@ inside a recipe hangs the same way `[confirm]` does when stdin is an open-but-si
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 78 integration reached GitHub Actions run 33222491349 at source head e233946, but GitHub rejected the workflow before creating jobs because the repository selected-actions policy did not allow the task-frozen SHA-pinned extractions/setup-just action. The repository policy was updated narrowly to retain full-SHA pinning and add only extractions/setup-just at the frozen commit; API read-back confirmed the prior four patterns plus that exact fifth pattern. GitHub does not permit rerunning a startup_failure run, so a tracker-only follow-up commit will create the next exact-head CI attempt. Keep this task In Progress: source CI and the authorised test-variant release gate still require live proof, and Scripts/check.sh remains present per the task order until that release gate is proven.
+<!-- SECTION:NOTES:END -->
