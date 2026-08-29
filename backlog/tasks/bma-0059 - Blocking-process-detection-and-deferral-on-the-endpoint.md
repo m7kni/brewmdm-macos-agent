@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 01:12'
+updated_date: '2026-08-29 19:18'
 labels:
   - containment
   - ux
@@ -69,4 +69,10 @@ Wave 78 source boundary — 2026-08-29
 Darwin blocking-process detection and the bounded deferral/deadline evaluator landed in e233946. UpgradeSafetyDeferralTests exercised eight defer, detection-unavailable, retry, quiet-hours and post-deadline transitions; exact-head CI 33223437610 passed and later exact-head runs remained green. The slice adds no process-kill API or privilege path.
 
 This is not end-to-end integration or live proof. No mutating package-operation caller invokes the evaluator, no durable deferral report reaches the control plane, and no companion notification surface consumes it. The sole authorised test-package dispatch was consumed by the repository-gate failure before signing, so no Wave 78 package carried this source to a lab endpoint. AC1-AC3 remain open and AC4 remains unchecked pending the integrated authority review. Resume by coordinating BMC-0095 reader capability gating, wiring the evaluator into the existing mutation path plus report/companion surfaces, then build an authorised test package and exercise defer, retry, notification and forced-deadline convergence live.
+
+PIN-COUNT WARNING (root thread, 2026-08-29). The two full 40-character protocol revisions in this task at lines 63 and 65 are HISTORICAL CITATIONS, not pins. A repin must NOT update them and they must NOT be counted as pins.
+
+They currently make the repo-wide count for the pinned revision 44 where the true pin count is 42, and they mean the standard repin acceptance test - a --hidden -i search for the OLD revision returns nothing - can never pass. The next protocol cut will either hunt two pins that do not exist or rewrite a historical record. See doc-0002 for the corrected acceptance.
+
+They cannot be shortened to a prefix here without hand-editing task markdown, which is forbidden because the section boundaries are HTML-comment markers and there is no repair command. So the offset is recorded rather than removed.
 <!-- SECTION:NOTES:END -->

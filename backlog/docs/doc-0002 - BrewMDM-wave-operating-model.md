@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-29 19:16'
+updated_date: '2026-08-29 19:18'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `3796ace`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `a785710`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -63,6 +63,20 @@ Two flags in that command are load-bearing and both have cost a half-landed repi
 
 Acceptance for any repin is that a `--hidden -i` search for the **old** SHA returns nothing in either
 consumer and the new count equals the old.
+
+**That acceptance is currently UNPASSABLE in `macos-agent`, and the next protocol cut must know it —
+found live 2026-08-29.** `backlog/tasks/bma-0059 - Blocking-process-detection-and-deferral-on-the-endpoint.md`
+carries the pinned revision **twice**, as a historical BMP-0020 citation rather than as a pin. So the
+repo-wide count for the current revision is **44 against a true 42 pins in 15 files**, and after a
+repin the old SHA will still return two hits. It cannot be shortened to a prefix, because hand-editing
+task markdown is forbidden — the section boundaries are HTML-comment markers, breaking one silently
+drops the section, and there is no repair command.
+
+So for `macos-agent` the acceptance is now: **the old SHA returns exactly the two BMA-0059 hits and
+nothing else, and the new SHA's count is 42.** Confirm the residue is those two lines before calling a
+repin complete, and do not "fix" BMA-0059 by rewriting its file. The counting rules are unchanged and
+still load-bearing — `--hidden` (21 of the pins are in `.github/`), `-i`, and `-io … | wc -l` never
+`-c`, because `BMA-0059` and two test files each carry the revision twice on one line.
 
 **Never record a HISTORICAL revision citation in prose in a consumer repo — the counter counts
 documentation.** Wave 45 wrote its measurement into `macos-agent/AGENTS.md` citing the incoming
