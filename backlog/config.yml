@@ -3,6 +3,7 @@ default_status: "To Do"
 statuses: ["To Do", "In Progress", "Parked", "Done"]
 definition_of_done:
   - "just check"
+  - "just --fmt --check"
 labels: []
 date_format: yyyy-mm-dd
 max_column_width: 20

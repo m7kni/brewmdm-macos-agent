@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-08-28 22:16'
+updated_date: '2026-08-29 00:51'
 labels:
   - agent
   - daemon
@@ -31,15 +31,15 @@ BMA-0069's fix maps a 404 to a converged empty desired state, which prevents a d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A daemon that fails closed during startup re-attempts on a bounded schedule instead of sitting inert until a human restarts it
+- [x] #1 A daemon that fails closed during startup re-attempts on a bounded schedule instead of sitting inert until a human restarts it
 - [ ] #2 An endpoint that is polling but has not started its runtime surfaces is distinguishable from a healthy one, on the endpoint and in the control plane
 - [ ] #3 The enrol-then-assign-policy ordering is proven on a lab host: assign a policy to an endpoint that has already failed closed and require it to converge with no manual restart
-- [ ] #4 A regression covers startup failure followed by the dependency becoming available
+- [x] #4 A regression covers startup failure followed by the dependency becoming available
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -47,3 +47,13 @@ BMA-0069's fix maps a 404 to a converged empty desired state, which prevents a d
 <!-- SECTION:PLAN:BEGIN -->
 Wave 78: write a failing regression for startup failure followed by dependency recovery; implement bounded re-attempt and an explicit degraded-runtime signal without widening privilege; run focused tests and return the control-plane wire requirement to root.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 78 source/live boundary — 2026-08-29
+
+Bounded startup recovery landed in e233946 and is covered by DaemonStartupRecoveryTests: failure retries when the dependency becomes available, cancellation suppresses another attempt, and local status remains failed-closed until recovery. The focused 3-test suite passed, the integrated just check passed, and exact-head CI 33223437610 was green at 773311d. This proves AC1 and AC4 in source.
+
+AC2 remains open because the endpoint-only XPC state is not yet reported through an authenticated control-plane wire. AC3 remains unproven installed-runtime: the sole authorised Wave 78 release run 33223660962 failed in the repository gate before signing because actionlint was absent, so no package carrying this repair existed. The later macos27 install used the older 0.3.45-wave77.e519499 package and cannot prove this source change. Resume with a separately authorised signed package from e233946 or a reviewed descendant, add the control-plane runtime-startup signal, then exercise enrol-before-policy recovery without a manual restart.
+<!-- SECTION:NOTES:END -->

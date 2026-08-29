@@ -23,7 +23,7 @@ trap 'case $- in *e*) echo "resolve-agent-core-root: FAILED at line $LINENO: $BA
 #
 # ci.yml passes BREWMDM_AGENT_CORE_ROOT explicitly, so the hardcoded default was
 # never exercised there. release-package.yml sets it nowhere and reaches the
-# same script through Scripts/check.sh, so the default was reached, was absent,
+# same script through the complete gate, so the default was reached, was absent,
 # and the packaging check died on a bare `cd: No such file or directory` (run
 # 32655446203). That asymmetry is why CI stayed green while the release failed.
 # Resolve the path here, once, and fail loudly naming every location tried.

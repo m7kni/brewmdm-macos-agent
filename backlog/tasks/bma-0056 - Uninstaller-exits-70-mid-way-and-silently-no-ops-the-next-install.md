@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 20:01'
+updated_date: '2026-08-29 00:51'
 labels:
   - installer
 milestone: m-3
@@ -229,6 +229,12 @@ AC3 REMAINS OPEN and is now precisely characterised rather than merely unproven.
 Two things this exposed, filed separately: the reinstall created a DUPLICATE active endpoint row rather than superseding the old one (BMC-0168), and the freshly installed agent never converges because no policy is assigned, so it never creates its observation socket (BMA-0069).
 
 Wave 77 loudness repair, 2026-08-28. Deletion readback now retries transient POSIX/OpenDirectory lookup failures within a bounded 60-second agreement window and still fails closed after exhaustion. The lifecycle executable writes admission/runtime failures to stderr and prints explicit success for install and for an uninstall with no managed state remaining. Focused validation passed: 20 service-account lifecycle tests and 58 install-lifecycle tests. CodeRabbit completed on the m7kni plan with no warning or critical finding, and the complete Scripts/check.sh gate ended complete repository gate passed. AC3 remains unchecked: prior live evidence proves repeated uninstall is safe, but installed-runtime clear output on both runs requires a future authorised signed package; source tests are not that proof. No release dispatch or host mutation occurred.
+
+Wave 78 macos27 installed-runtime result — FAIL, 2026-08-29
+
+The verified notarised 0.3.45-wave77.e519499-test package was installed only on macos27. The first attempt failed at service-account-removal/readbackFailed but removed the stale group; the bounded retry then succeeded, producing receipt uk.brewmdm.agent.test version 0.3.45-wave77.e519499-test, a running daemon and a listener proven with sudo lsof -U.
+
+The first product uninstall then failed at service-account-removal/readbackFailed after removing the user. The automatically continued second product uninstall failed at endpoint-log-status-removal with BrewMDMEndpointLogStatusStoreError metadata. Readback after both: receipt present, user absent, group still initially present then later absent after the controlled reinstall rollback, service/runtime directories absent, paths entry absent, no service listener. A controlled reinstall failed at service-account-removal/readbackFailed. Therefore AC3 remains open and is now disproven on this installed build; BMC-0168 reinstall convergence is also unproven. Resume with a separately authorised signed package carrying a reviewed lifecycle repair, from this preserved no-service/no-listener state.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

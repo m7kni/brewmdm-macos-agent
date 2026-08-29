@@ -4,7 +4,7 @@ title: Endpoint tap trust enforcement
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 23:52'
+updated_date: '2026-08-29 00:51'
 labels:
   - policy
 milestone: m-3
@@ -66,4 +66,8 @@ The previous BLOCK is retained as history. The review-ready packet at docs/tap-t
 The packet additionally freezes signed intent provenance, remote/corpus binding, deny-before-cleanup ordering, descriptor-safe readback, shadow-conflict and bypass disclosures, last-known-good generation coupling, bounds, consumer dispositions and the unchanged BMA-0047 final-spawn fence. No source, schema, binding, pin, release, deployment or live-host evidence was produced here.
 
 Fresh independent REVIEW/SECURITY ALLOW is still required. It was not commissioned by this lane because independent child review is not authorised under the current no-delegation constraint. Resume exactly by giving an independent reviewer the unchanged packet and the preserved Wave 70 BLOCK, then record a new verdict before authorising BMP-0019 or any endpoint cut.
+
+Wave 78 fresh independent review — BLOCK, 2026-08-29
+
+The repaired packet still lacks three contracts: numeric values for tapTrustEntries and tapTrustGenerationMaximum; legal cross-field combinations plus exhaustive outcome-to-top-level-state aggregation and exact collision definitions; and a coherent managed-home mutation boundary naming the trust-store path, owner/mode, and locking/serialization while the daemon writes it. Remote binding, deny-before-cleanup ordering, LKG fail-closed behavior, managed-entry-only reporting, and the BMA-0047 predecessor are otherwise clear. Keep Parked. Resume by repairing those numeric, state-legality/aggregation, and writable-store contracts, then obtain a fresh REVIEW/SECURITY ALLOW before BMP-0019 or endpoint implementation.
 <!-- SECTION:NOTES:END -->

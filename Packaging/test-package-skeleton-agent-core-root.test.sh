@@ -109,7 +109,7 @@ run_assertion
 
 # The mirror-rewritten identity names the same dependency at the same commit,
 # so the assertion must still find the pinned revision and pass. This is the
-# release-path shape: Scripts/check.sh resolves the root package against the
+# release-path shape: the complete gate resolves the root package against the
 # mirrors before packaging runs, so the copy carries the rewritten identity.
 new_assertion_fixture
 printf '{"pins":[{"identity":"agent-core-%s","state":{"revision":"%s"}}],"version":3}\n' \

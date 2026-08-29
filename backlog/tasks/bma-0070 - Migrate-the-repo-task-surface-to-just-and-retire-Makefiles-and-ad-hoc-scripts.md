@@ -4,7 +4,7 @@ title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scr
 status: In Progress
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 00:24'
+updated_date: '2026-08-29 01:02'
 labels: []
 dependencies: []
 priority: medium
@@ -662,16 +662,16 @@ inside a recipe hangs the same way `[confirm]` does when stdin is an open-but-si
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A top-level justfile exists carrying all seven mandatory recipes (default, setup, fmt, fmt-check, lint, test, check); default is the first recipe and runs @just --list; default and setup are ungrouped and every other public recipe carries a # doc comment and a [group('check'|'build'|'dev')]
-- [ ] #2 just --fmt --check exits 0, just --list exits 0, and just --dump --dump-format json exits 0 against the committed justfile on just 1.58.0
-- [ ] #3 just check passes twice in a row on a macOS arm64 checkout and runs, in this order, fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check, with variant-check strictly before packaging-check because Packaging/test-package-skeleton.sh rebuilds .build/release as production
-- [ ] #4 Scripts/check.sh is deleted and rg -n 'Scripts/check\.sh' --hidden -g '!docs/history/**' -g '!backlog/**' returns nothing; no Makefile or GNUmakefile has been introduced
-- [ ] #5 Every KEEP script named in the task's script-disposition table still exists on disk and is reachable through a recipe or through a script the recipes call: policy/policy-macos reach the twelve checker suites, installer-check and uninstall-check reach the three installer suites, packaging-check reaches the five packaging suites, test reaches Scripts/run-swift-test-with-progress.sh, variant-check reaches Scripts/check-build-variant-consistency.sh, reclaim-disk/build-linux-neutral/xpc-evidence reach their scripts
-- [ ] #6 .github/workflows/ci.yml calls just in the actionlint, policy, installer, installer-uninstall, packaging and swift-test jobs with extractions/setup-just pinned by SHA and just-version: '1.58.0'; the linux-neutral job is untouched; all eight check names (Workflow lint, Policy checks, Linux-neutral Swift build, Installer service-bootstrap check, Installer uninstall check, Packaging checks, Swift tests (production), Swift tests (test)) are unchanged and green
-- [ ] #7 Scripts/check-ci-policy.sh and Scripts/check-ci-policy.test.sh are updated in the same commit as ci.yml; Scripts/check-ci-policy.test.sh passes, every pre-existing mutation still fails, and new mutations prove the run: just <recipe> lines and the assertions moved into the justfile
+- [x] #1 A top-level justfile exists carrying all seven mandatory recipes (default, setup, fmt, fmt-check, lint, test, check); default is the first recipe and runs @just --list; default and setup are ungrouped and every other public recipe carries a # doc comment and a [group('check'|'build'|'dev')]
+- [x] #2 just --fmt --check exits 0, just --list exits 0, and just --dump --dump-format json exits 0 against the committed justfile on just 1.58.0
+- [x] #3 just check passes twice in a row on a macOS arm64 checkout and runs, in this order, fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check, with variant-check strictly before packaging-check because Packaging/test-package-skeleton.sh rebuilds .build/release as production
+- [x] #4 Scripts/check.sh is deleted and rg -n 'Scripts/check\.sh' --hidden -g '!docs/history/**' -g '!backlog/**' returns nothing; no Makefile or GNUmakefile has been introduced
+- [x] #5 Every KEEP script named in the task's script-disposition table still exists on disk and is reachable through a recipe or through a script the recipes call: policy/policy-macos reach the twelve checker suites, installer-check and uninstall-check reach the three installer suites, packaging-check reaches the five packaging suites, test reaches Scripts/run-swift-test-with-progress.sh, variant-check reaches Scripts/check-build-variant-consistency.sh, reclaim-disk/build-linux-neutral/xpc-evidence reach their scripts
+- [x] #6 .github/workflows/ci.yml calls just in the actionlint, policy, installer, installer-uninstall, packaging and swift-test jobs with extractions/setup-just pinned by SHA and just-version: '1.58.0'; the linux-neutral job is untouched; all eight check names (Workflow lint, Policy checks, Linux-neutral Swift build, Installer service-bootstrap check, Installer uninstall check, Packaging checks, Swift tests (production), Swift tests (test)) are unchanged and green
+- [x] #7 Scripts/check-ci-policy.sh and Scripts/check-ci-policy.test.sh are updated in the same commit as ci.yml; Scripts/check-ci-policy.test.sh passes, every pre-existing mutation still fails, and new mutations prove the run: just <recipe> lines and the assertions moved into the justfile
 - [ ] #8 .github/workflows/release-package.yml's gate step reads 'run: just check' with setup-just added; Scripts/check-release-workflow-policy.sh and its .test.sh are updated in the same commit and still assert that normalize-endpoint-update-window.sh runs before the gate; a manual workflow_dispatch with build_variant: test has reached the end of the Run complete repository gate step
-- [ ] #9 AGENTS.md carries a 'Task interface' section naming just check as the gate without pasting the recipe list; AGENTS.md, README.md, CONTRIBUTING.md and docs/endpoint-diagnostics.md no longer instruct anyone to run Scripts/check.sh; docs/history/** and backlog/tasks/** are unmodified
-- [ ] #10 backlog/config.yml's definition_of_done names just check and just --fmt --check instead of Scripts/check.sh, edited in the config file directly with no hand-editing under backlog/tasks/
+- [x] #9 AGENTS.md carries a 'Task interface' section naming just check as the gate without pasting the recipe list; AGENTS.md, README.md, CONTRIBUTING.md and docs/endpoint-diagnostics.md no longer instruct anyone to run Scripts/check.sh; docs/history/** and backlog/tasks/** are unmodified
+- [x] #10 backlog/config.yml's definition_of_done names just check and just --fmt --check instead of Scripts/check.sh, edited in the config file directly with no hand-editing under backlog/tasks/
 <!-- AC:END -->
 
 ## Definition of Done

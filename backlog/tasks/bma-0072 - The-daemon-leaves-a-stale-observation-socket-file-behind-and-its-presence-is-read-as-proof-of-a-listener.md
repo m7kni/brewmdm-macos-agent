@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-08-28 22:45'
+updated_date: '2026-08-29 00:51'
 labels:
   - agent
   - daemon
@@ -44,3 +44,11 @@ This is not cosmetic. Three consecutive waves treated pathname existence as list
 <!-- SECTION:PLAN:BEGIN -->
 Wave 78: write failing regressions for stale-path bind and shutdown cleanup, make bind replace stale socket state and clean shutdown unlink it, then run focused tests; root owns installed-host proof.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 78 fresh adversarial review — BLOCK, 2026-08-29
+
+The source at 773311d is not accepted. First, docs/containment-endpoint-log-bounded-loss.md states a 128-record worst case while the generated and production batchRecords bound is 1,000, understating possible retained loss by 872 records. Second, constructor-time outbox lock contention throws before a recorder exists; the containment executor converts that to nil, and the buffer can only retry the same nil recorder, so it never reacquires the lock. The existing lock test begins with an already-constructed recorder and does not cover this production path. Resume by correcting the 1,000-record documented bound, routing constructor lock refusal through bounded construction retry with a production regression, rerunning focused/full gates, and obtaining a fresh independent review. No live shutdown/start proof is claimed.
+<!-- SECTION:NOTES:END -->

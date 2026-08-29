@@ -220,7 +220,7 @@ done
 # CI supplies the already-verified private checkout explicitly so this second,
 # isolated SwiftPM configuration never needs credentials or network access. The
 # release workflow supplies neither: it reaches this script through
-# Scripts/check.sh with no environment of its own, so the checkout is RESOLVED
+# the complete gate with no environment of its own, so the checkout is RESOLVED
 # here rather than assumed at the plain, unqualified checkout name SwiftPM only
 # produces when no mirror is configured -- see Scripts/resolve-agent-core-root.sh
 # for the candidates (run 32655446203 died on the `cd` below). It is resolved

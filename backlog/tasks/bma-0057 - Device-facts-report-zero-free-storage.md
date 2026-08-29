@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-28 17:50'
+updated_date: '2026-08-29 00:56'
 labels:
   - facts
 milestone: m-3
@@ -57,6 +57,12 @@ Wave 71 two-host read-only evidence: at 2026-08-27T08:55:59Z macos26 df reported
 Wave 71 two-host read-only evidence: OS free space was 90.83 GiB on macos26 and 90.15 GiB on macos27. The installed 0.3.38 CLI/status surface does not expose agent-reported storage, so no OS-versus-agent delta or tolerance was measured. Release A was not cut after BMA-0056 SECURITY BLOCK. Resume after an installed build exposes the collected field: read the same APFS data volume through OS and agent on both hosts and record absolute/percentage deltas against the documented tolerance.
 
 Wave 76 §9.2 disposition: no source/test work remains. AC1 and AC3 are already landed/proven; AC2 needs agent-versus-OS storage readback on both endpoints. Stage has no Brewfile/effective policy and therefore zero submitted inventory, macos26 is half-uninstalled at BMA-0056 service-account-removal readbackFailed, and macos27 remains untouched. Exact resume after BMA-0056 recovery and policy/inventory availability: compare the same APFS data volume through OS and agent on both hosts and record absolute/percentage deltas.
+
+Wave 78 read-only storage comparison — partial, 2026-08-29
+
+macos26 OS readback on /System/Volumes/Data reported 95,111,860 KiB available, or 97,394,544,640 bytes. Its latest persisted agent fact, observation collected 2026-08-28 21:20:58Z for endpoint a47208e2, reported storageCapacityBytes 131,545,956,352 and storageFreeBytes 97,346,433,024. The absolute delta is 48,111,616 bytes, 0.0494 percent of the OS value, so the corrected semantic agrees closely on macos26.
+
+macos27 OS readback reported 94,678,504 KiB available, but stage has no device_fact_head for macos27 after the lifecycle failure, so no agent-side value exists for the required second-host comparison. AC2 remains open because it explicitly requires both hosts. Resume after macos27 has a working enrolled agent and publishes a device-facts head; compare that persisted value to the same APFS data-volume df reading.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

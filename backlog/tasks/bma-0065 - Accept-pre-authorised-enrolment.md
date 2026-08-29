@@ -4,7 +4,7 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-08-28 23:12'
+updated_date: '2026-08-29 00:51'
 labels:
   - enrollment
   - security
@@ -31,7 +31,7 @@ Endpoint half of the control-plane task 'Pre-authorised enrolment for zero-touch
 - [ ] #3 Authorisation material is gone from the endpoint after use and absent from product logs, diagnostics, command lines, environment, preferences, receipts and durable retry state, verified across relevant restart and failure paths.
 - [ ] #4 The companion app states that the device enrolled under an organisational authorisation using public approval provenance only, never authorisation material or a secret-derived value.
 - [ ] #5 The implemented claim path preserves the frozen reservation-replay result, durable exact proof-request fingerprint, secret-safe bodyDigest projection, descriptor-safe deployment-tool to installer to daemon handoff, and replay-stable terminal placement-unavailable disposition.
-- [ ] #6 A fresh independent adversarial SECURITY ALLOW validates the exact repaired packet before any protocol cut, source implementation, release or deployment.
+- [x] #6 A fresh independent adversarial SECURITY ALLOW validates the exact repaired packet before any protocol cut, source implementation, release or deployment.
 <!-- AC:END -->
 
 ## Definition of Done
@@ -76,4 +76,8 @@ Fresh independent adversarial SECURITY ALLOW is still required. It was not commi
 Review packet reference correction: the repository-stable, revision-pinned reference above is authoritative for the next independent SECURITY review. Machine-local absolute paths in earlier wave history identify the same packet but are not the handoff reference.
 
 Wave 78 review correction: every earlier Wave 69, Wave 70 and Wave 78 machine-local or checkout-relative packet mention is superseded by https://github.com/m7kni/brewmdm-control-plane/blob/505c6048ff0da254f84c8758142fef4a8f8b0f04/docs/design/pre-authorised-enrolment-trust-boundary.md. That revision-pinned repository reference is the sole handoff to the fresh independent SECURITY review; the task remains Parked and no implementation authority is added.
+
+Wave 78 independent SECURITY verdict — ALLOW, 2026-08-29
+
+The unchanged repaired packet pinned at control-plane revision 505c6048 received a fresh SECURITY ALLOW. The review confirmed keyed exact-request reservation replay, durable exact proof fingerprinting, a secret-free canonical bodyDigest projection with keyed-HMAC binding for the secret-bearing initiation, descriptor-validated unlink-while-open custody, replay-stable terminal placement-unavailable behavior, and opaque bounded refusal/fallback. AC6 is proven for the design packet only. No schema, generated binding, source implementation, release, enrolment, or residue proof exists. The task remains Parked. Resume by authorising BMP-0021 and separately scoped control-plane/endpoint implementation.
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Add real-root conformance for installer provenance and endpoint-apply sta
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-27 23:04'
+updated_date: '2026-08-29 00:56'
 labels: []
 dependencies: []
 priority: high
@@ -47,6 +47,10 @@ Wave 73 fallback Lane S was not eligible: BMA-0056 did not issue the required wr
 Wave 73 fallback Lane S was not eligible: BMA-0056 did not issue the required written host release because the first macos26 uninstall failed at service-account-removal. No installed-root proof, host mutation, source change, test, review, commit or CI ran for this task. Resume only after BMA-0056 completes the strict macos26-then-macos27 lifecycle and records the written host release.
 
 Formatting correction: the Wave 73 fallback Lane S note immediately above was appended twice by a CLI retry. It records one park event, not two; no evidence or task disposition changed.
+
+Wave 78 installed-host queue park — 2026-08-29
+
+The verified 0.3.45 package briefly installed on macos27 and produced a receipt plus a listener proven by sudo lsof -U, but the required BMA-0056 lifecycle did not release the host: two uninstalls failed at service-account-removal and endpoint-log-status-removal, and the controlled reinstall then failed at service-account-removal. No task-specific conformance mutation or evidence capture started, and no acceptance criterion is claimed. Resume only after a separately authorised signed lifecycle-repaired package completes uninstall, loud safe second uninstall and reinstall, and BMA-0056 records the written host release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
