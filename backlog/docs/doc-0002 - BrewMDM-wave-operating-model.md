@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-28 21:29'
+updated_date: '2026-08-29 08:55'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `d174819`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `6869799`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -354,6 +354,25 @@ marker surviving.
 
 Naming these is the highest-value thing any goal does. Every one has already bitten.
 
+- **RESTART THE DAEMON BEFORE MEASURING ANY CONVERGENCE OR RUNTIME-SURFACE BEHAVIOUR.** A daemon that
+  failed closed at startup keeps polling and keeps updating `last_seen_at` while having started none
+  of its runtime surfaces, and it never re-attempts (BMA-0071). So a socket, an inventory submission
+  or a device fact that is missing on a long-lived daemon is measuring THAT bug, not yours. On
+  2026-08-29 this masked BMA-0069's real result for most of an hour. `sudo launchctl kickstart -k
+  system/uk.brewmdm.daemon`, then measure.
+- **A released package built before macos-agent `e233946` PERMANENTLY WEDGES a host it fails on.**
+  `removeEndpointLogStatusArtifacts` resolved the `brewmdm` user and group before checking whether
+  the directory existed, so once a rollback removed the accounts, every later uninstall threw
+  `.metadata` at `stage=endpoint-log-status-removal` and could never proceed. Recovery is a plain
+  `sudo "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" install`, which succeeds and
+  restores accounts, prefix ownership and the state directory.
+- **Two different faults wear exit 70.** `service-account-removal/readbackFailed` is the impatient
+  verification wave 76 diagnosed, and it is convergent. `endpoint-log-status-removal/metadata` is the
+  wedge above, and it is not. Read the stage, never just the exit code.
+- **A backtick inside a `--append-notes` argument is executed by the shell.** A note containing
+  `` `log show ...` `` ran zsh's `log` builtin, errored, and silently wrote the note with an empty
+  substitution. Quote note bodies so no command substitution survives, and read the task back.
+
 - **A unix socket FILE proves nothing; only `sudo lsof -U` proves a listener.** The file survives the
   process that bound it. Three consecutive waves concluded the observation socket mattered because
   macos27 had the file at `/private/var/db/brewmdm-runtime/command-observation.v1.sock` — dated a day
@@ -641,6 +660,15 @@ the other stays an untouched reference. A comment-only source parses to zero ent
 (`internal/brewfile/brewfile.go:34-52`) and `Compile(false)` yields `admission:open` with empty
 `required`/`allowed`, so nothing is installed or removed. Setting `authoritative:true` switches
 admission to `allowlist` and would let the agent REMOVE packages — do not use it for an unblock.
+
+**Retire, then re-enrol, is the supported recovery for a host whose name is taken.** Proven end to
+end on macos27, 2026-08-29. A reinstalled endpoint enrols fresh (its state directory carries no
+binding), the claim is approved normally — the conflict check lives in claim COMPLETION, not approval
+— and `POST /agent/v1/enrollment/complete` is then refused with no new row created. Retire the stale
+row through `POST /api/v1/device-retirements`, and the next claim completes. The endpoint loops
+`enrollment-refused cause=enrollment-retryable-completion` every ~5s in the meantime and NOTHING says
+the name is the problem (BMC-0171), so recognise the symptom from this paragraph rather than expecting
+a diagnostic.
 
 **Assigning the policy is not enough on its own: the daemon must be restarted.** The startup failure
 is terminal — `main.swift:246` sets `.failedClosed` and returns, so nothing re-attempts. macos26 sat
