@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-28 21:17'
+updated_date: '2026-08-29 01:22'
 labels:
   - bug
   - daemon
@@ -114,4 +114,10 @@ AC4 remains UNCHECKED. What is proven: with a policy assigned and a restart, mac
 socket. What is NOT proven: that a freshly enrolled endpoint with NO policy reaches a converged
 steady state and creates its socket, which is what AC4 actually asks and what release
 0.3.45-wave77.e519499 exists to test.
+
+Wave 78 installed-runtime boundary — 2026-08-29
+
+The authorised 0.3.45-wave77 package was installed only on macos27, which still had no assigned policy. The first install failed at service-account-removal/readbackFailed; the retry succeeded, the receipt reported 0.3.45-wave77.e519499-test, the daemon was running, and sudo lsof -U proved the daemon owned /private/var/db/brewmdm-runtime/command-observation.v1.sock while effective-policy remained the no-assignment 404 shape. This is positive installed-runtime evidence for fresh startup under no policy.
+
+AC4 remains unchecked because its complete contract requires a freshly enrolled endpoint and the later controlled lifecycle could not establish that state: both uninstalls failed, and the reinstall failed and rolled back. macos27 ended without a running daemon or listener. Resume after BMA-0056 restores a convergent install/uninstall path; freshly enrol macos27 with no policy, then require no-policy convergence and descriptor-owned socket state without a manual restart.
 <!-- SECTION:NOTES:END -->
