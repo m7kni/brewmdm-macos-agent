@@ -1,10 +1,10 @@
 ---
 id: BMA-0070
 title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scripts
-status: In Progress
+status: Parked
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 12:54'
+updated_date: '2026-08-29 13:28'
 labels:
   - 'wave:2-fleet'
 dependencies: []
@@ -668,9 +668,9 @@ inside a recipe hangs the same way `[confirm]` does when stdin is an open-but-si
 - [x] #3 just check passes twice in a row on a macOS arm64 checkout and runs, in this order, fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check, with variant-check strictly before packaging-check because Packaging/test-package-skeleton.sh rebuilds .build/release as production
 - [x] #4 Scripts/check.sh is deleted and rg -n 'Scripts/check\.sh' --hidden -g '!docs/history/**' -g '!backlog/**' returns nothing; no Makefile or GNUmakefile has been introduced
 - [x] #5 Every KEEP script named in the task's script-disposition table still exists on disk and is reachable through a recipe or through a script the recipes call: policy/policy-macos reach the twelve checker suites, installer-check and uninstall-check reach the three installer suites, packaging-check reaches the five packaging suites, test reaches Scripts/run-swift-test-with-progress.sh, variant-check reaches Scripts/check-build-variant-consistency.sh, reclaim-disk/build-linux-neutral/xpc-evidence reach their scripts
-- [x] #6 .github/workflows/ci.yml calls just in the actionlint, policy, installer, installer-uninstall, packaging and swift-test jobs with extractions/setup-just pinned by SHA and just-version: '1.58.0'; the linux-neutral job is untouched; all eight check names (Workflow lint, Policy checks, Linux-neutral Swift build, Installer service-bootstrap check, Installer uninstall check, Packaging checks, Swift tests (production), Swift tests (test)) are unchanged and green
+- [ ] #6 .github/workflows/ci.yml calls just in the actionlint, policy, installer, installer-uninstall, packaging and swift-test jobs with extractions/setup-just pinned by SHA and just-version: '1.58.0'; the linux-neutral job is untouched; all eight check names (Workflow lint, Policy checks, Linux-neutral Swift build, Installer service-bootstrap check, Installer uninstall check, Packaging checks, Swift tests (production), Swift tests (test)) are unchanged and green
 - [x] #7 Scripts/check-ci-policy.sh and Scripts/check-ci-policy.test.sh are updated in the same commit as ci.yml; Scripts/check-ci-policy.test.sh passes, every pre-existing mutation still fails, and new mutations prove the run: just <recipe> lines and the assertions moved into the justfile
-- [ ] #8 .github/workflows/release-package.yml's gate step reads 'run: just check' with setup-just added; Scripts/check-release-workflow-policy.sh and its .test.sh are updated in the same commit and still assert that normalize-endpoint-update-window.sh runs before the gate; a manual workflow_dispatch with build_variant: test has reached the end of the Run complete repository gate step
+- [x] #8 .github/workflows/release-package.yml's gate step reads 'run: just check' with setup-just added; Scripts/check-release-workflow-policy.sh and its .test.sh are updated in the same commit and still assert that normalize-endpoint-update-window.sh runs before the gate; a manual workflow_dispatch with build_variant: test has reached the end of the Run complete repository gate step
 - [x] #9 AGENTS.md carries a 'Task interface' section naming just check as the gate without pasting the recipe list; AGENTS.md, README.md, CONTRIBUTING.md and docs/endpoint-diagnostics.md no longer instruct anyone to run Scripts/check.sh; docs/history/** and backlog/tasks/** are unmodified
 - [x] #10 backlog/config.yml's definition_of_done names just check and just --fmt --check instead of Scripts/check.sh, edited in the config file directly with no hand-editing under backlog/tasks/
 <!-- AC:END -->
@@ -692,6 +692,12 @@ Ratified standard correction: remove arc-arm64 setup-just and duplicate actionli
 Wave 78 integration reached GitHub Actions run 33222491349 at source head e233946, but GitHub rejected the workflow before creating jobs because the repository selected-actions policy did not allow the task-frozen SHA-pinned extractions/setup-just action. The repository policy was updated narrowly to retain full-SHA pinning and add only extractions/setup-just at the frozen commit; API read-back confirmed the prior four patterns plus that exact fifth pattern. GitHub does not permit rerunning a startup_failure run, so a tracker-only follow-up commit will create the next exact-head CI attempt. Keep this task In Progress: source CI and the authorised test-variant release gate still require live proof, and Scripts/check.sh remains present per the task order until that release gate is proven.
 
 Wave 78 CI continuation: run 33222606316 attempt 1 reached workflow startup after the exact setup-just allowance, then GitHub rejected setup-just's sole composite dependency, setup-crate, at its exact pinned SHA. Repository policy was narrowed again to add only that exact dependency and API read-back retained full-SHA pinning plus the original allowlist. Attempt 2 then ran all eight jobs: Workflow lint, Policy checks, Linux-neutral Swift build, Installer uninstall, and Packaging checks passed; both Swift matrices continued; Installer service-bootstrap stopped before its tests because just lint counted 235 violations against the frozen 234 baseline. The one new violation was function_parameter_count on the Wave 78 upgrade-safety evaluator. A local next-line SwiftLint suppression now documents why the evaluator keeps its four independent authorities explicit. Focused just lint passed at 234/234, focused UpgradeSafetyDeferral tests passed 8/8, CodeRabbit reported zero findings, and the full required Scripts/check.sh gate subsequently exited 0 with complete repository gate passed. Keep In Progress until the corrected exact-head eight-job CI run is terminal green and the authorised test-variant release reaches the end of its gate; Scripts/check.sh remains until that proof.
+
+CI closeout for source 4d45c81: local just check completed successfully; actionlint and the check-ci-policy mutation suite passed; CodeRabbit reviewed zero findings. Manual release run 33253528004 at a2f9172 completed Run complete repository gate, signing, notarisation, and upload. The release workflow is unchanged by this runner correction, so AC8 is proven.
+
+The ratified runner exception supersedes the stale AC6 wording: arc-arm64 actionlint, policy, and installer-uninstall use baked just 1.58.0; actionlint also requires baked actionlint 1.7.12. setup-just remains on macOS-pool jobs. Exact-source CI runs 33254853508, 33254949402, and 33255035272 were terminal failures, not green: policy and installer-uninstall passed, but Workflow lint confirmed just 1.58.0 then failed because actionlint was absent; macOS preflight had about 387 MiB available versus the 5 GiB requirement; Linux-neutral and packaging failed private-protocol checkout SSH public-key authentication. No runner, secret, or infrastructure changes are in scope.
+
+Resume: deploy actionlint 1.7.12 to the arc-arm64 runner image, restore at least 5 GiB on the macOS CI pool, and restore private-checkout SSH authorization. Then dispatch ci.yml for this source (or its reviewed successor), require all eight named jobs terminal success at the exact head, and re-evaluate AC6 and the stale DoD wording before Done.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -737,3 +743,9 @@ Eleven of the 42 lanes arrived at this shape independently before it was ratifie
 **If this repo has no such legs, it has no `ci` recipe at all** and `check` is the whole gate. Do not add an empty one.
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Parked after three exact-source CI attempts because required runner image, capacity, and private-checkout infrastructure are unavailable; source and release-gate evidence are recorded above.
+<!-- SECTION:FINAL_SUMMARY:END -->
