@@ -4,7 +4,7 @@ title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scr
 status: Parked
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 13:28'
+updated_date: '2026-08-29 18:21'
 labels:
   - 'wave:2-fleet'
 dependencies: []
@@ -698,6 +698,14 @@ CI closeout for source 4d45c81: local just check completed successfully; actionl
 The ratified runner exception supersedes the stale AC6 wording: arc-arm64 actionlint, policy, and installer-uninstall use baked just 1.58.0; actionlint also requires baked actionlint 1.7.12. setup-just remains on macOS-pool jobs. Exact-source CI runs 33254853508, 33254949402, and 33255035272 were terminal failures, not green: policy and installer-uninstall passed, but Workflow lint confirmed just 1.58.0 then failed because actionlint was absent; macOS preflight had about 387 MiB available versus the 5 GiB requirement; Linux-neutral and packaging failed private-protocol checkout SSH public-key authentication. No runner, secret, or infrastructure changes are in scope.
 
 Resume: deploy actionlint 1.7.12 to the arc-arm64 runner image, restore at least 5 GiB on the macOS CI pool, and restore private-checkout SSH authorization. Then dispatch ci.yml for this source (or its reviewed successor), require all eight named jobs terminal success at the exact head, and re-evaluate AC6 and the stale DoD wording before Done.
+
+2026-08-29 diagnosis. Three CI failures were reported as one 'runner infrastructure' blocker. They are three separate things and one is now fixed:
+
+FIXED: actionlint. The assertion demanded 1.7.12 while m7kni/ci-tools bakes ACTIONLINT_VERSION=v1.7.11, and it compared against a bare version where actionlint prints a leading v. Both halves were wrong. This was NOT a stale scale-set digest: the pinned digest sha256:fba4190c (rkps-awsinfra/applications/gh-runner/runners-arm64-values.yaml:153, and the -heavy file carries the same digest) is the newest published image and it genuinely carries v1.7.11. Fixed at c96d594; the assertion now prints expected vs found instead of exiting 1 silently. A fleet sweep found no other repo with this drift. Bumping to v1.7.12 is the four-step deploy and is deliberately NOT done here.
+
+BLOCKED, needs Rob: the private dependency SSH denial. The only deploy key on m7kni/brewmdm-protocol is titled brewmdm-control-plane-ci-2026-08-29 and was created at 16:48:08Z, after every failing run; m7kni/brewmdm-agent-core has ZERO deploy keys. So the private half in BREWMDM_PROTOCOL_DEPLOY_KEY and BREWMDM_AGENT_CORE_DEPLOY_KEY has no matching public key registered. Both repo secrets exist, so it is not an unset-secret problem. Resume needs read-only deploy keys registered on both repos. Note GitHub rejects the same public key as a deploy key on two repositories, which is the likely cause if a consolidation reused one.
+
+BLOCKED, capacity: the sub-5GiB disk failures are on macos-pool, not arc-arm64. macos-pool is one Tart VM on host gfmbp serving four runner slots (gfmbpvm-1..4) off a single disk with no per-slot reservation, so free space swung between ~190MB and ~183GB within the same run. Last hard measurement was 117GB free on 2026-08-19. Either grow the VM disk, give slots their own disks, cut the slot count, or add a job-level concurrency gate so macos-pool jobs from different runs stop stacking. BME-0004 says do not rebuild or reconfigure those VMs without reading current gfmbp free space first.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
