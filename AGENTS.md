@@ -71,14 +71,14 @@ repins; `29197cb` is only the first that got *committed*. Check the identity on 
 
 It is structurally invisible from a local run: a local `swift build` re-resolves against
 `.build/checkouts/protocol` and **rewrites the identity back to `protocol` on disk** before any checker
-reads it, so `Scripts/check.sh` passes against a file it silently repaired itself, while CI's
+reads it, so `just check` passes against a file it silently repaired itself, while CI's
 plain-checkout jobs (`Policy checks`, `installer`) read the committed bytes. Diff `Package.resolved`
 against `git show HEAD:Package.resolved`, or run the checker against the committed version.
 
-## Gate
+## Task interface
 
-`Scripts/check.sh`. It needs `BREWMDM_PROTOCOL_ROOT` pointing at the protocol checkout; both callers
-resolve it through `Scripts/resolve-protocol-root.sh` rather than duplicating the logic. The agent-core
+Install `just` 1.58.0 with `brew install just`. `just check` is the complete gate. Its packaging recipe resolves `BREWMDM_PROTOCOL_ROOT` through
+`Scripts/resolve-protocol-root.sh` rather than duplicating the logic. The agent-core
 checkout is resolved the same way, inside `Packaging/test-package-skeleton.sh`, so
 `BREWMDM_AGENT_CORE_ROOT` is an override and never a requirement. **Do not "fix" a gate script by
 adding one of these variables to a workflow step.** ci.yml passing `BREWMDM_AGENT_CORE_ROOT` while
@@ -135,7 +135,7 @@ invocation, and any design assuming otherwise needs a PATH shim that does not ex
 - Agent versions are always `X.Y.Z-waveN.<sha>` prereleases. Ordering is full semver precedence with
   prerelease below release; the comparator is in `Sources/BrewMDMUpdate/EndpointUpdateTestRootVerifier.swift`.
   Do not write a second ordering.
-- **A rarely-dispatched workflow rots silently.** `release-package.yml` runs a bare `Scripts/check.sh`;
+- **A rarely-dispatched workflow rots silently.** `release-package.yml` runs a bare `just check`;
   after a checkout-path change only `ci.yml` was updated, and every dispatch failed printing *nothing*
   because `test -f` under `set -eu` exits mute. After any dependency-path change, dispatch the manual
   workflows too, or move the resolution into the shared script.

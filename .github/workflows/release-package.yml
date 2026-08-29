@@ -173,6 +173,25 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-0cac5ef7607f7639535d09a45e8d8a9f243dbac0"
 
+      - name: Install checksum-verified actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint_version='1.7.12'
+          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"
+          actionlint_directory="$RUNNER_TEMP/actionlint"
+          curl --fail --location --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 120 \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_darwin_arm64.tar.gz" \
+            --output "$actionlint_archive"
+          printf '%s  %s\n' 'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f' \
+            "$actionlint_archive" | shasum -a 256 --check
+          mkdir -p "$actionlint_directory"
+          tar -xzf "$actionlint_archive" -C "$actionlint_directory"
+          "$actionlint_directory/actionlint" -version
+          echo "$actionlint_directory" >> "$GITHUB_PATH"
+
       # Before the gate, the build and the notarisation, because a window that
       # cannot match the fleet is only discoverable once a real endpoint has
       # ignored it for hours -- and by then a real Apple notarisation is spent.

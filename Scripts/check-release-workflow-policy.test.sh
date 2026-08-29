@@ -140,6 +140,20 @@ perl -0pi -e \
 expect_failure extra-action "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+    "$temporary_root/workflow.yml"
+expect_failure changed-actionlint-checksum "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^          echo "\$actionlint_directory" >> "\$GITHUB_PATH"\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure actionlint-not-on-path "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/--max-time 120/--max-time 0/' "$temporary_root/workflow.yml"
+expect_failure unbounded-actionlint-download "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's#bao-secret\@06d6727487515cd6628e01696af6f886f1421e04#bao-secret\@main#' \
     "$temporary_root/workflow.yml"

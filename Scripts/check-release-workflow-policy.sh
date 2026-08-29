@@ -129,6 +129,14 @@ test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 7 || fail
+test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            --connect-timeout 10 \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            --max-time 120 \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          printf '%s  %s\\n' 'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f' \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          echo "$actionlint_directory" >> "$GITHUB_PATH"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
 # Both secret reads stay off the tailnet join path; this runner is already on it.

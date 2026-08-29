@@ -19,12 +19,10 @@ accepted.
 Contributions are Apache-2.0. Do not copy AGPL control-plane implementation
 code into this repository. Public protocol behavior comes only from the exact
 released `m7kni/brewmdm-protocol` dependency; raw Homebrew source normalization is
-owned here.
-
-Use strict test-driven development for behavior changes and run:
+owned here. Install `just` 1.58.0 with `brew install just`, then run:
 
 ```bash
-Scripts/check.sh
+just check
 ```
 
 Never place credentials, recovery codes, inventory contents, signing material

@@ -123,7 +123,7 @@ Scripts/check-build-variant-consistency.sh Package.swift .build/release/brewmdmd
 ```
 
 Note that `Packaging/test-package-skeleton.sh` deliberately rebuilds
-`.build/release` as `production` on its way past, so after a full `Scripts/check.sh`
+`.build/release` as `production` on its way past, so after a full `just check`
 the binary on disk is a production build whatever variant the gate ran under.
 
 Since `54a093c` the daemon states it itself, once, before its first poll:

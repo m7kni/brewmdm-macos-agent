@@ -76,12 +76,13 @@ Requirements:
 
 - macOS 26 or 27 on Apple Silicon;
 - Swift 6.1 or newer;
+- `just` 1.58.0 (`brew install just`);
 - Git.
 
 Run the complete local gate:
 
 ```bash
-Scripts/check.sh
+just check
 ```
 
 The package consumes
