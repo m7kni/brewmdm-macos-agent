@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-08-29 18:36'
+updated_date: '2026-08-29 20:20'
 labels:
   - agent
   - daemon
@@ -48,6 +48,8 @@ BMA-0069's fix maps a 404 to a converged empty desired state, which prevents a d
 Wave 78: write a failing regression for startup failure followed by dependency recovery; implement bounded re-attempt and an explicit degraded-runtime signal without widening privilege; run focused tests and return the control-plane wire requirement to root.
 
 Wave 79 AC2 correction after independent review: freeze a dedicated authenticated daemon-runtime-surface status contract separate from policy acknowledgement; emit startup-retrying before recovery sleep and surfaces-ready only after runtime launch; persist a current per-endpoint projection and expose it to Owner read/device detail. Cut and repin protocol in lockstep before installed proof.
+
+Wave 80: cut the minimal authenticated runtime-surface status contract with startup-retrying and surfaces-ready only; add migration 170 current projection; deploy in the initial schema batch; then implement protocol, control-plane reporting and Owner read, endpoint durable journal and reporter; include endpoint half in Release A for enrol-then-assign live proof.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

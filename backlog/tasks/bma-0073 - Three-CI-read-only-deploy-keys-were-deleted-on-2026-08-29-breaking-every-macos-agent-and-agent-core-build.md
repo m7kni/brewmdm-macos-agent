@@ -6,7 +6,7 @@ title: >-
 status: In Progress
 assignee: []
 created_date: '2026-08-29 19:09'
-updated_date: '2026-08-29 20:02'
+updated_date: '2026-08-29 21:33'
 labels: []
 dependencies: []
 ordinal: 80000
@@ -58,4 +58,6 @@ PROVEN GREEN 2026-08-29T19:40Z. macos-agent CI run 33270555173 at head 7da60e1 r
 Two side findings from the same runs. The Policy checks job now passes, so the separate check-ci-policy.test.sh failure seen once at c96d594 in run 33265163237 was transient or was fixed by a later commit - it is NOT a second live defect. And agent-core CI is push-triggered only, so it had been broken and unnoticed from 2026-08-27 until this rerun; that latency is the reason AC4 asks for a preflight check rather than trusting CI to notice.
 
 AC1, AC2 and AC3 are satisfied. AC4 is the remaining work.
+
+Wave 80 AC4 implementation boundary. A source-only preflight using github.token was built and its policy tests passed, but it was not landed because the consumer repository token cannot enumerate deploy keys on sibling private target repositories. The required target-side checks need a short-lived GitHub App installation token carrying Administration read on brewmdm-protocol and brewmdm-agent-core. No matching OpenBao broker permission set, ACL policy, or repository-bound JWT role exists, and the current OpenBao session cannot provision one. The unworkable github.token patch was removed. Resume by provisioning and read-back-verifying that narrowly scoped broker consumer for main/self-hosted release-package.yml, then use broker-token before the first private checkout and prove all three read-only consumer pairings through filtered gh api metadata without logging key material. Until that external authority exists, AC4 remains open; AC1-AC3 stay proven.
 <!-- SECTION:NOTES:END -->
