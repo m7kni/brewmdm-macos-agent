@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 08:53'
+updated_date: '2026-08-29 18:36'
 labels:
   - installer
 milestone: m-3
@@ -278,6 +278,8 @@ exercised. Do not check AC3 off the loudness evidence alone.
 The wave 76 conclusion — 'exit 70 is an impatient verification, the deletion actually worked' —
 remains true for the service-account read-back and is unrelated to this wedge. Two different faults
 have been wearing the same exit code.
+
+Wave 79 D4 park. The single authorised test release run 33267653799 at exact source 3cfc2b2 failed before the release gate during private dependency checkout; no package or sidecar exists. Repository secrets for protocol and agent-core are present, but brewmdm-protocol exposes only the control-plane CI deploy key and brewmdm-agent-core exposes none, so their stored private keys have no registered public counterparts. No credential was minted or replaced. AC3 remains open. Resume only after explicit credential authority restores both read-only deploy keys, then rerun the existing dispatch and execute uninstall, safe loud second uninstall, and reinstall on macos27 before any conformance work.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

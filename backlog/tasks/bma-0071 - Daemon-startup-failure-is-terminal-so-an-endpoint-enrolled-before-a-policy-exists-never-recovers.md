@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-08-29 17:32'
+updated_date: '2026-08-29 18:36'
 labels:
   - agent
   - daemon
@@ -80,4 +80,6 @@ theirs. Restart first, then measure.
 AC2 remains the criterion that would have saved the time: the daemon was polling, updating
 last_seen_at and looking healthy to the control plane while having started none of its runtime
 surfaces, and nothing anywhere distinguished it from the healthy host.
+
+Wave 79 design disposition. AC2 remains unimplemented. The frozen cross-repository design uses an authenticated current daemon runtime-surface status with closed states startup-retrying and surfaces-ready, control-plane migration number 170, an Owner device-detail projection, and a one-record durable macOS journal. It must not infer health from liveness or socket pathname. Implementation is parked because migration 170 would require a second schema drop-and-recreate beyond the single D1 batch, and the reporting agent cannot be released while D4 is blocked on missing deploy-key counterparts. Resume in a schema-authorised wave with protocol first, then control-plane schema/API, deploy, macOS reporter, release, and live enrol-then-assign proof.
 <!-- SECTION:NOTES:END -->

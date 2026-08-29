@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-29 17:26'
+updated_date: '2026-08-29 18:36'
 labels:
   - bug
   - daemon
@@ -163,4 +163,6 @@ NEXT STEP for whoever picks this up: instrument or read the startup path to find
 prevents the observation task from running when the policy refresh returns .converged with an empty
 desired state. The silence is itself a defect — a daemon that decides not to create its runtime
 surfaces must say so.
+
+Wave 79 source landed in macOS-agent 3cfc2b2. The startup decision now explicitly maps no-policy convergence into runtime-surface startup and emits actionable diagnostics when command-observation handoff is declined. The complete local just check passed and CodeRabbit returned zero findings. Installed proof remains unproven: authorised test release run 33267653799 failed before the release gate because the private protocol and agent-core deploy-key secrets have no registered public-key counterparts, so no package exists. Resume after read-only deploy-key restoration authority, rerun the existing dispatch, install only on macos27, restart the daemon, and prove the listener with sudo lsof -U.
 <!-- SECTION:NOTES:END -->
