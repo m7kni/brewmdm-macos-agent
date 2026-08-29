@@ -17,6 +17,7 @@ struct PublicAPITests {
 
         _ = client
         _ = EnrollmentTransportError.retryable(.completion)
+        _ = EnrollmentTransportError.blocked(.activeNameConflict)
     }
 }
 

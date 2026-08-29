@@ -380,6 +380,101 @@ struct InteractiveDeviceEnrollmentClientTests {
     #expect(idempotencyCount.withLock { $0 } == 1)
   }
 
+  @Test("closed active-name refusal stays retryable and replays the exact completion")
+  func retriesClosedActiveNameRefusal() async throws {
+    let attempts = Mutex([(Data, String)]())
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { body, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try challengeResponse(bodyDigest: digest(body))
+        )
+      },
+      completeEnrollment: { body, _, _, key in
+        let count = attempts.withLock { values in
+          values.append((body, key))
+          return values.count
+        }
+        if count == 1 {
+          return EnrollmentHTTPResponse(
+            statusCode: 409,
+            retryAfter: nil,
+            body: Data(
+              #"{"error":"enrollment-blocked","reason":"active-name-conflict","cause":"closed","retryable":true,"requestId":"11111111-1111-4111-8111-111111111111"}"#.utf8
+            )
+          )
+        }
+        return EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: completionResponse(credentialState: "issued")
+        )
+      }
+    )
+    let pending = try await makePending(
+      transport: transport,
+      idempotencyKey: { "enrollment-operation-0001" }
+    )
+    try await pending.provePreapproval()
+
+    await #expect(throws: EnrollmentTransportError.blocked(.activeNameConflict)) {
+      _ = try await pending.complete()
+    }
+    _ = try await pending.complete()
+
+    let captured = attempts.withLock { $0 }
+    #expect(captured.count == 2)
+    #expect(captured[0].0 == captured[1].0)
+    #expect(captured[0].1 == captured[1].1)
+  }
+
+  @Test("an unrecognized conflict body remains terminal")
+  func rejectsUnrecognizedCompletionConflict() async throws {
+    let transport = EnrollmentTestTransport(
+      createClaim: { body in
+        EnrollmentHTTPResponse(
+          statusCode: 201,
+          retryAfter: nil,
+          body: try createdResponse(bodyDigest: digest(body), claimSecret: Data(0..<32))
+        )
+      },
+      provePreapproval: { _, _, _ in
+        EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+      },
+      claimChallenge: { body, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 200,
+          retryAfter: nil,
+          body: try challengeResponse(bodyDigest: digest(body))
+        )
+      },
+      completeEnrollment: { _, _, _, _ in
+        EnrollmentHTTPResponse(
+          statusCode: 409,
+          retryAfter: nil,
+          body: Data(#"{"error":"enrollment-blocked","reason":"unknown","retryable":true}"#.utf8)
+        )
+      }
+    )
+    let pending = try await makePending(transport: transport)
+    try await pending.provePreapproval()
+
+    await #expect(throws: EnrollmentTransportError.terminal) {
+      _ = try await pending.complete()
+    }
+  }
+
   @Test("Sendable capability copies permit only one in-flight action")
   func linearizesConcurrentCapabilityActions() async throws {
     let started = Mutex(false)

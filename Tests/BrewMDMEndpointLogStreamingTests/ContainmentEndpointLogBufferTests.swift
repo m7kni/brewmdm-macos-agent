@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMEndpointLogStreaming
 import BrewMDMLogging
+import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Dispatch
@@ -24,6 +25,26 @@ func containmentAdmissionIsBounded() async {
     let operation = await recorder.operations.first
     #expect(operation?.records.count == 2)
     #expect(operation?.losses.map(\.count) == [3])
+}
+
+@Test("the containment loss bound uses the production 1,000-record batch capacity")
+func containmentLossBoundUsesProductionBatchCapacity() async throws {
+    #expect(EndpointLogStreamLimitsV1.batchRecords == 1_000)
+
+    let recorder = TransactionRecorder()
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder
+    )
+    for index in 0...EndpointLogStreamLimitsV1.batchRecords {
+        buffer.record(containmentRecord("record-\(index)"))
+    }
+
+    await buffer.flush()
+
+    let operation = try #require(await recorder.operations.first)
+    #expect(operation.records.count == EndpointLogStreamLimitsV1.batchRecords)
+    #expect(operation.losses.map(\.count) == [1])
 }
 
 @Test("transient durable failure retries one operation within named attempt and wall-clock limits")
@@ -71,14 +92,16 @@ func containmentNeverReturningBoundaryIsBoundedAndMarked() async {
     await recorder.release()
 }
 
-@Test("concurrent arrivals retain bounds and order while a flush is slow")
-func containmentConcurrentArrivalsPreserveOrderAndBounds() async {
+@Test("concurrent arrivals stay bounded and are attributed while a flush is slow")
+func containmentConcurrentArrivalsAreAttributedAndBounded() async {
     let recorder = SlowTransactionRecorder()
+    let fallback = CapturingFallbackLossMarker()
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: recorder,
         capacity: 2,
-        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1))
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        fallbackLossMarker: { marker in fallback.record(marker) }
     )
     buffer.record(containmentRecord("one"))
     buffer.record(containmentRecord("two"))
@@ -95,10 +118,11 @@ func containmentConcurrentArrivalsPreserveOrderAndBounds() async {
     await buffer.flush()
 
     let operations = await recorder.operations
-    #expect(operations.count == 2)
+    #expect(operations.count == 1)
     #expect(operations[0].records.map(\.digest) == ["one", "two"])
-    #expect(operations[1].records.map(\.digest) == ["three", "four"])
-    #expect(operations[1].losses.map(\.count) == [2])
+    #expect(operations[0].losses.isEmpty)
+    #expect(fallback.markers.count == 1)
+    #expect(fallback.markers.first?.recordCount == 4)
 }
 
 @Test("retry exhaustion makes one best-effort structured marker attempt for the complete discard")
@@ -162,6 +186,42 @@ func containmentRealLockContentionIsRetried() async throws {
     #expect(losses.first?.firstSequence == "2")
     #expect(losses.first?.lastSequence == "2")
     #expect(try await outbox.containmentDiscardMarkers().isEmpty)
+}
+
+@Test("constructor-time shared-store lock contention retries the production recorder factory")
+func containmentConstructorLockContentionIsRetried() async throws {
+    let (outbox, _, location) = try await persistentRecorder()
+    let lock = location.deletingLastPathComponent().appendingPathComponent(".outbox.json.lock")
+    let descriptor = open(lock.path, O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else { throw POSIXError(.EIO) }
+    defer { _ = close(descriptor) }
+    guard flock(descriptor, LOCK_EX) == 0 else { throw POSIXError(.EIO) }
+
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        recorderFactory: {
+            try EndpointLogStreamOutbox.makeRecorder(
+                location: location,
+                now: { 1 },
+                unixNanoseconds: { 1 }
+            )
+        },
+        capacity: 1,
+        retryPolicy: .production
+    )
+    buffer.record(containmentRecord("one"))
+    buffer.record(containmentRecord("two"))
+    let flushing = Task { await buffer.flush() }
+    try await Task.sleep(for: .milliseconds(15))
+    _ = flock(descriptor, LOCK_UN)
+    await flushing.value
+
+    #expect(try await outbox.retainedRecordCount() == 1)
+    let losses = try await outbox.losses()
+    #expect(losses.count == 1)
+    #expect(losses.first?.firstSequence == "2")
+    #expect(losses.first?.lastSequence == "2")
 }
 
 @Test("exhausted marker admission makes a best-effort structured marker attempt")
@@ -489,15 +549,17 @@ func containmentCutoffSelectsAgainstConcurrentOverflowAtomically() async {
 }
 
 @Test("a selected loss window is detached before later overflow can change its interval")
-func containmentSelectedLossWindowIsImmutable() async {
+func containmentSelectedLossWindowIsImmutable() async throws {
     let recorder = SlowTransactionRecorder()
+    let fallback = CapturingFallbackLossMarker()
     let times = LockedContainmentClock([1, 2, 3, 4])
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: recorder,
         capacity: 1,
         retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
-        unixNanoseconds: { times.next() }
+        unixNanoseconds: { times.next() },
+        fallbackLossMarker: { marker in fallback.record(marker) }
     )
     buffer.record(containmentRecord("retained"))
     buffer.record(containmentRecord("selected-overflow"))
@@ -511,14 +573,49 @@ func containmentSelectedLossWindowIsImmutable() async {
     await buffer.flush()
 
     let operations = await recorder.operations
-    #expect(operations.count == 2)
+    #expect(operations.count == 1)
     #expect(operations[0].losses.map(\.count) == [1])
     #expect(operations[0].firstObservedAtUnixNanoseconds == 1)
     #expect(operations[0].lastObservedAtUnixNanoseconds == 2)
-    #expect(operations[1].losses.map(\.count) == [1])
-    #expect(operations[1].records.map(\.digest) == ["queued-after-selection"])
-    #expect(operations[1].firstObservedAtUnixNanoseconds == 3)
-    #expect(operations[1].lastObservedAtUnixNanoseconds == 4)
+    let marker = try #require(fallback.markers.first)
+    #expect(fallback.markers.count == 1)
+    #expect(marker.recordCount == 2)
+    #expect(marker.firstObservedAtUnixNanoseconds == 3)
+    #expect(marker.lastObservedAtUnixNanoseconds == 4)
+}
+
+@Test("in-flight overflow is attributed before a one-shot flush returns")
+func containmentInFlightOverflowIsAttributedBeforeReturn() async throws {
+    let recorder = SlowTransactionRecorder()
+    let fallback = CapturingFallbackLossMarker()
+    let times = LockedContainmentClock([1, 2, 3, 4])
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 1,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { times.next() },
+        fallbackLossMarker: { marker in fallback.record(marker) }
+    )
+    buffer.record(containmentRecord("retained"))
+    buffer.record(containmentRecord("selected-overflow"))
+
+    let flushing = Task { await buffer.flush() }
+    await recorder.waitUntilFirstAttempt()
+    buffer.record(containmentRecord("in-flight-record"))
+    buffer.record(containmentRecord("in-flight-overflow"))
+    await recorder.releaseFirstAttempt()
+    await flushing.value
+
+    let operations = await recorder.operations
+    #expect(operations.count == 1)
+    #expect(operations[0].records.map(\.digest) == ["retained"])
+    #expect(operations[0].losses.map(\.count) == [1])
+    let marker = try #require(fallback.markers.first)
+    #expect(fallback.markers.count == 1)
+    #expect(marker.recordCount == 2)
+    #expect(marker.firstObservedAtUnixNanoseconds == 3)
+    #expect(marker.lastObservedAtUnixNanoseconds == 4)
 }
 
 @Test("production commit exhaustion leaves the complete structured loss marker")

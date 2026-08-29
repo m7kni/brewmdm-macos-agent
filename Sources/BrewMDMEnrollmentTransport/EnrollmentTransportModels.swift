@@ -139,6 +139,20 @@ public enum EnrollmentRetryState: Equatable, Sendable, CustomStringConvertible,
   public var debugDescription: String { description }
 }
 
+public enum EnrollmentBlockReason: Equatable, Sendable, CustomStringConvertible,
+  CustomDebugStringConvertible
+{
+  case activeNameConflict
+
+  public var description: String {
+    switch self {
+    case .activeNameConflict: "active-name-conflict"
+    }
+  }
+
+  public var debugDescription: String { description }
+}
+
 public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringConvertible,
   CustomDebugStringConvertible
 {
@@ -146,6 +160,7 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
   case terminal
   case cancelled
   case retryable(EnrollmentRetryState)
+  case blocked(EnrollmentBlockReason)
   case preapprovalOutcomeUnknown
   case concurrentAction
 
@@ -155,6 +170,7 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
     case .terminal: "terminal"
     case .cancelled: "cancelled"
     case .retryable(let state): "retryable-\(state)"
+    case .blocked(let reason): "blocked-\(reason)"
     case .preapprovalOutcomeUnknown: "preapproval-outcome-unknown"
     case .concurrentAction: "concurrent-action"
     }

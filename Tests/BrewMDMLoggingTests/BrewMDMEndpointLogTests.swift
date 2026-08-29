@@ -112,6 +112,10 @@ struct BrewMDMEndpointLogTests {
             (.enrollmentTerminal, "enrollment-terminal"),
             (.enrollmentRetryablePreapproval, "enrollment-retryable-preapproval"),
             (.enrollmentRetryableCompletion, "enrollment-retryable-completion"),
+            (
+                .enrollmentActiveNameConflict,
+                "enrollment-name-conflict-retire-existing-endpoint"
+            ),
             (.enrollmentPreapprovalOutcomeUnknown, "enrollment-preapproval-outcome-unknown"),
             (.enrollmentConcurrentAction, "enrollment-concurrent-action"),
         ]

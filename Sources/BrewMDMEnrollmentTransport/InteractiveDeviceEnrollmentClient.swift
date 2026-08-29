@@ -413,6 +413,13 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       phase = .completionRetryable(claim, replay)
       throw EnrollmentTransportError.retryable(.completion)
     }
+
+    if response.statusCode == 409,
+      let reason = Self.decodeCompletionBlockReason(response.body)
+    {
+      phase = .completionRetryable(claim, replay)
+      throw EnrollmentTransportError.blocked(reason)
+    }
     guard response.statusCode == 200 else {
       phase = .terminal
       throw EnrollmentTransportError.terminal
@@ -552,6 +559,18 @@ private actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
 
   private static func digest(_ data: Data) -> String {
     DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+  }
+
+  private static func decodeCompletionBlockReason(_ data: Data) -> EnrollmentBlockReason? {
+    guard
+      let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      value["error"] as? String == "enrollment-blocked",
+      value["reason"] as? String == "active-name-conflict",
+      value["retryable"] as? Bool == true
+    else {
+      return nil
+    }
+    return .activeNameConflict
   }
 
   private static func isCanonicalIdempotencyKey(_ value: String) -> Bool {

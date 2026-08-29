@@ -4,12 +4,15 @@ Containment writes its ordinary local diagnostic log before endpoint streaming. 
 containment result is known, endpoint streaming gets the named limits
 `maximumFlushAttempts = 3` and `maximumFlushDuration = 250 ms`. Endpoint streaming cannot delay
 stdout, stderr, or the containment exit status beyond that budget.
+Each nonblocking recorder-construction failure consumes one of those attempts and is retried only
+while the wall-clock budget remains. A transient outbox lock refusal therefore does not become a
+permanently nil recorder.
 
-The endpoint buffer holds at most `EndpointLogStreamLimitsV1.batchRecords` records (currently 128).
+The endpoint buffer holds at most `EndpointLogStreamLimitsV1.batchRecords` records (currently 1,000).
 That is the worst-case number of retained records that a permanently failed flush can discard.
 Arrivals beyond that retained-record bound are not retained as records: their exact cardinality is
 accumulated by severity in non-overlapping windows of at most 250 ms and included in the
-corresponding loss representation. Thus criterion #3's explicit bound is at most 128 retained
+corresponding loss representation. Thus criterion #3's explicit bound is at most 1,000 retained
 records per operation, with overflow cardinality reported separately, over a worst-case
 persistence-uncertainty and per-operation observation interval of 250 ms. The buffer splits retained
 records and same-severity overflow at that interval before it makes an operation, rather than
@@ -40,7 +43,7 @@ The pre-admission paths are separate from that admitted-operation contract:
    not silent loss.
 3. Lock refusal uses the existing bounded lock-contention retry. If that retry is exhausted before
    admission, the residual loss is accepted as unattributable. It is nevertheless bounded by the
-   criterion #3 worst-case bound: at most 128 retained records per operation, with any overflow
+   criterion #3 worst-case bound: at most 1,000 retained records per operation, with any overflow
    cardinality represented separately, over at most 250 ms.
 
 Every discard path makes one best-effort structured marker attempt through the
@@ -62,5 +65,7 @@ independent of the outbox. Device log streaming can be enabled afterward to inve
 Concurrent arrivals do not expand retained memory while a flush is in progress. They remain in the
 bounded buffer when space exists; otherwise their severity and exact count are added to the next
 loss operation. Buffered record order is stable. Anything that cannot retain that order is emitted
-as loss rather than silently reordered. A one-shot flush does not recursively drain later arrivals;
-they remain bounded for the next flush.
+as loss rather than silently reordered. Before a one-shot flush returns, it seals admission and
+turns every in-flight remainder into a best-effort structured loss marker. Later arrivals receive
+their own marker immediately, so no mutable overflow window remains only in memory for process exit
+to erase.

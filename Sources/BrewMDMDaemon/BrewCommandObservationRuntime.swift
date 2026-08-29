@@ -218,30 +218,36 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
   package typealias Sleeper = @Sendable (Duration) async throws -> Void
   package typealias Reporter = @Sendable (BrewCommandUserOriginStatus) async throws -> BrewCommandUserOriginReportOutcome?
   package typealias ReceiverFactory = @Sendable () -> BrewCommandObservationReceiver?
+  package typealias RuntimeSurfaceDeclineReporter = @Sendable (BrewCommandUserOriginStatus) -> Void
 
   private let receivers: BrewCommandObservationReceiverState
   private let recorder: BrewCommandTelemetryRecorder
   private let baseStatus: BrewCommandUserOriginStatus
   private let report: Reporter
   private let sleep: Sleeper
+  private let reportRuntimeSurfaceDecline: RuntimeSurfaceDeclineReporter
 
   package init(
     makeReceiver: @escaping ReceiverFactory,
     recorder: BrewCommandTelemetryRecorder,
     status: BrewCommandUserOriginStatus,
     report: @escaping Reporter,
-    sleep: @escaping Sleeper = { try await Task.sleep(for: $0) }
+    sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
+    reportRuntimeSurfaceDecline: @escaping RuntimeSurfaceDeclineReporter = { _ in }
   ) {
     receivers = BrewCommandObservationReceiverState(makeReceiver: makeReceiver)
     self.recorder = recorder
     baseStatus = status
     self.report = report
     self.sleep = sleep
+    self.reportRuntimeSurfaceDecline = reportRuntimeSurfaceDecline
   }
 
   package func run() async {
     if baseStatus == .available {
       _ = await receivers.bindIfNeeded()
+    } else {
+      reportRuntimeSurfaceDecline(baseStatus)
     }
     await withTaskGroup(of: Void.self) { group in
       group.addTask { [receivers, recorder, sleep] in

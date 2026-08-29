@@ -3,11 +3,11 @@ id: BMA-0069
 title: >-
   An endpoint with no assigned policy never converges, so it never creates its
   observation socket
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-29 08:53'
+updated_date: '2026-08-29 17:26'
 labels:
   - bug
   - daemon
@@ -54,6 +54,8 @@ Consequence for other work, recorded so it is not re-derived: this blocks BMA-00
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 77 Lane A: decide the no-policy steady-state contract from current API and daemon semantics, record the reasoning, add a failing regression, implement the narrowest contract-consistent agent/API behavior, and run focused checks. Root owns tracker finalization, commits, CI, and any live host proof.
+
+Wave 79 live-failure repair: retain the converged no-policy decision, remove any downstream policy-existence gate on runtime surfaces, emit an explicit decline or degraded signal if a runtime surface is not started, add fail-first startup coverage, then root proves a freshly enrolled policy-less macos27 after installing the authorised package.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

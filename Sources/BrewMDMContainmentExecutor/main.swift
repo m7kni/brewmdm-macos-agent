@@ -18,14 +18,20 @@ private struct SystemInventoryClock: HomebrewInventoryClock {
 @main
 enum BrewMDMContainmentExecutorMain {
     static func main() async {
-        let recorder = await endpointLogRecorder()
         let logger = ContainmentEndpointLogBuffer(
             base: DarwinDiagnosticsLevelLogger(
                 component: .containment,
                 base: BrewMDMSystemEndpointLogger(),
                 now: currentUnixSeconds
             ),
-            recorder: recorder
+            recorder: nil,
+            recorderFactory: {
+                try EndpointLogStreamOutbox.makeRecorder(
+                    location: BrewMDMEndpointLogStreamStore.location,
+                    now: currentUnixSeconds,
+                    unixNanoseconds: currentUnixNanoseconds
+                )
+            }
         )
         logger.record(BrewMDMEndpointLogRecord(
             component: .containment,
@@ -45,19 +51,6 @@ enum BrewMDMContainmentExecutorMain {
             await logger.flush()
             FileHandle.standardError.write(Data("containment-unavailable\n".utf8))
             exit(EX_UNAVAILABLE)
-        }
-    }
-
-    private static func endpointLogRecorder() async -> (any EndpointLogStreamRecording)? {
-        do {
-            return try EndpointLogStreamOutbox.makeRecorder(
-                location: BrewMDMEndpointLogStreamStore.location,
-                now: currentUnixSeconds,
-                unixNanoseconds: currentUnixNanoseconds
-            )
-        } catch {
-            // Local recording is optional and cannot alter containment.
-            return nil
         }
     }
 

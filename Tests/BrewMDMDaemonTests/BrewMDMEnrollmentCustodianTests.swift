@@ -70,6 +70,49 @@ struct BrewMDMEnrollmentCustodianTests {
         )))
     }
 
+    @Test("an active-name enrollment block logs its remedy and exponentially backs off")
+    func backsOffActiveNameEnrollmentBlock() async throws {
+        let pending = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .failure(EnrollmentTransportError.blocked(.activeNameConflict)),
+                .success(try issuedResult()),
+            ]
+        )
+        let starter = EnrollmentStarterFixture([pending])
+        let logger = EndpointLogRecorder()
+        let sleeps = Mutex<[UInt64]>([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 1)
+        #expect(pending.completionCount == 8)
+        #expect(sleeps.withLock { $0 } == [30, 60, 120, 240, 480, 600, 600])
+        #expect(logger.records.filter {
+            $0.cause == .enrollmentActiveNameConflict
+        }.count == 7)
+        #expect(logger.records.contains {
+            $0.message
+                == "event=enrollment-refused cause=enrollment-name-conflict-retire-existing-endpoint"
+        })
+    }
+
     @Test("authenticated enrollment preserves legacy v2 and establishes v4 authority")
     func reenrollsLegacyV2IntoV4() async throws {
         let legacyFixture = try LegacyV2EnrollmentDirectoryFixture()
@@ -144,6 +187,10 @@ struct BrewMDMEnrollmentCustodianTests {
             (
                 EnrollmentTransportError.retryable(.completion),
                 BrewMDMEndpointLogCause.enrollmentRetryableCompletion
+            ),
+            (
+                EnrollmentTransportError.blocked(.activeNameConflict),
+                BrewMDMEndpointLogCause.enrollmentActiveNameConflict
             ),
             (
                 EnrollmentTransportError.preapprovalOutcomeUnknown,

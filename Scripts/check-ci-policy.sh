@@ -63,8 +63,11 @@ test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(grep -Fxc "          just --version | grep -Fx 'just 1.58.0'" "$workflow")" -eq 3 || fail
-test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc "          actionlint -version | grep -Fx '1.7.12'")" -eq 1 || fail
+test "$(grep -Fxc "          just --version | grep -Fx 'just 1.58.0'" "$workflow")" -eq 2 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          just_have="$(just --version)"')" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          if [ "${just_have}" != "just 1.58.0" ]; then')" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          actionlint_have="$(actionlint -version | head -1)"')" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          if [ "${actionlint_have}" != "v1.7.11" ]; then')" -eq 1 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail

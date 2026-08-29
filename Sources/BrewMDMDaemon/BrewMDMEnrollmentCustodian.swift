@@ -804,10 +804,22 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 continue
             }
 
+            var blockedCompletionFailures = 0
             while true {
                 let result: EnrollmentResult
                 do {
                     result = try await pending.complete()
+                } catch let error as EnrollmentTransportError
+                    where error == .blocked(.activeNameConflict)
+                {
+                    blockedCompletionFailures += 1
+                    logger.record(.init(
+                        component: .daemon,
+                        event: .enrollmentRefused,
+                        cause: Self.logCause(error)
+                    ))
+                    try await blockedEnrollmentRetryDelay(blockedCompletionFailures)
+                    continue
                 } catch let error as EnrollmentTransportError
                     where error == .retryable(.completion)
                 {
@@ -948,6 +960,12 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         ))
     }
 
+    private func blockedEnrollmentRetryDelay(_ failureOrdinal: Int) async throws {
+        let delays: [UInt64] = [30, 60, 120, 240, 480, 600]
+        let index = min(max(failureOrdinal - 1, 0), delays.count - 1)
+        try await sleep(delays[index])
+    }
+
     private func mintSession(
         binding: BrewMDMEnrollmentBinding,
         signingKey: any DeviceIdentitySigningKey
@@ -1019,6 +1037,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             case .cancelled: .cancelled
             case .retryable(.preapproval): .enrollmentRetryablePreapproval
             case .retryable(.completion): .enrollmentRetryableCompletion
+            case .blocked(.activeNameConflict): .enrollmentActiveNameConflict
             case .preapprovalOutcomeUnknown: .enrollmentPreapprovalOutcomeUnknown
             case .concurrentAction: .enrollmentConcurrentAction
             }

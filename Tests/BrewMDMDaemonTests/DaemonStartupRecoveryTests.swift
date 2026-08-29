@@ -52,6 +52,21 @@ struct DaemonStartupRecoveryTests {
     #expect(RuntimeStartupHealth.runtimeStarted.snapshot.state == .enrolled)
   }
 
+  @Test("a deliberate command-observation decline names its fixed handoff remedy")
+  func commandObservationRuntimeDeclineIsActionable() {
+    #expect(
+      CommandObservationRuntimeStartup.declineMessage(for: .shimInvalid)
+        == "event=command-observation-runtime-declined status=shim-invalid remedy=repair-command-observation-handoff"
+    )
+  }
+
+  @Test("an empty desired state reaches daemon runtime startup")
+  func emptyDesiredStateReachesRuntimeStartup() {
+    #expect(
+      DaemonRuntimeSurfaceStartup(.converged(policyAssigned: false)) == .start(policyAssigned: false)
+    )
+  }
+
   @Test("a terminal policy status survives until the next retry")
   func preservesSpecificTerminalStatus() async {
     let probe = StartupRecoveryProbe(outcomes: [.preservedFailure])

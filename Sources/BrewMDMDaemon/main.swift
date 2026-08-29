@@ -13,6 +13,7 @@ import BrewMDMXPC
 import Darwin
 import Dispatch
 import Foundation
+import os
 
 private struct SystemHomebrewInventoryClock: HomebrewInventoryClock {
   func now() async -> Date { Date() }
@@ -28,6 +29,27 @@ enum RuntimeStartupHealth: Equatable, Sendable {
       BrewMDMDaemonStatusSnapshot(state: .failedClosed)
     case .runtimeStarted:
       BrewMDMDaemonStatusSnapshot(state: .enrolled)
+    }
+  }
+}
+
+enum CommandObservationRuntimeStartup {
+  static func declineMessage(for status: BrewCommandUserOriginStatus) -> String {
+    precondition(status != .available)
+    return "event=command-observation-runtime-declined status=\(status.rawValue) remedy=repair-command-observation-handoff"
+  }
+}
+
+enum DaemonRuntimeSurfaceStartup: Equatable, Sendable {
+  case start(policyAssigned: Bool)
+  case retry
+
+  init(_ outcome: BrewMDMDaemonPolicyConvergenceOutcome) {
+    switch outcome {
+    case .converged(let policyAssigned):
+      self = .start(policyAssigned: policyAssigned)
+    case .notConverging, .cancelled:
+      self = .retry
     }
   }
 }
@@ -239,7 +261,7 @@ Task {
             return .terminalFailure(.policyTrustUnavailable)
           }
         }
-        guard case .converged(let policyAssigned) = convergenceOutcome else {
+        guard case .start(let policyAssigned) = DaemonRuntimeSurfaceStartup(convergenceOutcome) else {
           throw DaemonStartupRecoveryError.policyDidNotConverge
         }
         try statusStore.recordCheckIn(at: currentUnixSeconds())
@@ -366,7 +388,13 @@ Task {
       },
       recorder: userOriginRecorder,
       status: userOriginStatus,
-      report: { status in await userOriginReporter.reportBestEffort(status: status) }
+      report: { status in await userOriginReporter.reportBestEffort(status: status) },
+      reportRuntimeSurfaceDecline: { status in
+        Logger(
+          subsystem: BrewMDMSystemEndpointLogger.subsystem,
+          category: BrewMDMEndpointLogComponent.daemon.rawValue
+        ).error("\(CommandObservationRuntimeStartup.declineMessage(for: status), privacy: .public)")
+      }
     ).run()
   }
   await inventoryChangeMonitor.publishStartupInventory()

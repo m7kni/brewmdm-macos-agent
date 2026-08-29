@@ -224,6 +224,7 @@ struct EnrollmentTransportModelsTests {
       .cancelled,
       .retryable(.preapproval),
       .retryable(.completion),
+      .blocked(.activeNameConflict),
       .preapprovalOutcomeUnknown,
       .concurrentAction,
     ]
@@ -234,12 +235,14 @@ struct EnrollmentTransportModelsTests {
       "cancelled",
       "retryable-preapproval",
       "retryable-completion",
+      "blocked-active-name-conflict",
       "preapproval-outcome-unknown",
       "concurrent-action",
     ])
     #expect(errors.map(String.init(reflecting:)) == errors.map(String.init(describing:)))
     #expect(String(describing: EnrollmentRetryState.preapproval) == "preapproval")
     #expect(String(reflecting: EnrollmentRetryState.completion) == "completion")
+    #expect(String(describing: EnrollmentBlockReason.activeNameConflict) == "active-name-conflict")
   }
 
   @Test("JSON preflight rejects excessive nesting and aggregate nodes before decoding")

@@ -105,6 +105,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case enrollmentTerminal
     case enrollmentRetryablePreapproval
     case enrollmentRetryableCompletion
+    case enrollmentActiveNameConflict
     case enrollmentPreapprovalOutcomeUnknown
     case enrollmentConcurrentAction
     case sessionUnavailable
@@ -190,6 +191,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .enrollmentTerminal: "enrollment-terminal"
         case .enrollmentRetryablePreapproval: "enrollment-retryable-preapproval"
         case .enrollmentRetryableCompletion: "enrollment-retryable-completion"
+        case .enrollmentActiveNameConflict: "enrollment-name-conflict-retire-existing-endpoint"
         case .enrollmentPreapprovalOutcomeUnknown: "enrollment-preapproval-outcome-unknown"
         case .enrollmentConcurrentAction: "enrollment-concurrent-action"
         case .sessionUnavailable: "session-unavailable"

@@ -300,6 +300,7 @@ struct BrewCommandObservationReceiverTests {
   @Test("unavailable lifecycle status reports without binding a receiver")
   func unavailableLifecycleStatusDoesNotBind() async {
     let state = RuntimeState()
+    let declined = RuntimeSurfaceDeclineState()
     let runtime = BrewCommandObservationRuntime(
       makeReceiver: {
         state.markClosed()
@@ -313,7 +314,8 @@ struct BrewCommandObservationReceiverTests {
         state.record(status: status)
         return nil
       },
-      sleep: { _ in try await Task.sleep(for: .milliseconds(2)) }
+      sleep: { _ in try await Task.sleep(for: .milliseconds(2)) },
+      reportRuntimeSurfaceDecline: { status in declined.record(status) }
     )
 
     let task = Task { await runtime.run() }
@@ -323,6 +325,7 @@ struct BrewCommandObservationReceiverTests {
 
     #expect(!state.didClose)
     #expect(state.statuses.contains(.externalManagerPresent))
+    #expect(declined.statuses == [.externalManagerPresent])
   }
 
   @Test("cancellation removes the fixed receiver socket")
@@ -451,6 +454,21 @@ private final class DatagramSequence: @unchecked Sendable {
   var remaining: Int {
     lock.lock(); defer { lock.unlock() }
     return datagrams.count
+  }
+}
+
+private final class RuntimeSurfaceDeclineState: @unchecked Sendable {
+  private let lock = NSLock()
+  private var recordedStatuses: [BrewCommandUserOriginStatus] = []
+
+  func record(_ status: BrewCommandUserOriginStatus) {
+    lock.lock(); defer { lock.unlock() }
+    recordedStatuses.append(status)
+  }
+
+  var statuses: [BrewCommandUserOriginStatus] {
+    lock.lock(); defer { lock.unlock() }
+    return recordedStatuses
   }
 }
 

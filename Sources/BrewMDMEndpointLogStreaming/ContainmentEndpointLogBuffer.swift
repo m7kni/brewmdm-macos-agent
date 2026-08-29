@@ -33,7 +33,8 @@ package struct ContainmentEndpointLogRetryPolicy: Sendable {
 }
 
 /// Containment records locally first. Endpoint persistence gets three attempts
-/// and at most 250 ms after the result is computed. The durable recorder
+/// and at most 250 ms after the result is computed. A nonblocking durable
+/// recorder-construction failure consumes one of those attempts. The durable recorder
 /// installs the operation's structured discard marker before attempting to
 /// replace it with records, so an abandoned or one-shot-exit operation loses
 /// at most `capacity` buffered records over this 250 ms interval. Overflow is
@@ -95,7 +96,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
 
     private let lock = NSLock()
     private let base: any BrewMDMEndpointLogging
-    private let recorder: (any EndpointLogStreamRecording)?
+    private var recorder: (any EndpointLogStreamRecording)?
+    private let recorderFactory: (@Sendable () throws -> any EndpointLogStreamRecording)?
     private let capacity: Int
     private let retryPolicy: ContainmentEndpointLogRetryPolicy
     private let unixNanoseconds: @Sendable () -> UInt64
@@ -107,10 +109,13 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     private var lossExemplars: [BrewMDMEndpointLogRecord?] = [nil, nil, nil]
     private var lossWindows: [[LossWindow]] = [[], [], []]
     private var flushInProgress = false
+    private var flushSessionActive = false
+    private var acceptsRecords = true
 
     package init(
         base: any BrewMDMEndpointLogging,
         recorder: (any EndpointLogStreamRecording)?,
+        recorderFactory: (@Sendable () throws -> any EndpointLogStreamRecording)? = nil,
         capacity: Int = EndpointLogStreamLimitsV1.batchRecords,
         retryPolicy: ContainmentEndpointLogRetryPolicy = .production,
         unixNanoseconds: @escaping @Sendable () -> UInt64 = {
@@ -122,6 +127,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         precondition(retryPolicy.maximumAttempts > 0)
         self.base = base
         self.recorder = recorder
+        self.recorderFactory = recorderFactory
         self.capacity = capacity
         self.retryPolicy = retryPolicy
         self.unixNanoseconds = unixNanoseconds
@@ -131,7 +137,10 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     package func record(_ record: BrewMDMEndpointLogRecord) {
         base.record(record)
         let observedAt = unixNanoseconds()
-        lock.withLock {
+        let discardedAfterSeal = lock.withLock { () -> ContainmentEndpointLogDiscardMarker? in
+            guard acceptsRecords else {
+                return Self.discardMarker(for: record, observedAtUnixNanoseconds: observedAt)
+            }
             guard pending.count < capacity else {
                 let index = Self.lossIndex(record.level)
                 lossExemplars[index] = lossExemplars[index] ?? record
@@ -153,19 +162,23 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                         lastObservedAtUnixNanoseconds: observedAt
                     ))
                 }
-                return
+                return nil
             }
             pending.append(.init(record: record, observedAtUnixNanoseconds: observedAt))
+            return nil
         }
+        if let discardedAfterSeal { fallbackLossMarker(discardedAfterSeal) }
     }
 
     package func flush() async {
+        guard beginFlushSession() else { return }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: retryPolicy.wallClockBudget)
         var cutoff: UInt64?
         while let work = beginFlush(cutoff: &cutoff) {
             await flush(work, deadline: deadline)
         }
+        discardInFlightTail()
     }
 
     private func flush(_ work: FlushWork, deadline: ContinuousClock.Instant) async {
@@ -288,7 +301,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         _ operation: ContainmentEndpointLogOperation,
         timeout: Duration
     ) async -> AttemptResult {
-        guard let recorder else {
+        guard let recorder = recorderForAttempt() else {
             return .failed
         }
         let (events, continuation) = AsyncStream<AttemptResult>.makeStream()
@@ -331,6 +344,52 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         lock.withLock {
             flushInProgress = false
         }
+    }
+
+    private func beginFlushSession() -> Bool {
+        lock.withLock {
+            guard !flushSessionActive,
+                  !pending.isEmpty || lossWindows.contains(where: { !$0.isEmpty })
+            else { return false }
+            flushSessionActive = true
+            return true
+        }
+    }
+
+    /// A containment executor has no owner after its one-shot flush returns.
+    /// Freeze later arrivals into best-effort loss markers rather than leaving
+    /// a mutable overflow window in memory for process exit to erase.
+    private func discardInFlightTail() {
+        lock.withLock { acceptsRecords = false }
+        var cutoff: UInt64?
+        while let work = beginFlush(cutoff: &cutoff) {
+            fallbackLossMarker(work.operation.discardMarker)
+            finish()
+        }
+        lock.withLock { flushSessionActive = false }
+    }
+
+    private func recorderForAttempt() -> (any EndpointLogStreamRecording)? {
+        if let recorder = lock.withLock({ recorder }) { return recorder }
+        guard let recorderFactory, let constructed = try? recorderFactory() else { return nil }
+        return lock.withLock {
+            if let recorder { return recorder }
+            recorder = constructed
+            return constructed
+        }
+    }
+
+    private static func discardMarker(
+        for record: BrewMDMEndpointLogRecord,
+        observedAtUnixNanoseconds: UInt64
+    ) -> ContainmentEndpointLogDiscardMarker {
+        ContainmentEndpointLogOperation(
+            id: UUID(),
+            records: [record],
+            losses: [],
+            firstObservedAtUnixNanoseconds: observedAtUnixNanoseconds,
+            lastObservedAtUnixNanoseconds: observedAtUnixNanoseconds
+        ).discardMarker
     }
 
     private static func lossIndex(_ level: BrewMDMEndpointLogLevel) -> Int {
