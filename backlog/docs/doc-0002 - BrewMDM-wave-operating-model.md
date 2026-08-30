@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-30 10:38'
+updated_date: '2026-08-30 18:01'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `26a8e5b`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `5389dc2`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -1127,7 +1127,7 @@ Without that line he answers in prose and something gets missed. **A decision yo
 yourself is not a decision needed from him** — padding the block with choices the goal's design
 authority already covered makes the two real ones harder to find.
 
-### Two report rules that exist because reports got them wrong
+### Three report rules that exist because reports got them wrong
 
 - **Enumerate side effects by counting, not by recalling.** A run reports what it *meant* to create
   and silently omits what it actually created. One run reported two enrolled devices; the database
@@ -1136,3 +1136,16 @@ authority already covered makes the two real ones harder to find.
   six commits had failed during that wave. Nothing was hidden deliberately and everything was fixed
   forward within minutes — but the operator finished reading believing something false, and had to
   re-derive the truth himself. State the full set and let its size speak for itself.
+- **Cite a revision by the commit that carries the contract, never by the head at report time.** Wave
+  81 told BMC-0141 that protocol `ee8c1bf` "contains the canonical v3 assignment and P-256 signed
+  application-receipt path". It contains neither — it is BMP-0024's dependency-policy diagnostics fix
+  and touches no schema. The contract is in `16a4bfb`, which both consumers were already correctly
+  pinned to, with no protocol contract change between it and head. The report reached for whatever
+  protocol head was when it wrote the sentence.
+
+  This fails in the expensive direction. A citation that points at a *missing* commit fails loudly;
+  one that points at a real but unrelated commit reads as authoritative, and the next wave opens it,
+  finds no schema, and concludes the contract was never cut — then re-cuts a revision that already
+  exists and repins away from a pin that was already correct. Before writing "revision X contains Y",
+  run `git show --stat X` and see Y in the file list. If a repin is claimed, prove it from the
+  consumer's own pin (`go.mod`, `Package.swift`, `Package.resolved`), not from the protocol log.
