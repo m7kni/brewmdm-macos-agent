@@ -4,7 +4,7 @@ title: Add installed-host conformance for the service-owned durable root
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 01:15'
+updated_date: '2026-08-30 14:03'
 labels: []
 dependencies: []
 priority: high
@@ -53,6 +53,8 @@ The build-infrastructure blocker upstream of this task is diagnosed and tracked 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 
 Wave 80 Release A installed-host sample proves AC1: /private/var/db/brewmdm is a real directory, not a symlink, owned 502:702 mode 0700, matching the running daemon identity. Existing top-level managed records and locks sampled as regular 502:702 mode 0600 files, but absence of other stores is not exercise proof. AC2 through AC4 remain unproven because the installed conformance probe and controlled corruption were not run. Resume with the production-root conformance probe plus reversible ownership and mode corruption with exact restoration.
+
+Wave 81 did not run the production-default durable-store probe or controlled metadata corruption after the lifecycle prerequisite failed. Existing point-in-time metadata was not promoted into transition proof. AC1 remains the only checked criterion; AC2 through AC4 remain open pending a signed installed probe that invokes every default store, rejects root overrides and restores reversible corruption.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 01:15'
+updated_date: '2026-08-30 14:03'
 labels: []
 dependencies: []
 priority: high
@@ -55,6 +55,8 @@ The build-infrastructure blocker upstream of this task is diagnosed and tracked 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 
 Wave 80 Release A installed-host sample found /opt/homebrew inode 168171 owned 502:702; bin/brew and Library retained type and ownership, representative /opt/homebrew/bin/hello remained a symlink, and native /opt/homebrew/bin/brew --version succeeded as the brewmdm account from its service home with Homebrew 6.0.17. This is current applied-state evidence only. No task-specific pre-mutation snapshot, every-entry journal comparison, or post-restoration invocation was retained, so no AC is checked. Resume with a controlled reversible ownership journal run capturing before, apply and restore identities plus native brew execution at both points.
+
+Wave 81 did not begin the ownership-migration transition because the prerequisite lifecycle uninstall stopped at service-account-removal/readbackFailed. The pre-state and final /opt/homebrew metadata digest matched exactly after recovery, but that is restoration evidence only, not inspect/apply/readback/restore proof. All four criteria remain open. Resume only after the uninstall readback failure is repaired, then run the full ATTR_VOL_UUID plus inode journal and native brew checks on both sides.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

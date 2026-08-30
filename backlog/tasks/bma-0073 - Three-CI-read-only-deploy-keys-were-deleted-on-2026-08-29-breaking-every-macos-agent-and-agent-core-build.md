@@ -3,10 +3,10 @@ id: BMA-0073
 title: >-
   Three CI read-only deploy keys were deleted on 2026-08-29, breaking every
   macos-agent and agent-core build
-status: In Progress
+status: Parked
 assignee: []
 created_date: '2026-08-29 19:09'
-updated_date: '2026-08-29 21:33'
+updated_date: '2026-08-30 14:37'
 labels: []
 dependencies: []
 ordinal: 80000
@@ -60,4 +60,6 @@ Two side findings from the same runs. The Policy checks job now passes, so the s
 AC1, AC2 and AC3 are satisfied. AC4 is the remaining work.
 
 Wave 80 AC4 implementation boundary. A source-only preflight using github.token was built and its policy tests passed, but it was not landed because the consumer repository token cannot enumerate deploy keys on sibling private target repositories. The required target-side checks need a short-lived GitHub App installation token carrying Administration read on brewmdm-protocol and brewmdm-agent-core. No matching OpenBao broker permission set, ACL policy, or repository-bound JWT role exists, and the current OpenBao session cannot provision one. The unworkable github.token patch was removed. Resume by provisioning and read-back-verifying that narrowly scoped broker consumer for main/self-hosted release-package.yml, then use broker-token before the first private checkout and prove all three read-only consumer pairings through filtered gh api metadata without logging key material. Until that external authority exists, AC4 remains open; AC1-AC3 stay proven.
+
+Wave 81 parked boundary, 2026-08-30. The release workflow now mints a target-scoped broker token and verifies all three read-only deploy-key registrations before any private checkout. Local policy and workflow validation passed; CodeRabbit returned zero findings; exact-head CI 33316731674 at da6464f46d2514a1d73eb47e80f5ab9e52012da7 succeeded in all eight jobs. The single authorised test dispatch 33317296581 used version 0.3.48-wave81.7e625ac, agent window 0.3.38 through 0.3.48, macOS window 26.0 through 27.9, beta, rollback floor 400, test variant. OpenBao reachability passed, but Mint deploy-key preflight token failed with auth/gha/login returned HTTP 400. The registration check, every checkout, repository gate, signing, notarisation and upload were skipped; the run has zero artifacts and spent no rollback floor. AC4 remains unticked because the broker preflight did not work. Resume with a fresh OpenBao administrator session by running Scripts/onboard-release-deploy-key-preflight-broker.sh, read back the permission set, policy and JWT role, then dispatch a newly authorised test build and require the three filtered gh api registration checks to pass before checkout.
 <!-- SECTION:NOTES:END -->

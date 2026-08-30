@@ -4,7 +4,7 @@ title: Add real-root conformance for installer provenance and endpoint-apply sta
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 01:15'
+updated_date: '2026-08-30 14:03'
 labels: []
 dependencies: []
 priority: high
@@ -57,6 +57,8 @@ The build-infrastructure blocker upstream of this task is diagnosed and tracked 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 
 Wave 80 Release A installed-host sample proves AC1: /private/var/db/brewmdm-installer is a real root:wheel mode 0700 directory after the unmodified package lifecycle. Existing install-state and lock records were regular root:wheel mode 0600 files. Rollback-floor and apply-attempt records were absent and were not reversibly exercised; controlled corruption and task-specific fixture restoration were not run. AC2 through AC4 remain unproven. Resume with root-run reversible install-state, rollback-floor and apply-attempt fixtures plus owner and mode corruption/restoration.
+
+Wave 81 did not run reversible install-state, rollback-floor and apply-attempt fixtures or owner/mode corruption after the lifecycle prerequisite failed. AC1 remains the only checked criterion. AC2 through AC4 require a root-only installed probe exercising every default store with byte, inode and metadata restoration.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

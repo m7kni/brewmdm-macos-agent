@@ -4,7 +4,7 @@ title: Prove the fixed service-account home lifecycle on a disposable installed 
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 01:15'
+updated_date: '2026-08-30 14:03'
 labels: []
 dependencies: []
 priority: high
@@ -53,6 +53,8 @@ The build-infrastructure blocker upstream of this task is diagnosed and tracked 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 
 Wave 80 Release A installed-host sample on macos27 at 2026-08-30T01:12:57Z. Package uk.brewmdm.agent.test version 0.3.47-wave80.c3e8031-test came from exact SHA c3e8031e3ad0c7813cc2089f22bb3f3bed9fa9f2 and successful release run 33284123707. /var/db/brewmdm and /private/var/db/brewmdm resolved to the same inode 1087397, uid 502 gid 702, mode 0700; the hidden service account is uid 502 gid 702, home /var/db/brewmdm, shell /usr/bin/false. The endpoint is enrolled and PID 62660 owns the real command-observation socket. AC2 and AC4 are proven. AC1 and AC3 remain unproven because this lane did not retain the complete fresh-install transition or exact pathname/inode absence across uninstall. Resume with a deliberately instrumented uninstall/reinstall capture of the pre-state, absence state, and recreated inode rather than inferring it from the final host.
+
+Wave 81 instrumented lifecycle attempt on macos27. Pre-state was captured, but supported uninstall failed at stage=service-account-removal with error=readbackFailed before an absence transition could be proven. Recovery reinstalled the exact prior 0.3.47-wave80.c3e8031-test package, re-enrolled as endpoint 575930bb-acd2-4034-af68-9737589ff3a2, restored the service-home inode 1105998 and exact /opt/homebrew metadata digest, and proved the command-observation listener with sudo lsof -U. No new criterion is checked: AC1 and AC3 require a successful uninstall absence transition, not the recovered final state.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
