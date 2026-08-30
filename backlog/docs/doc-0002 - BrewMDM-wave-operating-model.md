@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-29 19:18'
+updated_date: '2026-08-30 08:03'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `a785710`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `e64126a`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -72,8 +72,15 @@ repin the old SHA will still return two hits. It cannot be shortened to a prefix
 task markdown is forbidden — the section boundaries are HTML-comment markers, breaking one silently
 drops the section, and there is no repair command.
 
-So for `macos-agent` the acceptance is now: **the old SHA returns exactly the two BMA-0059 hits and
-nothing else, and the new SHA's count is 42.** Confirm the residue is those two lines before calling a
+**`control-plane` has the same offset**, two full old-revision hits in
+`backlog/tasks/bmc-0095 - Upgrade-safety-policy-…md`. Neither is a pin; both are historical prose.
+
+So the acceptance is: **the old SHA returns exactly those task-file hits and nothing else.** In
+`macos-agent` that is the two in BMA-0059 with the new SHA at 42 across 14 files; in `control-plane`
+it is the two in BMC-0095, with the new SHA at 11 full hits in `.github/workflows/ci.yml` and 3
+12-character pseudo-versions across `go.mod` and `go.sum`. **Verified end to end on 2026-08-30**:
+wave 80's revision-80 repin hit those numbers exactly on both consumers, so the corrected acceptance
+is not theoretical. Confirm the residue is those two lines before calling a
 repin complete, and do not "fix" BMA-0059 by rewriting its file. The counting rules are unchanged and
 still load-bearing — `--hidden` (21 of the pins are in `.github/`), `-i`, and `-io … | wc -l` never
 `-c`, because `BMA-0059` and two test files each carry the revision twice on one line.
@@ -540,7 +547,7 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   without noticing you were going to is what costs a wave.
   **The corollary is the half wave 75 missed: when the digests MATCH, the deploy carries no
   drop and no schema data loss.** It is still an ordinary deploy — reconcile it, then run
-  `make verify ENV=stage` and re-check the endpoint rows, because plenty else can fail. What it
+  `just verify stage` and re-check the endpoint rows, because plenty else can fail. What it
   cannot do is destroy the enrolments. Wave 75 integrated a large control-plane slice, correctly
   recorded that existing stage health did not prove the new source was deployed, and then left it
   undeployed — so six tasks stayed unprovable. Check the digests before deciding *either* way:
@@ -762,10 +769,26 @@ fixing forward looks slow, not when the cause is unclear — exhausted. Revertin
 here, not the safe default, and reaching for it early is how a fixable stage stays broken.
 
 The normal route is the reconcile model in `brewmdm/environments`: edit
-`deploy/control-plane/releases/<env>.env`, commit it, `make deploy ENV=stage`, `make verify
-ENV=stage`. There is deliberately no way to pass a commit on the command line. `make latest` prints
-the newest candidate the registry actually has. **Never build locally and pipe an image over ssh —
-that path is deleted.** **Never hand-edit `/etc/brewmdm/stage/runtime.env`.**
+`deploy/control-plane/releases/<env>.env`, commit it, `just deploy stage`, `just verify stage`.
+**Those are `just` recipes, not `make` targets — corrected 2026-08-30**; the repo completed its
+task-surface migration and `make deploy ENV=stage` no longer exists. `just latest` prints the newest
+candidate the registry actually has, and only a commit CI has published an image for is accepted.
+The release file takes a full 40-character SHA — a short SHA, tag or branch name is refused, because
+the coordinate is pinned to a registry digest. There is deliberately no way to pass a commit on the
+command line. **Never build locally and pipe an image over ssh — that path is deleted.** **Never
+hand-edit `/etc/brewmdm/stage/runtime.env`.**
+
+**`just deploy stage` is a `[confirm]` recipe and `environments/AGENTS.md` forbids `--yes` and
+`JUST_YES=1`.** Without a TTY it refuses with `error: recipe 'apply' was not confirmed` — so a
+harness that cannot answer the prompt can commit the pin and then *cannot* reconcile, which leaves
+the declared and running commits disagreeing and `just verify stage` reporting DRIFT. That is worse
+than not having started, because the repository now claims a state the host does not have. **Confirm
+you can actually satisfy the prompt before you commit the pin**; if you cannot, say so in the report
+with the exact command left to run, and do not leave the drift unmentioned.
+
+**A commit is only deployed if the image label says so.** `just verify stage` compares the pin
+against the running host and is the check that matters; `release.coordinate` has named a commit five
+behind the running container.
 
 **Getting the image onto the host.** CI publishes to GHCR as `main-<7char>`, so building locally is
 usually wasted work — but the fetch script **cannot pull from the staging host**: verified, neither
