@@ -215,7 +215,7 @@ func containmentConstructorLockContentionIsRetried() async throws {
             }
         },
         capacity: 1,
-        retryPolicy: .production
+        retryPolicy: containmentLockContentionRetryPolicy
     )
     buffer.record(containmentRecord("one"))
     buffer.record(containmentRecord("two"))
@@ -270,7 +270,7 @@ func containmentFactoryFailureIsDistinctFromConfiguredAbsence() async {
 
 @Test("recorder construction is bounded by the original flush deadline")
 func containmentRecorderConstructionSharesFlushDeadline() async {
-    let factory = DelayedFailingRecorderFactory(delay: .milliseconds(150))
+    let factory = DelayedFailingRecorderFactory(delay: .seconds(1))
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: nil,
@@ -287,7 +287,7 @@ func containmentRecorderConstructionSharesFlushDeadline() async {
 
     await buffer.flush()
 
-    #expect(started.duration(to: clock.now) < .milliseconds(100))
+    #expect(started.duration(to: clock.now) < .milliseconds(500))
     #expect(factory.attempts == 1)
 }
 

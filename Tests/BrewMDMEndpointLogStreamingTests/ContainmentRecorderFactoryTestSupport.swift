@@ -2,6 +2,15 @@ import Foundation
 
 @testable import BrewMDMEndpointLogStreaming
 
+// Give the test task time to release the real lock after it observes the first
+// factory failure; production's 10 ms delay made that test scheduler-dependent.
+let containmentLockContentionRetryPolicy = ContainmentEndpointLogRetryPolicy.testing(
+    maximumAttempts: 3,
+    wallClockBudget: .seconds(5),
+    attemptTimeout: .seconds(1),
+    retryDelay: .seconds(1)
+)
+
 final class RecorderFactoryAttemptSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var recordedAttempts = 0
