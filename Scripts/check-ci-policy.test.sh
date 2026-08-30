@@ -177,7 +177,7 @@ perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh\n//m; s/\z/\n# decoy r
 expect_failure misplaced-package-skeleton "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 10/$1 5/' "$temporary_root/ci.yml"
+perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 20/$1 5/' "$temporary_root/ci.yml"
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
 cp "$repo_root/justfile" "$temporary_root/justfile"
