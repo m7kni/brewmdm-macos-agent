@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-30 18:05'
+updated_date: '2026-08-30 22:31'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `c621c68`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `8d7b897`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -1173,3 +1173,25 @@ documents it as expected, it is not a stop. If the objective has other criteria 
 the thing that failed, exercise those and report the partial. A lane reporting "none of this was
 provable" when most of it was is a worse outcome than a lane that fails one criterion loudly, because
 the operator plans the next wave around a blocker that does not exist.
+
+## Probe the thing you actually need, not the handshake in front of it
+
+Wave 82 could not deploy: `just latest` reported no published image even though CI had published it
+and `docker manifest inspect` could read it. The report recorded three status codes — two 403s and a
+401 — and filed the blocker. The diagnosis was right, but the shape of the failure is worth keeping,
+because the obvious probe returns success.
+
+The operator token's scopes are `gist, read:org, repo`. There is no `read:packages`. Asking GHCR's
+token endpoint for a pull-scoped bearer with that token returns **200** and issues a real 56-character
+token. GHCR always issues one; it simply grants it no rights. Only fetching the manifest with that
+bearer returns **403**.
+
+So "can this credential reach the registry" answered at the token endpoint is a false green. The same
+shape recurs everywhere in this project: a socket file that is not a listener, a `readyz` that returns
+before a dependency is reachable, an `ON CONFLICT DO NOTHING` that reports success having written
+nothing, a `kubeconform` run that validates nothing and passes.
+
+**Probe the operation the work depends on, with the credential the work will use, and read the body —
+not the handshake, the discovery call, or the presence of a file.** When you report a status code,
+say which request produced it; "403 from GHCR" and "403 fetching the manifest with the issued bearer"
+send the next wave to different places.
