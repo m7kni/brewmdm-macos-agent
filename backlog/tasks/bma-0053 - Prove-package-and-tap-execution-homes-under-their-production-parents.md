@@ -2,9 +2,10 @@
 id: BMA-0053
 title: Prove package and tap execution homes under their production parents
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 18:05'
+updated_date: '2026-08-30 20:21'
 labels: []
 dependencies: []
 priority: high
@@ -30,6 +31,12 @@ Fallback audit found that package and tap execution-home checks use fixed produc
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 82: run both production-default execution-home initializers as brewmdm, prove pre-spawn identity and native brew, verify cleanup including initially absent parent behavior, then prove pathname replacement fails closed and restore.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -63,6 +70,10 @@ Wave 81 reported that its macos27 lifecycle probe 'stopped' at `stage=service-ac
 macos27 currently runs uk.brewmdm.agent.test 0.3.47-wave80.c3e8031-test, which postdates the last service-account readback source change (1aac057, 2026-08-28). The installed bytes are current.
 
 Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need a full fresh install/uninstall/reinstall cycle. Every other open criterion is a read-only probe, a reversible test-record round-trip, or a controlled metadata-corruption-and-restore against the ALREADY INSTALLED agent. Do not park these behind BMA-0073 again; exercise them on the installed host and only stop for a failure whose signature is not the one documented above.
+
+Wave 82 criterion disposition on macos27. AC1, AC2 and AC3 remain unproven because the production-default initializer test never reached discovery on the installed host. Pre/post metadata only confirms package-homes remained the same brewmdm:brewmdm 0700 directory and tap-homes remained absent; point-in-time state is not transition proof. AC4 is also unproven and has a source boundary: the scratch replacement case swaps only the child pathname, not the production parent pathname named by the criterion, and source inspection shows the parent is not revalidated immediately before spawn. Do not claim AC4 from that harness; it needs a production parent-path repair and later release proof.
+
+The exact 23db7b5 scratch harness compiled and listed locally, including native brew and cleanup cases. The macos27 run stopped before discovery through the same four proven infrastructure layers: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macros under Command Line Tools, then missing XCTest and Swift Testing runtime libraries for the transferred bundle. No initializer ran and no execution-home child was created. All temporary source, build, mirror and test-runtime artifacts plus derived service-account SwiftPM caches were removed. The endpoint remained enrolled with its observation listener live. Resume AC1-AC3 with a self-contained installed-host runner; resume AC4 only after repairing and releasing real parent-path revalidation.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

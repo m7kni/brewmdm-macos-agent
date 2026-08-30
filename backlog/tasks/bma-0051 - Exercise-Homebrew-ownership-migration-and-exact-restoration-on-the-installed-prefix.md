@@ -3,10 +3,11 @@ id: BMA-0051
 title: >-
   Exercise Homebrew ownership migration and exact restoration on the installed
   prefix
-status: Parked
-assignee: []
+status: Done
+assignee:
+  - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 18:05'
+updated_date: '2026-08-30 19:33'
 labels: []
 dependencies: []
 priority: high
@@ -22,16 +23,22 @@ Fallback audit found that the production /opt/homebrew ownership migration is te
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Before mutation, record inode, uid, gid and type for /opt/homebrew and representative directory, regular-file and symlink entries without recording content.
-- [ ] #2 The default inspect, apply, readback and restore path changes every journalled entry to the intended brewmdm ownership without identity or type drift, then restores every entry exactly.
-- [ ] #3 Native brew succeeds after apply and again after restoration.
-- [ ] #4 The prefix is left fully restored and the host/run evidence is retained.
+- [x] #1 Before mutation, record inode, uid, gid and type for /opt/homebrew and representative directory, regular-file and symlink entries without recording content.
+- [x] #2 The default inspect, apply, readback and restore path changes every journalled entry to the intended brewmdm ownership without identity or type drift, then restores every entry exactly.
+- [x] #3 Native brew succeeds after apply and again after restoration.
+- [x] #4 The prefix is left fully restored and the host/run evidence is retained.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 82: snapshot production-prefix identities, run the default inspect/apply/readback/restore path on macos27, prove native brew after apply and restore, and verify exact final restoration.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -65,10 +72,14 @@ Wave 81 reported that its macos27 lifecycle probe 'stopped' at `stage=service-ac
 macos27 currently runs uk.brewmdm.agent.test 0.3.47-wave80.c3e8031-test, which postdates the last service-account readback source change (1aac057, 2026-08-28). The installed bytes are current.
 
 Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need a full fresh install/uninstall/reinstall cycle. Every other open criterion is a read-only probe, a reversible test-record round-trip, or a controlled metadata-corruption-and-restore against the ALREADY INSTALLED agent. Do not park these behind BMA-0073 again; exercise them on the installed host and only stop for a failure whose signature is not the one documented above.
+
+Wave 82 complete installed-prefix transition on macos27, package 0.3.47-wave80.c3e8031-test. Before mutation, /opt/homebrew, Library, bin/brew and symlink bin/hello were recorded by device/inode/type/uid/gid/mode without content; representative applied-state ownership was 502:702 and the full sorted non-content metadata manifest digest was 4e8ffd086b6028ae91e8bab3b1b80d9234657ebd3fa63f7d908a3ab9bdb4e461. The supported uninstall ran the default journal restore path: representative entries retained device, inode and type while returning to 501:80, and the full restored-state digest changed to 9fc288a39ef38f4e3822856dd85f6a9c05b5982f0d272d1f73c4badcd2c4a030. Native Homebrew 6.0.17 succeeded as the console owner from a root-created empty disposable HOME, which was removed. Reinstall ran the default inspect/apply/readback path; native Homebrew 6.0.17 succeeded as brewmdm from /var/db/brewmdm, and the final complete metadata digest returned exactly to 4e8ffd086b6028ae91e8bab3b1b80d9234657ebd3fa63f7d908a3ab9bdb4e461. Final package receipt, enrolled status, all doctor checks and the brewmdmd-owned observation listener prove restoration. AC1-AC4 are proven.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 67: Parked unstarted because the BMA-0046 first-host stop kept both lab endpoints unavailable to Phase 2.
+
+Wave 82 proved the complete production-prefix inspect, ownership apply, readback, exact restoration and native Homebrew contract on macos27; all four acceptance criteria are complete.
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -2,9 +2,10 @@
 id: BMA-0052
 title: Add installed-host conformance for the service-owned durable root
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 18:05'
+updated_date: '2026-08-30 20:21'
 labels: []
 dependencies: []
 priority: high
@@ -30,6 +31,12 @@ Fallback audit found that production-default durable stores under /private/var/d
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 82: exercise every production-default durable store with read-only or reversible fixtures, prove the probe rejects root overrides, corrupt metadata under control, verify fail-closed behavior, and restore exactly.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -63,6 +70,10 @@ Wave 81 reported that its macos27 lifecycle probe 'stopped' at `stage=service-ac
 macos27 currently runs uk.brewmdm.agent.test 0.3.47-wave80.c3e8031-test, which postdates the last service-account readback source change (1aac057, 2026-08-28). The installed bytes are current.
 
 Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need a full fresh install/uninstall/reinstall cycle. Every other open criterion is a read-only probe, a reversible test-record round-trip, or a controlled metadata-corruption-and-restore against the ALREADY INSTALLED agent. Do not park these behind BMA-0073 again; exercise them on the installed host and only stop for a failure whose signature is not the one documented above.
+
+Wave 82 criterion disposition on macos27. AC1 remains proven. AC2 is not proven: metadata-only readback found endpoint-log-stream.v1.json as a regular brewmdm:brewmdm 0600 file, while enrollment-binding.v2, endpoint-update-stage-v1.json, endpoint-update-stage-v1.pkg and endpoint-update-apply-failure-v1.json were absent; absence was not treated as exercise evidence, and the scratch harness enumerated only these five names rather than every production-default store. AC3 is not proven because the incomplete probe could not be executed on-host. AC4 is not proven because no controlled corruption ran.
+
+The exact 23db7b5 scratch harness compiled and listed locally. On macos27, execution stopped before test discovery at four independently observed test-infrastructure boundaries: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macro support under Command Line Tools, and then missing XCTest plus Swift Testing runtime libraries when the matching local bundle was transferred. Supplying source mirrors and test-only frameworks advanced the loader but did not produce a test execution. No durable-root record was mutated. All created /private/tmp trees, five derived SwiftPM repository caches and three manifest-cache files were removed; the endpoint remained enrolled and the observation socket listener remained owned by brewmdmd PID 15631. Resume with a self-contained signed or standalone conformance runner that enumerates every production store, does not link the unavailable test runtime, rejects root overrides and performs reversible metadata corruption.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

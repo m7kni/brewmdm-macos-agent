@@ -2,9 +2,10 @@
 id: BMA-0050
 title: Prove the fixed service-account home lifecycle on a disposable installed Mac
 status: Parked
-assignee: []
+assignee:
+  - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 18:05'
+updated_date: '2026-08-30 20:21'
 labels: []
 dependencies: []
 priority: high
@@ -22,7 +23,7 @@ Fallback audit found that the production /var/db/brewmdm service-home lifecycle 
 <!-- AC:BEGIN -->
 - [ ] #1 On an allowlisted disposable lab Mac, controlled fresh install, inspect, uninstall and reinstall exercise the default Darwin service-account system.
 - [x] #2 /var/db/brewmdm and /private/var/db/brewmdm are proven to name the intended directory with the exact brewmdm uid/gid and mode 0700 after creation.
-- [ ] #3 Final pathname/inode readback proves exact removal and absence before reinstall; the endpoint is restored to the installed state.
+- [x] #3 Final pathname/inode readback proves exact removal and absence before reinstall; the endpoint is restored to the installed state.
 - [x] #4 The host, package/run identity and retained non-secret evidence are recorded.
 <!-- AC:END -->
 
@@ -30,6 +31,12 @@ Fallback audit found that the production /var/db/brewmdm service-home lifecycle 
 <!-- DOD:BEGIN -->
 - [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 82: leave AC1 out of scope under the operator release deferral; execute the installed-host lifecycle evidence needed for AC3 only if the already-installed package can prove the absence boundary, then restore macos27 exactly.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -63,6 +70,10 @@ Wave 81 reported that its macos27 lifecycle probe 'stopped' at `stage=service-ac
 macos27 currently runs uk.brewmdm.agent.test 0.3.47-wave80.c3e8031-test, which postdates the last service-account readback source change (1aac057, 2026-08-28). The installed bytes are current.
 
 Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need a full fresh install/uninstall/reinstall cycle. Every other open criterion is a read-only probe, a reversible test-record round-trip, or a controlled metadata-corruption-and-restore against the ALREADY INSTALLED agent. Do not park these behind BMA-0073 again; exercise them on the installed host and only stop for a failure whose signature is not the one documented above.
+
+Wave 82 installed-host AC3 proof on macos27, 2026-08-30T19:24:14Z onward. The retained signed and notarised package /private/tmp/BrewMDM-0.3.47-wave80.c3e8031-test.pkg freshly hashed to bece5fe657d6213b96294a6490258d08edf16e27b2b29053170fd8c7cef6d907, matching the Wave 80 sidecar-derived contract. Pre-state /var/db/brewmdm and /private/var/db/brewmdm were the same device/inode 16777233/1105998, uid 502 gid 702 mode 0700. Supported uninstall pass 1 exited 70 at the documented convergent service-account-removal/readbackFailed boundary with the user absent and group present; pass 2 returned the same documented boundary with both absent; pass 3 exited 0. Both service-home pathnames were then proven neither present nor symlinks and both account and group readbacks were absent. Reinstall succeeded from the exact retained package and recreated both pathnames as the same new device/inode 16777233/1118100, uid 502 gid 702 mode 0700. The stale active macos27 row 575930bb-acd2-4034-af68-9737589ff3a2 was retired alone after the first approved claim reached the documented active-name-conflict state; a new proof-verified claim was approved. Final brewmdm status is enrolled, every doctor check passes, and sudo lsof -U proves brewmdmd PID 15631 owns command-observation.v1.sock. AC3 is proven. AC1 remains deliberately out of Wave 82 scope under the binding release deferral.
+
+Wave 82 criterion disposition: AC1 is deliberately out of scope under the binding release and OpenBao deferral; AC2 and AC4 remain proven from the retained package/host identity evidence; AC3 is newly proven by the complete absence-before-reinstall lifecycle recorded above. The task is parked only on AC1 and no fresh signed package or production release was attempted.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
