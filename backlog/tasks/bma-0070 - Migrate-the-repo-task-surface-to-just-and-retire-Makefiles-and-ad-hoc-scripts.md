@@ -1,10 +1,10 @@
 ---
 id: BMA-0070
 title: Migrate the repo task surface to just and retire Makefiles and ad-hoc scripts
-status: Parked
+status: Done
 assignee: []
 created_date: '2026-08-28 19:06'
-updated_date: '2026-08-29 21:18'
+updated_date: '2026-08-30 01:06'
 labels:
   - 'wave:2-fleet'
 dependencies: []
@@ -712,6 +712,8 @@ The private-checkout SSH denial named in this task is diagnosed and tracked as B
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 
 Wave 80 exact-head closeout. Local HEAD and origin/main were 4afdcf3. Actions run 33272449977 completed success at that exact head with all eight required check names terminal green: Workflow lint, Policy checks, Linux-neutral Swift build, Installer service-bootstrap check, Installer uninstall check, Packaging checks, Swift tests production, and Swift tests test. The one c96d594 policy-checker failure is not live: the unchanged checker passed at c4505a9 while dependency checkouts still failed, and it passes again at 4afdcf3. The recorded generic error cannot distinguish whether that one occurrence was fixed or intermittent, so its root cause remains unproven rather than guessed. AC6 is satisfied. The stale Definition of Done item still names the deleted Scripts/check.sh and is deliberately not checked.
+
+Wave 80 final exact-head closeout, 2026-08-30. The earlier c96d594 Policy checks failure was deterministic, not intermittent. That commit changed only .github/workflows/ci.yml: the actionlint job moved from the old one-line just and actionlint assertions to the multi-line just_have and actionlint_have form. Scripts/check-ci-policy.sh at the same commit still required three copies of the old just line and the removed actionlint 1.7.12 line, so run 33265163237 failed immediately in Scripts/check-ci-policy.test.sh with private dependency CI policy failed. Commit 3cfc2b2 updated the byte-exact checker to require two old just lines plus the new actionlint-job assertions, and updated the mutation suite for both new version guards. The c3e8031 repin changed ci.yml, the checker, and its mutation suite together. Exact-head CI run 33283808005 completed success at c3e8031 with all eight named jobs green: Workflow lint, Policy checks, Linux-neutral Swift build, Installer service-bootstrap check, Installer uninstall check, Packaging checks, Swift tests production, and Swift tests test. AC6 was already checked and remains proven. The obsolete Definition of Done line remains deliberately unchecked because Scripts/check.sh was intentionally deleted by this task.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -762,4 +764,6 @@ Eleven of the 42 lanes arrived at this shape independently before it was ratifie
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Parked after three exact-source CI attempts because required runner image, capacity, and private-checkout infrastructure are unavailable; source and release-gate evidence are recorded above.
+
+Wave 80 completion correction: exact-head CI run 33283808005 at c3e8031 passed all eight named jobs, and git history proves the c96d594 policy failure was a byte-exact checker mismatch repaired at 3cfc2b2 rather than intermittency. AC1 through AC10 are proven; the obsolete Scripts/check.sh Definition of Done line remains deliberately unchecked.
 <!-- SECTION:FINAL_SUMMARY:END -->

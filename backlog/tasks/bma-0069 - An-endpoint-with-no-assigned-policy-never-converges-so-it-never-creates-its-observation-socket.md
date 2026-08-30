@@ -3,11 +3,11 @@ id: BMA-0069
 title: >-
   An endpoint with no assigned policy never converges, so it never creates its
   observation socket
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-29 20:02'
+updated_date: '2026-08-30 01:13'
 labels:
   - bug
   - daemon
@@ -42,7 +42,7 @@ Consequence for other work, recorded so it is not re-derived: this blocks BMA-00
 - [x] #1 Whether an endpoint with no assigned policy is an error state or a legitimate converged state is decided and the reasoning recorded
 - [x] #2 The agent's behaviour matches that decision rather than retrying policy trust forever
 - [x] #3 The protocol or API contract states what a consumer must do when no policy is assigned, rather than leaving it implicit in a 404
-- [ ] #4 Proven live on stage: a freshly enrolled endpoint with no assigned policy reaches its decided steady state, and its observation socket state matches that decision
+- [x] #4 Proven live on stage: a freshly enrolled endpoint with no assigned policy reaches its decided steady state, and its observation socket state matches that decision
 <!-- AC:END -->
 
 ## Definition of Done
@@ -171,4 +171,12 @@ Root thread re-verified AC4 live on 2026-08-29T19:06Z, after wave 79, on the UNC
 So AC4 still fails and the A/B is intact and reproducible. The wave 79 source repair at 3cfc2b2 is not disproven - it is untested, because no package carrying it was ever built. See BMA-0073 for why the build failed. Resume by installing a package built from a main SHA containing 3cfc2b2 on macos27 ONLY, restarting the daemon, and re-running exactly the lsof and runtime-dir checks above.
 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
+
+Wave 80 AC4 live proof. Release A package 0.3.47-wave80.c3e8031-test was installed and macos27 was freshly enrolled with no assigned policy as endpoint 2efa95c6-9bb3-4a2c-b6fb-e2a9d11be29e. After the required daemon restart and ordinary claim completion, brewmdm status reported enrolled, sudo lsof -U showed brewmdmd PID 62660 holding fd 9u on /private/var/db/brewmdm-runtime/command-observation.v1.sock, and the control plane recorded device_runtime_surface_status state surfaces-ready at 2026-08-30T01:12:28.199Z. In the same run macos26 retained its targeted non-authoritative brew hello policy and its listener, while macos27 remained policyless. The freshly enrolled no-policy endpoint therefore reaches the decided steady state and binds the real socket.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 80 installed the landed repair and proved the no-policy contract live on freshly enrolled macos27 with a real lsof listener and a surfaces-ready control-plane projection.
+<!-- SECTION:FINAL_SUMMARY:END -->

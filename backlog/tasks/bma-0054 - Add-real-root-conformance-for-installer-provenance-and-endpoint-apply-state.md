@@ -4,7 +4,7 @@ title: Add real-root conformance for installer provenance and endpoint-apply sta
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-29 20:02'
+updated_date: '2026-08-30 01:15'
 labels: []
 dependencies: []
 priority: high
@@ -20,7 +20,7 @@ Fallback audit found that /private/var/db/brewmdm-installer is rewritten to a te
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 On an allowlisted disposable lab endpoint, the unmodified preinstall produces a no-follow /private/var/db/brewmdm-installer directory owned root:wheel with mode 0700.
+- [x] #1 On an allowlisted disposable lab endpoint, the unmodified preinstall produces a no-follow /private/var/db/brewmdm-installer directory owned root:wheel with mode 0700.
 - [ ] #2 The default install-state, rollback-floor and apply-attempt stores are exercised as root with reversible test records and exact readback.
 - [ ] #3 Controlled owner and mode corruption makes every store fail closed without mutation.
 - [ ] #4 Metadata and data are restored, temporary fixtures are removed, and non-secret host/run evidence is recorded.
@@ -55,6 +55,8 @@ The verified 0.3.45 package briefly installed on macos27 and produced a receipt 
 The build-infrastructure blocker upstream of this task is diagnosed and tracked as BMA-0073 (three CI deploy keys deleted 2026-08-29). Nothing about this task changes; the dependency chain is BMA-0073 then BMA-0056 then this task.
 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
+
+Wave 80 Release A installed-host sample proves AC1: /private/var/db/brewmdm-installer is a real root:wheel mode 0700 directory after the unmodified package lifecycle. Existing install-state and lock records were regular root:wheel mode 0600 files. Rollback-floor and apply-attempt records were absent and were not reversibly exercised; controlled corruption and task-specific fixture restoration were not run. AC2 through AC4 remain unproven. Resume with root-run reversible install-state, rollback-floor and apply-attempt fixtures plus owner and mode corruption/restoration.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

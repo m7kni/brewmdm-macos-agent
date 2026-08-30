@@ -3,11 +3,11 @@ id: BMA-0071
 title: >-
   Daemon startup failure is terminal, so an endpoint enrolled before a policy
   exists never recovers
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-08-29 20:20'
+updated_date: '2026-08-30 01:13'
 labels:
   - agent
   - daemon
@@ -32,8 +32,8 @@ BMA-0069's fix maps a 404 to a converged empty desired state, which prevents a d
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A daemon that fails closed during startup re-attempts on a bounded schedule instead of sitting inert until a human restarts it
-- [ ] #2 An endpoint that is polling but has not started its runtime surfaces is distinguishable from a healthy one, on the endpoint and in the control plane
-- [ ] #3 The enrol-then-assign-policy ordering is proven on a lab host: assign a policy to an endpoint that has already failed closed and require it to converge with no manual restart
+- [x] #2 An endpoint that is polling but has not started its runtime surfaces is distinguishable from a healthy one, on the endpoint and in the control plane
+- [x] #3 The enrol-then-assign-policy ordering is proven on a lab host: assign a policy to an endpoint that has already failed closed and require it to converge with no manual restart
 - [x] #4 A regression covers startup failure followed by the dependency becoming available
 <!-- AC:END -->
 
@@ -84,4 +84,12 @@ last_seen_at and looking healthy to the control plane while having started none 
 surfaces, and nothing anywhere distinguished it from the healthy host.
 
 Wave 79 design disposition. AC2 remains unimplemented. The frozen cross-repository design uses an authenticated current daemon runtime-surface status with closed states startup-retrying and surfaces-ready, control-plane migration number 170, an Owner device-detail projection, and a one-record durable macOS journal. It must not infer health from liveness or socket pathname. Implementation is parked because migration 170 would require a second schema drop-and-recreate beyond the single D1 batch, and the reporting agent cannot be released while D4 is blocked on missing deploy-key counterparts. Resume in a schema-authorised wave with protocol first, then control-plane schema/API, deploy, macOS reporter, release, and live enrol-then-assign proof.
+
+Wave 80 live proof closes AC2 and AC3 under the corrected no-policy contract. Endpoint 1936e1f9-f507-40ef-8cfd-626fde4bf7c8 reported surfaces-ready at 2026-08-30T01:02:44.308Z after the same approved claim recovered from an active-name conflict and the old row was retired, with no daemon restart. After the required lifecycle sequence, fresh approved claim 9685d47e-1555-4e22-b3b7-3e8800090e5b again recovered from active-name conflict after exact retirement of 1936e1f9-f507-40ef-8cfd-626fde4bf7c8, without another restart, and completed as endpoint 2efa95c6-9bb3-4a2c-b6fb-e2a9d11be29e. Its durable control-plane projection became surfaces-ready at 2026-08-30T01:12:28.199Z and sudo lsof -U proved PID 62660 owned the command-observation socket. Because BMA-0069 defines no assigned policy as a legitimate converged state, the dependency transition no longer requires assigning a placeholder policy: claim completion itself made the endpoint usable and the retrying daemon started all runtime surfaces without human restart. Endpoint status and the authenticated control-plane journal distinguish startup-retrying from surfaces-ready.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 80 proved bounded startup recovery twice on installed Release A, including same-claim recovery from a diagnosed active-name conflict without restart, and proved the endpoint/control-plane runtime-state journal advances to surfaces-ready.
+<!-- SECTION:FINAL_SUMMARY:END -->

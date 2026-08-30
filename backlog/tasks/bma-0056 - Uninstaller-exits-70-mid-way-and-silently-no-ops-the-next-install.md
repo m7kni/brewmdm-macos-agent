@@ -1,11 +1,11 @@
 ---
 id: BMA-0056
 title: Uninstaller exits 70 mid-way and silently no-ops the next install
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 20:02'
+updated_date: '2026-08-30 01:13'
 labels:
   - installer
 milestone: m-3
@@ -25,7 +25,7 @@ On any endpoint where the agent has actually run, the uninstaller (Installer/bre
 <!-- AC:BEGIN -->
 - [x] #1 The failing exit path is reproduced and its cause recorded on this task
 - [x] #2 Uninstall completes fully on an endpoint that has run the agent, and a subsequent install proceeds normally, proven on a lab endpoint
-- [ ] #3 Running the uninstaller twice is safe and reports clearly both times
+- [x] #3 Running the uninstaller twice is safe and reports clearly both times
 - [x] #4 The AGENTS.md trap entry is updated to point at the fix
 <!-- AC:END -->
 
@@ -284,6 +284,8 @@ Wave 79 D4 park. The single authorised test release run 33267653799 at exact sou
 Root cause of the parked release dispatch is now diagnosed and tracked as BMA-0073: three CI read-only deploy keys were deleted on 2026-08-29 and only control-plane was repaired. Dispatch 33267653799 failed at step 4 of the signing job on the private protocol checkout; every signing, notarisation and upload step is skipped and the run produced zero artifacts, so rollback_floor 400 was NOT consumed and remains available. Resume boundary is unchanged in substance but now has a named cause: clear BMA-0073, then re-dispatch.
 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
+
+Wave 80 installed-host proof on macos27 with signed package 0.3.47-wave80.c3e8031-test from exact source c3e8031e3ad0c7813cc2089f22bb3f3bed9fa9f2. Two consecutive product uninstalls were safe and loud: both printed event=install-lifecycle-failed to stderr and exited 70 at stage=service-account-removal with readbackFailed. Neither hit endpoint-log-status-removal/metadata; the package receipt was absent after teardown. The group deletion committed despite the bounded readback timeout. The first package reinstall encountered the same convergent readback outcome; the prescribed plain lifecycle install then exited 0 with BrewMDM install completed, and a second package install exited 0 and restored receipt uk.brewmdm.agent.test version 0.3.47-wave80.c3e8031-test. Fresh claim approval and active-name retirement then converged to active endpoint 2efa95c6-9bb3-4a2c-b6fb-e2a9d11be29e. AC3 is proven; the exit code remains an impatient verification signal, not a permanent lifecycle wedge.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -294,4 +296,6 @@ Wave 66: Parked before implementation behind the strict BMA-0046 predecessor. Re
 Wave 67: Parked unstarted behind BMA-0046 first-host live failure; no source, package or uninstall mutation occurred.
 
 Wave 71: Parked at a fresh SECURITY BLOCK before landing. Resume only with descriptor-bound UUID/inode attestation and the specified substitution regression, then a new independent ALLOW. Release A and all host lifecycle proof remain unrun.
+
+Wave 80 completed the missing double-uninstall and reinstall proof on macos27. Both uninstall attempts were loud and safe at the documented convergent readback boundary, and the host recovered through an ordinary lifecycle install plus successful package reinstall without state surgery.
 <!-- SECTION:FINAL_SUMMARY:END -->

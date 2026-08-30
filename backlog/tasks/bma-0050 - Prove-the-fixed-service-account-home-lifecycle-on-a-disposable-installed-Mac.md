@@ -4,7 +4,7 @@ title: Prove the fixed service-account home lifecycle on a disposable installed 
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-29 20:02'
+updated_date: '2026-08-30 01:15'
 labels: []
 dependencies: []
 priority: high
@@ -21,9 +21,9 @@ Fallback audit found that the production /var/db/brewmdm service-home lifecycle 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 On an allowlisted disposable lab Mac, controlled fresh install, inspect, uninstall and reinstall exercise the default Darwin service-account system.
-- [ ] #2 /var/db/brewmdm and /private/var/db/brewmdm are proven to name the intended directory with the exact brewmdm uid/gid and mode 0700 after creation.
+- [x] #2 /var/db/brewmdm and /private/var/db/brewmdm are proven to name the intended directory with the exact brewmdm uid/gid and mode 0700 after creation.
 - [ ] #3 Final pathname/inode readback proves exact removal and absence before reinstall; the endpoint is restored to the installed state.
-- [ ] #4 The host, package/run identity and retained non-secret evidence are recorded.
+- [x] #4 The host, package/run identity and retained non-secret evidence are recorded.
 <!-- AC:END -->
 
 ## Definition of Done
@@ -51,6 +51,8 @@ The verified 0.3.45 package briefly installed on macos27 and produced a receipt 
 The build-infrastructure blocker upstream of this task is diagnosed and tracked as BMA-0073 (three CI deploy keys deleted 2026-08-29). Nothing about this task changes; the dependency chain is BMA-0073 then BMA-0056 then this task.
 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
+
+Wave 80 Release A installed-host sample on macos27 at 2026-08-30T01:12:57Z. Package uk.brewmdm.agent.test version 0.3.47-wave80.c3e8031-test came from exact SHA c3e8031e3ad0c7813cc2089f22bb3f3bed9fa9f2 and successful release run 33284123707. /var/db/brewmdm and /private/var/db/brewmdm resolved to the same inode 1087397, uid 502 gid 702, mode 0700; the hidden service account is uid 502 gid 702, home /var/db/brewmdm, shell /usr/bin/false. The endpoint is enrolled and PID 62660 owns the real command-observation socket. AC2 and AC4 are proven. AC1 and AC3 remain unproven because this lane did not retain the complete fresh-install transition or exact pathname/inode absence across uninstall. Resume with a deliberately instrumented uninstall/reinstall capture of the pre-state, absence state, and recreated inode rather than inferring it from the final host.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

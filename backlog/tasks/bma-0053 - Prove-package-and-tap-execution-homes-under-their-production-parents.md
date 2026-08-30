@@ -4,7 +4,7 @@ title: Prove package and tap execution homes under their production parents
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-29 20:02'
+updated_date: '2026-08-30 01:15'
 labels: []
 dependencies: []
 priority: high
@@ -51,6 +51,8 @@ The verified 0.3.45 package briefly installed on macos27 and produced a receipt 
 The build-infrastructure blocker upstream of this task is diagnosed and tracked as BMA-0073 (three CI deploy keys deleted 2026-08-29). Nothing about this task changes; the dependency chain is BMA-0073 then BMA-0056 then this task.
 
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
+
+Wave 80 Release A installed-host sample found package-homes present 502:702 mode 0700 and empty; tap-homes was absent. Native brew succeeded as the service account. This point-in-time state does not prove default initializer creation, pre-spawn descriptor and inode binding, exercised child cleanup, initially-absent-parent behavior, or pathname-replacement refusal. No AC is checked. Resume with an actual default-initializer run that captures descriptors and inodes before spawn, exercises native brew, verifies cleanup, and tests controlled pathname replacement.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
