@@ -52,6 +52,7 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-pool')" -eq 1 || fail
 test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 20')" -eq 1 || fail
+test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 16 || fail

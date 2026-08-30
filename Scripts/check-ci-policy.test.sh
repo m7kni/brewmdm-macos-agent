@@ -180,6 +180,10 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 20/$1 5/' "$temporary_root/ci.yml"
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(  swift-test:\n(?:.*\n){0,4}?    timeout-minutes:) 30/$1 20/' "$temporary_root/ci.yml"
+expect_failure shortened-swift-test-timeout "$temporary_root/ci.yml"
+
 cp "$repo_root/justfile" "$temporary_root/justfile"
 perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh$/    BREWMDM_AGENT_CORE_ROOT="\/tmp\/agent-core" Packaging\/test-package-skeleton.sh/m' "$temporary_root/justfile"
 expect_failure ci-only-agent-core-root "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
