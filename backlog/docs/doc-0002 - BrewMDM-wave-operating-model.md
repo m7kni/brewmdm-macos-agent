@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-30 22:32'
+updated_date: '2026-08-30 22:42'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `a7e1804`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `ea7ed3c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -177,6 +177,11 @@ safety.
     **only** on its internal network, so `ProxyJump mbp14` is the *only* route to them — the ssh
     config says so at the `macos26`/`macos27` blocks. A fence that reads as forbidding it makes the
     lab guests unreachable.
+  - **`oli` is authorised for BME-0011 ONLY — Rob, 2026-08-30.** The environments runbook needs a
+    genuinely new environment stood up from a clean checkout, and no in-fence host can provide one,
+    so `oli` (the Proxmox host) is named in the fence for that task and nothing else. Build the
+    scratch instance as an LXC, verify it before handover, and tear it down. **This is not a
+    standing grant**: any other BrewMDM work on `oli` needs its own authorisation naming the alias.
   - **This bullet previously read "Never the operator's second Mac — it hosts nothing in this
     system", and that phrasing does not resolve to a host.** There are at least three Macs
     (`mbp16`, `mbp14`, `gfmbp`); `mbp14` is load-bearing as above, and `gfmbp` is the named subject
