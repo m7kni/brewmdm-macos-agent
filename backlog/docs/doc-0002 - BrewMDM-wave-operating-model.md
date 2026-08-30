@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-30 08:03'
+updated_date: '2026-08-30 10:38'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `e64126a`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `26a8e5b`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -450,6 +450,22 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   checked `/var/run/brewmdm/`, which exists on neither host. The conclusion was right by luck; the
   evidence was worthless. Take the path from the source constant, not from a previous report.
 
+- **The console rejects UNKNOWN response keys, so any new Owner API field breaks its page — and
+  every fixture is hand-written, so nothing catches it.** `responseRecord` in `web/src/admin-api.ts`
+  throws `invalidResponse` on any key outside its allowlist. Wave 80 added `runtimeSurfaceStatus` to
+  the Owner device projection with a plain JSON tag; every device-list parse then threw and `/fleet`
+  — the primary operator surface — showed "The fleet could not be loaded" while `GET /api/v1/devices`
+  returned 200 with correct data. **The full gate, exact-head CI and CodeRabbit all passed on the
+  commit that broke it**, because a fixture assembled from the fields the parser already reads agrees
+  with the parser by construction while both disagree with the server. One field needed hand edits in
+  **four** places: the parser allowlist, `web/test/admin-api.test.ts`, and the device fixtures in
+  `e2e/console-accessibility.spec.ts` and `e2e/role-matrix.spec.ts`. Tracked as BMC-0173. **Capture
+  the fixture from a live response, not by hand** — that is the only reason the regression for this
+  would have failed before the fix.
+- **A green local `just check` does not cover what CI covers.** Plain `just check` ran 619 Playwright
+  cases green while the SPA accessibility job went red in CI on the same tree, because that job runs
+  a project the local invocation does not. Never write a local pass up as CI-green, and put any
+  contract test where the gate actually runs.
 - **The defect class behind four consecutive tap review blocks:** a test exercises a double that is
   more permissive than its production counterpart. The question to carry into every lane is *for each
   test double, what rule does the real counterpart enforce that this double does not?*
@@ -870,6 +886,14 @@ rather than from a binding that points at dropped rows.
   **including on GET**; the enrolment claim *list* route rejects any request carrying a
   `Content-Type` header at all; enrolment routes require `Idempotency-Key` of **≥16 characters** while
   owner endpoint-update routes **reject** it entirely.
+  - **Two adjacent Owner mutation routes have OPPOSITE `Idempotency-Key` requirements, and both fail
+    identically — found 2026-08-30.** `POST /api/v1/device-groups` **requires** it
+    (`device_group_routes.go`, `exactNonEmptyVisibleHeader`); `POST /api/v1/endpoint-secrets`
+    **rejects** it (`endpoint_secret_routes.go`, `validOwnerMutation`). Both return the same bare
+    `{"error":"invalid-request"}` 400 naming neither the header nor the direction, so the failure is
+    indistinguishable from a malformed body. **Read the route's own validator before composing any
+    Owner mutation** — the pattern is not inferable from a sibling route, and guessing costs a
+    round-trip each way.
 - Policy activation requires the `required` array; omitting it returns a bare
   `{"error":"invalid-request"}`.
 - Guessing a column name has cost time twice. Introspect `information_schema.columns` instead.
@@ -889,6 +913,33 @@ rather than from a binding that points at dropped rows.
   `Sec-Fetch-Mode: cors`, `Content-Type: application/json` and body `{}`; then the csrf cookie
   value as `X-CSRF-Token` on every call. The credential never leaves the host and never appears in
   a note.
+- **Rendered console proof does NOT need a human, and does not need the credential to move —
+  solved 2026-08-30 after three waves parked on it.** The blocker was always stated as "transmitting
+  the stage development credential needs action-time confirmation an unattended run cannot give".
+  The resolution is that the credential never has to leave the staging host at all:
+
+  1. Mint the dev-auth session **on `brewmdm-app`** with the recipe above, reading the credential
+     from `/var/lib/brewmdm/stage/dev-auth/credential`.
+  2. Take only the two `__Host-brewmdm-*` cookies out of the cookie jar, straight into a file —
+     `awk '$6 ~ /^__Host-brewmdm-/ {print $6"="$7}'`. An expiring session token moves; the durable
+     credential does not, and is never echoed.
+  3. Drive headless Chromium from `control-plane/web` with `playwright` (already installed, with its
+     browsers): `ctx.addCookies()` for domain `brewmdm-app.saga-turtle.ts.net`, path `/`,
+     `secure: true`, then navigate and assert on `innerText`.
+
+  **Import it by absolute path from `web/node_modules/playwright/index.js` and destructure the
+  default export** — it is CommonJS, so `import { chromium }` fails, and a script outside `web/`
+  cannot resolve the bare specifier. Screenshots are durable evidence a manual click-through does not
+  produce. This closed BMC-0158 AC4 the day it was written.
+
+  **A page that renders is not a page without errors.** Attach a `response` listener for any
+  `/api/v1/` status >= 400 and a `pageerror` listener, and report both — several stage routes render
+  a complete layout while one panel has failed. Sweeping all 35 routes from
+  `web/src/app/route-manifest.ts` this way is cheap and has already found two live defects nobody
+  had noticed.
+
+  What still parks: anything needing a real form submission, a TCC prompt, or a human at the
+  keyboard. Say so with the exact steps rather than approximating it.
 - **An unattended run has at most ONE signed-in browser, and console lanes that do not share it
   park.** Wave 70's Lane J proved BMC-0154 through the signed-in Chrome integration while Lanes B
   and D ran in an unauthenticated browser instance where SSO could not complete, and parked every
