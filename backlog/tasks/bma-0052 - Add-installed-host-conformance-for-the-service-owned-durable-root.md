@@ -4,7 +4,7 @@ title: Add installed-host conformance for the service-owned durable root
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 14:03'
+updated_date: '2026-08-30 18:05'
 labels: []
 dependencies: []
 priority: high
@@ -55,6 +55,14 @@ UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy k
 Wave 80 Release A installed-host sample proves AC1: /private/var/db/brewmdm is a real directory, not a symlink, owned 502:702 mode 0700, matching the running daemon identity. Existing top-level managed records and locks sampled as regular 502:702 mode 0600 files, but absence of other stores is not exercise proof. AC2 through AC4 remain unproven because the installed conformance probe and controlled corruption were not run. Resume with the production-root conformance probe plus reversible ownership and mode corruption with exact restoration.
 
 Wave 81 did not run the production-default durable-store probe or controlled metadata corruption after the lifecycle prerequisite failed. Existing point-in-time metadata was not promoted into transition proof. AC1 remains the only checked criterion; AC2 through AC4 remain open pending a signed installed probe that invokes every default store, rejects root overrides and restores reversible corruption.
+
+ROOT-THREAD CORRECTION 2026-08-30, verifying wave 81. This task is NOT blocked on the OpenBao broker and does not need a new signed package.
+
+Wave 81 reported that its macos27 lifecycle probe 'stopped' at `stage=service-account-removal error=readbackFailed` and therefore checked no new criterion across BMA-0050 through BMA-0054. That exit is the DOCUMENTED, ACCEPTED behaviour, not a failure. BMA-0056's own wave 80 closing proof records both consecutive uninstalls exiting 70 at exactly that stage, states the group deletion committed despite the bounded readback timeout, and concludes: 'the exit code remains an impatient verification signal, not a permanent lifecycle wedge.' Wave 81 treated a known-benign signal as a hard stop and stalled the whole conformance set behind it.
+
+macos27 currently runs uk.brewmdm.agent.test 0.3.47-wave80.c3e8031-test, which postdates the last service-account readback source change (1aac057, 2026-08-28). The installed bytes are current.
+
+Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need a full fresh install/uninstall/reinstall cycle. Every other open criterion is a read-only probe, a reversible test-record round-trip, or a controlled metadata-corruption-and-restore against the ALREADY INSTALLED agent. Do not park these behind BMA-0073 again; exercise them on the installed host and only stop for a failure whose signature is not the one documented above.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

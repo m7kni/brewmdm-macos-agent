@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 14:03'
+updated_date: '2026-08-30 18:05'
 labels: []
 dependencies: []
 priority: high
@@ -57,6 +57,14 @@ UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy k
 Wave 80 Release A installed-host sample found /opt/homebrew inode 168171 owned 502:702; bin/brew and Library retained type and ownership, representative /opt/homebrew/bin/hello remained a symlink, and native /opt/homebrew/bin/brew --version succeeded as the brewmdm account from its service home with Homebrew 6.0.17. This is current applied-state evidence only. No task-specific pre-mutation snapshot, every-entry journal comparison, or post-restoration invocation was retained, so no AC is checked. Resume with a controlled reversible ownership journal run capturing before, apply and restore identities plus native brew execution at both points.
 
 Wave 81 did not begin the ownership-migration transition because the prerequisite lifecycle uninstall stopped at service-account-removal/readbackFailed. The pre-state and final /opt/homebrew metadata digest matched exactly after recovery, but that is restoration evidence only, not inspect/apply/readback/restore proof. All four criteria remain open. Resume only after the uninstall readback failure is repaired, then run the full ATTR_VOL_UUID plus inode journal and native brew checks on both sides.
+
+ROOT-THREAD CORRECTION 2026-08-30, verifying wave 81. This task is NOT blocked on the OpenBao broker and does not need a new signed package.
+
+Wave 81 reported that its macos27 lifecycle probe 'stopped' at `stage=service-account-removal error=readbackFailed` and therefore checked no new criterion across BMA-0050 through BMA-0054. That exit is the DOCUMENTED, ACCEPTED behaviour, not a failure. BMA-0056's own wave 80 closing proof records both consecutive uninstalls exiting 70 at exactly that stage, states the group deletion committed despite the bounded readback timeout, and concludes: 'the exit code remains an impatient verification signal, not a permanent lifecycle wedge.' Wave 81 treated a known-benign signal as a hard stop and stalled the whole conformance set behind it.
+
+macos27 currently runs uk.brewmdm.agent.test 0.3.47-wave80.c3e8031-test, which postdates the last service-account readback source change (1aac057, 2026-08-28). The installed bytes are current.
+
+Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need a full fresh install/uninstall/reinstall cycle. Every other open criterion is a read-only probe, a reversible test-record round-trip, or a controlled metadata-corruption-and-restore against the ALREADY INSTALLED agent. Do not park these behind BMA-0073 again; exercise them on the installed host and only stop for a failure whose signature is not the one documented above.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

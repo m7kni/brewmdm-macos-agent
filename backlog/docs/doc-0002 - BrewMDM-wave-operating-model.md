@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-30 18:01'
+updated_date: '2026-08-30 18:05'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `5389dc2`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `c621c68`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -1149,3 +1149,27 @@ authority already covered makes the two real ones harder to find.
   exists and repins away from a pin that was already correct. Before writing "revision X contains Y",
   run `git show --stat X` and see Y in the file list. If a repin is claimed, prove it from the
   consumer's own pin (`go.mod`, `Package.swift`, `Package.resolved`), not from the protocol log.
+
+## A lane that stops must prove the stop is real
+
+False-pass traps have their own section above. This is the opposite failure and it is currently more
+expensive: a lane stops at a signal its own board already documents as benign, and a whole objective
+is reported unprovable.
+
+Wave 81 ran the macos27 lifecycle probe, hit `stage=service-account-removal error=readbackFailed`,
+stopped, and reported that no new criterion could be checked across the five-task installed-host
+conformance set. BMA-0056's own wave 80 closing proof records both consecutive uninstalls exiting 70
+at exactly that stage, records that the deletion committed anyway, and concludes in as many words
+that "the exit code remains an impatient verification signal, not a permanent lifecycle wedge". The
+uninstaller is convergent and idempotent; it reports failure on every run that actually does work.
+
+So the wave parked sixteen open criteria behind a known-benign exit code, and the queue then read as
+though the conformance set were blocked on the release path. It was not. Only two of those sixteen
+need a fresh package at all; the rest are read-only probes, reversible test-record round-trips and
+controlled metadata-corruption-and-restore against the already-installed agent.
+
+**Before a lane stops on a failure signature, grep the boards for that signature.** If a Done task
+documents it as expected, it is not a stop. If the objective has other criteria that do not depend on
+the thing that failed, exercise those and report the partial. A lane reporting "none of this was
+provable" when most of it was is a worse outcome than a lane that fails one criterion loudly, because
+the operator plans the next wave around a blocker that does not exist.
