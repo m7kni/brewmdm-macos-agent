@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-08-30 22:31'
+updated_date: '2026-08-30 22:32'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `8d7b897`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `a7e1804`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
