@@ -23,6 +23,11 @@ public protocol AgentHTTPTransport: Sendable {
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 
+  func runtimeSurfaceStatus(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
   func endpointLogStreamConfiguration(
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
@@ -74,6 +79,13 @@ extension AgentHTTPTransport {
     throw AgentHTTPTransportError.invalidRequest
   }
   public func deviceFacts(
+    body: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+  public func runtimeSurfaceStatus(
     body: Data,
     credential _: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {

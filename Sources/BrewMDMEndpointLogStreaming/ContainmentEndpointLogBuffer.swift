@@ -34,29 +34,34 @@ package struct ContainmentEndpointLogRetryPolicy: Sendable {
 
 /// Containment records locally first. Endpoint persistence gets three attempts
 /// and at most 250 ms after the result is computed. A nonblocking durable
-/// recorder-construction failure consumes one of those attempts. The durable recorder
-/// installs the operation's structured discard marker before attempting to
-/// replace it with records, so an abandoned or one-shot-exit operation loses
-/// at most `capacity` buffered records over this 250 ms interval. Overflow is
-/// already cardinality-accounted and travels in the same marker.
+/// recorder-construction failure consumes one of those attempts, within that
+/// same wall-clock deadline. The durable recorder installs the operation's
+/// structured discard marker before attempting to replace it with records, so
+/// an abandoned or one-shot-exit operation loses at most `capacity` buffered
+/// records over this 250 ms interval. Overflow is already
+/// cardinality-accounted and travels in the same marker. Its metadata retains
+/// at most eight windows per severity; metadata pressure immediately emits the
+/// oldest exact window as the existing best-effort structured loss marker.
 ///
 /// The pre-admission cases have distinct contract treatment. A nil recorder
 /// and an inactive stream need no sequence reservation: control-plane policy
 /// selected that state, so containment absence during that policy window is
 /// expected. Lock refusal uses this buffer's bounded contention retry; after
 /// that retry is exhausted, its loss is accepted as unattributable within the
-/// stated `capacity` and 250 ms bound. Sequence gaps are telemetry-integrity
-/// signals, not tamper evidence: a local administrator can hold the lock,
-/// delete state, or stop the daemon, and BrewMDM makes no complete-containment
-/// claim on user-controlled machines. Independently, the control plane knows
-/// which containment commands it issued, so absence of any containment signal
-/// is itself a detection signal that does not depend on this outbox.
+/// stated `capacity` and 250 ms observation/flush bounds. Sequence gaps are
+/// telemetry-integrity signals, not tamper evidence: a local administrator can
+/// hold the lock, delete state, or stop the daemon, and BrewMDM makes no
+/// complete-containment claim on user-controlled machines. Independently, the
+/// control plane knows which containment commands it issued, so absence of any
+/// containment signal is itself a detection signal that does not depend on this
+/// outbox.
 package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     @unchecked Sendable
 {
     package static let maximumFlushAttempts = 3
     package static let maximumFlushDuration: Duration = .milliseconds(250)
     private static let maximumObservationIntervalNanoseconds: UInt64 = 250_000_000
+    private static let maximumLossWindowsPerSeverity = 8
 
     private struct PendingRecord: Sendable {
         let record: BrewMDMEndpointLogRecord
@@ -85,7 +90,9 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
 
     private enum AttemptResult: Sendable {
         case completed
-        case failed
+        case configuredUnavailable
+        case recorderConstructionFailed
+        case recordingFailed
         case timedOut
     }
 
@@ -100,12 +107,17 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     private let recorderFactory: (@Sendable () throws -> any EndpointLogStreamRecording)?
     private let capacity: Int
     private let retryPolicy: ContainmentEndpointLogRetryPolicy
+    // This is UInt64.max in production. Tests lower it to exercise the
+    // rollover path rather than claiming an unrepresentable count is exact.
+    private let maximumRepresentableLossCount: UInt64
     private let unixNanoseconds: @Sendable () -> UInt64
-    private let fallbackLossMarker: @Sendable (ContainmentEndpointLogDiscardMarker) -> Void
+    // This is an observer seam for tests only. Production always attempts the
+    // Unified Log marker before it can notify this callback.
+    private let fallbackMarkerObserver: (@Sendable (ContainmentEndpointLogDiscardMarker) -> Void)?
     private var pending: [PendingRecord] = []
-    // Overflow retains at most one exemplar record per severity. Observation
-    // windows add only timestamps and exact counts, so partitioning them does
-    // not increase the retained-record bound.
+    // Overflow retains at most one exemplar record and eight timestamp/count
+    // windows per severity. Pressure emits one complete window immediately,
+    // so stored metadata never coalesces a longer observation interval.
     private var lossExemplars: [BrewMDMEndpointLogRecord?] = [nil, nil, nil]
     private var lossWindows: [[LossWindow]] = [[], [], []]
     private var flushInProgress = false
@@ -118,6 +130,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         recorderFactory: (@Sendable () throws -> any EndpointLogStreamRecording)? = nil,
         capacity: Int = EndpointLogStreamLimitsV1.batchRecords,
         retryPolicy: ContainmentEndpointLogRetryPolicy = .production,
+        maximumRepresentableLossCount: UInt64 = .max,
         unixNanoseconds: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
         },
@@ -125,63 +138,111 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     ) {
         precondition(capacity > 0)
         precondition(retryPolicy.maximumAttempts > 0)
+        precondition(maximumRepresentableLossCount > 0)
         self.base = base
         self.recorder = recorder
         self.recorderFactory = recorderFactory
         self.capacity = capacity
         self.retryPolicy = retryPolicy
+        self.maximumRepresentableLossCount = maximumRepresentableLossCount
         self.unixNanoseconds = unixNanoseconds
-        self.fallbackLossMarker = fallbackLossMarker ?? Self.recordFallbackLossMarker
+        self.fallbackMarkerObserver = fallbackLossMarker
     }
 
     package func record(_ record: BrewMDMEndpointLogRecord) {
         base.record(record)
         let observedAt = unixNanoseconds()
-        let discardedAfterSeal = lock.withLock { () -> ContainmentEndpointLogDiscardMarker? in
+        let markers = lock.withLock { () -> [ContainmentEndpointLogDiscardMarker] in
             guard acceptsRecords else {
-                return Self.discardMarker(for: record, observedAtUnixNanoseconds: observedAt)
+                let marker = Self.discardMarker(
+                    for: record,
+                    observedAtUnixNanoseconds: observedAt
+                )
+                // The real marker attempt is synchronous while this discard
+                // is still owned by the buffer. An observer runs later,
+                // outside the main lock.
+                Self.recordFallbackLossMarker(marker)
+                return [marker]
             }
             guard pending.count < capacity else {
                 let index = Self.lossIndex(record.level)
                 lossExemplars[index] = lossExemplars[index] ?? record
-                if let last = lossWindows[index].last,
-                   observedAt >= last.firstObservedAtUnixNanoseconds,
-                   observedAt - last.firstObservedAtUnixNanoseconds
-                    <= Self.maximumObservationIntervalNanoseconds
+                let windows = lossWindows[index]
+                if let lastIndex = windows.indices.last,
+                   observedAt >= windows[lastIndex].firstObservedAtUnixNanoseconds,
+                   observedAt - windows[lastIndex].firstObservedAtUnixNanoseconds
+                    <= Self.maximumObservationIntervalNanoseconds,
+                   windows[lastIndex].count < maximumRepresentableLossCount
                 {
-                    if lossWindows[index][lossWindows[index].count - 1].count < UInt64.max {
-                        lossWindows[index][lossWindows[index].count - 1].count += 1
-                    }
-                    lossWindows[index][lossWindows[index].count - 1]
-                        .lastObservedAtUnixNanoseconds = observedAt
-                } else {
-                    lossWindows[index].append(.init(
-                        id: UUID(),
-                        count: 1,
-                        firstObservedAtUnixNanoseconds: observedAt,
-                        lastObservedAtUnixNanoseconds: observedAt
-                    ))
+                    Self.addOverflowObservation(
+                        observedAt,
+                        to: &lossWindows[index][lastIndex]
+                    )
+                    return []
                 }
-                return nil
+
+                var discarded: [ContainmentEndpointLogDiscardMarker] = []
+                if let lastIndex = windows.indices.last,
+                   windows[lastIndex].count == maximumRepresentableLossCount
+                {
+                    let marker = Self.discardMarker(
+                        for: windows[lastIndex],
+                        exemplar: lossExemplars[index]!
+                    )
+                    // Do not release the full window's ownership until the
+                    // production Unified Log attempt has been made.
+                    Self.recordFallbackLossMarker(marker)
+                    discarded.append(marker)
+                    lossWindows[index].remove(at: lastIndex)
+                } else if windows.count == Self.maximumLossWindowsPerSeverity {
+                    let oldest = windows[windows.startIndex]
+                    let marker = Self.discardMarker(
+                        for: oldest,
+                        exemplar: lossExemplars[index]!
+                    )
+                    Self.recordFallbackLossMarker(marker)
+                    discarded.append(marker)
+                    lossWindows[index].removeFirst()
+                }
+
+                // Either a complete count window or the oldest metadata
+                // window was emitted above, so this new observation always
+                // starts a finite, independently attributable interval.
+                lossWindows[index].append(.init(
+                    id: UUID(),
+                    count: 1,
+                    firstObservedAtUnixNanoseconds: observedAt,
+                    lastObservedAtUnixNanoseconds: observedAt
+                ))
+                return discarded
             }
             pending.append(.init(record: record, observedAtUnixNanoseconds: observedAt))
-            return nil
+            return []
         }
-        if let discardedAfterSeal { fallbackLossMarker(discardedAfterSeal) }
+        notifyFallbackMarkerObservers(markers)
     }
 
     package func flush() async {
-        guard beginFlushSession() else { return }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: retryPolicy.wallClockBudget)
+        guard await beginFlushSession(deadline: deadline) else { return }
         var cutoff: UInt64?
+        var fallbackMarkers: [ContainmentEndpointLogDiscardMarker] = []
         while let work = beginFlush(cutoff: &cutoff) {
-            await flush(work, deadline: deadline)
+            if let marker = await flush(work, deadline: deadline) {
+                fallbackMarkers.append(marker)
+            }
         }
-        discardInFlightTail()
+        fallbackMarkers += discardInFlightTail()
+        // Tail admission is sealed before an injectable observer gets a
+        // chance to block. The production marker was already attempted.
+        notifyFallbackMarkerObservers(fallbackMarkers)
     }
 
-    private func flush(_ work: FlushWork, deadline: ContinuousClock.Instant) async {
+    private func flush(
+        _ work: FlushWork,
+        deadline: ContinuousClock.Instant
+    ) async -> ContainmentEndpointLogDiscardMarker? {
         let clock = ContinuousClock()
         var attempts = 0
         var completed = false
@@ -195,7 +256,11 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             switch result {
             case .completed:
                 completed = true
-            case .failed, .timedOut:
+            case .configuredUnavailable:
+                // This is policy-selected absence, not a failed factory or
+                // an accepted recorder lock refusal. It has no retry path.
+                attempts = retryPolicy.maximumAttempts
+            case .recorderConstructionFailed, .recordingFailed, .timedOut:
                 break
             }
             if completed { break }
@@ -210,9 +275,13 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         // bounded retry; this best-effort alarm must never extend the deadline
         // or turn that accepted bounded loss into a conservation promise.
         if !completed {
-            fallbackLossMarker(work.operation.discardMarker)
+            let marker = work.operation.discardMarker
+            Self.recordFallbackLossMarker(marker)
+            finish()
+            return marker
         }
         finish()
+        return nil
     }
 
     private func beginFlush(cutoff: inout UInt64?) -> FlushWork? {
@@ -237,7 +306,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                 }
             }
             guard let windowStart = firstObserved.min() else { return nil }
-            let windowEnd = windowStart + Self.maximumObservationIntervalNanoseconds
+            let windowEnd = Self.observationWindowEnd(startingAt: windowStart)
             let selectedPending = pending.prefix { pending in
                 pending.observedAtUnixNanoseconds >= windowStart
                     && pending.observedAtUnixNanoseconds <= windowEnd
@@ -247,6 +316,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                 guard let exemplar = lossExemplars[index] else { return [LossWork]() }
                 return windows.prefix {
                     $0.firstObservedAtUnixNanoseconds >= windowStart
+                        && $0.firstObservedAtUnixNanoseconds <= windowEnd
                         && $0.lastObservedAtUnixNanoseconds <= windowEnd
                         && $0.lastObservedAtUnixNanoseconds <= cutoff
                 }.map { window in
@@ -301,16 +371,24 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         _ operation: ContainmentEndpointLogOperation,
         timeout: Duration
     ) async -> AttemptResult {
-        guard let recorder = recorderForAttempt() else {
-            return .failed
-        }
         let (events, continuation) = AsyncStream<AttemptResult>.makeStream()
         let recording = Task {
-            do {
-                try await recorder.recordContainment(operation)
-                continuation.yield(.completed)
-            } catch {
-                continuation.yield(.failed)
+            switch self.recorderForAttempt() {
+            case .configuredUnavailable:
+                continuation.yield(.configuredUnavailable)
+            case .factoryFailed:
+                continuation.yield(.recorderConstructionFailed)
+            case let .recorder(recorder):
+                // A synchronous factory can ignore cancellation. Do not let
+                // one that completes after this attempt's deadline admit or
+                // persist an operation after the fallback has been emitted.
+                guard !Task.isCancelled else { return }
+                do {
+                    try await recorder.recordContainment(operation)
+                    continuation.yield(.completed)
+                } catch {
+                    continuation.yield(.recordingFailed)
+                }
             }
         }
         let timeoutTask = Task {
@@ -329,6 +407,9 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     private static func recordFallbackLossMarker(
         _ marker: ContainmentEndpointLogDiscardMarker
     ) {
+        // Logger is the in-process Unified Logging emission API. The
+        // /usr/bin/log executable only queries or configures that store, so it
+        // cannot replace this synchronous marker attempt.
         lossLogger.error(
             """
             event=containment-endpoint-log-loss \
@@ -346,37 +427,109 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         }
     }
 
-    private func beginFlushSession() -> Bool {
-        lock.withLock {
-            guard !flushSessionActive,
-                  !pending.isEmpty || lossWindows.contains(where: { !$0.isEmpty })
-            else { return false }
-            flushSessionActive = true
-            return true
+    private func beginFlushSession(deadline: ContinuousClock.Instant) async -> Bool {
+        let clock = ContinuousClock()
+        while clock.now < deadline {
+            if let started = tryBeginFlushSession() {
+                return started
+            }
+            await Task.yield()
+        }
+        return false
+    }
+
+    private func tryBeginFlushSession() -> Bool? {
+        guard lock.try() else { return nil }
+        defer { lock.unlock() }
+        guard !flushSessionActive,
+              !pending.isEmpty || lossWindows.contains(where: { !$0.isEmpty })
+        else { return false }
+        flushSessionActive = true
+        return true
+    }
+
+    private func notifyFallbackMarkerObservers(
+        _ markers: [ContainmentEndpointLogDiscardMarker]
+    ) {
+        for marker in markers {
+            fallbackMarkerObserver?(marker)
         }
     }
 
     /// A containment executor has no owner after its one-shot flush returns.
     /// Freeze later arrivals into best-effort loss markers rather than leaving
     /// a mutable overflow window in memory for process exit to erase.
-    private func discardInFlightTail() {
+    private func discardInFlightTail() -> [ContainmentEndpointLogDiscardMarker] {
         lock.withLock { acceptsRecords = false }
         var cutoff: UInt64?
+        var fallbackMarkers: [ContainmentEndpointLogDiscardMarker] = []
         while let work = beginFlush(cutoff: &cutoff) {
-            fallbackLossMarker(work.operation.discardMarker)
+            let marker = work.operation.discardMarker
+            // The production attempt is complete before this in-flight work
+            // is released and before an observer can block.
+            Self.recordFallbackLossMarker(marker)
+            fallbackMarkers.append(marker)
             finish()
         }
         lock.withLock { flushSessionActive = false }
+        return fallbackMarkers
     }
 
-    private func recorderForAttempt() -> (any EndpointLogStreamRecording)? {
-        if let recorder = lock.withLock({ recorder }) { return recorder }
-        guard let recorderFactory, let constructed = try? recorderFactory() else { return nil }
-        return lock.withLock {
-            if let recorder { return recorder }
-            recorder = constructed
-            return constructed
+    private enum RecorderAttempt: Sendable {
+        case recorder(any EndpointLogStreamRecording)
+        case configuredUnavailable
+        case factoryFailed
+    }
+
+    private func recorderForAttempt() -> RecorderAttempt {
+        if let recorder = lock.withLock({ recorder }) { return .recorder(recorder) }
+        guard let recorderFactory else { return .configuredUnavailable }
+        do {
+            let constructed = try recorderFactory()
+            // Construction runs inside the attempt Task. If its synchronous
+            // body ignored cancellation and crossed the deadline, discard the
+            // capability rather than retaining it for a later operation.
+            guard !Task.isCancelled else { return .factoryFailed }
+            return lock.withLock {
+                if let recorder { return .recorder(recorder) }
+                recorder = constructed
+                return .recorder(constructed)
+            }
+        } catch {
+            return .factoryFailed
         }
+    }
+
+    private static func addOverflowObservation(
+        _ observedAt: UInt64,
+        to window: inout LossWindow
+    ) {
+        window.count += 1
+        // Clock rollback and concurrently supplied test timestamps must never
+        // make an already-recorded observation interval end move backward.
+        window.lastObservedAtUnixNanoseconds = max(
+            window.lastObservedAtUnixNanoseconds,
+            observedAt
+        )
+    }
+
+    private static func observationWindowEnd(startingAt start: UInt64) -> UInt64 {
+        start > UInt64.max - maximumObservationIntervalNanoseconds
+            ? UInt64.max
+            : start + maximumObservationIntervalNanoseconds
+    }
+
+    private static func discardMarker(
+        for window: LossWindow,
+        exemplar: BrewMDMEndpointLogRecord
+    ) -> ContainmentEndpointLogDiscardMarker {
+        ContainmentEndpointLogOperation(
+            id: window.id,
+            records: [],
+            losses: [.init(source: exemplar, count: window.count)],
+            firstObservedAtUnixNanoseconds: window.firstObservedAtUnixNanoseconds,
+            lastObservedAtUnixNanoseconds: window.lastObservedAtUnixNanoseconds
+        ).discardMarker
     }
 
     private static func discardMarker(

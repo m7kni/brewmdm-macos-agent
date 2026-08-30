@@ -44,6 +44,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let dependencyEdgesPath = "/api/v1/agent/dependency-edges"
   private static let customAttributesPath = "/api/v1/agent/custom-attributes"
   private static let deviceFactsPath = "/agent/v1/device-facts"
+  private static let runtimeSurfaceStatusPath = "/agent/v1/runtime-surface-status"
   private static let endpointLogStreamConfigurationPath =
     "/agent/v1/endpoint-log-stream/configuration"
   private static let endpointLogBatchPath = "/agent/v1/endpoint-log-stream/batches"
@@ -69,6 +70,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let dependencyEdgesBodyLimit = Int(HomebrewDependencyEdgesLimitsV1.outerIngressBytes)
   private static let customAttributesBodyLimit = Int(CustomAttributesLimitsV1.outerIngressBytes)
   private static let deviceFactsBodyLimit = Int(DeviceFactsLimitsV1.outerIngressBytes)
+  private static let runtimeSurfaceStatusBodyLimit = RuntimeSurfaceStatusProtocolV1.maximumDocumentBytes
   private static let endpointLogStreamBodyLimit = Int(EndpointLogStreamLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let commandAnalyticsBodyLimit = Int(BrewCommandTelemetryLimitsV1.outerIngressBytes)
@@ -196,6 +198,20 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body: body,
       bodyLimit: Self.deviceFactsBodyLimit,
       path: Self.deviceFactsPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func runtimeSurfaceStatus(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Self.runtimeSurfaceStatusBodyLimit,
+      responseBodyLimit: Self.runtimeSurfaceStatusBodyLimit,
+      path: Self.runtimeSurfaceStatusPath,
       idempotencyKey: nil,
       credential: credential
     )

@@ -87,7 +87,7 @@ just check
 
 The package consumes
 [`m7kni/brewmdm-protocol`](https://github.com/m7kni/brewmdm-protocol) at exact commit
-`11ca2d8c9252a1fa377504d18c7eb718a8307efc`. Tags, branches and semantic
+`16a4bfbc0e54d8081932a259bc69affa76dd8bc7`. Tags, branches and semantic
 version ranges are not dependency authority. While both repositories remain
 private, developers need read access to `m7kni/brewmdm-protocol`; CI uses a
 repository-scoped read-only deploy key and an exact local SwiftPM mirror.

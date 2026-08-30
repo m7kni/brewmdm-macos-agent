@@ -196,16 +196,23 @@ func containmentConstructorLockContentionIsRetried() async throws {
     guard descriptor >= 0 else { throw POSIXError(.EIO) }
     defer { _ = close(descriptor) }
     guard flock(descriptor, LOCK_EX) == 0 else { throw POSIXError(.EIO) }
+    let factoryAttempts = RecorderFactoryAttemptSignal()
 
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: nil,
         recorderFactory: {
-            try EndpointLogStreamOutbox.makeRecorder(
-                location: location,
-                now: { 1 },
-                unixNanoseconds: { 1 }
-            )
+            factoryAttempts.recordAttempt()
+            do {
+                return try EndpointLogStreamOutbox.makeRecorder(
+                    location: location,
+                    now: { 1 },
+                    unixNanoseconds: { 1 }
+                )
+            } catch {
+                factoryAttempts.recordFailure()
+                throw error
+            }
         },
         capacity: 1,
         retryPolicy: .production
@@ -213,7 +220,10 @@ func containmentConstructorLockContentionIsRetried() async throws {
     buffer.record(containmentRecord("one"))
     buffer.record(containmentRecord("two"))
     let flushing = Task { await buffer.flush() }
-    try await Task.sleep(for: .milliseconds(15))
+    try await factoryAttempts.waitUntilFirstFailure()
+    try await factoryAttempts.waitUntilAttempts(atLeast: 2)
+    #expect(factoryAttempts.failures >= 1)
+    #expect(factoryAttempts.attempts >= 2)
     _ = flock(descriptor, LOCK_UN)
     await flushing.value
 
@@ -222,6 +232,63 @@ func containmentConstructorLockContentionIsRetried() async throws {
     #expect(losses.count == 1)
     #expect(losses.first?.firstSequence == "2")
     #expect(losses.first?.lastSequence == "2")
+}
+
+@Test("factory persistence failure consumes retries while configured absence does not construct")
+func containmentFactoryFailureIsDistinctFromConfiguredAbsence() async {
+    let failedFactory = FailingRecorderFactory()
+    let failedFallback = CapturingFallbackLossMarker()
+    let failedBuffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        recorderFactory: { try failedFactory.makeRecorder() },
+        retryPolicy: .testing(maximumAttempts: 2, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { 19 },
+        fallbackLossMarker: { marker in failedFallback.record(marker) }
+    )
+    failedBuffer.record(containmentRecord("factory-failure"))
+
+    await failedBuffer.flush()
+
+    #expect(failedFactory.attempts == 2)
+    #expect(failedFallback.markers.count == 1)
+
+    let unavailableFallback = CapturingFallbackLossMarker()
+    let unavailableBuffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        retryPolicy: .testing(maximumAttempts: 2, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { 20 },
+        fallbackLossMarker: { marker in unavailableFallback.record(marker) }
+    )
+    unavailableBuffer.record(containmentRecord("configured-absence"))
+
+    await unavailableBuffer.flush()
+
+    #expect(unavailableFallback.markers.count == 1)
+}
+
+@Test("recorder construction is bounded by the original flush deadline")
+func containmentRecorderConstructionSharesFlushDeadline() async {
+    let factory = DelayedFailingRecorderFactory(delay: .milliseconds(150))
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        recorderFactory: { try factory.makeRecorder() },
+        retryPolicy: .testing(
+            maximumAttempts: 1,
+            wallClockBudget: .milliseconds(30),
+            attemptTimeout: .milliseconds(20)
+        )
+    )
+    buffer.record(containmentRecord("bounded-construction"))
+    let clock = ContinuousClock()
+    let started = clock.now
+
+    await buffer.flush()
+
+    #expect(started.duration(to: clock.now) < .milliseconds(100))
+    #expect(factory.attempts == 1)
 }
 
 @Test("exhausted marker admission makes a best-effort structured marker attempt")
@@ -461,6 +528,126 @@ func containmentSameSeverityOverflowUsesBoundedWindows() async {
         $0.lastObservedAtUnixNanoseconds - $0.firstObservedAtUnixNanoseconds
             <= 250_000_000
     })
+}
+
+@Test("overflow metadata pressure emits exact bounded windows")
+func containmentOverflowMetadataIsFinitelyBounded() async throws {
+    let recorder = TransactionRecorder()
+    let fallback = CapturingFallbackLossMarker()
+    let overflowCount = 12
+    let times = LockedContainmentClock(
+        [0] + (1...overflowCount).map { UInt64($0) * 250_000_001 }
+    )
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 1,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { times.next() },
+        fallbackLossMarker: { marker in fallback.record(marker) }
+    )
+    buffer.record(containmentRecord("retained"))
+    for index in 0..<overflowCount {
+        buffer.record(containmentRecord("overflow-\(index)"))
+    }
+
+    await buffer.flush()
+
+    let operations = await recorder.operations
+    #expect(operations.count == 9)
+    let persistedLossCount = operations.flatMap(\.losses).reduce(0) { $0 + Int($1.count) }
+    let fallbackLossCount = fallback.markers.reduce(0) { $0 + Int($1.recordCount) }
+    #expect(persistedLossCount + fallbackLossCount == overflowCount)
+    #expect(fallback.markers.count == 4)
+    #expect(fallback.markers.allSatisfy { marker in
+        marker.lastObservedAtUnixNanoseconds - marker.firstObservedAtUnixNanoseconds
+            <= 250_000_000
+    })
+    #expect(fallback.markers.map(\.firstObservedAtUnixNanoseconds) == [
+        250_000_001,
+        500_000_002,
+        750_000_003,
+        1_000_000_004
+    ])
+    let finalOperation = try #require(operations.last)
+    #expect(finalOperation.firstObservedAtUnixNanoseconds == 3_000_000_012)
+    #expect(finalOperation.lastObservedAtUnixNanoseconds == 3_000_000_012)
+}
+
+@Test("a representable loss count rolls over before it can saturate")
+func containmentRepresentableLossCountRolloverIsExplicit() async throws {
+    let recorder = TransactionRecorder()
+    let fallback = CapturingFallbackLossMarker()
+    let times = LockedContainmentClock([10, 11, 12, 13])
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 1,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        maximumRepresentableLossCount: 2,
+        unixNanoseconds: { times.next() },
+        fallbackLossMarker: { marker in fallback.record(marker) }
+    )
+    buffer.record(containmentRecord("retained"))
+    buffer.record(containmentRecord("loss-one"))
+    buffer.record(containmentRecord("loss-two"))
+    buffer.record(containmentRecord("loss-three"))
+
+    await buffer.flush()
+
+    let operation = try #require(await recorder.operations.first)
+    #expect(operation.losses.map(\.count) == [1])
+    let marker = try #require(fallback.markers.first)
+    #expect(marker.recordCount == 2)
+    #expect(marker.firstObservedAtUnixNanoseconds == 11)
+    #expect(marker.lastObservedAtUnixNanoseconds == 12)
+}
+
+@Test("an observation window ending near UInt64.max saturates without wrapping")
+func containmentObservationWindowNearUInt64MaximumDoesNotOverflow() async throws {
+    let recorder = TransactionRecorder()
+    let times = LockedContainmentClock([UInt64.max - 100, UInt64.max])
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 1,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { times.next() }
+    )
+    buffer.record(containmentRecord("retained"))
+    buffer.record(containmentRecord("overflow"))
+
+    await buffer.flush()
+
+    let operation = try #require(await recorder.operations.first)
+    #expect(operation.records.map(\.digest) == ["retained"])
+    #expect(operation.losses.map(\.count) == [1])
+    #expect(operation.firstObservedAtUnixNanoseconds == UInt64.max - 100)
+    #expect(operation.lastObservedAtUnixNanoseconds == UInt64.max)
+}
+
+@Test("reversed overflow arrivals never move an interval end backward")
+func containmentOverflowIntervalEndIsMonotonic() async throws {
+    let recorder = TransactionRecorder()
+    let times = LockedContainmentClock([100, 200, 250, 225])
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: recorder,
+        capacity: 1,
+        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .seconds(1)),
+        unixNanoseconds: { times.next() }
+    )
+    buffer.record(containmentRecord("retained"))
+    buffer.record(containmentRecord("overflow-first"))
+    buffer.record(containmentRecord("overflow-later"))
+    buffer.record(containmentRecord("overflow-reversed"))
+
+    await buffer.flush()
+
+    let operation = try #require(await recorder.operations.first)
+    #expect(operation.losses.map(\.count) == [3])
+    #expect(operation.firstObservedAtUnixNanoseconds == 100)
+    #expect(operation.lastObservedAtUnixNanoseconds == 250)
 }
 
 @Test("one containment flush persists every observation window including its terminal record")

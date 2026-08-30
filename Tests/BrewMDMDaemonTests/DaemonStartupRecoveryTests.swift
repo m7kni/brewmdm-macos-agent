@@ -15,12 +15,14 @@ struct DaemonStartupRecoveryTests {
 
     let started: Bool? = await recovery.acquire(
       attempt: { try await probe.attempt() },
+      beforeRetry: { await probe.recordRetry() },
       updateHealth: { health in await probe.recordHealth(health) }
     )
 
     #expect(started == true)
     #expect(await probe.attemptCount() == 2)
     #expect(await probe.sleeps() == [.seconds(30)])
+    #expect(await probe.retryCount() == 1)
     #expect(await probe.healthStates() == [.runtimeNotStarted, .runtimeStarted])
   }
 
@@ -37,12 +39,14 @@ struct DaemonStartupRecoveryTests {
 
     let started: Bool? = await recovery.acquire(
       attempt: { try await probe.attempt() },
+      beforeRetry: { await probe.recordRetry() },
       updateHealth: { health in await probe.recordHealth(health) }
     )
 
     #expect(started == nil)
     #expect(await probe.attemptCount() == 1)
     #expect(await probe.sleeps() == [.seconds(30)])
+    #expect(await probe.retryCount() == 1)
     #expect(await probe.healthStates() == [.runtimeNotStarted])
   }
 
@@ -80,10 +84,12 @@ struct DaemonStartupRecoveryTests {
 
     let started: Bool? = await recovery.acquire(
       attempt: { try await probe.attempt() },
+      beforeRetry: { await probe.recordRetry() },
       updateHealth: { health in await probe.recordHealth(health) }
     )
 
     #expect(started == nil)
+    #expect(await probe.retryCount() == 1)
     #expect(await probe.healthStates().isEmpty)
   }
 }
@@ -95,6 +101,7 @@ private actor StartupRecoveryProbe {
   private var recordedSleeps: [Duration] = []
   private var recordedHealth: [RuntimeStartupHealth] = []
   private var attempts = 0
+  private var retries = 0
 
   init(outcomes: [Outcome]) {
     self.outcomes = outcomes
@@ -117,9 +124,12 @@ private actor StartupRecoveryProbe {
     recordedHealth.append(health)
   }
 
+  func recordRetry() { retries += 1 }
+
   func attemptCount() -> Int { attempts }
   func sleeps() -> [Duration] { recordedSleeps }
   func healthStates() -> [RuntimeStartupHealth] { recordedHealth }
+  func retryCount() -> Int { retries }
 }
 
 private enum StartupRecoveryError: Error { case unavailable }

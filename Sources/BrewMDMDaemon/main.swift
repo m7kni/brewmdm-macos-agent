@@ -71,6 +71,7 @@ struct DaemonStartupRecovery: Sendable {
 
   func acquire<Value: Sendable>(
     attempt: @escaping @Sendable () async throws -> Value,
+    beforeRetry: @escaping @Sendable () async -> Void = {},
     updateHealth: @escaping @Sendable (RuntimeStartupHealth) async -> Void
   ) async -> Value? {
     while !Task.isCancelled {
@@ -81,6 +82,7 @@ struct DaemonStartupRecovery: Sendable {
       } catch is CancellationError {
         return nil
       } catch is any RuntimeStartupHealthPreservingError {
+        await beforeRetry()
         do {
           try await sleep(retryDelay)
         } catch {
@@ -88,6 +90,7 @@ struct DaemonStartupRecovery: Sendable {
         }
       } catch {
         await updateHealth(.runtimeNotStarted)
+        await beforeRetry()
         do {
           try await sleep(retryDelay)
         } catch {
@@ -215,6 +218,7 @@ Task {
     userOriginStatus = .shimInvalid
   }
   let policyStore = DarwinAtomicPolicyTrustStore()
+  let runtimeSurfaceStatusJournal = DarwinRuntimeSurfaceStatusJournal.shared
   let startupRecovery = DaemonStartupRecovery()
   let startup = await startupRecovery.acquire(
     attempt: {
@@ -224,6 +228,13 @@ Task {
         statusStore.update(RuntimeStartupHealth.runtimeNotStarted.snapshot)
         let origin = try await custodian.reportingOrigin()
         let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        let runtimeSurfaceStatusReporter = RuntimeSurfaceStatusReporter(
+          sessionAcquirer: custodian,
+          transport: transport,
+          journal: runtimeSurfaceStatusJournal,
+          now: currentUnixMilliseconds
+        )
+        await runtimeSurfaceStatusReporter.flushPending()
         let userOriginReporter = BrewCommandUserOriginReportClient(
           recorder: userOriginRecorder,
           sessionAcquirer: custodian,
@@ -337,12 +348,20 @@ Task {
           dependencyEdgesReporter,
           customAttributeReporter,
           deviceFactsReporter,
-          userOriginReporter
+          userOriginReporter,
+          runtimeSurfaceStatusReporter
         )
       } catch {
         await custodian.releaseEstablishedSession()
         throw error
       }
+    },
+    beforeRetry: {
+      await recordRuntimeSurfaceStatus(
+        .startupRetrying,
+        journal: runtimeSurfaceStatusJournal,
+        now: currentUnixMilliseconds
+      )
     },
     updateHealth: { health in statusStore.update(health.snapshot) }
   )
@@ -354,7 +373,8 @@ Task {
     dependencyEdgesReporter,
     customAttributeReporter,
     deviceFactsReporter,
-    userOriginReporter
+    userOriginReporter,
+    runtimeSurfaceStatusReporter
   ) = startup
   let inventoryPublisher = HomebrewInventoryPublicationPublisher(
     report: { _ in
@@ -420,6 +440,7 @@ Task {
       now: currentUnixSeconds
     ).run()
   }
+  await runtimeSurfaceStatusReporter.recordAndDeliver(.surfacesReady)
   await HomebrewRemoteOperationComposition(
     agentVersion: agentVersion,
     custodian: custodian,
@@ -451,6 +472,11 @@ withExtendedLifetime(
 @Sendable private func currentUnixSeconds() -> UInt64 {
   let seconds = Date().timeIntervalSince1970
   return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
+}
+
+@Sendable private func currentUnixMilliseconds() -> UInt64 {
+  let milliseconds = Date().timeIntervalSince1970 * 1_000
+  return milliseconds >= 0 ? UInt64(milliseconds.rounded(.down)) : 0
 }
 
 @Sendable private func currentUnixNanoseconds() -> UInt64 {
