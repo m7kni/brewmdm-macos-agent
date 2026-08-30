@@ -382,4 +382,6 @@ jobs:
           swift --version
 
       - name: Run Swift tests
+        env:
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7
         run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache

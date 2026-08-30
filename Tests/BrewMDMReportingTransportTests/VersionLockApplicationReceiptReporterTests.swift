@@ -14,9 +14,12 @@ struct VersionLockApplicationReceiptReporterTests {
   func consumesOnlySupportedV3Assignment() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
+    let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
+      .map { URL(fileURLWithPath: $0) }
+      ?? root.appendingPathComponent(".build/checkouts/protocol")
     let source = try Data(
-      contentsOf: root.appendingPathComponent(
-        ".build/checkouts/protocol/vectors/valid/effective-policy-v2.json"))
+      contentsOf: protocolRoot.appendingPathComponent(
+        "vectors/valid/effective-policy-v2.json"))
     let document = try #require(try JSONSerialization.jsonObject(with: source) as? [String: Any])
     var bundle = try #require(document["bundle"] as? [String: Any])
     var payload = try #require(bundle["payload"] as? [String: Any])
