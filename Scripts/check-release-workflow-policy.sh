@@ -19,6 +19,7 @@ core_revision='e03404522d6678d4c8d0baf2ed42099c06f973d0'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
+broker_action='rknightion/.github/.github/actions/broker-token@8c1e89103d1a86179c2e94356b85bedd7c543a42'
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
 
 trigger_count=$(
@@ -119,16 +120,35 @@ test "$(first_step_count '              echo "::error::OpenBao reachability pref
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 3 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
+# The deploy-key preflight is the only broker consumer in this release job. Its
+# token is constrained to Administration:read on the two private dependency
+# targets and is consumed before the first checkout.
+test "$(grep -Fc "uses: $broker_action" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      - name: Mint deploy-key preflight token' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        id: deploy-key-preflight-token' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          permission-set: brewmdm-macos-agent-release-deploy-key-preflight' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          GH_TOKEN: ${{ steps.deploy-key-preflight-token.outputs.token }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      - name: Verify private dependency deploy-key registrations' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          protocol_keys=\$(gh api --paginate 'repos/m7kni/brewmdm-protocol/keys?per_page=100' \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          agent_core_keys=\$(gh api --paginate 'repos/m7kni/brewmdm-agent-core/keys?per_page=100' \\" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "            --jq '.[] | select(.read_only == true) | .title')" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '            brewmdm-brewmdm-macos-agent-ci-2026-08-29 \' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '            brewmdm-brewmdm-agent-core-ci-2026-08-29 \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '              echo "::error::deploy-key preflight failed: missing read-only registration target=$target consumer=$consumer"' "$workflow")" -eq 1 || fail
+test "$(grep -n '      - name: Mint deploy-key preflight token' "$workflow" | head -1 | cut -d: -f1)" \
+    -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail
+test "$(grep -n '      - name: Verify private dependency deploy-key registrations' "$workflow" | head -1 | cut -d: -f1)" \
+    -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail
 # Two uses: the shared Apple material, and the production-only release key from
 # its own path. Both pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
-# Exactly seven pinned actions: three checkout, one setup-just, one
-# upload-artifact, and two bao-secret.
+# Exactly eight pinned actions: three checkout, one preflight broker token,
+# one setup-just, one upload-artifact, and two bao-secret.
 # This is the supply-chain bound on a job that holds the Apple signing identity;
 # raising it is a deliberate decision, not a convenience.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 7 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 8 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail
@@ -139,8 +159,9 @@ test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$
 test "$(grep -Fxc '          echo "$actionlint_directory" >> "$GITHUB_PATH"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
-# Both secret reads stay off the tailnet join path; this runner is already on it.
-test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 2 || fail
+# Both secret reads and the preflight token stay off the tailnet join path; this
+# runner is already on it.
+test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail

@@ -9,6 +9,34 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
+  @Test("version-lock application receipts use the fixed authenticated JSON route")
+  func versionLockApplicationReceiptWireContract() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: [
+      "Content-Type": "application/json", "Cache-Control": "no-store",
+    ], bodyChunks: [Data(#"{"status":"committed","receivedAt":"2026-09-06T12:00:00Z"}"#.utf8)]))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+    let signature = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+      Data(repeating: 0, count: 31) + Data([1]) + Data(repeating: 0, count: 31) + Data([1])
+    )
+    let body = try JSONSerialization.data(withJSONObject: [
+      "schemaId": "urn:brewmdm:protocol:version-lock-application-receipt:v1", "protocolVersion": 1,
+      "instanceId": "10000000-0000-4000-8000-000000000001", "deviceId": "20000000-0000-4000-8000-000000000001",
+      "deviceKeyId": "30000000-0000-4000-8000-000000000001", "deviceKeyFingerprint": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(repeating: 0, count: 32)),
+      "deviceAuthorityVersion": 1, "receiptId": "40000000-0000-4000-8000-000000000001", "effectiveRevision": 1,
+      "manifestDigest": String(repeating: "a", count: 64), "outcome": "applied", "occurredAt": "2026-09-06T12:00:00Z",
+      "signature": ["purpose": "version-lock-application-receipt-v1", "domain": "brewmdm version-lock-application-receipt v1", "algorithm": "p256-sha256-p1363", "value": signature],
+    ], options: [.sortedKeys])
+    _ = try await transport.versionLockApplicationReceipt(body: body, credential: credential)
+    let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(request.method == "POST")
+    #expect(request.path == "/agent/v1/version-lock/application-receipts")
+    #expect(request.body == body)
+    #expect(request.contentType == "application/json")
+    #expect(request.idempotencyKey == nil)
+  }
+
   @Test("endpoint log streaming uses the fixed authenticated GET and gzip POST routes")
   func endpointLogStreamingWireContract() async throws {
     let responseHeaders = ["Content-Type": "application/json", "Cache-Control": "no-store"]

@@ -876,12 +876,19 @@ private struct HomebrewRemotePolicyRefresher:
             transport: transport,
             journal: DarwinPolicyApplicationAcknowledgementJournal.shared
         )
+        let versionLockReceiptReporter = VersionLockApplicationReceiptReporter(
+            sessionAcquirer: custodian, transport: transport,
+            journal: DarwinVersionLockApplicationReceiptJournal.shared,
+            identity: try binding.versionLockReceiptIdentity(), signingKey: signingKey
+        )
         await acknowledgementReporter.flushPending()
+        await versionLockReceiptReporter.flushPending()
         return try await PolicyRefreshClient(
             sessionAcquirer: custodian,
             transport: transport,
             store: store,
-            acknowledgementReporter: acknowledgementReporter
+            acknowledgementReporter: acknowledgementReporter,
+            versionLockReceiptReporter: versionLockReceiptReporter
         ).refresh(authority: try binding.policyBootstrapAuthority())
     }
 }

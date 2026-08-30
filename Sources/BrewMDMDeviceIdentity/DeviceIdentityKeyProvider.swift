@@ -25,6 +25,7 @@ public enum DeviceIdentitySigningPurpose: String, Codable, Equatable, Sendable {
     case deviceLifecycleV1 = "device-lifecycle-v1"
     case deviceEnrollmentCommitmentV1 = "device-enrollment-commitment-v1"
     case endpointLogBatchV1 = "endpoint-log-batch-v1"
+    case versionLockApplicationReceiptV1 = "version-lock-application-receipt-v1"
 }
 
 public protocol DeviceIdentitySigningKey: Sendable {

@@ -34,6 +34,10 @@ func signingPurposesAreClosedProtocolVocabulary() {
         DeviceIdentitySigningPurpose.endpointLogBatchV1.rawValue
             == "endpoint-log-batch-v1"
     )
+    #expect(
+        DeviceIdentitySigningPurpose.versionLockApplicationReceiptV1.rawValue
+            == "version-lock-application-receipt-v1"
+    )
     #expect(DeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
 }
 

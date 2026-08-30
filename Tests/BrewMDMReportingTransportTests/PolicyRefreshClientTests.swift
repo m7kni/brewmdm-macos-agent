@@ -65,6 +65,76 @@ struct PolicyRefreshClientTests {
     #expect(outcomes.map(\.reason) == [nil, "rollback", "persistence-failure"])
   }
 
+  @Test("an idempotent v3 refresh recovers or deduplicates the applied receipt")
+  func appliedVersionLockReceiptRequiresAcceptedTransition() async throws {
+    let fixture = try PolicyTestFixture()
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(
+      fixture.bootstrap, authority: fixture.authority)
+    let receiptTransport = PolicyVersionLockReceiptTransport()
+    let receiptJournal = InMemoryVersionLockApplicationReceiptJournal()
+    let reporter = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: receiptTransport, journal: receiptJournal,
+      identity: try VersionLockReceiptIdentity(
+        instanceID: fixture.instanceId, deviceID: fixture.deviceId,
+        keyID: "123e4567-e89b-42d3-a456-426614174002",
+        keyFingerprint: Data(SHA256.hash(data: fixture.rootKey.publicKey.x963Representation)),
+        deviceAuthorityVersion: 9
+      ),
+      signingKey: PolicyVersionLockReceiptSigningKey(key: fixture.rootKey)
+    )
+    let transport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try fixture.versionLockEnvelope()
+      )
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, store: store,
+      versionLockReceiptReporter: reporter
+    )
+
+    #expect(try await client.refresh(authority: fixture.authority) == .accepted)
+    #expect(try await client.refresh(authority: fixture.authority) == .idempotent)
+
+    #expect(await receiptTransport.bodies.count == 1)
+    #expect(try await receiptJournal.pending().isEmpty)
+  }
+
+  @Test("an idempotent v3 refresh recovers a receipt lost before durable enqueue")
+  func idempotentVersionLockRefreshRecoversMissingReceipt() async throws {
+    let fixture = try PolicyTestFixture()
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(
+      fixture.bootstrap, authority: fixture.authority)
+    let receiptTransport = PolicyVersionLockReceiptTransport()
+    let receiptJournal = InMemoryVersionLockApplicationReceiptJournal()
+    let reporter = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: receiptTransport, journal: receiptJournal,
+      identity: try VersionLockReceiptIdentity(
+        instanceID: fixture.instanceId, deviceID: fixture.deviceId,
+        keyID: "123e4567-e89b-42d3-a456-426614174002",
+        keyFingerprint: Data(SHA256.hash(data: fixture.rootKey.publicKey.x963Representation)),
+        deviceAuthorityVersion: 9
+      ),
+      signingKey: FailOncePolicyVersionLockReceiptSigningKey(key: fixture.rootKey)
+    )
+    let transport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try fixture.versionLockEnvelope()
+      )
+    )
+    let client = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: transport, store: store,
+      versionLockReceiptReporter: reporter
+    )
+
+    #expect(try await client.refresh(authority: fixture.authority) == .accepted)
+    #expect(await receiptTransport.bodies.isEmpty)
+    #expect(try await client.refresh(authority: fixture.authority) == .idempotent)
+    #expect(await receiptTransport.bodies.count == 1)
+    #expect(try await receiptJournal.pending().isEmpty)
+  }
+
   @Test("pending acknowledgement survives journal restart with the same lowercase UUID")
   func acknowledgementJournalRestarts() async throws {
     let directory = try makePolicyAcknowledgementTestDirectory()
@@ -262,9 +332,10 @@ struct PolicyRefreshClientTests {
     #expect(try await client.refresh(authority: fixture.authority) == .accepted)
     #expect(await sessions.count == 2)
     #expect(await sessions.invalidated == [Data(repeating: 0x55, count: 32)])
-    #expect(await transport.credentials == [
-      Data(repeating: 0x55, count: 32), Data(repeating: 0x66, count: 32),
-    ])
+    #expect(
+      await transport.credentials == [
+        Data(repeating: 0x55, count: 32), Data(repeating: 0x66, count: 32),
+      ])
   }
 
   @Test("absent trust bootstraps from enrollment authority then accepts effective policy")
@@ -409,7 +480,7 @@ struct PolicyRefreshClientTests {
   func secondSessionAcquisitionFailureStopsBeforeEffectivePolicy() async throws {
     let fixture = try PolicyTestFixture()
     let sessions = PolicyTestRetryingSessions(results: [
-      .success(try DeviceSessionCredential(bytes: Data(0 ..< 32))),
+      .success(try DeviceSessionCredential(bytes: Data(0..<32))),
       .failure(.terminal),
     ])
     let transport = PolicyTestTransport(
@@ -690,6 +761,53 @@ private actor PolicyTestTransport: PolicyHTTPTransport, PolicyApplicationAcknowl
   }
 }
 
+private actor PolicyVersionLockReceiptTransport: VersionLockApplicationReceiptTransport {
+  private(set) var bodies: [Data] = []
+
+  func versionLockApplicationReceipt(
+    body: Data, credential _: DeviceSessionCredential
+  ) -> AgentHTTPResponse {
+    bodies.append(body)
+    return AgentHTTPResponse(
+      statusCode: 200, retryAfter: nil,
+      body: Data(#"{"status":"committed","receivedAt":"2026-09-06T12:00:00Z"}"#.utf8),
+      contentType: "application/json", contentEncoding: nil, cacheControl: "no-store"
+    )
+  }
+}
+
+private struct PolicyVersionLockReceiptSigningKey: DeviceIdentitySigningKey {
+  let backing: DeviceIdentityKeyBacking = .systemKeychainRootHelper
+  let key: P256.Signing.PrivateKey
+  func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
+  func sign(_ message: Data, purpose: DeviceIdentitySigningPurpose) async throws -> Data {
+    #expect(purpose == .versionLockApplicationReceiptV1)
+    return try key.signature(for: message).rawRepresentation
+  }
+}
+
+private final class FailOncePolicyVersionLockReceiptSigningKey:
+  DeviceIdentitySigningKey, @unchecked Sendable
+{
+  let backing: DeviceIdentityKeyBacking = .systemKeychainRootHelper
+  private let key: P256.Signing.PrivateKey
+  private let lock = NSLock()
+  private var failed = false
+
+  init(key: P256.Signing.PrivateKey) { self.key = key }
+  func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
+  func sign(_ message: Data, purpose: DeviceIdentitySigningPurpose) async throws -> Data {
+    let shouldFail = lock.withLock {
+      if failed { return false }
+      failed = true
+      return true
+    }
+    if shouldFail { throw DeviceIdentityError.signingFailed }
+    #expect(purpose == .versionLockApplicationReceiptV1)
+    return try key.signature(for: message).rawRepresentation
+  }
+}
+
 private struct PolicyTestFixture {
   let instanceId: String
   let deviceId: String
@@ -764,6 +882,48 @@ private struct PolicyTestFixture {
       )
     ]
     self.envelope = envelope
+  }
+
+  func versionLockEnvelope() throws -> Data {
+    guard
+      var root = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope))
+        as? [String: Any],
+      var payload = root["payload"] as? [String: Any]
+    else { throw VersionLockProtocolError.invalidProtocol }
+    root["schemaId"] = "urn:brewmdm:protocol:effective-policy:v3"
+    root["protocolVersion"] = 3
+    payload["schemaRevision"] = "brewmdm.effective-policy/v3"
+    payload["versionLockAssignment"] = [
+      "schemaId": "urn:brewmdm:protocol:version-lock-assignment:v1",
+      "schemaVersion": 1,
+      "semantic": "advisory-desired-state",
+      "requiredConsumerCapability": VersionLockProtocolV1.capability,
+      "effectiveRevision": envelope.effectiveRevision,
+      "manifestDigest": String(repeating: "a", count: 64),
+      "snapshotId": "snapshot-1",
+      "issuedAt": "2026-09-06T12:00:00Z",
+    ]
+    let v3Payload = try JSONDecoder().decode(
+      EffectivePolicyPayloadV3.self, from: JSONSerialization.data(withJSONObject: payload)
+    )
+    let canonicalPayload = try VersionLockProtocolV1.canonicalEffectivePolicyPayloadV3(v3Payload)
+    root["payload"] = payload
+    root["canonicalPayloadLength"] = canonicalPayload.count
+    root["canonicalPayloadSha256"] = Self.digest(canonicalPayload)
+    var v3 = try JSONDecoder().decode(
+      EffectivePolicyEnvelopeV3.self, from: JSONSerialization.data(withJSONObject: root)
+    )
+    v3.signatures = [
+      .init(
+        epoch: v3.signingKeyEpoch,
+        signature: try Self.signature(
+          rootKey,
+          bytes: VersionLockProtocolV1.buildEffectivePolicySignedBytesV3(
+            v3, capabilities: [VersionLockProtocolV1.capability]
+          )
+        ))
+    ]
+    return try JSONEncoder().encode(v3)
   }
 
   private static func encode(_ data: Data) -> String {

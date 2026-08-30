@@ -441,6 +441,28 @@ struct PolicyTrustManagerTests {
     #expect(await store.validState()?.lastKnownGood?.effectiveRevision == bundle.effectiveRevision)
   }
 
+  @Test("a signed v3 candidate is accepted then decoded after durable restart")
+  func versionLockV3PersistsAcrossRestart() async throws {
+    let fixture = try PolicyTrustFixture()
+    let directory = try PolicyStoreDirectoryFixture()
+    let initialStore = directory.store()
+    let initialManager = PolicyTrustManager(store: initialStore)
+    try await initialManager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+
+    #expect(try await initialManager.accept(fixture.versionLockCandidate()) == .accepted)
+
+    let restartedStore = directory.store()
+    let restartedManager = PolicyTrustManager(store: restartedStore)
+    let context = try await restartedManager.enforcementContext(authority: fixture.authority())
+    let persistedState: VerifiedPolicyLastKnownGood? = try await restartedStore.transaction { record in
+      guard case .valid(let state) = record else { return .noChange(nil) }
+      return .noChange(state.lastKnownGood)
+    }
+    let persisted = try #require(persistedState)
+    #expect(persisted.protocolVersion == 3)
+    #expect(context.effectiveRevision == persisted.effectiveRevision)
+  }
+
   @Test("baseline and effective revisions are independently monotonic with exact retry only")
   func revisionsRetryRollbackAndEquivocation() async throws {
     let fixture = try PolicyTrustFixture()
@@ -835,6 +857,45 @@ private struct PolicyTrustFixture {
       EffectivePolicySignatureV2(epoch: $0.0, signature: try Self.signature($0.1, for: signedBytes))
     }
     return envelope
+  }
+
+  func versionLockCandidate() throws -> TolerantEffectivePolicyEnvelope {
+    let v2 = try bundle()
+    guard var root = try JSONSerialization.jsonObject(with: JSONEncoder().encode(v2)) as? [String: Any],
+      var payload = root["payload"] as? [String: Any]
+    else { throw VersionLockProtocolError.invalidProtocol }
+    root["schemaId"] = "urn:brewmdm:protocol:effective-policy:v3"
+    root["protocolVersion"] = 3
+    payload["schemaRevision"] = "brewmdm.effective-policy/v3"
+    payload["versionLockAssignment"] = [
+      "schemaId": "urn:brewmdm:protocol:version-lock-assignment:v1",
+      "schemaVersion": 1,
+      "semantic": "advisory-desired-state",
+      "requiredConsumerCapability": VersionLockProtocolV1.capability,
+      "effectiveRevision": v2.effectiveRevision,
+      "manifestDigest": String(repeating: "a", count: 64),
+      "snapshotId": "snapshot-1",
+      "issuedAt": "2026-09-06T12:00:00Z",
+    ]
+    let v3Payload = try JSONDecoder().decode(
+      EffectivePolicyPayloadV3.self, from: JSONSerialization.data(withJSONObject: payload)
+    )
+    let canonicalPayload = try VersionLockProtocolV1.canonicalEffectivePolicyPayloadV3(v3Payload)
+    root["payload"] = payload
+    root["canonicalPayloadLength"] = canonicalPayload.count
+    root["canonicalPayloadSha256"] = Self.digest(canonicalPayload)
+    var v3 = try JSONDecoder().decode(
+      EffectivePolicyEnvelopeV3.self, from: JSONSerialization.data(withJSONObject: root)
+    )
+    v3.signatures = [
+      .init(epoch: v3.signingKeyEpoch, signature: try Self.signature(
+        rootKey,
+        for: VersionLockProtocolV1.buildEffectivePolicySignedBytesV3(
+          v3, capabilities: [VersionLockProtocolV1.capability]
+        )
+      ))
+    ]
+    return try TolerantEffectivePolicyEnvelope.decode(JSONEncoder().encode(v3))
   }
 
   private static func publicKey(_ key: P256.Signing.PrivateKey) -> String {

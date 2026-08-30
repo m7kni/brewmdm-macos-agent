@@ -212,6 +212,10 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
             BrewMDMRootHelperDeviceIdentitySigningPurpose.endpointLogBatchV1.rawValue
                 == "endpoint-log-batch-v1"
         )
+        #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.versionLockApplicationReceiptV1.rawValue
+                == "version-lock-application-receipt-v1"
+        )
         #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "status") == nil)
         #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
     }

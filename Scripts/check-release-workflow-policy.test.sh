@@ -131,13 +131,33 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
 expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
 
-# Seven pinned actions is the supply-chain bound on a job holding the Apple
-# signing identity. An eighth must fail even when it is itself SHA-pinned.
+# Eight pinned actions is the supply-chain bound on a job holding the Apple
+# signing identity. A ninth must fail even when it is itself SHA-pinned.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's/^      - name: Run complete repository gate$/      - name: Sneak in an extra action\n        uses: actions\/cache\@0000000000000000000000000000000000000000\n\n      - name: Run complete repository gate/m' \
     "$temporary_root/workflow.yml"
 expect_failure extra-action "$temporary_root/workflow.yml" "$packager"
+
+# The target-side deploy-key check is only useful before a private checkout.
+# A later validation would again allow an orphaned key to burn the dispatch.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's{(      - name: Mint deploy-key preflight token\n.*?)(?=      - name: Check out repository)}{}ms' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-deploy-key-preflight-token "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's{(      - name: Verify private dependency deploy-key registrations\n.*?)(?=      - name: Check out repository)}{}ms' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-deploy-key-preflight-check "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e \
+    's{(      - name: Verify private dependency deploy-key registrations\n.*?)(      - name: Check out repository\n.*?)(?=      - name: Check out private protocol dependency)}{$2$1}ms' \
+    "$temporary_root/workflow.yml"
+expect_failure late-deploy-key-preflight-check "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \

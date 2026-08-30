@@ -1,6 +1,7 @@
 import BrewMDMEnrollmentTransport
 import BrewMDMPolicy
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import CryptoKit
 import Darwin
 import Foundation
@@ -87,6 +88,13 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
             deviceAuthorityVersion: deviceAuthorityVersion,
             canonicalOrigin: origin,
             expectedPolicyKeyEpoch: expectedPolicyKeyEpoch
+        )
+    }
+
+    package func versionLockReceiptIdentity() throws -> VersionLockReceiptIdentity {
+        try VersionLockReceiptIdentity(
+            instanceID: instanceID, deviceID: deviceID, keyID: keyID,
+            keyFingerprint: keyFingerprint, deviceAuthorityVersion: deviceAuthorityVersion
         )
     }
 

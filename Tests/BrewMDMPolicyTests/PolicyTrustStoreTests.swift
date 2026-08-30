@@ -275,7 +275,7 @@ private func replace(
     try await store.transaction { _ in .replace(state, ()) }
 }
 
-private final class PolicyStoreDirectoryFixture: @unchecked Sendable {
+final class PolicyStoreDirectoryFixture: @unchecked Sendable {
     let path: String
     var recordURL: URL {
         URL(fileURLWithPath: path).appendingPathComponent("policy-trust-state.v2")

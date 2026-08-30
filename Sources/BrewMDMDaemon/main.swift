@@ -246,20 +246,26 @@ Task {
           journal: DarwinPolicyApplicationAcknowledgementJournal.shared
         )
         let signingKey = try await deviceIdentityKeyProvider.loadOrCreateSigningKey()
-        let authority = try bindingStore.read(
-          verifyingWith: try await signingKey.publicKeyX963()
-        ).policyBootstrapAuthority()
+        let binding = try bindingStore.read(verifyingWith: try await signingKey.publicKeyX963())
+        let authority = try binding.policyBootstrapAuthority()
+        let versionLockReceiptReporter = VersionLockApplicationReceiptReporter(
+          sessionAcquirer: custodian, transport: transport,
+          journal: DarwinVersionLockApplicationReceiptJournal.shared,
+          identity: try binding.versionLockReceiptIdentity(), signingKey: signingKey
+        )
         let policyRefresh = PolicyRefreshClient(
           sessionAcquirer: custodian,
           transport: transport,
           store: policyStore,
-          acknowledgementReporter: policyApplicationAcknowledgementReporter
+          acknowledgementReporter: policyApplicationAcknowledgementReporter,
+          versionLockReceiptReporter: versionLockReceiptReporter
         )
         let convergence = BrewMDMDaemonPolicyConvergence(
           statusUpdater: statusStore,
           logger: endpointLogger
         )
         await policyApplicationAcknowledgementReporter.flushPending()
+        await versionLockReceiptReporter.flushPending()
         let convergenceOutcome = await convergence.run {
           do {
             _ = try await policyRefresh.refresh(authority: authority)

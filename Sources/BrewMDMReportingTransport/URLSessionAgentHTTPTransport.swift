@@ -36,7 +36,7 @@ package enum AgentOperationAuthenticationError: Error, Equatable, Sendable {
 }
 
 public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport,
-  PolicyApplicationAcknowledgementTransport
+  PolicyApplicationAcknowledgementTransport, VersionLockApplicationReceiptTransport
 {
   private static let challengePath = "/agent/v1/authentication/challenges"
   private static let sessionPath = "/agent/v1/authentication/session"
@@ -59,6 +59,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let policyApplicationAcknowledgementsPath =
     "/agent/v1/policy/application-acknowledgements"
+  private static let versionLockApplicationReceiptsPath =
+    "/agent/v1/version-lock/application-receipts"
   private static let operationPollPath = "/agent/v1/operations/poll"
   private static let commandOfferPath = "/api/v1/agent/commands"
   private static let endpointSecretsPath = "/api/v1/agent/endpoint-secrets"
@@ -78,6 +80,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
   private static let policyApplicationAcknowledgementBodyLimit = Int(
     PolicyApplicationAcknowledgementLimitsV1.outerIngressBytes
+  )
+  private static let versionLockApplicationReceiptBodyLimit = Int(
+    VersionLockVisibilityLimitsV1.receiptIngressBytes
   )
   private static let operationOfferBodyLimit = Int(OperationTransportLimitsV1.offerIngressBytes)
   private static let operationMessageBodyLimit = min(
@@ -373,6 +378,21 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       bodyLimit: Self.policyApplicationAcknowledgementBodyLimit,
       responseBodyLimit: Self.policyApplicationAcknowledgementBodyLimit,
       path: Self.policyApplicationAcknowledgementsPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  package func versionLockApplicationReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    _ = try VersionLockProtocolV1.decodeReceipt(body)
+    return try await send(
+      body: body,
+      bodyLimit: Self.versionLockApplicationReceiptBodyLimit,
+      responseBodyLimit: Self.versionLockApplicationReceiptBodyLimit,
+      path: Self.versionLockApplicationReceiptsPath,
       idempotencyKey: nil,
       credential: credential
     )

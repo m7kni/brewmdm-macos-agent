@@ -21,17 +21,20 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
   private let transport: any PolicyHTTPTransport
   private let store: Store
   private let acknowledgementReporter: PolicyApplicationAcknowledgementReporter?
+  private let versionLockReceiptReporter: VersionLockApplicationReceiptReporter?
 
   package init(
     sessionAcquirer: any DeviceSessionAcquiring,
     transport: any PolicyHTTPTransport,
     store: Store,
-    acknowledgementReporter: PolicyApplicationAcknowledgementReporter? = nil
+    acknowledgementReporter: PolicyApplicationAcknowledgementReporter? = nil,
+    versionLockReceiptReporter: VersionLockApplicationReceiptReporter? = nil
   ) {
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport
     self.store = store
     self.acknowledgementReporter = acknowledgementReporter
+    self.versionLockReceiptReporter = versionLockReceiptReporter
   }
 
   package func refresh(
@@ -107,6 +110,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
         outcome: .applied,
         reason: nil
       )
+      await recordVersionLockReceipt(envelope, outcome: .applied, reason: nil)
       return acceptance
     } catch {
       let refreshError = Self.mapManagerError(error)
@@ -117,17 +121,32 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
           outcome: .refused,
           reason: Self.refusalReason(error)
         )
+        await recordVersionLockReceipt(
+          envelope, outcome: .refused, reason: Self.refusalReason(error))
       case .stateUnavailable, .unavailable:
         await acknowledgementReporter?.recordAndDeliver(
           effectiveRevision: envelope.envelope.effectiveRevision,
           outcome: .failed,
           reason: Self.failureReason(error)
         )
+        await recordVersionLockReceipt(
+          envelope, outcome: .failed, reason: Self.failureReason(error))
       case .noPolicyAssigned, .authorityChanged, .cancelled:
         break
       }
       throw refreshError
     }
+  }
+
+  private func recordVersionLockReceipt(
+    _ envelope: TolerantEffectivePolicyEnvelope,
+    outcome: VersionLockOutcomeV1,
+    reason: String?
+  ) async {
+    guard let assignment = envelope.versionLockAssignment else { return }
+    await versionLockReceiptReporter?.recordAndDeliver(
+      assignment: assignment, outcome: outcome, reason: reason
+    )
   }
 
   private static func classifyEffectivePolicyStatus(_ statusCode: Int) throws {
