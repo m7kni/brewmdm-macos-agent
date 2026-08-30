@@ -7,7 +7,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-28 18:51'
-updated_date: '2026-08-30 01:13'
+updated_date: '2026-08-30 08:02'
 labels:
   - bug
   - daemon
@@ -173,6 +173,12 @@ So AC4 still fails and the A/B is intact and reproducible. The wave 79 source re
 UNBLOCKED 2026-08-29T19:40Z. BMA-0073 is resolved: the three deleted CI deploy keys were restored and both macos-agent (run 33270555173, all eight jobs) and agent-core (run 33097453133, all five jobs) are green again. The build-infrastructure blocker named in the note above is gone. This task no longer waits on credentials - it waits only on its own dependency chain, and wave 80 commissions it.
 
 Wave 80 AC4 live proof. Release A package 0.3.47-wave80.c3e8031-test was installed and macos27 was freshly enrolled with no assigned policy as endpoint 2efa95c6-9bb3-4a2c-b6fb-e2a9d11be29e. After the required daemon restart and ordinary claim completion, brewmdm status reported enrolled, sudo lsof -U showed brewmdmd PID 62660 holding fd 9u on /private/var/db/brewmdm-runtime/command-observation.v1.sock, and the control plane recorded device_runtime_surface_status state surfaces-ready at 2026-08-30T01:12:28.199Z. In the same run macos26 retained its targeted non-authoritative brew hello policy and its listener, while macos27 remained policyless. The freshly enrolled no-policy endpoint therefore reaches the decided steady state and binds the real socket.
+
+ROOT THREAD RE-VERIFICATION 2026-08-30, independent of the wave. AC4 genuinely passes now. macos27 runs 0.3.47-wave80.c3e8031, endpoint 2efa95c6 active, NO assigned policy, and sudo lsof -U shows brewmdmd PID 62660 owning fd 9u on /private/var/db/brewmdm-runtime/command-observation.v1.sock. macos26 PID 56112 holds fd 7u on the same path. The single Brewfile e824ed30 is non-authoritative and targets macos26 (ebdcb8c4) only, so the A/B is intact and macos27 reached its runtime surfaces with no policy at all. This is the criterion that failed live in wave 78 and again in wave 79.
+
+Second, independent confirmation from a different direction: macos27 submitted inventory observations for the FIRST TIME EVER - 0c241cde at 01:02 and f2df02b1 at 01:12, both projection_outcome=baseline. Before this it had never submitted any, because it never converged. Inventory arriving at all is evidence the convergence path now completes on a policyless endpoint.
+
+ONE THING THAT WILL LOOK WRONG TO THE NEXT WAVE AND IS NOT. macos27 reports the formula hello in device_homebrew_inventory_current_packages, which is also the formula in macos26 policy. That is NOT a policy application and does not break the A/B. brew list on macos27 shows hello is present locally; both its observations are baseline with zero package-change rows; and there is no Brewfile targeting it. It is pre-existing local state that macos27 has never been able to report before. Inventory is an observation of the host, not a record of what policy put there.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
