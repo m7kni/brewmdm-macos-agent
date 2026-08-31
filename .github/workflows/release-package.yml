@@ -275,6 +275,16 @@ jobs:
         # which is the part that genuinely needs a long budget because it waits
         # on Apple.
         timeout-minutes: 30
+        # BREWMDM_PROTOCOL_ROOT must be set here for the same reason ci.yml sets
+        # it. The protocol dependency arrives through a swift package mirror
+        # pointed at .private-dependencies/protocol-<sha>, so SPM never
+        # materialises .build/checkouts/protocol - and that is exactly the path
+        # the vector-reading tests fall back to when this variable is unset.
+        # Run 33383255112 failed the gate on 2026-08-31 with
+        # "effective-policy-v2.json couldn't be opened" while the identical
+        # commit passed CI, because CI sets this and this workflow did not.
+        env:
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7
         run: just check
 
       - name: Read protected signing material from OpenBao
