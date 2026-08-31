@@ -146,15 +146,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The signing runners inherit a launchd PATH with no Homebrew, so gh
-          # exists at /opt/homebrew/bin/gh but does not resolve, and the step
-          # died with exit 127. Append rather than prepend: nothing here may
-          # shadow the Xcode toolchain that DEVELOPER_DIR pins. Fail loudly if
-          # it is still missing, so this returns a named cause and not a bare
-          # "command not found". See BMA-0075.
-          export PATH="$PATH:/opt/homebrew/bin"
+          # The signing runners inherit a launchd PATH with neither Homebrew
+          # prefix on it, so gh is installed but unresolvable and the step died
+          # with exit 127. The pool is HETEROGENEOUS: mbp14 has Homebrew at
+          # /opt/homebrew (arm64) and passed run 33383255112, while macmini-1
+          # does not and still failed run 33401366895 - hence both prefixes.
+          # Append rather than prepend: nothing here may shadow the Xcode
+          # toolchain that DEVELOPER_DIR pins. The guard converts a bare
+          # "command not found" into a named cause. See BMA-0075.
+          export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
           command -v gh >/dev/null \
-            || { echo "::error::deploy-key preflight failed: gh not resolvable on PATH"; exit 1; }
+            || { echo "::error::deploy-key preflight failed: gh not resolvable on PATH; runner=${RUNNER_NAME:-unknown}"; exit 1; }
 
           test -n "$GH_TOKEN"
 
