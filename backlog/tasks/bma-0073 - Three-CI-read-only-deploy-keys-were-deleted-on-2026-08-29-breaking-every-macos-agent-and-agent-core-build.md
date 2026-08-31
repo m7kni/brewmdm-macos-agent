@@ -6,7 +6,7 @@ title: >-
 status: Parked
 assignee: []
 created_date: '2026-08-29 19:09'
-updated_date: '2026-08-31 10:07'
+updated_date: '2026-08-31 10:20'
 labels: []
 dependencies: []
 ordinal: 80000
@@ -75,4 +75,20 @@ Scripts/onboard-release-deploy-key-preflight-broker.sh ran clean, exit 0:
 No GitHub secret and no deploy key were created; the script only grants the release-package workflow a short-lived GitHub App token able to list deploy-key metadata on brewmdm-protocol and brewmdm-agent-core.
 
 **The auth/gha/login HTTP 400 that killed wave 81's and wave 82's dispatch should now be gone, but that is NOT yet proven.** AC4 requires a live authorised dispatch whose three filtered target-key API checks pass before checkout. Until one runs, treat the fix as unverified: the onboarding writing successfully is not the same as the workflow authenticating successfully, and this task has already been parked twice on exactly that gap.
+
+AC4 SUBSTANCE PROVEN 2026-08-31 — the broker mint now succeeds. Three dispatches today, each failing further along, and the ORIGINAL blocker is gone.
+
+The onboarding script itself carried TWO defects. Running it as written did not fix anything; it had to be repaired first.
+
+DEFECT 1 — policy capabilities too narrow. It wrote `capabilities = ["update"]` on github-app-broker/token/<permission-set>. Every working broker consumer grants ["create", "read", "update"] — compare gha-brewmdm-docs-sync. Symptom: run 33381065497, `the token mint returned HTTP 403`, {"errors":["1 error occurred:\n\t* permission denied"]}. Fixed at 0c7449b.
+
+DEFECT 2 — token_num_uses = 1. The mint request itself consumes the only use, so OpenBao revokes the leased credential before returning it. Symptom: run 33381555988, `the token mint returned HTTP 400`, {"errors":["Secret cannot be returned; token had one use left, so leased credentials were immediately revoked."]}. Matched to the proven-working brewmdm-docs-sync-control-plane role: 3 uses, 5m ttl, 10m max ttl. Fixed at 2eff682.
+
+Both fixes updated the script's own readback assertions too, which previously asserted the broken values as correct — that is why the script reported 'onboarding readback passed' while the workflow still could not authenticate.
+
+**Run 33381728187: `Mint deploy-key preflight token` = SUCCESS.** That step failed in wave 81 (33317296581), wave 82, and both earlier dispatches today. The auth/gha/login HTTP 400 named on this task is resolved.
+
+REMAINING BLOCKER, and it is NOT this task's subject: the next step, 'Verify private dependency deploy-key registrations', failed with `gh: command not found` (exit 127) on runner mbp14-1-1788171470. gh IS installed at /opt/homebrew/bin/gh, but none of /opt/brewmdm-ci/runner-{1,2,3}/.env sets PATH, so the runner inherits a launchd PATH without /opt/homebrew/bin. Filed separately.
+
+AC4 requires the three filtered target-key API checks to pass before checkout. The token that authorises them is now minted successfully; the checks cannot run only because the runner lacks gh on PATH. Do not tick AC4 until those checks actually pass — but the named cause on this task is fixed and should not be re-investigated.
 <!-- SECTION:NOTES:END -->
