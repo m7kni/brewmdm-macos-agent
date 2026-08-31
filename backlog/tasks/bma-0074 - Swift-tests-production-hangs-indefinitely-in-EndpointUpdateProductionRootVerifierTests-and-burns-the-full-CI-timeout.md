@@ -3,9 +3,11 @@ id: BMA-0074
 title: >-
   Swift tests (production) hangs indefinitely in
   EndpointUpdateProductionRootVerifierTests and burns the full CI timeout
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-08-30 22:30'
+updated_date: '2026-08-31 11:15'
 labels:
   - ci
 dependencies: []
@@ -54,3 +56,19 @@ Ran on self-hosted runner-2 (/opt/brewmdm-ci/runner-2/_work). Rule out a runner-
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Reproduce the production rollback hang with a bounded targeted test and name the blocking call.
+2. Establish source-versus-runner scope from exact CI and local evidence.
+3. Add a failing regression that bounds completion, then implement the smallest fail-closed source repair.
+4. Run focused Swift validation, the repository gate and formatting gate.
+5. Obtain CodeRabbit review, commit explicit paths, push only when no Restricted package build is running, and verify exact-head CI in the normal duration.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave 83 partial evidence (2026-08-31): release run 33383255112 did not reproduce this hang; its repository gate reached the endpoint-update suite and later failed because VersionLockApplicationReceiptReporterTests could not find effective-policy-v2.json under the release mirror checkout. Exact-head CI run 33384198368 at 9a40eb6 reproduced the abnormal duration: Swift tests (production) job 99463010515 started at 11:03:09Z and was still running at 11:14:31Z, beyond the documented 5-11 minute normal range. Earlier evidence proves the same rollback test passed in 0.001s on mbp14-1, then hung on both mbp14-1 and mbp14-2; those are two runner slots on one physical host, so runner-2 specificity is disproven but physical-host specificity remains untested. Existing test/log structure cannot attribute the stop among fixture decoding, the direct production verifier, rollback transport decoding, and the second verifier call. Source inspection proves the production path contains no system trust evaluation, network fetch, or explicit lock and rejects the fixture test-only root before P-256 verification when it runs normally. Resume boundary: split those operations into separately named bounded diagnostic tests, run on a different physical runner, and capture a process stack if one exceeds the bound; only then repair the named blocking call. A generic Swift Testing time limit is diagnostic containment, not a source fix for a synchronous blocked call.
+<!-- SECTION:NOTES:END -->
