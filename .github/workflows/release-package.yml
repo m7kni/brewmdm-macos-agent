@@ -145,6 +145,17 @@ jobs:
           GH_TOKEN: ${{ steps.deploy-key-preflight-token.outputs.token }}
         run: |
           set -euo pipefail
+
+          # The signing runners inherit a launchd PATH with no Homebrew, so gh
+          # exists at /opt/homebrew/bin/gh but does not resolve, and the step
+          # died with exit 127. Append rather than prepend: nothing here may
+          # shadow the Xcode toolchain that DEVELOPER_DIR pins. Fail loudly if
+          # it is still missing, so this returns a named cause and not a bare
+          # "command not found". See BMA-0075.
+          export PATH="$PATH:/opt/homebrew/bin"
+          command -v gh >/dev/null \
+            || { echo "::error::deploy-key preflight failed: gh not resolvable on PATH"; exit 1; }
+
           test -n "$GH_TOKEN"
 
           # Request only metadata used to identify each consumer pairing. Do
