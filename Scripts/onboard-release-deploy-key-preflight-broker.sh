@@ -33,7 +33,7 @@ temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-deploy-key-preflight.XX
 trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
 policy_file="$temporary_directory/$policy.hcl"
 
-printf 'path "github-app-broker/token/%s" {\n  capabilities = ["update"]\n}\n' "$permission_set" > "$policy_file"
+printf 'path "github-app-broker/token/%s" {\n  capabilities = ["create", "read", "update"]\n}\n' "$permission_set" > "$policy_file"
 
 bao write "github-app-broker/permissionset/$permission_set" \
     installation_id="$installation_id" \
@@ -69,7 +69,7 @@ permission_set_readback="$temporary_directory/permission-set.json"
 role_readback="$temporary_directory/role.json"
 bao read -format=json "github-app-broker/permissionset/$permission_set" > "$permission_set_readback"
 bao read -format=json "auth/gha/role/$role" > "$role_readback"
-expected_policy=$'path "github-app-broker/token/'"$permission_set"$'" {\n  capabilities = ["update"]\n}'
+expected_policy=$'path "github-app-broker/token/'"$permission_set"$'" {\n  capabilities = ["create", "read", "update"]\n}'
 test "$(bao policy read "$policy")" = "$expected_policy"
 
 python3 - "$permission_set_readback" "$role_readback" "$repository_id" <<'PY'
