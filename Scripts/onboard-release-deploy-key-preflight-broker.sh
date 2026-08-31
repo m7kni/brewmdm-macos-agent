@@ -54,9 +54,9 @@ bao write "auth/gha/role/$role" - <<EOF
     "event_name": "workflow_dispatch"
   },
   "token_policies": ["$policy"],
-  "token_ttl": "2m",
-  "token_max_ttl": "5m",
-  "token_num_uses": 1,
+  "token_ttl": "5m",
+  "token_max_ttl": "10m",
+  "token_num_uses": 3,
   "token_type": "service"
 }
 EOF
@@ -96,9 +96,9 @@ assert role["bound_claims"] == {
     "event_name": "workflow_dispatch",
 }
 assert role["token_policies"] == ["gha-brewmdm-macos-agent-release-deploy-key-preflight"]
-assert role["token_ttl"] == 120
-assert role["token_max_ttl"] == 300
-assert role["token_num_uses"] == 1
+assert role["token_ttl"] == 300
+assert role["token_max_ttl"] == 600
+assert role["token_num_uses"] == 3
 assert role["token_type"] == "service"
 PY
 
