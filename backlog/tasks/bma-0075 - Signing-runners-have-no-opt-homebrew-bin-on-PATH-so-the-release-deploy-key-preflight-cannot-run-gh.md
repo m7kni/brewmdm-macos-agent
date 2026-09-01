@@ -3,10 +3,10 @@ id: BMA-0075
 title: >-
   Signing runners have no /opt/homebrew/bin on PATH, so the release deploy-key
   preflight cannot run gh
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-08-31 10:20'
-updated_date: '2026-08-31 14:24'
+updated_date: '2026-09-01 16:57'
 labels:
   - ci
 dependencies: []
@@ -35,10 +35,10 @@ Recommendation is 3 long-term and 2 to unblock now, but this needs an explicit d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The deploy-key preflight step resolves and executes gh (or its replacement) on a brewmdm-signing runner, proven by a dispatch reaching 'deploy-key preflight passed' for all three target/consumer pairs
+- [x] #1 The deploy-key preflight step resolves and executes gh (or its replacement) on a brewmdm-signing runner, proven by a dispatch reaching 'deploy-key preflight passed' for all three target/consumer pairs
 - [x] #2 The chosen fix is stated with its reason, and if runner .env was changed, the full PATH written is recorded here and confirmed not to shadow the DEVELOPER_DIR toolchain
 - [x] #3 Scripts/check-release-workflow-policy.sh passes if release-package.yml was modified
-- [ ] #4 A dispatch proceeds past the preflight to a signed, notarised, stapled artifact
+- [x] #4 A dispatch proceeds past the preflight to a signed, notarised, stapled artifact
 <!-- AC:END -->
 
 ## Definition of Done

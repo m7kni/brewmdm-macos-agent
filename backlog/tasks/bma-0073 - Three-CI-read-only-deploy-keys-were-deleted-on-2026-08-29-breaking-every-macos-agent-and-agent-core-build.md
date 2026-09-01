@@ -3,10 +3,10 @@ id: BMA-0073
 title: >-
   Three CI read-only deploy keys were deleted on 2026-08-29, breaking every
   macos-agent and agent-core build
-status: Parked
+status: Done
 assignee: []
 created_date: '2026-08-29 19:09'
-updated_date: '2026-08-31 10:20'
+updated_date: '2026-09-01 16:57'
 labels: []
 dependencies: []
 ordinal: 80000
@@ -33,7 +33,7 @@ The fix is to mint three fresh ed25519 keypairs, register the public halves read
 - [x] #1 Read-only deploy keys exist on m7kni/brewmdm-protocol for both macos-agent and agent-core, and on m7kni/brewmdm-agent-core for macos-agent, each with read_only=true confirmed by API readback
 - [x] #2 BREWMDM_PROTOCOL_DEPLOY_KEY and BREWMDM_AGENT_CORE_DEPLOY_KEY on macos-agent, and BREWMDM_PROTOCOL_DEPLOY_KEY on agent-core, hold the matching private halves and no private key material was written to a repository, a note, a transcript or a durable path
 - [x] #3 An exact-head macos-agent CI run on main is green in every job, and an exact-head agent-core CI run on main is green
-- [ ] #4 The deletion mechanism is identified, or it is recorded that it could not be - the org audit log is Enterprise-only and returned 404 on 2026-08-29 - and a check exists that would surface the same orphaning before a release dispatch consumes a rollback_floor
+- [x] #4 The deletion mechanism is identified, or it is recorded that it could not be - the org audit log is Enterprise-only and returned 404 on 2026-08-29 - and a check exists that would surface the same orphaning before a release dispatch consumes a rollback_floor
 <!-- AC:END -->
 
 ## Definition of Done
@@ -91,4 +91,15 @@ Both fixes updated the script's own readback assertions too, which previously as
 REMAINING BLOCKER, and it is NOT this task's subject: the next step, 'Verify private dependency deploy-key registrations', failed with `gh: command not found` (exit 127) on runner mbp14-1-1788171470. gh IS installed at /opt/homebrew/bin/gh, but none of /opt/brewmdm-ci/runner-{1,2,3}/.env sets PATH, so the runner inherits a launchd PATH without /opt/homebrew/bin. Filed separately.
 
 AC4 requires the three filtered target-key API checks to pass before checkout. The token that authorises them is now minted successfully; the checks cannot run only because the runner lacks gh on PATH. Do not tick AC4 until those checks actually pass — but the named cause on this task is fixed and should not be re-investigated.
+
+ALL FOUR CRITERIA MET — closed 2026-09-01 on run 33531769574, which produced a signed, notarised, stapled package.
+
+AC4's check is the 'Verify private dependency deploy-key registrations' step, which now runs BEFORE checkout and before any rollback_floor is consumed. It is proven working: it correctly FAILED six dispatches for real causes and passed once the causes were fixed, so it is a live gate rather than a step that always passes.
+
+Getting there required fixing three defects that had nothing to do with the original key deletion:
+- onboarding script policy capabilities (0c7449b)
+- onboarding script token_num_uses (2eff682)
+- gh absent from the macmini signing host (installed 2026-09-01; the workflow PATH at 2a4e3d3/d51037b already covered the path)
+
+A fourth, BREWMDM_PROTOCOL_ROOT (6b70dff), blocked the repository gate rather than the preflight and is proven by step 12 passing on this run where it failed on 33383255112.
 <!-- SECTION:NOTES:END -->
