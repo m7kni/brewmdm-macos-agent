@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-09-01 21:33'
+updated_date: '2026-09-01 21:45'
 labels: []
 dependencies: []
 priority: high
@@ -78,6 +78,8 @@ Wave 82 criterion disposition on macos27. AC1, AC2 and AC3 remain unproven becau
 The exact 23db7b5 scratch harness compiled and listed locally, including native brew and cleanup cases. The macos27 run stopped before discovery through the same four proven infrastructure layers: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macros under Command Line Tools, then missing XCTest and Swift Testing runtime libraries for the transferred bundle. No initializer ran and no execution-home child was created. All temporary source, build, mirror and test-runtime artifacts plus derived service-account SwiftPM caches were removed. The endpoint remained enrolled with its observation listener live. Resume AC1-AC3 with a self-contained installed-host runner; resume AC4 only after repairing and releasing real parent-path revalidation.
 
 Wave 84 Lane A chose the explicit incomplete-boundary option. Source now revalidates each production parent pathname by type, device, inode, owner and 0700 mode immediately before spawn; focused tests prove both tap and package homes reject parent-path replacement. The focused suite passed 10 tests; the pre-existing native Homebrew integration case skipped and is not counted as a pass. The non-shipping probe still names AC1-AC4 as incomplete and no installed-host transition ran, so all four criteria remain open. Resume with the compiled binary on macos27, native brew, cleanup and controlled real-parent replacement/restoration.
+
+Wave 84 contract-bearing revision: b74b01c. This revision revalidates the actual package/tap execution-home parent pathname by type, device, inode, owner, and mode immediately before spawn; the task remains parked on the documented installed-host criteria.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

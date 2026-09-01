@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-09-01 21:33'
+updated_date: '2026-09-01 21:45'
 labels: []
 dependencies: []
 priority: high
@@ -78,6 +78,8 @@ Wave 82 criterion disposition on macos27. AC1 remains proven. AC2 is not proven:
 The exact 23db7b5 scratch harness compiled and listed locally. On macos27, execution stopped before test discovery at four independently observed test-infrastructure boundaries: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macro support under Command Line Tools, and then missing XCTest plus Swift Testing runtime libraries when the matching local bundle was transferred. Supplying source mirrors and test-only frameworks advanced the loader but did not produce a test execution. No durable-root record was mutated. All created /private/tmp trees, five derived SwiftPM repository caches and three manifest-cache files were removed; the endpoint remained enrolled and the observation socket listener remained owned by brewmdmd PID 15631. Resume with a self-contained signed or standalone conformance runner that enumerates every production store, does not link the unavailable test runtime, rejects root overrides and performs reversible metadata corruption.
 
 Wave 84 Lane A chose the explicit incomplete-boundary option. The standalone probe is a non-shipping development product, accepts no arguments or root override, performs no host inspection or mutation, emits no passing criterion, names AC2-AC4 as incomplete, and exits EX_CONFIG for root/brewmdm modes. The release build completed. No installed-host run occurred, so AC2-AC4 remain open. Resume by implementing every production-default store exercise plus controlled corruption and exact restoration, then run the compiled binary on macos27.
+
+Wave 84 contract-bearing revision: b74b01c. This revision adds the non-shipping compiled probe boundary and deliberately exits EX_CONFIG without claiming a host criterion until the remaining real-root readback is implemented.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
