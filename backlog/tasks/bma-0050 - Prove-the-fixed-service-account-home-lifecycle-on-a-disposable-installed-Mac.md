@@ -1,11 +1,11 @@
 ---
 id: BMA-0050
 title: Prove the fixed service-account home lifecycle on a disposable installed Mac
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 20:21'
+updated_date: '2026-09-01 21:58'
 labels: []
 dependencies: []
 priority: high
@@ -21,7 +21,7 @@ Fallback audit found that the production /var/db/brewmdm service-home lifecycle 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 On an allowlisted disposable lab Mac, controlled fresh install, inspect, uninstall and reinstall exercise the default Darwin service-account system.
+- [x] #1 On an allowlisted disposable lab Mac, controlled fresh install, inspect, uninstall and reinstall exercise the default Darwin service-account system.
 - [x] #2 /var/db/brewmdm and /private/var/db/brewmdm are proven to name the intended directory with the exact brewmdm uid/gid and mode 0700 after creation.
 - [x] #3 Final pathname/inode readback proves exact removal and absence before reinstall; the endpoint is restored to the installed state.
 - [x] #4 The host, package/run identity and retained non-secret evidence are recorded.
@@ -74,6 +74,10 @@ Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need 
 Wave 82 installed-host AC3 proof on macos27, 2026-08-30T19:24:14Z onward. The retained signed and notarised package /private/tmp/BrewMDM-0.3.47-wave80.c3e8031-test.pkg freshly hashed to bece5fe657d6213b96294a6490258d08edf16e27b2b29053170fd8c7cef6d907, matching the Wave 80 sidecar-derived contract. Pre-state /var/db/brewmdm and /private/var/db/brewmdm were the same device/inode 16777233/1105998, uid 502 gid 702 mode 0700. Supported uninstall pass 1 exited 70 at the documented convergent service-account-removal/readbackFailed boundary with the user absent and group present; pass 2 returned the same documented boundary with both absent; pass 3 exited 0. Both service-home pathnames were then proven neither present nor symlinks and both account and group readbacks were absent. Reinstall succeeded from the exact retained package and recreated both pathnames as the same new device/inode 16777233/1118100, uid 502 gid 702 mode 0700. The stale active macos27 row 575930bb-acd2-4034-af68-9737589ff3a2 was retired alone after the first approved claim reached the documented active-name-conflict state; a new proof-verified claim was approved. Final brewmdm status is enrolled, every doctor check passes, and sudo lsof -U proves brewmdmd PID 15631 owns command-observation.v1.sock. AC3 is proven. AC1 remains deliberately out of Wave 82 scope under the binding release deferral.
 
 Wave 82 criterion disposition: AC1 is deliberately out of scope under the binding release and OpenBao deferral; AC2 and AC4 remain proven from the retained package/host identity evidence; AC3 is newly proven by the complete absence-before-reinstall lifecycle recorded above. The task is parked only on AC1 and no fresh signed package or production release was attempted.
+
+Wave 84 installed-host completion on macos27, against signed package source ef5e8c3cb416d2ab3b5c0c2f570770c5723549b0 and release run 33531769574. The exact package BrewMDM-0.3.49-wave83.ef5e8c3-test.pkg passed its own SHA-256 sidecar, Developer ID signature, Apple notarisation, Gatekeeper install assessment and staple validation locally and on-host. Upgrade from 0.3.47 exited 0 and reported receipt 0.3.49. Pre-uninstall service home was device/inode 16777233/1118100, uid/gid 502:702, mode 0700. Supported uninstall pass 1 and pass 2 each returned the already-documented convergent boundary exit 70 at stage=service-account-removal error=readbackFailed; after pass 1 the user and both home pathnames were absent while the group remained, and after pass 2 both user and group were absent. Pass 3 exited 0. The absence boundary proved user/group absent, both /var/db/brewmdm pathnames absent and not symlinks, all four root services absent, no command-observation socket listener or pathname, and zero /opt/homebrew entries owned by uid 502. Reinstall of the same package exited 0 on the first attempt and recreated the home at new inode 1236368 with exact 502:702 mode 0700, restored all four services, re-enrolled one new active endpoint 0e917ccf-d09d-457a-bc67-c0931938929e, passed every doctor check and restored the Unix listener under brewmdmd. AC1 is proven; AC2-AC4 were already proven.
+
+Honest residual: the supported uninstaller does not invoke pkgutil --forget, so the uk.brewmdm.agent.test package-database receipt remained visible at the file/account absence boundary even though the next same-package install proceeded normally and refreshed it. Receipt deletion is not an acceptance criterion on BMA-0050 and was not claimed. If complete package-receipt removal is desired, that is a separate product/lifecycle decision; no unsupported manual pkgutil mutation was used.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
