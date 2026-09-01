@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 20:21'
+updated_date: '2026-09-01 21:33'
 labels: []
 dependencies: []
 priority: high
@@ -36,6 +36,8 @@ Fallback audit found that package and tap execution-home checks use fixed produc
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 82: run both production-default execution-home initializers as brewmdm, prove pre-spawn identity and native brew, verify cleanup including initially absent parent behavior, then prove pathname replacement fails closed and restore.
+
+Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -74,6 +76,8 @@ Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need 
 Wave 82 criterion disposition on macos27. AC1, AC2 and AC3 remain unproven because the production-default initializer test never reached discovery on the installed host. Pre/post metadata only confirms package-homes remained the same brewmdm:brewmdm 0700 directory and tap-homes remained absent; point-in-time state is not transition proof. AC4 is also unproven and has a source boundary: the scratch replacement case swaps only the child pathname, not the production parent pathname named by the criterion, and source inspection shows the parent is not revalidated immediately before spawn. Do not claim AC4 from that harness; it needs a production parent-path repair and later release proof.
 
 The exact 23db7b5 scratch harness compiled and listed locally, including native brew and cleanup cases. The macos27 run stopped before discovery through the same four proven infrastructure layers: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macros under Command Line Tools, then missing XCTest and Swift Testing runtime libraries for the transferred bundle. No initializer ran and no execution-home child was created. All temporary source, build, mirror and test-runtime artifacts plus derived service-account SwiftPM caches were removed. The endpoint remained enrolled with its observation listener live. Resume AC1-AC3 with a self-contained installed-host runner; resume AC4 only after repairing and releasing real parent-path revalidation.
+
+Wave 84 Lane A chose the explicit incomplete-boundary option. Source now revalidates each production parent pathname by type, device, inode, owner and 0700 mode immediately before spawn; focused tests prove both tap and package homes reject parent-path replacement. The focused suite passed 10 tests; the pre-existing native Homebrew integration case skipped and is not counted as a pass. The non-shipping probe still names AC1-AC4 as incomplete and no installed-host transition ran, so all four criteria remain open. Resume with the compiled binary on macos27, native brew, cleanup and controlled real-parent replacement/restoration.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -105,6 +105,11 @@ test filter="" *swift_test_args:
 build:
     swift build -c release
 
+# compile the intentionally incomplete, non-shipping conformance probe seam
+[group('build')]
+conformance-probe:
+    swift build -c release --target BrewMDMConformanceProbe
+
 # assert the compiled daemon took the expected build-variant branch
 [group('check')]
 variant-check variant=env('BREWMDM_BUILD_VARIANT', 'production'): build

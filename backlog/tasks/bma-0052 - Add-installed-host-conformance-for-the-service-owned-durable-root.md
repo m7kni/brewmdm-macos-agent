@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 20:21'
+updated_date: '2026-09-01 21:33'
 labels: []
 dependencies: []
 priority: high
@@ -36,6 +36,8 @@ Fallback audit found that production-default durable stores under /private/var/d
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 82: exercise every production-default durable store with read-only or reversible fixtures, prove the probe rejects root overrides, corrupt metadata under control, verify fail-closed behavior, and restore exactly.
+
+Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -74,6 +76,8 @@ Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need 
 Wave 82 criterion disposition on macos27. AC1 remains proven. AC2 is not proven: metadata-only readback found endpoint-log-stream.v1.json as a regular brewmdm:brewmdm 0600 file, while enrollment-binding.v2, endpoint-update-stage-v1.json, endpoint-update-stage-v1.pkg and endpoint-update-apply-failure-v1.json were absent; absence was not treated as exercise evidence, and the scratch harness enumerated only these five names rather than every production-default store. AC3 is not proven because the incomplete probe could not be executed on-host. AC4 is not proven because no controlled corruption ran.
 
 The exact 23db7b5 scratch harness compiled and listed locally. On macos27, execution stopped before test discovery at four independently observed test-infrastructure boundaries: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macro support under Command Line Tools, and then missing XCTest plus Swift Testing runtime libraries when the matching local bundle was transferred. Supplying source mirrors and test-only frameworks advanced the loader but did not produce a test execution. No durable-root record was mutated. All created /private/tmp trees, five derived SwiftPM repository caches and three manifest-cache files were removed; the endpoint remained enrolled and the observation socket listener remained owned by brewmdmd PID 15631. Resume with a self-contained signed or standalone conformance runner that enumerates every production store, does not link the unavailable test runtime, rejects root overrides and performs reversible metadata corruption.
+
+Wave 84 Lane A chose the explicit incomplete-boundary option. The standalone probe is a non-shipping development product, accepts no arguments or root override, performs no host inspection or mutation, emits no passing criterion, names AC2-AC4 as incomplete, and exits EX_CONFIG for root/brewmdm modes. The release build completed. No installed-host run occurred, so AC2-AC4 remain open. Resume by implementing every production-default store exercise plus controlled corruption and exact restoration, then run the compiled binary on macos27.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

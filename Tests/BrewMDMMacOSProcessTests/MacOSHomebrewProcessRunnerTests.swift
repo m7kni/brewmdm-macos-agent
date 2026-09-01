@@ -93,6 +93,44 @@ func packageHomeRejectsPathSwapBeforeSpawn() throws {
     }
 }
 
+@Test("tap HOME rejects replacement of its parent pathname before spawn")
+func tapHomeRejectsParentPathReplacementBeforeSpawn() throws {
+    let base = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    let parent = base.appending(path: "parent")
+    let displaced = base.appending(path: "displaced")
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: base) }
+
+    let home = try TapExecutionHome(parentPath: parent.path)
+    #expect(rename(parent.path, displaced.path) == 0)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        try home.validateImmediatelyBeforeSpawn()
+    }
+}
+
+@Test("package HOME rejects replacement of its parent pathname before spawn")
+func packageHomeRejectsParentPathReplacementBeforeSpawn() throws {
+    let base = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    let parent = base.appending(path: "parent")
+    let displaced = base.appending(path: "displaced")
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: base) }
+
+    let home = try HomebrewPackageExecutionHome(parentPath: parent.path)
+    #expect(rename(parent.path, displaced.path) == 0)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        try home.validateImmediatelyBeforeSpawn()
+    }
+}
+
 @Test("package HOME is initially empty owner-only and removed after execution")
 func packageHomeIsNonpersistentAndOwnerOnly() throws {
     let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)

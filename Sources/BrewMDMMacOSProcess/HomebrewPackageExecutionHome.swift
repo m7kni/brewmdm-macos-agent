@@ -8,6 +8,9 @@ package final class HomebrewPackageExecutionHome: @unchecked Sendable {
     private let parentFD: Int32
     private let childFD: Int32
     private let childName: String
+    private let parentPath: String
+    private let parentDevice: dev_t
+    private let parentInode: ino_t
     private let childDevice: dev_t
     private let childInode: ino_t
     let path: String
@@ -29,6 +32,9 @@ package final class HomebrewPackageExecutionHome: @unchecked Sendable {
         guard fstat(parentFD, &parent) == 0, (parent.st_mode & S_IFMT) == S_IFDIR,
               parent.st_uid == ownerUID, (parent.st_mode & 0o7777) == S_IRWXU
         else { close(parentFD); throw MacOSHomebrewProcessError.launchFailed }
+        self.parentPath = parentPath
+        parentDevice = parent.st_dev
+        parentInode = parent.st_ino
         childName = UUID().uuidString.lowercased()
         guard mkdirat(parentFD, childName, S_IRWXU) == 0 else {
             close(parentFD); throw MacOSHomebrewProcessError.launchFailed
@@ -52,6 +58,14 @@ package final class HomebrewPackageExecutionHome: @unchecked Sendable {
     }
 
     package func validateImmediatelyBeforeSpawn(ownerUID: uid_t = geteuid()) throws {
+        var currentParent = stat()
+        guard lstat(parentPath, &currentParent) == 0,
+              (currentParent.st_mode & S_IFMT) == S_IFDIR,
+              currentParent.st_dev == parentDevice,
+              currentParent.st_ino == parentInode,
+              currentParent.st_uid == ownerUID,
+              (currentParent.st_mode & 0o7777) == S_IRWXU
+        else { throw MacOSHomebrewProcessError.launchFailed }
         var current = stat()
         guard fstat(childFD, &current) == 0, current.st_dev == childDevice,
               current.st_ino == childInode, current.st_uid == ownerUID,

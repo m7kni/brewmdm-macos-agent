@@ -45,6 +45,8 @@ let package = Package(
         .executable(name: "brewmdm-endpoint-apply", targets: ["BrewMDMEndpointApply"]),
         .executable(name: "brewmdm-root-helper", targets: ["BrewMDMRootHelper"]),
         .executable(name: "brewmdm-cli", targets: ["BrewMDMCLI"]),
+        // Standalone Wave 83 development seam. Packaging deliberately does not install this product.
+        .executable(name: "brewmdm-conformance-probe", targets: ["BrewMDMConformanceProbe"]),
         .executable(name: "BrewMDM", targets: ["BrewMDMApp"]),
     ],
     dependencies: [
@@ -300,6 +302,12 @@ let package = Package(
             dependencies: [agentCoreBuildDependency, "BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"]
         ),
         .executableTarget(name: "BrewMDMCLI", dependencies: [agentCoreBuildDependency, "BrewMDMXPC"]),
+        // This target is intentionally incomplete and must not be treated as acceptance evidence.
+        .executableTarget(
+            name: "BrewMDMConformanceProbe",
+            dependencies: ["BrewMDMMacOSProcess", "BrewMDMDaemon", "BrewMDMEndpointUpdate", "BrewMDMEndpointApply"],
+            path: "Sources/BrewMDMConformanceProbe"
+        ),
         .executableTarget(
             name: "BrewMDMApp",
             dependencies: [

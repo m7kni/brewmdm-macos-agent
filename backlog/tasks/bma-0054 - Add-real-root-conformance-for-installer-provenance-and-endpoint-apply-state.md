@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-08-30 20:21'
+updated_date: '2026-09-01 21:33'
 labels: []
 dependencies: []
 priority: high
@@ -36,6 +36,8 @@ Fallback audit found that /private/var/db/brewmdm-installer is rewritten to a te
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 82: exercise install-state, rollback-floor and apply-attempt stores under the real root with reversible records, prove owner and mode corruption fails closed without mutation, and restore data and metadata exactly.
+
+Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -78,6 +80,8 @@ Of the 16 unticked criteria across the five tasks, only BMA-0050 #1 and #3 need 
 Wave 82 criterion disposition on macos27. AC1 remains proven. AC2 is not proven: pre/post metadata confirms the existing install-state.v1 and its lock remained root:wheel 0600 with the same device, inode, size and mtime, while rollback-floor and apply-attempt records were absent, but the reversible fixtures never executed and the scratch harness did not implement an install-state record round trip. AC3 is not proven: its mode-corruption cases never ran and owner corruption was not implemented. AC4 is not proven: no store fixture or metadata changed, so there is no exercised restoration contract to claim.
 
 The exact 23db7b5 scratch harness compiled and listed locally. On macos27 it stopped before discovery through the same four proven infrastructure layers: inaccessible inherited working directory, private dependency resolution without credentials, missing SwiftUI macros under Command Line Tools, then missing XCTest and Swift Testing runtime libraries for the transferred bundle. No installer record was mutated. All /private/tmp artifacts, five derived SwiftPM repository caches and three manifest-cache files were removed; final installer-store metadata matched pre-state. Resume with a self-contained root runner covering reversible records for all three stores plus both owner and mode corruption, without depending on the absent host test runtime.
+
+Wave 84 Lane A chose the explicit incomplete-boundary option. The standalone probe is non-shipping, performs no store mutation, emits no passing criterion, names AC2-AC4 as incomplete, and exits EX_CONFIG for root mode. The release build completed. No reversible install-state, rollback-floor or apply-attempt fixture and no corruption/restoration ran on macos27, so AC2-AC4 remain open. Resume by implementing root-only reversible records for all three stores, owner and mode corruption, and exact data/metadata restoration.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
