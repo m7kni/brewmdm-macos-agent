@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-30 22:30'
-updated_date: '2026-08-31 11:15'
+updated_date: '2026-09-02 06:39'
 labels:
   - ci
 dependencies: []
@@ -71,4 +71,21 @@ Ran on self-hosted runner-2 (/opt/brewmdm-ci/runner-2/_work). Rule out a runner-
 
 <!-- SECTION:NOTES:BEGIN -->
 Wave 83 partial evidence (2026-08-31): release run 33383255112 did not reproduce this hang; its repository gate reached the endpoint-update suite and later failed because VersionLockApplicationReceiptReporterTests could not find effective-policy-v2.json under the release mirror checkout. Exact-head CI run 33384198368 at 9a40eb6 reproduced the abnormal duration: Swift tests (production) job 99463010515 started at 11:03:09Z and was still running at 11:14:31Z, beyond the documented 5-11 minute normal range. Earlier evidence proves the same rollback test passed in 0.001s on mbp14-1, then hung on both mbp14-1 and mbp14-2; those are two runner slots on one physical host, so runner-2 specificity is disproven but physical-host specificity remains untested. Existing test/log structure cannot attribute the stop among fixture decoding, the direct production verifier, rollback transport decoding, and the second verifier call. Source inspection proves the production path contains no system trust evaluation, network fetch, or explicit lock and rejects the fixture test-only root before P-256 verification when it runs normally. Resume boundary: split those operations into separately named bounded diagnostic tests, run on a different physical runner, and capture a process stack if one exceeds the bound; only then repair the named blocking call. A generic Swift Testing time limit is diagnostic containment, not a source fix for a synchronous blocked call.
+
+Wave 85 read-only diagnosis (2026-09-02):
+
+CI evidence:
+- CI run 33327104953 at head 23db7b5, attempt 1, job 99299084019: cancelled at the 30-minute job bound on mbp14-1 (machine mbp14). The rollback test started 18:22:22.288691Z after its manifest sibling passed in 0.008s. Cleanup terminated orphan swiftpm-testing pid 25665 and swift-package pid 1246.
+- The same CI run, attempt 2, job 99303541996: cancelled at the 30-minute job bound on mbp14-2 (same physical machine). The manifest sibling passed in 0.001s at 18:48:24.079710Z; the rollback test started at 18:48:24.079768Z, remained live through the 705-second progress marker, and emitted no result. Cleanup terminated swiftpm-testing pid 22077 and swift-package pid 99363. This disproves runner-slot specificity, but not physical-host specificity.
+- CI run 33384198368 at head 9a40eb6, attempt 1, job 99463010515: success on mbp14-1. The job lasted 12m58s, outside the historical 5-11 minute range, but the rollback test itself passed in 0.001s. It is abnormal-duration evidence, not a hang reproduction.
+- CI run 33566855737 at head 5d2e841, attempt 1, job 100051909049: success on macmini. The production job lasted 4m18s and the rollback test passed in 0.001s. This demonstrates a clean execution on another physical machine, but an intermittent failure has not been reproduced there.
+
+Source evidence:
+- The production test still performs four synchronous operations in one body: fixture JSON decode, JSON encode, direct EndpointUpdateProtocolV1 rollback verification, and production transport verification. The latter decodes transport then invokes the production verifier.
+- The relevant test, verifier, CI workflow, and Package.resolved bytes are identical at 23db7b5, 9a40eb6, and 5d2e841. No source or dependency revision change explains the different outcomes.
+- The fixture rollback root is test-only. Production verification validates the directive, then rejects it when no production-eligible root matches; it does not reach P-256 verification. Source inspection found no system trust evaluation, network fetch, explicit lock, subprocess, or file access in this path. The remaining possible stop points are the fixture decoder, Foundation/StrictJSONPreflight transport parsing, or Swift runtime/test-process behavior.
+
+Verdict: high confidence that the blocked process is swiftpm-testing while the named rollback test is active; low confidence in any exact blocking call or resource. No source remedy is justified yet. Do not raise the 30-minute timeout.
+
+Resume boundary: split the four operations into separately named diagnostic tests and apply a short Swift Testing time limit only as diagnostic containment (it cannot repair a synchronous blocked call). On the first timeout, capture the swift-package parent and swiftpm-testing child process tree and stacks, then run the targeted production diagnostic on a different physical machine. Repair only the operation named by that evidence.
 <!-- SECTION:NOTES:END -->
