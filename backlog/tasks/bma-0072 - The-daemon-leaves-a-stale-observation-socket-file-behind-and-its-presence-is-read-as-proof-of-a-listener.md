@@ -3,11 +3,11 @@ id: BMA-0072
 title: >-
   The daemon leaves a stale observation socket file behind, and its presence is
   read as proof of a listener
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-09-02 07:02'
+updated_date: '2026-09-02 07:34'
 labels:
   - agent
   - daemon
@@ -31,12 +31,12 @@ This is not cosmetic. Three consecutive waves treated pathname existence as list
 <!-- AC:BEGIN -->
 - [x] #1 A daemon shutdown leaves neither a listener row nor its owned socket pathname behind
 - [x] #2 A daemon start binds successfully when a stale socket pathname from a previous run is present, without unlinking another live listener
-- [ ] #3 On a lab host, sudo lsof -U proves no listener after stop, the daemon PID owns the socket after start, and clean stop removes both the listener row and pathname
+- [x] #3 On a lab host, sudo lsof -U proves no listener after stop, the daemon PID owns the socket after start, and clean stop removes both the listener row and pathname
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -73,4 +73,6 @@ Final restoration succeeded: bootstrap returned 0 and at 2026-09-01T22:32:11Z la
 Wave 85 process-shutdown source evidence: `DaemonTerminationCoordinator` installs a main-queue DispatchSourceSignal for SIGTERM after ignoring its default disposition, then idempotently cancels and awaits the retained daemon runtime before its completion action exits. `main.swift` retains the coordinator through dispatchMain; the existing runtime completion path cancels and awaits `userOriginObservationTask`, whose `BrewCommandObservationRuntime.run()` calls `receivers.close()`. Failing-first focused test against the pre-coordinator source failed at DaemonTerminationCoordinatorTests.swift:17 with cannot find DaemonTerminationCoordinator in scope. Final `just test DaemonTerminationCoordinatorTests` passed: the local real observation runtime completed stop/start/stop at one temporary socket path; each SIGTERM-equivalent double notification cancelled once, awaited close, and observed the owned path removed before completion. AC3 remains unchecked: no installed host, package, release, launchctl, or lsof proof was attempted. `git diff --check` passed.
 
 Wave 85 cancellation-chain correction: source inspection confirmed SIGTERM previously cancelled then awaited daemonRuntime, while its HomebrewRemoteOperationComposition.run() directly awaited worker.runCycle(); a suspended non-cooperative cycle could prevent observation cleanup. DaemonTerminationCoordinator now cancels the daemon runtime but awaits only DaemonObservationRuntimeTermination. The lifecycle actor serializes start/terminate, cancels and awaits the observation task, and rejects a late start after termination, preserving cleanup before exit without a timeout. Failing-first: DaemonTerminationCoordinatorTests failed because DaemonObservationRuntimeTermination was absent and the initializer still required awaitRuntime. Final focused checks passed: `just test DaemonTerminationCoordinatorTests` (the full-runtime regression retains a deliberately suspended cancelled daemon task while two stop/start/stop observation cycles remove the socket before completion) and `just test BrewCommandObservationReceiverTests` (13 tests). Full `just check` passed, including formatting, diff check, SwiftLint baseline, actionlint and policy tests. BMA-0074 untouched; AC3 remains unchecked and no installed-host mutation occurred.
+
+Wave 85 installed-host closure on macos27 only. Source contract 375c946 passed full local just check and exact-head CI run 33601683046 (success, all eight jobs). Pre-authorised restricted test-package run 33602911586 succeeded from that exact SHA on macmini-1; the production-key step was skipped. Artifact BrewMDM-0.3.49-wave85.375c946-test.pkg passed its own SHA-256 sidecar (4bad3a5442def1b1fafd87d04eb72980ba3565082aef745e6e8a2460a59fe4d9), Developer ID package signature, Apple notarisation, Gatekeeper install assessment and staple validation. The same digest matched on macos27; installer returned The upgrade was successful and receipt uk.brewmdm.agent.test became 0.3.49-wave85.375c946-test. Baseline after install: brewmdmd PID 56642 fd 7u owned the exact observation socket. Stop 1 bootout returned 0; the first verification loop accidentally assigned zsh special variable path and therefore its sudo-based listener result was discarded, not counted. Immediate absolute-path re-probe proved no lsof row, no pathname and launchd unloaded. Start 1 bootstrap returned 0 and after two polls brewmdmd PID 56832 fd 7u owned a new socket inode. Stop 2 bootout returned 0 and at convergence poll zero there was no lsof row, no pathname and launchd was unloaded. Final restoration bootstrap returned 0 and after two polls brewmdmd PID 56986 fd 7u owned a new socket inode; the new package receipt remained installed. Counts: restricted dispatches 1, package upgrades 1, daemon stops 2, daemon starts 2. macos26 was untouched. The remote package copy and local download directory were removed after verification. AC3 and the DoD are proven; BMA-0072 is Done.
 <!-- SECTION:NOTES:END -->
