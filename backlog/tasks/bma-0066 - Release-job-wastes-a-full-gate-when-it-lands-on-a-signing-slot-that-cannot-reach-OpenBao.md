@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-27 21:15'
-updated_date: '2026-09-02 16:57'
+updated_date: '2026-09-02 21:01'
 labels:
   - ci
   - release
@@ -98,4 +98,12 @@ Wave 76 §9.4 disposition: AC4 was inspected but not dispatched. Goal D2 authori
 STATUS NOTE 2026-08-28, root thread. The wave 76 report lists this in its section 9 disposition as 'Parked'. The tracker status is In Progress and has not been changed. The substance of the report's claim is correct - AC4's deliberate tailnet-down dispatch was not authorised and did not run, because D2 permitted a further dispatch only if Lane A proved the 0.3.44 package at fault, and Lane A failed in the installed 0.3.42 uninstaller before ever reaching the package. Only the status word was wrong.
 
 Wave 86 fallback AC4 parked before host mutation or dispatch. The deliberate negative proof requires taking one allowlisted signing slot's tailnet down and dispatching Restricted package build while it is down; the workflow requires version, minimum_agent_version, maximum_agent_version, minimum_macos_version, maximum_macos_version, channel, rollback_floor, and build_variant. This wave gives no release pre-authorisation and explicitly forbids a lane from choosing rollback_floor, so the proof cannot start safely. Exact resume inputs are: Rob-selected signing slot and approved tailnet disable/restore window; an authorised exact main SHA; all eight workflow inputs, including the Rob-selected rollback_floor; and authority to consume one restricted test-variant dispatch. Then record whether GitHub avoids that slot or whether Preflight OpenBao reachability fails within 60 seconds naming RUNNER_NAME and openbao.saga-turtle.ts.net, restore the tailnet exactly, and read back slot health. No runner label, tailnet state, workflow, release, host, or external state changed in this fallback.
+
+D2 DECIDED BY THE ROOT THREAD 2026-09-03: AC4 STAYS PARKED. No negative dispatch is authorised.
+
+Proving AC4 means deliberately landing a release job on a signing slot that cannot reach OpenBao. That requires arranging a failure on shared CI infrastructure, consuming a signing slot and a rollback floor, and it produces a result that needs a human to judge whether the failure observed is the failure intended.
+
+The next wave is a long unattended overnight run with nobody awake. A deliberately-induced release failure is the single worst thing to attempt in that setting: a wasted dispatch cannot be distinguished from a real regression until morning, and it burns the release path the other lanes may need.
+
+Park it for a dedicated proof window with Rob present. Do not dispatch it as fallback work, and do not treat a naturally-occurring OpenBao-unreachable failure as the proof either unless every one of the eight inputs was chosen deliberately in advance.
 <!-- SECTION:NOTES:END -->

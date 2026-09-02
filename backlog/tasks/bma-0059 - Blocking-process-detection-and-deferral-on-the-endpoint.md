@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-02 16:41'
+updated_date: '2026-09-02 21:01'
 labels:
   - containment
   - ux
@@ -85,4 +85,18 @@ The agent still has no mutating containment caller of UpgradeSafetyDeferralEvalu
 Resume only after an authenticated reader-capability advertisement or immutable server-authoritative installed-build-to-capability mapping is frozen and bound to per-device effective-policy selection/cache invalidation. Then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence. Do not infer reader readiness from agentVersion, compiled revision, tolerant decoding, or version-lock v3 capability.
 
 Wave 86 fresh source boundary at macos-agent 89bbeb4 and control-plane 9874b7c. The control-plane effective-policy selector accepts only the authenticated session token; baseline selection has no reader-capability input, and reusable effective bundles are keyed only by device, baseline revision and signing epoch. V3 decoding knows only the separate version-lock visibility capability. Upgrade-safety status ingestion is not production-mounted, does not select readers or emit upgradeSafety, and the macOS evaluator/detector still has no mutating caller. No authenticated reader-capability advertisement, immutable installed-build-to-capability mapping, capability-sensitive cache invalidation, production route composition, mutation integration, durable report, companion notification or live convergence exists. No AC closes. Resume only after freezing an authenticated reader-capability advertisement or server-authoritative immutable build mapping and binding it to per-device effective-policy selection plus cache invalidation. Do not infer support from agentVersion, compiled revision, tolerant decoding, route existence or the version-lock capability. This lane was read-only: no source, build, host, API, release or external state changed.
+
+D1 DECIDED BY THE ROOT THREAD 2026-09-03: AUTHENTICATED READER-CAPABILITY ADVERTISEMENT. Not the immutable server-authoritative installed-build-to-capability mapping. Frozen; do not re-open.
+
+The reason is precedent, not preference. requiredConsumerCapability is ALREADY a first-class shipped mechanism in this protocol, not a new idea:
+- schema/effective-policy.v3.schema.json line 240 lists it in the REQUIRED array.
+- go/protocol/effective_policy_v3.go line 19 declares it and line 165 validates it against VisibilityCapabilityV1.
+- The valid vectors already carry sibling capability strings https-system-pki-same-origin/v1 and system-keychain-root-helper/v1, so the namespace is established.
+- BMC-0141 already shipped its fail-closed semantics: an older or unsupported agent fails closed rather than applying an unversioned presence-only subset.
+
+Choosing the build-mapping option would create a SECOND, divergent capability mechanism alongside one already in the schema, and would require a build-to-capability table maintained in perpetuity on every agent release. A forgotten mapping entry there fails silently — a capability the agent genuinely has is simply never selected — which is a worse failure mode than an agent advertising honestly over an authenticated session.
+
+This does NOT weaken the standing prohibition, which stays in force: do not infer reader readiness from agentVersion, compiled revision, tolerant decoding, route existence, or the version-lock v3 capability. An explicit advertised upgrade-safety reader capability is required, carried on the authenticated session, and bound to per-device effective-policy selection AND cache invalidation. Reusable bundles are currently keyed only by device, baseline revision and signing epoch, so the capability must enter that key or a capability-sensitive projection will be served from a stale bundle.
+
+Resume: freeze the capability string and its schema position, bind it to selection and cache invalidation, mount the upgrade-safety route in production composition, then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence.
 <!-- SECTION:NOTES:END -->
