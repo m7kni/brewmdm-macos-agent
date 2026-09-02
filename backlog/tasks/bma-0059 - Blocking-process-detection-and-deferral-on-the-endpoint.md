@@ -1,11 +1,11 @@
 ---
 id: BMA-0059
 title: Blocking-process detection and deferral on the endpoint
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 19:18'
+updated_date: '2026-09-02 07:19'
 labels:
   - containment
   - ux
@@ -75,4 +75,12 @@ PIN-COUNT WARNING (root thread, 2026-08-29). The two full 40-character protocol 
 They currently make the repo-wide count for the pinned revision 44 where the true pin count is 42, and they mean the standard repin acceptance test - a --hidden -i search for the OLD revision returns nothing - can never pass. The next protocol cut will either hunt two pins that do not exist or rewrite a historical record. See doc-0002 for the corrected acceptance.
 
 They cannot be shortened to a prefix here without hand-editing task markdown, which is forbidden because the section boundaries are HTML-comment markers and there is no repair command. So the offset is recorded rather than removed.
+
+Wave 85 read-only fallback — 2026-09-02, control-plane HEAD 8c856a5 and macos-agent HEAD 55a0d40. BMC-0095's reader-capability gate remains unsatisfied. The current effective-policy v3 capability is VersionLockAssignment's version-locking-visibility/v1 only; policy.Effective still receives only the device session and reuses bundles by device/baseline/signing epoch. There is no authenticated upgrade-safety reader-capability advertisement, immutable installed-build-to-capability mapping, or capability-sensitive projection/cache invalidation. MountUpgradeSafetyRoutes and upgradesafety.NewService have no production composition reference, and the route's own contract says it neither selects readers nor emits upgradeSafety.\n\nThe agent still has no mutating containment caller of UpgradeSafetyDeferralEvaluator. Its Darwin detector is observation-only and has no PID, termination, launch, or privilege capability, but that source fact does not satisfy AC4 because the Wave 78 note deliberately left the integrated authority review unchecked. Therefore no BMA-0059 AC closes source-only: AC1 and AC3 require an authorised lab mutation plus durable report and live convergence; AC2 requires the companion surface; AC4 requires the outstanding integrated authority review. No source, protocol, release, installed-host, or BMA-0072/BMA-0074 changes were made; no tests were run.\n\nResume only after an authenticated reader-capability advertisement or immutable server-authoritative installed-build-to-capability mapping is frozen and bound to per-device effective-policy selection/cache invalidation. Then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence. Do not infer reader readiness from agentVersion, compiled revision, tolerant decoding, or version-lock v3 capability.
+
+Wave 85 corrected formatting — read-only fallback, 2026-09-02, control-plane HEAD 8c856a5 and macos-agent HEAD 55a0d40. BMC-0095 reader-capability gate remains unsatisfied. The current effective-policy v3 capability is VersionLockAssignment's version-locking-visibility/v1 only; policy.Effective still receives only the device session and reuses bundles by device/baseline/signing epoch. There is no authenticated upgrade-safety reader-capability advertisement, immutable installed-build-to-capability mapping, or capability-sensitive projection/cache invalidation. MountUpgradeSafetyRoutes and upgradesafety.NewService have no production composition reference, and the route's own contract says it neither selects readers nor emits upgradeSafety.
+
+The agent still has no mutating containment caller of UpgradeSafetyDeferralEvaluator. Its Darwin detector is observation-only and has no PID, termination, launch, or privilege capability, but that source fact does not satisfy AC4 because the Wave 78 note deliberately left the integrated authority review unchecked. Therefore no BMA-0059 AC closes source-only: AC1 and AC3 require an authorised lab mutation plus durable report and live convergence; AC2 requires the companion surface; AC4 requires the outstanding integrated authority review. No source, protocol, release, installed-host, or BMA-0072/BMA-0074 changes were made; no tests were run.
+
+Resume only after an authenticated reader-capability advertisement or immutable server-authoritative installed-build-to-capability mapping is frozen and bound to per-device effective-policy selection/cache invalidation. Then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence. Do not infer reader readiness from agentVersion, compiled revision, tolerant decoding, or version-lock v3 capability.
 <!-- SECTION:NOTES:END -->
