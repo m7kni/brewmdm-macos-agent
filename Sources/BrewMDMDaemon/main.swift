@@ -108,6 +108,81 @@ private enum DaemonStartupRecoveryError: RuntimeStartupHealthPreservingError {
   case policyDidNotConverge
 }
 
+final class DaemonTerminationCoordinator: @unchecked Sendable {
+  typealias RuntimeCancellation = @Sendable () -> Void
+  typealias GracefulShutdown = @Sendable () async -> Void
+  typealias CompletionAction = @Sendable () -> Void
+
+  private let lock = NSLock()
+  private let cancelRuntime: RuntimeCancellation
+  private let gracefulShutdown: GracefulShutdown
+  private let complete: CompletionAction
+  private var signalSource: DispatchSourceSignal?
+  private var terminationStarted = false
+
+  init(
+    cancelRuntime: @escaping RuntimeCancellation,
+    gracefulShutdown: @escaping GracefulShutdown,
+    complete: @escaping CompletionAction
+  ) {
+    self.cancelRuntime = cancelRuntime
+    self.gracefulShutdown = gracefulShutdown
+    self.complete = complete
+  }
+
+  func installSignalSource() {
+    _ = Darwin.signal(SIGTERM, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    source.setEventHandler { [weak self] in self?.receiveTermination() }
+
+    lock.lock()
+    guard signalSource == nil else {
+      lock.unlock()
+      return
+    }
+    signalSource = source
+    lock.unlock()
+    source.resume()
+  }
+
+  func receiveTermination() {
+    lock.lock()
+    guard !terminationStarted else {
+      lock.unlock()
+      return
+    }
+    terminationStarted = true
+    let cancelRuntime = cancelRuntime
+    let gracefulShutdown = gracefulShutdown
+    let complete = complete
+    lock.unlock()
+
+    Task {
+      cancelRuntime()
+      await gracefulShutdown()
+      complete()
+    }
+  }
+}
+
+actor DaemonObservationRuntimeTermination {
+  private var task: Task<Void, Never>?
+  private var terminationRequested = false
+
+  func start(_ operation: @escaping @Sendable () async -> Void) {
+    guard !terminationRequested else { return }
+    let task = Task { await operation() }
+    self.task = task
+  }
+
+  func terminate() async {
+    terminationRequested = true
+    task?.cancel()
+    await task?.value
+    task = nil
+  }
+}
+
 guard let account = getpwuid(geteuid()) else {
   exit(EX_NOUSER)
 }
@@ -196,7 +271,8 @@ let inventoryCollector = HomebrewInventoryCollector(
 )
 
 statusListener.activate()
-Task {
+let observationRuntimeTermination = DaemonObservationRuntimeTermination()
+let daemonRuntime = Task {
   guard
     let agentVersion = Bundle.main.object(
       forInfoDictionaryKey: "CFBundleShortVersionString"
@@ -398,7 +474,7 @@ Task {
     publisher: inventoryPublisher,
     logger: endpointLogger
   )
-  let userOriginObservationTask = Task {
+  await observationRuntimeTermination.start {
     await BrewCommandObservationRuntime(
       makeReceiver: {
         do {
@@ -466,11 +542,16 @@ Task {
   await deviceFactsTask.value
   inventoryChangeTask.cancel()
   await inventoryChangeTask.value
-  userOriginObservationTask.cancel()
-  await userOriginObservationTask.value
+  await observationRuntimeTermination.terminate()
 }
+let terminationCoordinator = DaemonTerminationCoordinator(
+  cancelRuntime: { daemonRuntime.cancel() },
+  gracefulShutdown: { await observationRuntimeTermination.terminate() },
+  complete: { exit(EXIT_SUCCESS) }
+)
+terminationCoordinator.installSignalSource()
 withExtendedLifetime(
-  (statusListener, statusStore, custodian, catalogueSubmitter, inventoryCollector)
+  (statusListener, statusStore, custodian, catalogueSubmitter, inventoryCollector, terminationCoordinator)
 ) {
   dispatchMain()
 }

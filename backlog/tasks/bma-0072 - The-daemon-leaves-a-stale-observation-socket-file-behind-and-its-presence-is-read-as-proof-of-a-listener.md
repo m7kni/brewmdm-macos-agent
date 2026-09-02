@@ -3,11 +3,11 @@ id: BMA-0072
 title: >-
   The daemon leaves a stale observation socket file behind, and its presence is
   read as proof of a listener
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-28 21:31'
-updated_date: '2026-09-01 22:32'
+updated_date: '2026-09-02 07:02'
 labels:
   - agent
   - daemon
@@ -43,6 +43,12 @@ This is not cosmetic. Three consecutive waves treated pathname existence as list
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 78: write failing regressions for stale-path bind and shutdown cleanup, make bind replace stale socket state and clean shutdown unlink it, then run focused tests; root owns installed-host proof.
+
+Wave 84 BMA-0072 process-shutdown slice: add a daemon-executable termination coordinator that receives SIGTERM through a Dispatch signal source, cancels the retained daemon runtime task, awaits it, then completes exactly once. Route the top-level task through it before dispatchMain; add a focused regression for signal-equivalent termination, cleanup ordering and duplicate notification. Run only after the SwiftPM mutex is released. Record source evidence only; leave AC3 installed-host proof and the full gate to the release/host owner.
+
+Wave 85 correction: the immediately preceding Wave 84 process-shutdown plan is Wave 85 work; its scope and evidence boundary remain unchanged.
+
+Wave 85 cancellation-chain correction: cancel the retained daemon runtime, but await DaemonObservationRuntimeTermination rather than daemonRuntime itself; the observation lifecycle actor serializes start/terminate and completes owned socket cleanup even when daemon execution remains suspended.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -63,4 +69,8 @@ WAVE 84 INSTALLED-RUNTIME STOP BOUNDARY 2026-09-01, macos27 only. The host runs 
 The first launchctl bootout system/uk.brewmdm.daemon removed the service and live descriptor, but the pathname remained. Bootstrap then exercised stale-path recovery successfully: launchd loaded and brewmdmd PID 45433 fd 8u owned the exact socket. A second stop used launchctl bootout system /Library/LaunchDaemons/uk.brewmdm.daemon.plist and returned 0. After a bounded convergence poll through 2026-09-01T22:32:09Z, launchd was unloaded and lsof showed no listener, but the socket pathname was still present. This is a real failure of AC3 clean-stop pathname cleanup, not a handshake or pathname-only inference.
 
 Final restoration succeeded: bootstrap returned 0 and at 2026-09-01T22:32:11Z launchd was loaded, the pathname was a socket, and sudo lsof -nP -U proved brewmdmd PID 48038 fd 7u owned it. Side effects: exactly 2 daemon stop operations and 2 daemon starts; no package, enrollment, policy, database or macos26 mutation. AC3 and the DoD remain unchecked. Resume by diagnosing installed launchd signal/teardown composition versus the runtime-cancellation unit seam, then prove the repair with another signed descendant; do not treat source AC1/AC2 or stale-path recovery as clean-stop proof.
+
+Wave 85 process-shutdown source evidence: `DaemonTerminationCoordinator` installs a main-queue DispatchSourceSignal for SIGTERM after ignoring its default disposition, then idempotently cancels and awaits the retained daemon runtime before its completion action exits. `main.swift` retains the coordinator through dispatchMain; the existing runtime completion path cancels and awaits `userOriginObservationTask`, whose `BrewCommandObservationRuntime.run()` calls `receivers.close()`. Failing-first focused test against the pre-coordinator source failed at DaemonTerminationCoordinatorTests.swift:17 with cannot find DaemonTerminationCoordinator in scope. Final `just test DaemonTerminationCoordinatorTests` passed: the local real observation runtime completed stop/start/stop at one temporary socket path; each SIGTERM-equivalent double notification cancelled once, awaited close, and observed the owned path removed before completion. AC3 remains unchecked: no installed host, package, release, launchctl, or lsof proof was attempted. `git diff --check` passed.
+
+Wave 85 cancellation-chain correction: source inspection confirmed SIGTERM previously cancelled then awaited daemonRuntime, while its HomebrewRemoteOperationComposition.run() directly awaited worker.runCycle(); a suspended non-cooperative cycle could prevent observation cleanup. DaemonTerminationCoordinator now cancels the daemon runtime but awaits only DaemonObservationRuntimeTermination. The lifecycle actor serializes start/terminate, cancels and awaits the observation task, and rejects a late start after termination, preserving cleanup before exit without a timeout. Failing-first: DaemonTerminationCoordinatorTests failed because DaemonObservationRuntimeTermination was absent and the initializer still required awaitRuntime. Final focused checks passed: `just test DaemonTerminationCoordinatorTests` (the full-runtime regression retains a deliberately suspended cancelled daemon task while two stop/start/stop observation cycles remove the socket before completion) and `just test BrewCommandObservationReceiverTests` (13 tests). Full `just check` passed, including formatting, diff check, SwiftLint baseline, actionlint and policy tests. BMA-0074 untouched; AC3 remains unchecked and no installed-host mutation occurred.
 <!-- SECTION:NOTES:END -->
