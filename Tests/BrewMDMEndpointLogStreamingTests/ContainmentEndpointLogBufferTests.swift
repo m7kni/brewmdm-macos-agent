@@ -420,10 +420,11 @@ func containmentTimeoutBeforeMarkerAdmissionAttemptsFallbackMarker() async throw
         fallbackLossMarker: { marker in fallback.record(marker) }
     )
     buffer.record(containmentRecord("one"))
-    let flushing = Task { await buffer.flush() }
-    await boundary.waitUntilBlocked()
+    let flushTask = Task { await buffer.flush() }
+    defer { boundary.release() }
+    try await boundary.waitUntilBlocked()
 
-    await flushing.value
+    await flushTask.value
     boundary.release()
 
     let marker = try #require(fallback.markers.first)
@@ -470,10 +471,11 @@ func containmentSlowProductionBoundaryLeavesDetectableGap() async throws {
         fallbackLossMarker: { marker in fallback.record(marker) }
     )
     buffer.record(containmentRecord("one"))
-    let flushing = Task { await buffer.flush() }
-    await boundary.waitUntilBlocked()
+    let flushTask = Task { await buffer.flush() }
+    defer { boundary.release() }
+    try await boundary.waitUntilBlocked()
 
-    await flushing.value
+    await flushTask.value
 
     let state = try #require(
         JSONSerialization.jsonObject(with: Data(contentsOf: location)) as? [String: Any]
@@ -1012,46 +1014,6 @@ private final class LockedContainmentClock: @unchecked Sendable {
     }
 }
 
-private final class BlockingContainmentWriteBoundary: @unchecked Sendable {
-    private let lock = NSLock()
-    private let semaphore = DispatchSemaphore(value: 0)
-    private let blockingWriteOrdinal: Int
-    private var writeCount = 0
-    private var blocked = false
-
-    init(blockingWriteOrdinal: Int) {
-        self.blockingWriteOrdinal = blockingWriteOrdinal
-    }
-
-    var operations: EndpointLogStreamFileOperations {
-        .init(
-            write: { [self] data, descriptor in
-                try writeContainmentTestData(data, to: descriptor)
-                let shouldBlock = lock.withLock {
-                    writeCount += 1
-                    if writeCount == blockingWriteOrdinal {
-                        blocked = true
-                        return true
-                    }
-                    return false
-                }
-                if shouldBlock { semaphore.wait() }
-            },
-            rename: { renameat($0, $1, $2, $3) },
-            lock: { flock($0, LOCK_EX | LOCK_NB) },
-            fsync: { Darwin.fsync($0) }
-        )
-    }
-
-    func waitUntilBlocked() async {
-        while !lock.withLock({ blocked }) {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-    }
-
-    func release() { semaphore.signal() }
-}
-
 private final class FailingContainmentCommitBoundary: @unchecked Sendable {
     private let lock = NSLock()
     private let firstFailingWrite: Int
@@ -1078,7 +1040,7 @@ private final class FailingContainmentCommitBoundary: @unchecked Sendable {
     }
 }
 
-private func writeContainmentTestData(_ data: Data, to descriptor: Int32) throws {
+func writeContainmentTestData(_ data: Data, to descriptor: Int32) throws {
     try data.withUnsafeBytes { raw in
         guard let baseAddress = raw.baseAddress else { throw EndpointLogStreamError.persistence }
         var offset = 0

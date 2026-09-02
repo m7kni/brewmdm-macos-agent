@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-30 22:30'
-updated_date: '2026-09-02 08:07'
+updated_date: '2026-09-02 16:40'
 labels:
   - ci
 dependencies: []
@@ -65,6 +65,8 @@ Ran on self-hosted runner-2 (/opt/brewmdm-ci/runner-2/_work). Rule out a runner-
 3. Add a failing regression that bounds completion, then implement the smallest fail-closed source repair.
 4. Run focused Swift validation, the repository gate and formatting gate.
 5. Obtain CodeRabbit review, commit explicit paths, push only when no Restricted package build is running, and verify exact-head CI in the normal duration.
+
+Wave 86: bound BlockingContainmentWriteBoundary.waitUntilBlocked with a diagnostic failure that reports the observed write count; isolate containmentSlowProductionBoundaryLeavesDetectableGap; preserve the endpoint-update operation split as a separate diagnostic; capture process and flush-task evidence on first reproduction without raising the suite timeout.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -90,4 +92,6 @@ Verdict: high confidence that the blocked process is swiftpm-testing while the n
 Resume boundary: split the four operations into separately named diagnostic tests and apply a short Swift Testing time limit only as diagnostic containment (it cannot repair a synchronous blocked call). On the first timeout, capture the swift-package parent and swiftpm-testing child process tree and stacks, then run the targeted production diagnostic on a different physical machine. Repair only the operation named by that evidence.
 
 Wave 85 live stack attribution from final documentation-head CI. Run 33604341805 at exact head 92d5ccf had seven green jobs, but Swift tests (production) job 100164809990 on mbp14-2 ran from 07:36:11Z until the existing 30-minute bound cancelled it at 08:06:36Z. At 17m55s elapsed, the live process tree was bash PID 13259 -> run-swift-test-with-progress PID 13260 -> swift-test PID 13267 -> swiftpm-testing-helper PID 38045. The helper was running BrewMDMEndpointLogStreamingTests, not the previously suspected endpoint-update rollback bundle. A three-second sample at 07:54:56Z succeeded and identified the active test as containmentSlowProductionBoundaryLeavesDetectableGap at ContainmentEndpointLogBufferTests.swift:474. Its task was repeatedly inside BlockingContainmentWriteBoundary.waitUntilBlocked at line 1048; the main thread was idle in the run loop and no flush-task stack appeared in the sample. Source at contract commit e78bbcd sets blocked only when the injected synchronous write count reaches ordinal 3, while waitUntilBlocked polls without a deadline. This proves a second production-suite hang class and disproves treating every timeout as the endpoint-update rollback test. It does not yet prove why the expected third write was not announced or why the flush task was absent. No timeout was increased, the run was not cancelled early, and the sample temp file was removed. Resume by bounding waitUntilBlocked as a diagnostic failure that reports the observed write count, isolating this named test, and capturing the flush task on first reproduction; keep the previously planned endpoint-update operation split as a separate diagnostic because the two hangs are not evidence of one cause.
+
+Wave 86 second-hang containment. BlockingContainmentWriteBoundary.waitUntilBlocked now has a 250 ms diagnostic bound and throws a closed error naming the expected synchronous-write ordinal and observed write count. containmentSlowProductionBoundaryLeavesDetectableGap retains the flush Task, releases safely during unwind, and can no longer poll forever. A focused regression proved an unmet ordinal 3 reports observed count 0 within one second; the formerly hanging named test passed in 0.132 seconds and the regression in 0.021 seconds. The endpoint-update rollback path remains a separate diagnostic: fixture decode, JSON encode, direct protocol verification and production transport verification are now four independently named production tests, each passing in 0.001 seconds. CodeRabbit reported zero findings. The first just check attempt stopped at SwiftLint because the added diagnostic pushed ContainmentEndpointLogBufferTests.swift from 1096 to more than 1100 lines; moving the boundary helper and regression into BlockingContainmentWriteBoundaryTests.swift restored the exact 234-violation baseline, and the complete just check then passed. No task AC closes yet: why ordinal 3 was absent in CI, why the flush task was absent from the sampled stack, the first bounded CI reproduction, endpoint-update exact blocking call/root cause, and physical-host scope remain unproven. Resume on the first bounded diagnostic failure by retaining its observed write count and capturing the flush-task/process stacks; continue to treat endpoint-update as an independent four-operation diagnostic.
 <!-- SECTION:NOTES:END -->

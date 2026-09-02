@@ -181,12 +181,29 @@ struct EndpointUpdateProductionRootVerifierTests {
         #expect(EndpointUpdateProductionRootVerifier.verifyManifestTransport(transport) == nil)
     }
 
-    @Test("rejects the signed test rollback without linking the test verifier")
-    func rejectsTestRollbackDirective() throws {
+    @Test("decodes the signed test rollback fixture")
+    func decodesTestRollbackDirectiveFixture() throws {
+        _ = try endpointUpdateTestVector().rollbackDirective
+    }
+
+    @Test("encodes the signed test rollback fixture")
+    func encodesTestRollbackDirectiveFixture() throws {
+        let directive = try endpointUpdateTestVector().rollbackDirective
+        _ = try JSONEncoder().encode(directive)
+    }
+
+    @Test("direct verification rejects the signed test rollback")
+    func rejectsTestRollbackDirectiveDirectly() throws {
+        let directive = try endpointUpdateTestVector().rollbackDirective
+
+        #expect(try !EndpointUpdateProtocolV1.verifyRollbackDirective(directive))
+    }
+
+    @Test("transport verification rejects the signed test rollback without linking the test verifier")
+    func rejectsTestRollbackDirectiveTransport() throws {
         let directive = try endpointUpdateTestVector().rollbackDirective
         let transport = try JSONEncoder().encode(directive)
 
-        #expect(try !EndpointUpdateProtocolV1.verifyRollbackDirective(directive))
         #expect(EndpointUpdateProductionRootVerifier.verifyRollbackDirectiveTransport(transport) == nil)
     }
 }
