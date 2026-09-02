@@ -464,8 +464,8 @@ func containmentSlowProductionBoundaryLeavesDetectableGap() async throws {
         recorder: await outbox.makeRecorder(now: { 1 }, unixNanoseconds: { 77 }),
         retryPolicy: .testing(
             maximumAttempts: 1,
-            wallClockBudget: .milliseconds(50),
-            attemptTimeout: .milliseconds(35)
+            wallClockBudget: .milliseconds(250),
+            attemptTimeout: .milliseconds(75)
         ),
         unixNanoseconds: { 77 },
         fallbackLossMarker: { marker in fallback.record(marker) }

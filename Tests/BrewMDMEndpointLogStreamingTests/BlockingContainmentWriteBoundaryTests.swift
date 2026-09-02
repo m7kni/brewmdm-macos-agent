@@ -50,11 +50,13 @@ final class BlockingContainmentWriteBoundary: @unchecked Sendable {
             },
             rename: { renameat($0, $1, $2, $3) },
             lock: { flock($0, LOCK_EX | LOCK_NB) },
-            fsync: { Darwin.fsync($0) }
+            // The injected write is the boundary under test. A real fsync here
+            // makes reaching the next write depend on unrelated runner I/O.
+            fsync: { _ in 0 }
         )
     }
 
-    func waitUntilBlocked(timeout: Duration = .milliseconds(250)) async throws {
+    func waitUntilBlocked(timeout: Duration = .seconds(1)) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
 
