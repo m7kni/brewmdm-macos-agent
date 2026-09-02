@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-09-02 06:49'
+updated_date: '2026-09-02 16:40'
 labels: []
 dependencies: []
 priority: high
@@ -24,7 +24,7 @@ Fallback audit found that production-default durable stores under /private/var/d
 - [x] #1 Under the actual launchd service identity, the real durable root is proven no-follow, brewmdm:brewmdm and mode 0700.
 - [ ] #2 Every production-default durable store is exercised with a non-destructive read-only probe or controlled reversible fixture, and existing managed records/locks are proven regular with expected ownership and modes.
 - [x] #3 The conformance probe cannot accept a temporary-root override.
-- [ ] #4 Controlled metadata corruption on a disposable allowlisted host proves fail-closed behavior, then restores metadata and records non-secret evidence.
+- [x] #4 Controlled metadata corruption on a disposable allowlisted host proves fail-closed behavior, then restores metadata and records non-secret evidence.
 <!-- AC:END -->
 
 ## Definition of Done
@@ -40,6 +40,8 @@ Wave 82: exercise every production-default durable store with read-only or rever
 Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
 
 Wave 85 Lane A: enumerate every production-default /private/var/db/brewmdm durable store from source; compile a standalone non-shipping probe that rejects arguments; run it as brewmdm on macos27 with read-only inspection or reversible fixtures, controlled metadata corruption, and exact restoration verification; check only evidence-backed AC2-AC4.
+
+Wave 86: enumerate every service-owned production-default durable store from source, extend the compiled BrewMDMConformanceProbe only where a typed non-destructive exercise is missing, then execute AC2 and controlled metadata-corruption-and-exact-restoration AC4 on macos27 without Xcode or swift test.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -90,6 +92,8 @@ Wave 85 root-store completion did not satisfy this task: it covered only install
 Wave 85 service-store inventory expansion: the standalone probe now performs no-content, no-follow descriptor and fstat checks for 35 source-defined /private/var/db/brewmdm records, locks, and execution-home directories. On macos27 as brewmdm, every present inventory item was regular/directory with expected brewmdm ownership and mode; absent items were emitted as absent, not counted as acceptance evidence. The temporary /private/tmp probe binary was removed and package/tap parent metadata read back unchanged. This is an inventory/metadata step only: AC2 remains open until every store has a typed read-only exercise or controlled reversible fixture, and AC4 remains open until a service-store metadata corruption proves its typed fail-closed path and exact restoration.
 
 Wave 85 final lane disposition. AC3 is proven, but AC2 and AC4 remain unproven. The 35-artifact service-root pass established safe metadata only for present items and reported every absent item as absent; it did not exercise every typed store, and no service-store metadata corruption invoked each typed fail-closed path. Resume with an explicit production-default store-to-probe map, reversible fixtures for absent stores, and exact restoration of a controlled service-store corruption. The repository full gate passed after the source changes.
+
+Wave 86 live macos27 evidence. A source sweep expanded the durable inventory from 35 to 40 artifacts plus the service root. The compiled no-argument probe ran under the real brewmdm identity and reported every absent store as absent/not-exercised. Typed reads succeeded for the three present stores endpoint-log-status.v1, brew-configuration.v1.json and homebrew-remote-operation.v1; the remaining present artifacts received metadata-only no-follow ownership/mode checks, which are not AC2 exercise evidence. The service run then exited 70 at the already-completed execution-home fixture with absentParentNotEmpty; moving the new read-only store work before that older fixture made the partial evidence observable without calling the old failure a pass. The root probe stopped uk.brewmdm.daemon, wrote one closed-vocabulary endpoint-update-apply-failure fixture, changed only its mode 0600 to 0640, required EndpointUpdateStoreError.persistence, restored the fixture mode, restored any original record/temp/lock path by rename, and passed exact before/after device, inode, uid, gid, mode, flags, size and link-count comparison. AC4 is proven. The daemon was bootstrapped and kickstarted again; sudo lsof -U proved brewmdmd listening on /private/var/db/brewmdm-runtime/command-observation.v1.sock, and no probe or snapshot residue remained. Two earlier host packets failed before the AC4 mutation because the harness assumed /usr/bin/unlink and then /usr/bin/test on macOS; both path assumptions were corrected and all exact temporary files were removed. AC2 remains open. Resume with package-visible read-only seams or direct probe dependencies for Diagnostics, Policy and ReportingTransport, plus controlled authority for enrollment bindings, the signed endpoint-log outbox, Gatekeeper assessment, containment invocation lock, the fileprivate read-only-command journal and the live observation-socket lock. CodeRabbit reported zero findings. Focused production diagnostics passed, and just check passed after one disclosed SwiftLint-ceiling failure was repaired by moving the new helper/regression into its own test file.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

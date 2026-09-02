@@ -18,17 +18,20 @@ struct BrewMDMConformanceProbe {
         do {
             if geteuid() == 0 {
                 try exerciseInstallerStores()
+                try exerciseServiceFailureStoreCorruption()
                 emit("bma-0054-ac2", "pass", "typed-root-store-fixtures")
                 emit("bma-0054-ac3", "pass", "owner-and-mode-corruption-fails-closed")
                 emit("bma-0054-ac4", "pass", "exact-fixture-restoration")
+                emit("bma-0052-ac4", "pass", "service-failure-store-mode-corruption-fails-closed-and-restored")
                 return
             }
             guard currentAccountName() == "brewmdm" else {
                 emit("probe", "misuse", "requires-root-or-brewmdm")
                 Darwin.exit(EX_USAGE)
             }
-            try exerciseExecutionHomes()
             try inspectServiceStoreArtifacts()
+            try exercisePresentServiceStoreTypedReads()
+            try exerciseExecutionHomes()
             emit("bma-0052-ac3", "pass", "arguments-rejected")
             emit("bma-0053-ac1", "pass", "default-initializers")
             emit("bma-0053-ac2", "pass", "pre-spawn-readback-and-native-brew")
@@ -54,6 +57,61 @@ struct BrewMDMConformanceProbe {
             try artifact.inspect()
         }
         emit("service-store-inventory", "pass", "metadata-only-not-bma-0052-ac2")
+    }
+
+    /// A present record is exercised through its production typed reader. An
+    /// absent record is deliberately not counted: a later fixture must create
+    /// it through the corresponding writer before AC2 can pass.
+    private static func exercisePresentServiceStoreTypedReads() throws {
+        try typedReadIfPresent("endpoint-log-status.v1") {
+            try BrewMDMEndpointLogStatusStore().read()
+        }
+        try typedReadIfPresent("endpoint-update-stage-v1.json", requiredPeers: ["endpoint-update-stage-v1.pkg"]) {
+            try DarwinEndpointUpdateStore().read()
+        }
+        try typedReadIfPresent("endpoint-update-receipt-v1.json") {
+            try DarwinEndpointUpdateReceiptStore().read()
+        }
+        try typedReadIfPresent("endpoint-update-apply-failure-v1.json") {
+            try DarwinEndpointUpdateApplyFailureStore().read()
+        }
+        try typedReadIfPresent("brew-configuration.v1.json") {
+            try DarwinHomebrewConfigurationStore().effective()
+        }
+        try typedReadIfPresent("homebrew-containment-report.v1.pending") {
+            try DarwinHomebrewContainmentReportLatch().pendingReport()
+        }
+        try typedReadIfPresent("homebrew-remote-operation.v1") {
+            try DarwinHomebrewRemoteOperationJournal().read()
+        }
+        try typedReadIfPresent("tap-operation.v1") {
+            try DarwinTapOperationJournal().read()
+        }
+        emit("service-store-typed-subset", "pass", "present-records-only-not-bma-0052-ac2")
+    }
+
+    private static func typedReadIfPresent<Value>(
+        _ name: String,
+        requiredPeers: [String] = [],
+        operation: () throws -> Value?
+    ) throws {
+        let names = [name] + requiredPeers
+        guard try names.allSatisfy(serviceArtifactExists) else {
+            emit("store=\(name)", "absent", "not-exercised")
+            return
+        }
+        let value = try operation()
+        emit("store=\(name)", "typed-read", value == nil ? "nil" : "present")
+    }
+
+    private static func serviceArtifactExists(_ name: String) throws -> Bool {
+        var status = stat()
+        let path = "/private/var/db/brewmdm/\(name)"
+        guard lstat(path, &status) == 0 else {
+            guard errno == ENOENT else { throw ProbeError.serviceStoreMetadata }
+            return false
+        }
+        return true
     }
 
     private static func exerciseInstallerStores() throws {
@@ -100,8 +158,40 @@ struct BrewMDMConformanceProbe {
         }
     }
 
+    /// This is the AC4 fixture. It never reads an existing service record:
+    /// existing record and lock pathnames are renamed aside, a closed-vocabulary
+    /// fixture is written through the production root-writer path, then its
+    /// mode alone is made unsafe. The original names are restored by rename.
+    private static func exerciseServiceFailureStoreCorruption() throws {
+        let store = try DarwinEndpointUpdateApplyFailureStore(rootWriterForServiceAccount: ())
+        let fixture = EndpointUpdateApplyFailureDrop(
+            manifestID: "00000000-0000-4000-8000-000000000001",
+            stage: .assessment,
+            cause: .assessmentRejected
+        )
+        try withRestoredServicePaths([
+            "endpoint-update-apply-failure-v1.json",
+            ".endpoint-update-apply-failure-v1.json.tmp",
+            ".endpoint-update-apply-failure-v1.lock",
+        ]) {
+            try store.write(fixture)
+            guard try store.read() != nil else { throw ProbeError.typedReadback }
+            try corruptModeAndRequireFailure(
+                path: servicePath("endpoint-update-apply-failure-v1.json"),
+                expected: EndpointUpdateStoreError.persistence
+            ) {
+                _ = try store.read()
+            }
+            emit("store=endpoint-update-apply-failure-v1.json", "pass", "typed-fixture-mode-fail-closed-restored")
+        }
+    }
+
     private static func installerPath(_ name: String) -> String {
         "/private/var/db/brewmdm-installer/\(name)"
+    }
+
+    private static func servicePath(_ name: String) -> String {
+        "/private/var/db/brewmdm/\(name)"
     }
 
     private static func withRestoredInstallerPaths(_ names: [String], body: () throws -> Void) throws {
@@ -144,6 +234,46 @@ struct BrewMDMConformanceProbe {
         }
     }
 
+    private static func withRestoredServicePaths(_ names: [String], body: () throws -> Void) throws {
+        let snapshots = try Dictionary(uniqueKeysWithValues: names.map { name in
+            (name, try FileSnapshot.capture(path: servicePath(name)))
+        })
+        let token = UUID().uuidString.lowercased()
+        var moved: [String: String] = [:]
+        do {
+            for name in names where snapshots[name]?.exists == true {
+                let original = servicePath(name)
+                let backup = servicePath(".conformance-\(token)-\(name)")
+                guard rename(original, backup) == 0 else { throw ProbeError.restore }
+                moved[name] = backup
+            }
+            try body()
+        } catch {
+            let bodyError = error
+            try restoreServicePaths(names, snapshots: snapshots, moved: moved)
+            throw bodyError
+        }
+        try restoreServicePaths(names, snapshots: snapshots, moved: moved)
+    }
+
+    private static func restoreServicePaths(_ names: [String], snapshots: [String: FileSnapshot], moved: [String: String]) throws {
+        for name in names {
+            let path = servicePath(name)
+            var status = stat()
+            if lstat(path, &status) == 0 {
+                guard (status.st_mode & S_IFMT) == S_IFREG, unlink(path) == 0 else { throw ProbeError.restore }
+            } else if errno != ENOENT {
+                throw ProbeError.restore
+            }
+        }
+        for name in names {
+            if let backup = moved[name] {
+                guard rename(backup, servicePath(name)) == 0 else { throw ProbeError.restore }
+            }
+            guard try FileSnapshot.capture(path: servicePath(name)) == snapshots[name] else { throw ProbeError.restore }
+        }
+    }
+
     private static func corruptAndRequireFailure<Failure: Error & Equatable>(
         path: String,
         expected: Failure,
@@ -162,6 +292,21 @@ struct BrewMDMConformanceProbe {
         try requireFailure(expected: expected, operation: operation)
         guard try FileSnapshot.capture(path: path) == ownerCorruption,
               chown(path, fixture.uid, fixture.gid) == 0,
+              chmod(path, fixture.mode) == 0,
+              try FileSnapshot.capture(path: path) == fixture
+        else { throw ProbeError.corruption }
+    }
+
+    private static func corruptModeAndRequireFailure<Failure: Error & Equatable>(
+        path: String,
+        expected: Failure,
+        operation: () throws -> Void
+    ) throws {
+        let fixture = try FileSnapshot.capture(path: path)
+        guard fixture.exists, chmod(path, S_IRUSR | S_IWUSR | S_IRGRP) == 0 else { throw ProbeError.corruption }
+        let modeCorruption = try FileSnapshot.capture(path: path)
+        try requireFailure(expected: expected, operation: operation)
+        guard try FileSnapshot.capture(path: path) == modeCorruption,
               chmod(path, fixture.mode) == 0,
               try FileSnapshot.capture(path: path) == fixture
         else { throw ProbeError.corruption }
@@ -337,6 +482,7 @@ struct BrewMDMConformanceProbe {
     private static let serviceStoreArtifacts: [ServiceStoreArtifact] = [
         .regular("diagnostics-levels.json"),
         .regular("policy-trust-state.v2"), .regular(".policy-trust-state.v2.lock"),
+        .regular("enrollment-binding.v1"), .regular("enrollment-binding.v2"), .regular("enrollment-binding.v3"),
         .regular("enrollment-binding.v4"), .regular(".enrollment-binding.v4.lock"),
         .regular("version-lock-application-receipts.v1"), .regular(".version-lock-application-receipts.v1.lock"),
         .regular("runtime-surface-status.v1"), .regular(".runtime-surface-status.v1.lock"),
@@ -350,8 +496,8 @@ struct BrewMDMConformanceProbe {
         .regular("homebrew-containment-report.v1.pending"), .regular(".homebrew-containment-report.v1.pending.lock"),
         .regular(".homebrew-containment.v1.lock"),
         .regular("brew-configuration.v1.json"),
-        .regular("brew-command-user-origin-telemetry.v1.json", mode: 0o644),
-        .regular("homebrew-remote-operation.v1"), .regular(".operation-presentation-history.pending.v1"),
+        .regular("brew-command-telemetry.v1.json"), .regular("brew-command-user-origin-telemetry.v1.json", mode: 0o644),
+        .regular("homebrew-remote-operation.v1"), .regular("operation-presentation-history.v1"), .regular(".operation-presentation-history.pending.v1"),
         .regular("tap-operation.v1"), .regular("homebrew-read-only-command.v1"),
         .regular(".command-observation.v1.sock.lock"),
         .directory("package-homes"), .directory("tap-homes"),
@@ -451,7 +597,6 @@ private struct DirectorySnapshot: Equatable {
 
 private struct FileSnapshot: Equatable {
     let exists: Bool
-    let data: Data?
     let device: dev_t
     let inode: ino_t
     let mode: mode_t
@@ -465,14 +610,13 @@ private struct FileSnapshot: Equatable {
         var status = stat()
         guard lstat(path, &status) == 0 else {
             if errno == ENOENT {
-                return Self(exists: false, data: nil, device: 0, inode: 0, mode: 0, uid: 0, gid: 0, links: 0, size: 0, flags: 0)
+                return Self(exists: false, device: 0, inode: 0, mode: 0, uid: 0, gid: 0, links: 0, size: 0, flags: 0)
             }
             throw ProbeError.restore
         }
         guard (status.st_mode & S_IFMT) == S_IFREG else { throw ProbeError.restore }
         return Self(
             exists: true,
-            data: try Data(contentsOf: URL(fileURLWithPath: path)),
             device: status.st_dev,
             inode: status.st_ino,
             mode: status.st_mode & 0o7777,
