@@ -149,11 +149,7 @@ package actor EndpointUpdateReceiptJournal<Store: EndpointUpdateReceiptStoring> 
     }
 
     fileprivate static func validate(manifestID: String) throws {
-        let request = try JSONSerialization.data(
-            withJSONObject: ["manifestId": manifestID],
-            options: [.sortedKeys]
-        )
-        guard (try? EndpointUpdateProtocolV1.decodeStageRequest(request)) != nil else {
+        guard EndpointUpdateManifestID.isCanonical(manifestID) else {
             throw EndpointUpdateReceiptJournalError.invalidManifestID
         }
     }

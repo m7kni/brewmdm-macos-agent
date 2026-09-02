@@ -1,11 +1,11 @@
 ---
 id: BMA-0053
 title: Prove package and tap execution homes under their production parents
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-09-01 21:45'
+updated_date: '2026-09-02 06:49'
 labels: []
 dependencies: []
 priority: high
@@ -21,15 +21,15 @@ Fallback audit found that package and tap execution-home checks use fixed produc
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 As the actual brewmdm account, both default initializers prove exact parent and child ownership, mode and initial emptiness under /private/var/db/brewmdm.
-- [ ] #2 Immediate pre-spawn pathname/inode readback succeeds and native brew works while each execution home is active.
-- [ ] #3 Each child is removed after use, including when the production parent was initially absent.
-- [ ] #4 A controlled real-parent pathname replacement fails closed; all state is restored and cleaned afterward.
+- [x] #1 As the actual brewmdm account, both default initializers prove exact parent and child ownership, mode and initial emptiness under /private/var/db/brewmdm.
+- [x] #2 Immediate pre-spawn pathname/inode readback succeeds and native brew works while each execution home is active.
+- [x] #3 Each child is removed after use, including when the production parent was initially absent.
+- [x] #4 A controlled real-parent pathname replacement fails closed; all state is restored and cleaned afterward.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -38,6 +38,8 @@ Fallback audit found that package and tap execution-home checks use fixed produc
 Wave 82: run both production-default execution-home initializers as brewmdm, prove pre-spawn identity and native brew, verify cleanup including initially absent parent behavior, then prove pathname replacement fails closed and restore.
 
 Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
+
+Wave 85 Lane A: compile and run the standalone non-shipping probe as brewmdm on macos27; exercise both real default execution-home initializers with native brew, pre-spawn pathname/inode proof, cleanup including an absent parent, controlled real-parent replacement failure, and exact restoration; check only evidence-backed AC1-AC4.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -80,10 +82,20 @@ The exact 23db7b5 scratch harness compiled and listed locally, including native 
 Wave 84 Lane A chose the explicit incomplete-boundary option. Source now revalidates each production parent pathname by type, device, inode, owner and 0700 mode immediately before spawn; focused tests prove both tap and package homes reject parent-path replacement. The focused suite passed 10 tests; the pre-existing native Homebrew integration case skipped and is not counted as a pass. The non-shipping probe still names AC1-AC4 as incomplete and no installed-host transition ran, so all four criteria remain open. Resume with the compiled binary on macos27, native brew, cleanup and controlled real-parent replacement/restoration.
 
 Wave 84 contract-bearing revision: b74b01c. This revision revalidates the actual package/tap execution-home parent pathname by type, device, inode, owner, and mode immediately before spawn; the task remains parked on the documented installed-host criteria.
+
+Wave 85 macos27: compiled non-shipping probe ran as brewmdm and passed package-homes and tap-homes. It created two initial-empty 0700 brewmdm-owned children, validated each immediately before spawning native `brew --version`, removed both children, and for each production parent replaced its pathname with a new same-owner/mode directory; pre-spawn validation failed closed, then the original parent was restored with identical device, inode, owner, group and mode. All four ACs are proven.
+
+Wave 85 correction: the prior service probe proved child cleanup only with existing production parents. It did not exercise the AC3 clause where a production parent was initially absent, so AC3 is unchecked. Resume by safely moving an empty production parent aside, running its default initializer, proving child cleanup, restoring the parent byte-for-byte/metadata-exactly, and verifying restoration.
+
+Wave 85 completion of the correction: on macos27, each empty real production parent was moved aside, its default initializer ran while the pathname was absent, and its child was removed at scope exit. The transient empty parent was removed and the original parent restored with matching device, inode, owner, group and mode. AC3 is proven.
+
+Wave 85 final gate. Both default execution-home initializers, existing-parent and initially-absent-parent cleanup, native brew, immediate pre-spawn identity checks, and both controlled parent-path replacements are proven on macos27. just check passed after the final source and test changes; CodeRabbit final m7kni-plan review reported zero findings.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 67: Parked unstarted because the BMA-0046 first-host stop kept both lab endpoints unavailable to Phase 2.
+
+Wave 85 completes all four installed-host execution-home criteria on macos27 with exact restoration.
 <!-- SECTION:FINAL_SUMMARY:END -->

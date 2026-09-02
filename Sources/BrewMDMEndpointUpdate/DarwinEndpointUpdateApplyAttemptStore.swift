@@ -1,7 +1,22 @@
-import BrewMDMEndpointUpdate
 import BrewMDMProtocol
 import Darwin
 import Foundation
+
+package enum EndpointUpdateApplyAttemptStoreError: Error, Equatable, Sendable {
+    case persistence
+}
+
+package enum EndpointUpdateApplyAttemptAcceptance: Equatable, Sendable {
+    case allowed(attempt: Int)
+    case exhausted
+}
+
+package protocol EndpointUpdateApplyAttemptStoring: Sendable {
+    func consumeAttempt(
+        manifestID: String,
+        maximumAttempts: Int
+    ) throws -> EndpointUpdateApplyAttemptAcceptance
+}
 
 package final class DarwinEndpointUpdateApplyAttemptStore:
     EndpointUpdateApplyAttemptStoring,
@@ -32,10 +47,11 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         manifestID: String,
         maximumAttempts: Int
     ) throws -> EndpointUpdateApplyAttemptAcceptance {
-        guard maximumAttempts > 0 else { throw EndpointUpdateApplyError.persistence }
+        guard maximumAttempts > 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
         try validate(manifestID: manifestID)
         return try withExclusiveLock { directoryDescriptor in
             var record = try read(directoryDescriptor: directoryDescriptor) ?? Record()
+            record.attemptsByManifest = record.attemptsByManifest.filter { $0.key == manifestID }
             let current = record.attemptsByManifest[manifestID] ?? 0
             guard current < maximumAttempts else { return .exhausted }
             let next = current + 1
@@ -53,7 +69,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
                 directory,
                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
             )
-            guard directoryDescriptor >= 0 else { throw EndpointUpdateApplyError.persistence }
+            guard directoryDescriptor >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
             defer { _ = close(directoryDescriptor) }
             var directoryStatus = stat()
             guard fstat(directoryDescriptor, &directoryStatus) == 0,
@@ -62,7 +78,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
                   directoryStatus.st_gid == expectedGroupID,
                   (directoryStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
             else {
-                throw EndpointUpdateApplyError.persistence
+                throw EndpointUpdateApplyAttemptStoreError.persistence
             }
             var createdLock = false
             var lockDescriptor = openat(
@@ -80,7 +96,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
                     O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
                 )
             }
-            guard lockDescriptor >= 0 else { throw EndpointUpdateApplyError.persistence }
+            guard lockDescriptor >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
             defer { _ = close(lockDescriptor) }
             guard (!createdLock
                     || (fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0
@@ -88,7 +104,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
                   try isSafeFile(lockDescriptor, allowsEmpty: true, requiresEmpty: true),
                   flock(lockDescriptor, LOCK_EX) == 0
             else {
-                throw EndpointUpdateApplyError.persistence
+                throw EndpointUpdateApplyAttemptStoreError.persistence
             }
             defer { _ = flock(lockDescriptor, LOCK_UN) }
             return try body(directoryDescriptor)
@@ -103,21 +119,21 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         )
         guard descriptor >= 0 else {
             if errno == ENOENT { return nil }
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         defer { _ = close(descriptor) }
         guard try isSafeFile(descriptor, allowsEmpty: false) else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: EndpointUpdateLimitsV1.outerIngressBytes)
         while true {
             let count = Darwin.read(descriptor, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { throw EndpointUpdateApplyError.persistence }
+            guard count >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
             if count == 0 { break }
             guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes - count else {
-                throw EndpointUpdateApplyError.persistence
+                throw EndpointUpdateApplyAttemptStoreError.persistence
             }
             data.append(buffer, count: count)
         }
@@ -126,18 +142,18 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
               let values = object["attemptsByManifest"] as? [String: Any],
               !values.isEmpty
         else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         var attemptsByManifest: [String: Int] = [:]
         for (manifestID, value) in values {
             guard let attempts = value as? Int, attempts > 0 else {
-                throw EndpointUpdateApplyError.persistence
+                throw EndpointUpdateApplyAttemptStoreError.persistence
             }
             try validate(manifestID: manifestID)
             attemptsByManifest[manifestID] = attempts
         }
         let record = Record(attemptsByManifest: attemptsByManifest)
-        guard try encode(record) == data else { throw EndpointUpdateApplyError.persistence }
+        guard try encode(record) == data else { throw EndpointUpdateApplyAttemptStoreError.persistence }
         return record
     }
 
@@ -150,7 +166,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
             O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
             S_IRUSR | S_IWUSR
         )
-        guard descriptor >= 0 else { throw EndpointUpdateApplyError.persistence }
+        guard descriptor >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
         var published = false
         defer {
             _ = close(descriptor)
@@ -160,11 +176,11 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
               fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
               try isSafeFile(descriptor, allowsEmpty: true)
         else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         try data.withUnsafeBytes { bytes in
             guard let baseAddress = bytes.baseAddress else {
-                throw EndpointUpdateApplyError.persistence
+                throw EndpointUpdateApplyAttemptStoreError.persistence
             }
             var offset = 0
             while offset < bytes.count {
@@ -174,7 +190,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
                     bytes.count - offset
                 )
                 if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw EndpointUpdateApplyError.persistence }
+                guard count > 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
                 offset += count
             }
         }
@@ -187,7 +203,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
               ) == 0,
               fsync(directoryDescriptor) == 0
         else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         published = true
     }
@@ -200,14 +216,14 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         )
         guard descriptor >= 0 else {
             if errno == ENOENT { return }
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         defer { _ = close(descriptor) }
         guard try isSafeFile(descriptor, allowsEmpty: true),
               unlinkat(directoryDescriptor, Self.temporaryName, 0) == 0,
               fsync(directoryDescriptor) == 0
         else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
     }
 
@@ -218,7 +234,7 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
     ) throws -> Bool {
         var status = stat()
         guard fstat(descriptor, &status) == 0 else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         return (status.st_mode & S_IFMT) == S_IFREG
             && status.st_uid == expectedOwnerID
@@ -232,29 +248,25 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
 
     private func encode(_ record: Record) throws -> Data {
         guard !record.attemptsByManifest.isEmpty else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         for (manifestID, attempts) in record.attemptsByManifest {
             try validate(manifestID: manifestID)
-            guard attempts > 0 else { throw EndpointUpdateApplyError.persistence }
+            guard attempts > 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
         }
         let data = try JSONSerialization.data(
             withJSONObject: ["attemptsByManifest": record.attemptsByManifest],
             options: [.sortedKeys]
         )
         guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes else {
-            throw EndpointUpdateApplyError.persistence
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
         return data
     }
 
     private func validate(manifestID: String) throws {
-        let data = try JSONSerialization.data(
-            withJSONObject: ["manifestId": manifestID],
-            options: [.sortedKeys]
-        )
-        guard (try? EndpointUpdateProtocolV1.decodeStageRequest(data)) != nil else {
-            throw EndpointUpdateApplyError.persistence
+        guard EndpointUpdateManifestID.isCanonical(manifestID) else {
+            throw EndpointUpdateApplyAttemptStoreError.persistence
         }
     }
 

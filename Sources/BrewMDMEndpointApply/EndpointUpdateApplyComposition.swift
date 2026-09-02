@@ -47,18 +47,6 @@ package protocol EndpointUpdateApplySystem: Sendable {
     func spawn(_ invocation: EndpointUpdateInstallerInvocation) throws -> Int32
 }
 
-package enum EndpointUpdateApplyAttemptAcceptance: Equatable, Sendable {
-    case allowed(attempt: Int)
-    case exhausted
-}
-
-package protocol EndpointUpdateApplyAttemptStoring: Sendable {
-    func consumeAttempt(
-        manifestID: String,
-        maximumAttempts: Int
-    ) throws -> EndpointUpdateApplyAttemptAcceptance
-}
-
 package struct EndpointUpdateApplyComposition<
     Reader: EndpointUpdateStagedPackageReading,
     Verifier: EndpointUpdateSignatureVerifier,

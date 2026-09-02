@@ -13,7 +13,7 @@ package final class HomebrewPackageExecutionHome: @unchecked Sendable {
     private let parentInode: ino_t
     private let childDevice: dev_t
     private let childInode: ino_t
-    let path: String
+    package let path: String
 
     package init(
         parentPath: String = "/private/var/db/brewmdm/package-homes",

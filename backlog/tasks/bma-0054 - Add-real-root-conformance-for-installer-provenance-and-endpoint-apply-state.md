@@ -1,11 +1,11 @@
 ---
 id: BMA-0054
 title: Add real-root conformance for installer provenance and endpoint-apply state
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-09-01 21:45'
+updated_date: '2026-09-02 06:49'
 labels: []
 dependencies: []
 priority: high
@@ -22,14 +22,14 @@ Fallback audit found that /private/var/db/brewmdm-installer is rewritten to a te
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 On an allowlisted disposable lab endpoint, the unmodified preinstall produces a no-follow /private/var/db/brewmdm-installer directory owned root:wheel with mode 0700.
-- [ ] #2 The default install-state, rollback-floor and apply-attempt stores are exercised as root with reversible test records and exact readback.
-- [ ] #3 Controlled owner and mode corruption makes every store fail closed without mutation.
-- [ ] #4 Metadata and data are restored, temporary fixtures are removed, and non-secret host/run evidence is recorded.
+- [x] #2 The default install-state, rollback-floor and apply-attempt stores are exercised as root with reversible test records and exact readback.
+- [x] #3 Controlled owner and mode corruption makes every store fail closed without mutation.
+- [x] #4 Metadata and data are restored, temporary fixtures are removed, and non-secret host/run evidence is recorded.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -38,6 +38,8 @@ Fallback audit found that /private/var/db/brewmdm-installer is rewritten to a te
 Wave 82: exercise install-state, rollback-floor and apply-attempt stores under the real root with reversible records, prove owner and mode corruption fails closed without mutation, and restore data and metadata exactly.
 
 Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
+
+Wave 85 Lane A: compile and run the standalone non-shipping probe as root on macos27; exercise default install-state, rollback-floor, and apply-attempt stores using reversible records, controlled owner/mode corruptions that fail closed, and exact restoration verification; check only evidence-backed AC2-AC4.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -84,10 +86,18 @@ The exact 23db7b5 scratch harness compiled and listed locally. On macos27 it sto
 Wave 84 Lane A chose the explicit incomplete-boundary option. The standalone probe is non-shipping, performs no store mutation, emits no passing criterion, names AC2-AC4 as incomplete, and exits EX_CONFIG for root mode. The release build completed. No reversible install-state, rollback-floor or apply-attempt fixture and no corruption/restoration ran on macos27, so AC2-AC4 remain open. Resume by implementing root-only reversible records for all three stores, owner and mode corruption, and exact data/metadata restoration.
 
 Wave 84 contract-bearing revision: b74b01c. This revision adds the non-shipping compiled probe boundary and deliberately exits EX_CONFIG without claiming installer-provenance or endpoint-apply criteria until the remaining real-root reads are implemented.
+
+Wave 85 macos27 stop: the compiled probe ran as root and exited 78 (EX_CONFIG), emitting `installer-store-round-trips-not-implemented`. No installer-store record, ownership or mode was mutated. AC2-AC4 remain open. Resume by implementing typed reversible install-state, rollback-floor and apply-attempt store fixtures, fail-closed owner/mode corruptions, and exact metadata/content restoration.
+
+Wave 85 macos27 root proof: typed DarwinBrewMDMInstallStateStore write/read, DarwinEndpointUpdateRollbackFloorStore advance/current, and DarwinEndpointUpdateApplyAttemptStore consumeAttempt each ran against reversible production-default fixtures. Mode 0640 and owner UID 1 corruptions each failed closed without modifying the corrupted record; fixture metadata was restored, generated files removed, and original records restored by rename. Pre/post readback matched original install-state and lock device, inode, owner, group, mode and size; no secret content was printed. AC2-AC4 are proven.
+
+Wave 85 final gate. The root-mode installed-host round trip and corruption/restoration evidence remains valid after the apply-attempt store was moved behind an importable library seam. A failing-first regression now bounds durable attempt state to the current manifest, canonical manifest-ID validation is shared with the receipt journal rather than coupled to wire decoding, both focused suites passed, just check passed, and CodeRabbit final m7kni-plan review reported zero findings.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 67: Parked unstarted because the BMA-0046 first-host stop kept both lab endpoints unavailable to Phase 2.
+
+Wave 85 completes the installed root conformance for all three installer-owned stores on macos27.
 <!-- SECTION:FINAL_SUMMARY:END -->

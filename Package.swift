@@ -305,7 +305,7 @@ let package = Package(
         // This target is intentionally incomplete and must not be treated as acceptance evidence.
         .executableTarget(
             name: "BrewMDMConformanceProbe",
-            dependencies: ["BrewMDMMacOSProcess", "BrewMDMDaemon", "BrewMDMEndpointUpdate", "BrewMDMEndpointApply"],
+            dependencies: ["BrewMDMMacOSProcess", "BrewMDMDaemon", "BrewMDMEndpointUpdate"],
             path: "Sources/BrewMDMConformanceProbe"
         ),
         .executableTarget(

@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 10:10'
-updated_date: '2026-09-01 21:45'
+updated_date: '2026-09-02 06:49'
 labels: []
 dependencies: []
 priority: high
@@ -23,7 +23,7 @@ Fallback audit found that production-default durable stores under /private/var/d
 <!-- AC:BEGIN -->
 - [x] #1 Under the actual launchd service identity, the real durable root is proven no-follow, brewmdm:brewmdm and mode 0700.
 - [ ] #2 Every production-default durable store is exercised with a non-destructive read-only probe or controlled reversible fixture, and existing managed records/locks are proven regular with expected ownership and modes.
-- [ ] #3 The conformance probe cannot accept a temporary-root override.
+- [x] #3 The conformance probe cannot accept a temporary-root override.
 - [ ] #4 Controlled metadata corruption on a disposable allowlisted host proves fail-closed behavior, then restores metadata and records non-secret evidence.
 <!-- AC:END -->
 
@@ -38,6 +38,8 @@ Fallback audit found that production-default durable stores under /private/var/d
 Wave 82: exercise every production-default durable store with read-only or reversible fixtures, prove the probe rejects root overrides, corrupt metadata under control, verify fail-closed behavior, and restore exactly.
 
 Wave 84 Lane A boundary: land the standalone compiled probe target and parent-path pre-spawn revalidation as explicitly incomplete, non-shipping scaffolding; keep all installed-host acceptance criteria open, name every deliberate runtime gap, run focused build/tests plus CodeRabbit and the repository gate, commit with explicit paths, then park each task at the exact host-execution resume boundary.
+
+Wave 85 Lane A: enumerate every production-default /private/var/db/brewmdm durable store from source; compile a standalone non-shipping probe that rejects arguments; run it as brewmdm on macos27 with read-only inspection or reversible fixtures, controlled metadata corruption, and exact restoration verification; check only evidence-backed AC2-AC4.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -80,6 +82,14 @@ The exact 23db7b5 scratch harness compiled and listed locally. On macos27, execu
 Wave 84 Lane A chose the explicit incomplete-boundary option. The standalone probe is a non-shipping development product, accepts no arguments or root override, performs no host inspection or mutation, emits no passing criterion, names AC2-AC4 as incomplete, and exits EX_CONFIG for root/brewmdm modes. The release build completed. No installed-host run occurred, so AC2-AC4 remain open. Resume by implementing every production-default store exercise plus controlled corruption and exact restoration, then run the compiled binary on macos27.
 
 Wave 84 contract-bearing revision: b74b01c. This revision adds the non-shipping compiled probe boundary and deliberately exits EX_CONFIG without claiming a host criterion until the remaining real-root readback is implemented.
+
+Wave 85 macos27: compiled non-shipping probe ran as brewmdm. Its no-argument service run exercised package-homes and tap-homes; each created and removed one child, performed native brew --version with a traversable /private/tmp cwd, and performed one real-parent pathname replacement that failed closed then restored the original device, inode, owner, group and mode. Argument attempt `--root /private/tmp/not-allowed` exited 64. AC3 is proven. AC2 and AC4 remain open: no complete durable-store enumeration/exercise or metadata-corruption fixture ran.
+
+Wave 85 root-store completion did not satisfy this task: it covered only installer-root stores for BMA-0054. Source inventory still contains additional production-default service-owned durable stores, and no complete per-store read-only exercise or controlled service-store metadata corruption ran. AC2 and AC4 remain open; no pass is claimed.
+
+Wave 85 service-store inventory expansion: the standalone probe now performs no-content, no-follow descriptor and fstat checks for 35 source-defined /private/var/db/brewmdm records, locks, and execution-home directories. On macos27 as brewmdm, every present inventory item was regular/directory with expected brewmdm ownership and mode; absent items were emitted as absent, not counted as acceptance evidence. The temporary /private/tmp probe binary was removed and package/tap parent metadata read back unchanged. This is an inventory/metadata step only: AC2 remains open until every store has a typed read-only exercise or controlled reversible fixture, and AC4 remains open until a service-store metadata corruption proves its typed fail-closed path and exact restoration.
+
+Wave 85 final lane disposition. AC3 is proven, but AC2 and AC4 remain unproven. The 35-artifact service-root pass established safe metadata only for present items and reported every absent item as absent; it did not exercise every typed store, and no service-store metadata corruption invoked each typed fail-closed path. Resume with an explicit production-default store-to-probe map, reversible fixtures for absent stores, and exact restoration of a controlled service-store corruption. The repository full gate passed after the source changes.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

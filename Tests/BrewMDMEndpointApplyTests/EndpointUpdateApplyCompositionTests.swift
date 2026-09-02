@@ -714,11 +714,10 @@ struct EndpointUpdateApplyCompositionTests {
         #expect(!boundaries.events.contains("spawn"))
     }
 
-    @Test("attempt exhaustion remains per manifest across process restart")
-    func attemptsPersistPerManifest() throws {
+    @Test("attempt exhaustion remains for the current manifest across process restart")
+    func attemptsPersistForCurrentManifest() throws {
         let directory = try ApplyTestDirectory()
         let firstManifestID = "00000000-0000-4000-8000-000000000001"
-        let secondManifestID = "00000000-0000-4000-8000-000000000002"
         let first = DarwinEndpointUpdateApplyAttemptStore(
             testDirectory: directory.path,
             expectedOwnerID: geteuid(),
@@ -733,8 +732,27 @@ struct EndpointUpdateApplyCompositionTests {
         )
         #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .allowed(attempt: 2))
         #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .exhausted)
-        #expect(try restarted.consumeAttempt(manifestID: secondManifestID, maximumAttempts: 2) == .allowed(attempt: 1))
-        #expect(try restarted.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .exhausted)
+    }
+
+    @Test("a newly staged manifest retires the obsolete attempt counter")
+    func attemptStoreRetainsOnlyCurrentManifest() throws {
+        let directory = try ApplyTestDirectory()
+        let firstManifestID = "00000000-0000-4000-8000-000000000001"
+        let secondManifestID = "00000000-0000-4000-8000-000000000002"
+        let store = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+
+        #expect(try store.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+        #expect(try store.consumeAttempt(manifestID: secondManifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+        #expect(try store.consumeAttempt(manifestID: firstManifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+
+        let record = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: URL(fileURLWithPath: directory.path + "/endpoint-update-apply-attempts-v1.json"))
+        ) as? [String: [String: Int]]
+        #expect(record == ["attemptsByManifest": [firstManifestID: 1]])
     }
 
     @Test("a permissive pre-existing attempt lock fails closed without mutation")
@@ -752,7 +770,7 @@ struct EndpointUpdateApplyCompositionTests {
             expectedGroupID: getegid()
         )
 
-        #expect(throws: EndpointUpdateApplyError.persistence) {
+        #expect(throws: EndpointUpdateApplyAttemptStoreError.persistence) {
             try store.consumeAttempt(
                 manifestID: "00000000-0000-4000-8000-000000000001",
                 maximumAttempts: 2
@@ -783,7 +801,7 @@ struct EndpointUpdateApplyCompositionTests {
             expectedGroupID: getegid()
         )
 
-        #expect(throws: EndpointUpdateApplyError.persistence) {
+        #expect(throws: EndpointUpdateApplyAttemptStoreError.persistence) {
             try store.consumeAttempt(
                 manifestID: "00000000-0000-4000-8000-000000000001",
                 maximumAttempts: 2
@@ -816,7 +834,7 @@ struct EndpointUpdateApplyCompositionTests {
             expectedGroupID: getegid()
         )
 
-        #expect(throws: EndpointUpdateApplyError.persistence) {
+        #expect(throws: EndpointUpdateApplyAttemptStoreError.persistence) {
             try store.consumeAttempt(
                 manifestID: "00000000-0000-4000-8000-000000000001",
                 maximumAttempts: 2
@@ -842,7 +860,7 @@ struct EndpointUpdateApplyCompositionTests {
             expectedGroupID: getegid()
         )
 
-        #expect(throws: EndpointUpdateApplyError.persistence) {
+        #expect(throws: EndpointUpdateApplyAttemptStoreError.persistence) {
             try store.consumeAttempt(
                 manifestID: "00000000-0000-4000-8000-000000000001",
                 maximumAttempts: 2
@@ -1280,6 +1298,8 @@ private func runFIFOOperation(
                 try operation()
                 return .success
             } catch EndpointUpdateApplyError.persistence {
+                return .persistence
+            } catch EndpointUpdateApplyAttemptStoreError.persistence {
                 return .persistence
             } catch {
                 return .unexpectedFailure

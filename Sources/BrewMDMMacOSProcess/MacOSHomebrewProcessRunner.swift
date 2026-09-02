@@ -317,7 +317,7 @@ package final class TapExecutionHome: @unchecked Sendable {
     private let parentInode: ino_t
     private let childDevice: dev_t
     private let childInode: ino_t
-    let path: String
+    package let path: String
 
     package init(parentPath: String = "/private/var/db/brewmdm/tap-homes", ownerUID: uid_t = geteuid()) throws {
         var openedParent = open(parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)

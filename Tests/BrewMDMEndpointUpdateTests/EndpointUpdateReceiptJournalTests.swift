@@ -12,6 +12,13 @@ private let applyFailureV1 = EndpointUpdateFailureV1(stage: .apply, cause: .inst
 
 @Suite("endpoint update receipt journal")
 struct EndpointUpdateReceiptJournalTests {
+  @Test("manifest identifiers use the durable canonical UUID rule")
+  func canonicalManifestIdentifiers() {
+    #expect(EndpointUpdateManifestID.isCanonical("00000000-0000-4000-8000-000000000001"))
+    #expect(!EndpointUpdateManifestID.isCanonical("00000000-0000-4000-8000-00000000000A"))
+    #expect(!EndpointUpdateManifestID.isCanonical("not-a-uuid"))
+  }
+
   @Test("stage receipt is durable before delivery and survives restart")
   func stageReceiptSurvivesRestart() async throws {
     let store = InMemoryEndpointUpdateReceiptStore()
