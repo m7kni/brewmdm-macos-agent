@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-02 07:19'
+updated_date: '2026-09-02 16:41'
 labels:
   - containment
   - ux
@@ -83,4 +83,6 @@ Wave 85 corrected formatting — read-only fallback, 2026-09-02, control-plane H
 The agent still has no mutating containment caller of UpgradeSafetyDeferralEvaluator. Its Darwin detector is observation-only and has no PID, termination, launch, or privilege capability, but that source fact does not satisfy AC4 because the Wave 78 note deliberately left the integrated authority review unchecked. Therefore no BMA-0059 AC closes source-only: AC1 and AC3 require an authorised lab mutation plus durable report and live convergence; AC2 requires the companion surface; AC4 requires the outstanding integrated authority review. No source, protocol, release, installed-host, or BMA-0072/BMA-0074 changes were made; no tests were run.
 
 Resume only after an authenticated reader-capability advertisement or immutable server-authoritative installed-build-to-capability mapping is frozen and bound to per-device effective-policy selection/cache invalidation. Then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence. Do not infer reader readiness from agentVersion, compiled revision, tolerant decoding, or version-lock v3 capability.
+
+Wave 86 fresh source boundary at macos-agent 89bbeb4 and control-plane 9874b7c. The control-plane effective-policy selector accepts only the authenticated session token; baseline selection has no reader-capability input, and reusable effective bundles are keyed only by device, baseline revision and signing epoch. V3 decoding knows only the separate version-lock visibility capability. Upgrade-safety status ingestion is not production-mounted, does not select readers or emit upgradeSafety, and the macOS evaluator/detector still has no mutating caller. No authenticated reader-capability advertisement, immutable installed-build-to-capability mapping, capability-sensitive cache invalidation, production route composition, mutation integration, durable report, companion notification or live convergence exists. No AC closes. Resume only after freezing an authenticated reader-capability advertisement or server-authoritative immutable build mapping and binding it to per-device effective-policy selection plus cache invalidation. Do not infer support from agentVersion, compiled revision, tolerant decoding, route existence or the version-lock capability. This lane was read-only: no source, build, host, API, release or external state changed.
 <!-- SECTION:NOTES:END -->
