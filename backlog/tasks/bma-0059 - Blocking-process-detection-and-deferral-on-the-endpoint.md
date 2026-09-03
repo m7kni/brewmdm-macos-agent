@@ -1,11 +1,11 @@
 ---
 id: BMA-0059
 title: Blocking-process detection and deferral on the endpoint
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-03 12:59'
+updated_date: '2026-09-03 14:20'
 labels:
   - containment
   - ux
@@ -101,4 +101,6 @@ Choosing the build-mapping option would create a SECOND, divergent capability me
 This does NOT weaken the standing prohibition, which stays in force: do not infer reader readiness from agentVersion, compiled revision, tolerant decoding, route existence, or the version-lock v3 capability. An explicit advertised upgrade-safety reader capability is required, carried on the authenticated session, and bound to per-device effective-policy selection AND cache invalidation. Reusable bundles are currently keyed only by device, baseline revision and signing epoch, so the capability must enter that key or a capability-sensitive projection will be served from a stale bundle.
 
 Resume: freeze the capability string and its schema position, bind it to selection and cache invalidation, mount the upgrade-safety route in production composition, then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence.
+
+Wave 87 Lane A partial protocol boundary. BMP-0025 AC1 and AC3 landed in the contract-bearing protocol revision 179ca164bf0d349014999d57ebfd9fa7d10f0d98: the exact upgrade-safety-reader/v1 value, canonical missing-as-empty encoding, strict closed Go/Swift/TypeScript candidate decoders, shared vectors and a domain-separated capability-set cache-coordinate digest. Protocol just release-prepare and just check passed, CodeRabbit completed with zero findings, independent SECURITY ALLOW covered only AC1/AC3 at staged diff SHA-256 53f849a76cc46b82cfe04f394d14e955e56f89f061d816137a8de5d704f916b5, and exact-head source CI 33765191421 passed. This agent was not repinned and does not advertise the capability. AC2/AC4 of BMP-0025 remain open because no candidate-byte bodyDigest to pending-challenge to proof to immutable-session chain or mismatch refusal exists, and no owner-selected immutable agent-core version was published after pinning that protocol revision. No release dispatch was authorised or attempted. The existing evaluator still has no real mutating package-operation caller, durable report path, companion consumer or lab convergence proof; BMA-0059 AC1-AC4 remain open. Resume only after the authenticated ceremony lands, then have the owner select and publish the immutable agent-core version carrying protocol 179ca164bf0d349014999d57ebfd9fa7d10f0d98, repin this product, advertise only through the authenticated session, coordinate the mutation/report/companion integration with BMC-0095, obtain the outstanding integrated authority review and prove defer, notification, deadline and convergence on an authorised lab package. Do not infer readiness from version, compiled revision, tolerant decoding, route existence or the separate version-lock capability.
 <!-- SECTION:NOTES:END -->
