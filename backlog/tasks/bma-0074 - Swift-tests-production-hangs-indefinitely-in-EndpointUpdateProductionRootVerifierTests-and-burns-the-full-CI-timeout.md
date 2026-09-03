@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-30 22:30'
-updated_date: '2026-09-03 20:46'
+updated_date: '2026-09-03 23:04'
 labels:
   - ci
 dependencies: []
@@ -104,4 +104,14 @@ Wave 86 second-hang root cause and fix-forward. The bounded run at 519a1c0 estab
 Wave 87 bounded physical-mbp14 diagnostic (2026-09-03): first rechecked CI/release and SwiftPM mutexes. Exact-head CI 33758441900 at 23a237a completed all eight jobs successfully before the host run; no Restricted package build was queued or active. An isolated _ghrunner checkout at exact macOS-agent 23a237a, protocol 16a4bfb and agent-core e034045 used local immutable mirrors and a unique /private/tmp scratch path. The first human-readable filter selected zero tests and is NOT evidence. `swift test list` then supplied the four fully qualified identifiers. Each was run separately under BREWMDM_BUILD_VARIANT=production; the log confirmed the suite and named test started, and decode, encode, direct verification and transport verification each passed in 0.001 seconds. No test exceeded the post-start sampling trigger, so no process stack was captured. One initial clone attempt failed before build because _ghrunner inherited an inaccessible working directory; a second preparation command also confirmed the known absent /usr/bin/test path but continued safely. One local bundle directory and one remote diagnostic directory were created and explicitly destroyed; no installed-agent, service-store, release or endpoint state changed. This is clean non-reproduction on the same physical host that historically hung, not closure: the exact blocking call, root cause and physical-host scope remain unproven. Resume on the first fully qualified named-test overrun by capturing the wrapper-descendant process tree and /usr/bin/sample stacks before cleanup; do not raise the timeout.
 
 Wave 88 bounded diagnostic park, 2026-09-03. The first pass correctly made no changes after noticing the harness itself was MBP16; the resumed pass used ssh mbp14. Remote contention was initially clear: no queued/in-progress BrewMDM Actions run and no SwiftPM process. Immediately before test listing, an unrelated Xcode package-resolution build became active, so no diagnostic test was started. The attempted production swift test list also stopped before compile or enumeration because the disposable bundle did not have credentialed resolution for the immutable protocol dependency. No fully qualified identifier was obtained and no named test ran; this is neither reproduction nor non-reproduction and no AC closes. The lane created /private/tmp/bma0074-wave88.FwBVUM on mbp14, removed it, confirmed no failed SwiftPM cache remained, and left no process. No source, service, release or installed-agent state changed. Exact resume: wait for an uncontended mbp14 window, supply the already-authorised immutable local protocol and agent-core mirrors to the disposable bundle before resolution, run swift test list and prove each fully qualified identifier starts, then run the four production diagnostics separately with bounded stack capture on the first overrun. Do not raise the 30-minute timeout.
+
+ALTERNATIVE EXPLANATION, main thread 2026-09-04, and it is not a small one. Read BMA-0076 before the next attempt.
+
+Both BrewMDM signing Macs were measured under extreme load while a dispatched release sat queued: mbp14 at load 273 on 10 cores, macmini at 284 on 8. On macmini the load is an entire booted iOS 27 simulator runtime under _ghrunner - m7kni/backlog.md-iOS CI sharing the macOS runner pool - plus diskimagesiod at 197%. Active, not leaked.
+
+A timing-sensitive test on a host at load 285 does not hang because the code is wrong. It hangs because nothing schedules it. That explains the whole observed pattern of this task: reproduces sometimes, on one physical host, and never in a bounded quiet window - which is exactly what wave 87 found when its four fully qualified rollback tests each passed in 0.001s.
+
+This does NOT prove there is no code defect. It proves the evidence gathered so far cannot distinguish a code defect from runner contention, which is a more useful and more honest statement than "did not reproduce". Three investigations have now produced a non-reproduction without recording what else the host was doing at the time.
+
+The next attempt must capture host load before and during the run and report it with the result. A non-reproduction on an unmeasured host is not evidence and should not be recorded as one. The standing constraint on the 30-minute timeout is unchanged - do not raise it.
 <!-- SECTION:NOTES:END -->
