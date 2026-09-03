@@ -82,9 +82,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: 16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          ref: 179ca164bf0d349014999d57ebfd9fa7d10f0d98
           fetch-depth: 0
-          path: .private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          path: .private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -93,9 +93,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: e03404522d6678d4c8d0baf2ed42099c06f973d0
+          ref: 3df9b81a2a9238108a904833e8783820f070bcb9
           fetch-depth: 0
-          path: .private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0
+          path: .private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -104,32 +104,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7" rev-parse HEAD)" = \
-            '16a4bfbc0e54d8081932a259bc69affa76dd8bc7'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98" rev-parse HEAD)" = \
+            '179ca164bf0d349014999d57ebfd9fa7d10f0d98'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0" rev-parse HEAD)" = \
-            'e03404522d6678d4c8d0baf2ed42099c06f973d0'
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98"
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9" rev-parse HEAD)" = \
+            '3df9b81a2a9238108a904833e8783820f070bcb9'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9"
 
       - name: Build Linux-neutral Swift sources
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0"
+          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9"
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98"
           LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh
 
       - name: Prove a Darwin import is rejected and restore the source
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0"
+          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9"
           source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
           original_path="$RUNNER_TEMP/SourceJSONPreflight.swift"
           cp "$source_path" "$original_path"
@@ -235,9 +235,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: 16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          ref: 179ca164bf0d349014999d57ebfd9fa7d10f0d98
           fetch-depth: 0
-          path: .private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          path: .private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -246,32 +246,32 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: e03404522d6678d4c8d0baf2ed42099c06f973d0
+          ref: 3df9b81a2a9238108a904833e8783820f070bcb9
           fetch-depth: 0
-          path: .private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0
+          path: .private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
 
       - name: Configure immutable dependency mirrors
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7" rev-parse HEAD)" = \
-            '16a4bfbc0e54d8081932a259bc69affa76dd8bc7'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98" rev-parse HEAD)" = \
+            '179ca164bf0d349014999d57ebfd9fa7d10f0d98'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0" rev-parse HEAD)" = \
-            'e03404522d6678d4c8d0baf2ed42099c06f973d0'
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98"
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9" rev-parse HEAD)" = \
+            '3df9b81a2a9238108a904833e8783820f070bcb9'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9"
 
       # This uses the same two revision-named mirrors as the release gate. Keep
       # the packaging gate invocation bare: it must resolve both checkouts and
       # accept the mirror-rewritten lockfile identities without CI-only roots.
       - name: Run packaging gate under release mirror topology
         shell: bash
-        run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7" just packaging-check
+        run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98" just packaging-check
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})
@@ -302,9 +302,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: 16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          ref: 179ca164bf0d349014999d57ebfd9fa7d10f0d98
           fetch-depth: 0
-          path: .private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          path: .private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -313,25 +313,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: e03404522d6678d4c8d0baf2ed42099c06f973d0
+          ref: 3df9b81a2a9238108a904833e8783820f070bcb9
           fetch-depth: 0
-          path: .private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0
+          path: .private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
 
       - name: Configure immutable dependency mirrors
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7" rev-parse HEAD)" = \
-            '16a4bfbc0e54d8081932a259bc69affa76dd8bc7'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98" rev-parse HEAD)" = \
+            '179ca164bf0d349014999d57ebfd9fa7d10f0d98'
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0" rev-parse HEAD)" = \
-            'e03404522d6678d4c8d0baf2ed42099c06f973d0'
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98"
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9" rev-parse HEAD)" = \
+            '3df9b81a2a9238108a904833e8783820f070bcb9'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-e03404522d6678d4c8d0baf2ed42099c06f973d0"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9"
 
       - name: Resolve stable SwiftPM scratch path
         id: swiftpm-scratch
@@ -383,5 +383,5 @@ jobs:
 
       - name: Run Swift tests
         env:
-          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-16a4bfbc0e54d8081932a259bc69affa76dd8bc7
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-179ca164bf0d349014999d57ebfd9fa7d10f0d98
         run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache

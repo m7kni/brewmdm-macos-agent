@@ -110,10 +110,13 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         throw DeviceSessionAcquisitionError.terminal
       }
 
-      let candidateBytes = try Self.encodeJSON([
-        "deviceId": deviceId,
-        "keyId": keyId,
-      ])
+      let candidateBytes = try ReaderCapabilitiesProtocolV1.encode(
+        ReaderCapabilityCandidateV1(
+          deviceId: deviceId,
+          keyId: keyId,
+          readerCapabilities: [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+        )
+      )
       let challengeResponse = try await transport.challenge(body: candidateBytes)
       guard challengeResponse.statusCode == 200 else {
         throw httpFailure(challengeResponse)

@@ -12,15 +12,14 @@ struct DeviceSessionClientTests {
   @Test("one cycle binds the exact candidate challenge proof receipt and issued session")
   func acquiresBoundIssuedSession() async throws {
     let signingKey = SessionTestSigningKey()
-    let candidate = Data(
-      #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003"}"#
-        .utf8
-    )
+    let candidate = exactCandidateBytes()
     let challenge = try challengeResponse(bodyDigest: digest(candidate))
     let credentialBytes = Data(32...63)
     let transport = SessionTestTransport(
       challenge: { body in
         #expect(body == candidate)
+        let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
+        #expect(decoded.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader])
         return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
       },
       session: { body, idempotencyKey in
@@ -469,7 +468,7 @@ private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
 private func exactCandidateBytes() -> Data {
   Data(
-    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003"}"#
+    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","readerCapabilities":["upgrade-safety-reader\/v1"]}"#
       .utf8
   )
 }
@@ -584,10 +583,7 @@ private func completionResponse(violation: CompletionViolation) throws -> Data {
 private func client(
   sessionResponseBody: Data
 ) throws -> (DeviceSessionClient, SessionTestTransport) {
-  let candidate = Data(
-    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003"}"#
-      .utf8
-  )
+  let candidate = exactCandidateBytes()
   let challenge = try challengeResponse(bodyDigest: digest(candidate))
   let transport = SessionTestTransport(
     challenge: { _ in
@@ -769,12 +765,10 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
   }
 
   func challenge(body: Data) async throws -> AgentHTTPResponse {
-    let candidate = try #require(
-      JSONSerialization.jsonObject(with: body) as? [String: Any]
-    )
-    guard Set(candidate.keys) == ["deviceId", "keyId"],
-      candidate["deviceId"] as? String == trustedDeviceId,
-      candidate["keyId"] as? String == trustedKeyId
+    let candidate = try ReaderCapabilitiesProtocolV1.decode(body)
+    guard candidate.deviceId == trustedDeviceId,
+      candidate.keyId == trustedKeyId,
+      candidate.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
     else {
       return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
     }
