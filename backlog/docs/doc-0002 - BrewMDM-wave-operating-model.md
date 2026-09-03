@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-03 19:06'
+updated_date: '2026-09-03 23:02'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `22e69fa`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `b55156c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -665,6 +665,20 @@ already been wrong:
   `main`, and never mentioned worktrees at all.
 - **Every red CI run on `main` during the wave**, not the one the report names. One wave disclosed
   one; six commits had failed.
+
+  **A `cancelled` control-plane CI run on `main` is almost always the concurrency group, not a
+  fault — verified 2026-09-04, and it is inferable rather than mysterious.** `ci.yml` sets
+  `concurrency: group: ci-${{ github.ref }}` with `cancel-in-progress: true`, so any push to `main`
+  cancels the run still in flight for the previous one. GitHub exposes no cause and writes no failed
+  log for a concurrency cancellation, which reads exactly like an unexplained infrastructure
+  cancellation. Wave 88 reported two such cancellations as having no inferable cause; there were
+  three in the window and all three were the concurrency group, each one a push landing on top of a
+  running job.
+
+  **Do not report a cancellation as unexplained without checking the workflow's `concurrency` block
+  and whether a later commit landed while it was running**, and do not count one as a red run. A
+  cancellation whose SHA is followed by another `main` commit within the run's duration is
+  explained. A cancellation with no later commit is the one worth investigating.
 - **Side effects counted, not recalled.** Query live state. A run reports what it *meant* to create.
 - **Blockers re-derived against source.** A blocker can be real as stated and still wrong: one wave
   correctly proved a test could not be constructed under the pinned protocol, but the acceptance
