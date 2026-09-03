@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-03 23:04'
+updated_date: '2026-09-03 23:07'
 labels: []
 dependencies: []
 priority: high
@@ -40,3 +41,19 @@ This does NOT prove BMA-0074 is not a code defect. It proves the existing eviden
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Second measurement, 30 minutes later, and it is worse and on BOTH hosts. mbp14 reached load 435 on 10 cores.
+
+mbp14 is running the SAME iOS simulator workload as macmini, not a different one: a booted iOS 27 runtime under _ghrunner with MobileCal at 110%, KaleidoscopePoster at 100%, NewsTodayIntents at 91%, an in-simulator diagnosticd at 62%, and the app under test is Backpocket.app out of /opt/brewmdm-ci/Library/Developer/CoreSimulator. So at least two other m7kni repositories - backlog.md-iOS and a Backpocket fixture - schedule iOS simulator CI onto the same two physical Macs that BrewMDM signs on, and they can occupy both at once. There is no third host to fall back to.
+
+Consequence observed directly: a test-variant release dispatched at 22:58 was still queued 30 minutes later with no runner available. This is not a theory about future contention.
+
+Two Virtualization.framework guests owned by rob have been up 8 days 10 hours on mbp14, one at 96% CPU. Those are long-lived and deliberate, not wave leakage, and nothing here should touch them - but they are a permanent baseline load on a signing host and belong in any capacity decision.
+
+Benign and explicitly not the problem, so nobody re-investigates them: mediaanalysisd (3 days, macOS media indexing) and a recurring root `log show` security scrape (49s old when measured) are ordinary host activity.
+
+AC3 is the load-bearing criterion. Two repositories being able to saturate both signing Macs simultaneously, with no scheduling exclusion, is the condition that makes every BMA-0074 result ambiguous and every release dispatch a gamble.
+<!-- SECTION:NOTES:END -->
