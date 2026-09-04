@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-03 23:07'
+updated_date: '2026-09-04 06:59'
 labels: []
 dependencies: []
 priority: high
@@ -56,4 +56,6 @@ Two Virtualization.framework guests owned by rob have been up 8 days 10 hours on
 Benign and explicitly not the problem, so nobody re-investigates them: mediaanalysisd (3 days, macOS media indexing) and a recurring root `log show` security scrape (49s old when measured) are ordinary host activity.
 
 AC3 is the load-bearing criterion. Two repositories being able to saturate both signing Macs simultaneously, with no scheduling exclusion, is the condition that makes every BMA-0074 result ambiguous and every release dispatch a gamble.
+
+Wave 89 live corroboration, 2026-09-04. Before any BMA-0074 work, mbp14 measured 292.26/356.13/221.77 on 10 CPUs and macmini measured 114.14/158.39/126.01 on 8 CPUs. Both carried active unrelated iOS simulator/xcodebuild or Swift-compilation workload; mbp14 also retained the deliberate long-lived VMs. The diagnostic was correctly not started. This measurement strengthens the contention confounder but closes no AC: load was captured only before a deliberately skipped run, no proven-uncontended rerun occurred, and the runner-pool scheduling policy remains an owner decision. Resume AC1/AC2 on a host with no other repository workload and 1-minute load below core count; AC3 still requires the explicit shared-pool decision and named exclusion mechanism.
 <!-- SECTION:NOTES:END -->

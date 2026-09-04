@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-03 14:20'
+updated_date: '2026-09-04 06:25'
 labels:
   - containment
   - ux
@@ -45,6 +45,8 @@ Wave 78: implement blocking-process detection, bounded deferral state, retry/dea
 Wave 78 capability-gate correction: retain the rollout gate. No producer may emit upgradeSafety until every target reader is capability-gated, unless a successor protocol revision coordinates the rollout. Authorization against BMP-0020 remains contingent on that reader-readiness proof.
 
 Wave 87: freeze the authenticated upgrade-safety reader-capability advertisement in protocol; cascade the pin through agent-core and both products; advertise it only over the authenticated session; integrate the existing evaluator into the real mutation path with durable deferral reporting and companion status; run focused and repository gates; leave lab behaviour explicitly unproven unless a signed package is authorised and exercised.
+
+Wave 89: install the completed 0.3.50-wave88.f35666a-test package on macos26 first and then macos27 only after first-host verification; prove the authenticated reader capability reaches server state; investigate the rejected acknowledgement path; close only live-evidenced criteria.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -103,4 +105,6 @@ This does NOT weaken the standing prohibition, which stays in force: do not infe
 Resume: freeze the capability string and its schema position, bind it to selection and cache invalidation, mount the upgrade-safety route in production composition, then coordinate the evaluator's mutation/report/companion integration and prove the lab sequence.
 
 Wave 87 Lane A partial protocol boundary. BMP-0025 AC1 and AC3 landed in the contract-bearing protocol revision 179ca164bf0d349014999d57ebfd9fa7d10f0d98: the exact upgrade-safety-reader/v1 value, canonical missing-as-empty encoding, strict closed Go/Swift/TypeScript candidate decoders, shared vectors and a domain-separated capability-set cache-coordinate digest. Protocol just release-prepare and just check passed, CodeRabbit completed with zero findings, independent SECURITY ALLOW covered only AC1/AC3 at staged diff SHA-256 53f849a76cc46b82cfe04f394d14e955e56f89f061d816137a8de5d704f916b5, and exact-head source CI 33765191421 passed. This agent was not repinned and does not advertise the capability. AC2/AC4 of BMP-0025 remain open because no candidate-byte bodyDigest to pending-challenge to proof to immutable-session chain or mismatch refusal exists, and no owner-selected immutable agent-core version was published after pinning that protocol revision. No release dispatch was authorised or attempted. The existing evaluator still has no real mutating package-operation caller, durable report path, companion consumer or lab convergence proof; BMA-0059 AC1-AC4 remain open. Resume only after the authenticated ceremony lands, then have the owner select and publish the immutable agent-core version carrying protocol 179ca164bf0d349014999d57ebfd9fa7d10f0d98, repin this product, advertise only through the authenticated session, coordinate the mutation/report/companion integration with BMC-0095, obtain the outstanding integrated authority review and prove defer, notification, deadline and convergence on an authorised lab package. Do not infer readiness from version, compiled revision, tolerant decoding, route existence or the separate version-lock capability.
+
+Wave 89 installed-reader proof, 2026-09-04. Release run 33815528509 at source f35666aa5052c8db5fb3497d4fab827ce603a623 was already successful and was not redispatched. The signed/notarised 0.3.50-wave88.f35666a-test package was installed on macos26 first and verified before macos27. Both receipts and fresh daemon/root-helper processes were proven, and direct stage database reads proved each fresh authenticated session stored exactly upgrade-safety-reader/v1 where the prior sessions stored the empty set. This clears the installed advertisement prerequisite but closes no AC: no mutating operation, blocking process, deferral, companion notification, deadline or forced convergence was exercised. The apparent acknowledgement rejection was corrected: no request reached the server, every local journal record is delivered, and stage revision 1 deduplicates against earlier-database-incarnation records before HTTP. That is the known BMA-0028 post-reset setup condition, not a BMA-0010 regression. Exact resume: deliver a capability-selected upgradeSafety policy to these authenticated sessions, run a real mutating package operation with a named running blocker, and require durable deferral/server/companion/deadline evidence plus later convergence before checking AC1-AC4.
 <!-- SECTION:NOTES:END -->

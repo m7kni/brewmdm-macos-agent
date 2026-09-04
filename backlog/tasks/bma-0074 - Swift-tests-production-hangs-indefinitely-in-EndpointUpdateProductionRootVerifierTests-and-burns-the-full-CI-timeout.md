@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-30 22:30'
-updated_date: '2026-09-03 23:04'
+updated_date: '2026-09-04 06:59'
 labels:
   - ci
 dependencies: []
@@ -114,4 +114,6 @@ A timing-sensitive test on a host at load 285 does not hang because the code is 
 This does NOT prove there is no code defect. It proves the evidence gathered so far cannot distinguish a code defect from runner contention, which is a more useful and more honest statement than "did not reproduce". Three investigations have now produced a non-reproduction without recording what else the host was doing at the time.
 
 The next attempt must capture host load before and during the run and report it with the result. A non-reproduction on an unmeasured host is not evidence and should not be recorded as one. The standing constraint on the 30-minute timeout is unchanged - do not raise it.
+
+Wave 89 contention park, 2026-09-04. No diagnostic test was started because both signing Macs were saturated by unrelated repository workloads. mbp14 had 10 CPUs and load 292.26/356.13/221.77 with active iOS simulator/xcodebuild work plus deliberate long-lived VMs. macmini had 8 CPUs and load 114.14/158.39/126.01 with active unrelated simulator and Swift compilation. Zero temporary directories were created or destroyed. This is neither reproduction nor non-reproduction, and no code-defect conclusion or acceptance criterion is claimed. Resume only when one signing Mac has no other repository workload and 1-minute load below its core count; then use immutable mirrors, prove named-test discovery, record load before and during, and sample the first overrun without raising the timeout.
 <!-- SECTION:NOTES:END -->
