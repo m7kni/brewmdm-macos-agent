@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-04 06:59'
+updated_date: '2026-09-04 08:36'
 labels: []
 dependencies: []
 priority: high
@@ -58,4 +58,14 @@ Benign and explicitly not the problem, so nobody re-investigates them: mediaanal
 AC3 is the load-bearing criterion. Two repositories being able to saturate both signing Macs simultaneously, with no scheduling exclusion, is the condition that makes every BMA-0074 result ambiguous and every release dispatch a gamble.
 
 Wave 89 live corroboration, 2026-09-04. Before any BMA-0074 work, mbp14 measured 292.26/356.13/221.77 on 10 CPUs and macmini measured 114.14/158.39/126.01 on 8 CPUs. Both carried active unrelated iOS simulator/xcodebuild or Swift-compilation workload; mbp14 also retained the deliberate long-lived VMs. The diagnostic was correctly not started. This measurement strengthens the contention confounder but closes no AC: load was captured only before a deliberately skipped run, no proven-uncontended rerun occurred, and the runner-pool scheduling policy remains an owner decision. Resume AC1/AC2 on a host with no other repository workload and 1-minute load below core count; AC3 still requires the explicit shared-pool decision and named exclusion mechanism.
+
+Main-thread measurement 2026-09-04T08:25Z, and it sharpens AC2 rather than closing it.
+
+Load alone finally looked right. mbp14 read 4.65/7.58/24.95 on 10 CPUs and macmini 1.82/4.51/36.71 on 8, both an order of magnitude below the wave 89 peaks and comfortably under core count. That is the first time this window has been open.
+
+AC2 was still not satisfiable, and the reason is the finding. Both hosts had a live backlog.md-iOS job at that moment: mbp14's runner-2 Runner.Worker was 7 seconds old, and macmini was running xcodebuildmcp at 129%. Both /opt/brewmdm-ci/runner-*/_work trees on both machines hold a backlog.md-iOS checkout. So low load and an uncontended host are not the same condition, and a load average taken alone would have wrongly certified this window. AC1 exists to capture load; AC2 also needs the runner inventory, and any future attempt must record both.
+
+Supporting evidence for the contention hypothesis, from CI rather than from ps. Swift tests (production) durations on the five most recent green runs: 33812118499 4m15s at 22:14Z, 33808196006 11m15s, 33816219918 9m41s, 33839504813 14m08s at 05:10Z, 33850077660 6m53s at 07:57Z. The 14m08s run sits in the wave 89 measured load peak and the 4m15s run in a trough, a spread of over 3x on a suite whose stated normal is 5 to 11 minutes. Duration tracking host load is what the contention explanation predicts.
+
+That also means BMA-0074 has now not reproduced across five consecutive green production runs. Five non-reproductions plus a duration that tracks load is not proof the hang was contention, and must not be written up as one, but it is why AC2 needs a genuinely exclusive host rather than another opportunistic rerun.
 <!-- SECTION:NOTES:END -->
