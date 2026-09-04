@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-04 08:36'
+updated_date: '2026-09-04 08:59'
 labels: []
 dependencies: []
 priority: high
@@ -33,7 +33,7 @@ This does NOT prove BMA-0074 is not a code defect. It proves the existing eviden
 <!-- AC:BEGIN -->
 - [ ] #1 Host load on both signing Macs is captured immediately before and during any BMA-0074 diagnostic run, and recorded with the result, so a non-reproduction can be told apart from a quiet host
 - [ ] #2 BMA-0074 is re-run on a signing Mac proven uncontended - no other repository job in flight and load below the core count - and the outcome is stated as reproduced or not reproduced under that stated condition
-- [ ] #3 Whether the macOS runner pool stays shared with backlog.md-iOS is decided and recorded with its reason; if it stays shared, the mechanism preventing concurrent scheduling of an iOS simulator job and a BrewMDM signing or Swift-test job is named
+- [x] #3 Whether the macOS runner pool stays shared with backlog.md-iOS is decided and recorded with its reason; if it stays shared, the mechanism preventing concurrent scheduling of an iOS simulator job and a BrewMDM signing or Swift-test job is named
 <!-- AC:END -->
 
 ## Definition of Done
@@ -68,4 +68,15 @@ AC2 was still not satisfiable, and the reason is the finding. Both hosts had a l
 Supporting evidence for the contention hypothesis, from CI rather than from ps. Swift tests (production) durations on the five most recent green runs: 33812118499 4m15s at 22:14Z, 33808196006 11m15s, 33816219918 9m41s, 33839504813 14m08s at 05:10Z, 33850077660 6m53s at 07:57Z. The 14m08s run sits in the wave 89 measured load peak and the 4m15s run in a trough, a spread of over 3x on a suite whose stated normal is 5 to 11 minutes. Duration tracking host load is what the contention explanation predicts.
 
 That also means BMA-0074 has now not reproduced across five consecutive green production runs. Five non-reproductions plus a duration that tracks load is not proof the hang was contention, and must not be written up as one, but it is why AC2 needs a genuinely exclusive host rather than another opportunistic rerun.
+
+AC3 DECIDED, Rob 2026-09-04: **the macOS runner pool stays shared with backlog.md-iOS and the Backpocket fixture, and there is no scheduling exclusion.** This is an explicit accept-the-risk decision, not an oversight, and it is recorded so nobody re-opens it as a finding.
+
+What is being accepted, stated plainly so the cost is not rediscovered later:
+- BMA-0074 keeps an evidence problem, not just an open question. Any non-reproduction on a contended host is uninformative, and there is no host that can be guaranteed uncontended, so AC2 there can only ever be satisfied by a measured window that happens to be quiet in both load AND runner inventory.
+- Release dispatches stay a gamble on availability. The wave 88 test-variant release sat queued over 30 minutes behind simulator load.
+- Peak load stays unbounded: mbp14 reached 435 on 10 cores on 2026-09-03.
+
+No mechanism prevents concurrent scheduling of an iOS simulator job and a BrewMDM signing or Swift-test job. That is the answer to the second half of this criterion: there is none, by decision.
+
+The mitigation that remains, and it is a discipline rather than a mechanism: every BMA-0074 attempt records the 1-minute load average AND the runner inventory on both Macs before it starts, per AC1 and the 08:25Z note above. A quiet load average alone has already been shown to certify the wrong window.
 <!-- SECTION:NOTES:END -->
