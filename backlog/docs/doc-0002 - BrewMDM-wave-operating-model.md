@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-03 23:02'
+updated_date: '2026-09-05 13:46'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `b55156c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `4805a5c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -652,9 +652,9 @@ Naming these is the highest-value thing any goal does. Every one has already bit
 
 ## The wave cycle — the assistant's side
 
-The programme runs as waves. Each wave gets a goal file and a launch prompt in this repo's gitignored
-`codex/`, and returns a run report. "Do the usual", "what's next", a pasted report or a path to one
-all mean the same cycle.
+The programme runs as waves. Each wave gets a goal file and a launch message, **both written as
+files** in this repo's gitignored `codex/`, and returns a run report. "Do the usual", "what's next", a
+pasted report or a path to one all mean the same cycle.
 
 **1. Verify every claim. Do not trust the report.** Reports here are reliable on lane outcomes and
 have a consistent blind spot on **side effects and scope**. Four checks, every cycle, because each has
@@ -720,9 +720,30 @@ it while the captures on disk predated the final product commit by 23 minutes. A
 artefact:** "the newest file in `web/screenshots/` has an mtime later than the final product commit,
 and the images were inspected". A reviewer can run that; "was inspected" they cannot.
 
-**6. Deliver both artefacts, always** — the goal file and a launch prompt referencing it by absolute
-path, in the same reply, both copy-paste ready. A launch prompt alone is not the deliverable: the file
-is what survives compaction and the prompt is only the pointer. Never make the operator ask twice.
+**6. Deliver both artefacts as FILES, always.** Two files, named by the layout in the fan-out
+protocol, in the same reply:
+
+```
+codex/goal-<date>-wave<N>.md      the goal file
+codex/launch-<date>-wave<N>.txt   the launch message, referencing the goal by absolute path
+```
+
+Reply with the two absolute paths and a short summary of what changed. **Write the launch message to
+its file instead of pasting it into chat, not as well as.** The operator opens the file and copies
+from there.
+
+A goal file alone is not the deliverable, and neither is a launch message pasted into chat. The goal
+is what survives compaction; the launch message is the pointer to it, and it survives compaction too
+only if it is on disk. Never make the operator ask twice.
+
+**This said "the goal file and a launch prompt ... in the same reply, both copy-paste ready" until
+2026-09-05, and that wording cost 45 waves.** The nouns were asymmetric, one a file and one a prompt,
+and "in the same reply" and "copy-paste ready" both read as chat. `brewmdm-control-plane/codex/`
+holds 85 goal files and 32 launch files, and the last launch file written is
+`launch-2026-08-19-wave47.txt`. Every wave from 48 onwards shipped a goal file and a chat block.
+The assistant-side rule that competed with this one loaded on every turn while this document has to
+be opened deliberately, so the ambiguity here resolved the wrong way every single time and nobody
+noticed for six weeks.
 
 ## Staging rebuild — proven end to end, and the traps in it
 
