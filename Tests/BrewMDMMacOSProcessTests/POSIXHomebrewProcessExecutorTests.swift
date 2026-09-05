@@ -4,6 +4,33 @@ import Foundation
 import Testing
 @testable import BrewMDMMacOSProcess
 
+/// The SIGTERM grace period HomebrewProcessCleanup.terminateAndReap spins for before
+/// escalating to SIGKILL. A fixture that ignores termination burns all of it, so elapsed
+/// time below this proves the grace period was skipped rather than honoured.
+private let cleanupGraceNanoseconds: UInt64 = 5_000_000_000
+
+/// Upper bound proving cleanup is bounded at all: without the deadline the
+/// continuous-output fixture never exits and the enclosing .timeLimit fires instead.
+///
+/// This was 6_500_000_000, leaving 1.5s for spawn, limit detection, SIGKILL and reap.
+/// That budget measures the runner's scheduling slack, not the deadline: the signing
+/// Macs are a shared pool and the test failed at 7.444s on a host carrying a 1-minute
+/// load average of 25 across 10 CPUs, with the product code behaving correctly.
+/// The looser bound trades detecting a grace period that grew by a couple of seconds
+/// for not failing on host load; a grace period that stopped bounding cleanup at all
+/// still fails here and at the time limit.
+private let cleanupCeilingNanoseconds: UInt64 = 20_000_000_000
+
+/// The continuous-output fixture's own safety net, which SIGKILLs its process group so a
+/// broken deadline cannot leave `yes` running on the host forever.
+///
+/// It MUST stay above cleanupCeilingNanoseconds, or it silently becomes the thing that
+/// ends the test and the elapsed-time assertion stops detecting a cleanup overrun. It was
+/// 7 seconds, which sat above the old 6.5s ceiling and below the new one. It must also
+/// stay below the test's .timeLimit so an overrun surfaces as this assertion failing
+/// rather than as a time-limit abort.
+private let fixtureWatchdogSeconds: Double = 45
+
 @Test("executor drains simultaneous stdout and stderr and reaps the child")
 func executorDrainsSimultaneousPipesAndReaps() async throws {
     let spawner = FixtureHomebrewSpawner(mode: .simultaneousPipes)
@@ -132,7 +159,7 @@ func executorPropagatesCancellation() async throws {
     await #expect(throws: MacOSHomebrewProcessError.cancelled) {
         try await task.value
     }
-    #expect(DispatchTime.now().uptimeNanoseconds - cancellationStartedAt < 6_500_000_000)
+    #expect(DispatchTime.now().uptimeNanoseconds - cancellationStartedAt < cleanupCeilingNanoseconds)
     try expectDirectChildReaped(spawner.processIdentifier)
 }
 
@@ -177,8 +204,9 @@ func continuousOutputCleanupIsBounded() async throws {
     }
 
     let elapsed = DispatchTime.now().uptimeNanoseconds - startedAt
-    #expect(elapsed >= 5_000_000_000)
-    #expect(elapsed < 6_500_000_000)
+    spawner.cancelWatchdog()
+    #expect(elapsed >= cleanupGraceNanoseconds)
+    #expect(elapsed < cleanupCeilingNanoseconds)
     try expectDirectChildReaped(spawner.processIdentifier)
 }
 
@@ -197,6 +225,7 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
 
     private let mode: Mode
     private let lock = NSLock()
+    private var watchdog: DispatchWorkItem?
     private var recordedProcessIdentifier: pid_t?
     private var descendantPIDFile: URL?
     private var recordedEnvironment: [String: String] = [:]
@@ -303,15 +332,24 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
 
         if mode == .continuousOutputIgnoringTermination {
             let processGroup = processIdentifier
-            DispatchQueue.global().asyncAfter(deadline: .now() + 7) {
-                _ = kill(-processGroup, SIGKILL)
-            }
+            let item = DispatchWorkItem { _ = kill(-processGroup, SIGKILL) }
+            lock.withLock { watchdog = item }
+            DispatchQueue.global().asyncAfter(deadline: .now() + fixtureWatchdogSeconds, execute: item)
         }
         return HomebrewSpawnedProcess(
             processIdentifier: processIdentifier,
             stdoutRead: descriptors.stdoutRead,
             stderrRead: descriptors.stderrRead
         )
+    }
+
+    /// Stops the watchdog once the executor has returned, so a SIGKILL cannot land on a
+    /// recycled process group 45 seconds into an unrelated test.
+    func cancelWatchdog() {
+        lock.withLock {
+            watchdog?.cancel()
+            watchdog = nil
+        }
     }
 
     private func fixtureCommand() throws -> (script: String, descendantPIDFile: URL?) {
