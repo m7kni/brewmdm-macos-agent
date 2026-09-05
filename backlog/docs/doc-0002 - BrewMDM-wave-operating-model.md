@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-05 13:46'
+updated_date: '2026-09-05 20:46'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `4805a5c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `a173b7c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -239,17 +239,64 @@ A lane that tries these burns hours or builds something thrown away.
   programme-wide value was reconstructible from nothing. It is now a table in
   `macos-agent/docs/endpoint-update-release.md`; **append every dispatched value to it.**
 - **Anything requiring a GUI click.** The SSH/osascript path has no Accessibility or TCC authority,
-  and querying the companion's accessibility tree hangs rather than failing.
+  and querying the companion's accessibility tree hangs rather than failing. **MDM enrolment on a lab
+  Mac is the standing case, and it has a fixed protocol (Rob, 2026-09-05):** user-approved MDM has no
+  CLI path, the lab guests are UTM VMs on `mbp14`, and Rob does the click. The root deploys, generates
+  the enrolment profile, copies it to the guest, writes the exact approval steps into the report's
+  questions section, parks that one lane and carries on with everything else. Never guess, look up or
+  submit a guest password, and never enable Remote Management to drive the login screen; wave 92
+  reached the Screen Sharing prompt and correctly stopped there.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
   key through repository secrets, changing the production trust root, or signing manifests. All four
   would be thrown away. Vault writes need a short-lived admin token the operator mints; script the
   whole onboarding and have him run it, which also keeps the token out of the transcript.
 - **Production endpoint-update keypairs**, and revoking superseded third-party keys.
-- **Host mutation and runner configuration.** **CORRECTION 2026-08-14: this bullet used to read
-  "Deploys, host mutation and runner configuration", and the deploy half is now WRONG.** Rob granted
-  standing authority to deploy to **staging** at any time for any valid reason — see the staging
-  section below for the authority and the fix-forward obligation that comes with it. Production
-  deploys and host mutation remain his. Do not restore the old wording.
+- **Production host mutation and runner configuration.** **CORRECTION 2026-09-05: this bullet used
+  to read "Host mutation and runner configuration", and the stage half is now WRONG.** Rob granted the
+  wave root full authority over the **stage** hosts and the stage database, see "The wave root holds
+  full stage authority" below. Before that it read "Deploys, host mutation and runner configuration",
+  and the deploy half was corrected on 2026-08-14. Production hosts, production deploys and runner
+  configuration remain his. Do not restore either old wording.
+
+### The wave root holds full stage authority (Rob, 2026-09-05)
+
+**The root of a wave may mutate the stage hosts and the stage database without asking, for any
+valid reason, and records every exercise of that authority in the report.** That covers, on
+`brewmdm-app` and `brewmdm-db` only: restoring or recreating either VM from PBS or from
+`environments/proxmox/create-vm.sh`, remounts and filesystem repair, package installs, Ansible
+provisioning, schema drops and rebuilds, deploys, and re-enrolling the two lab agents afterwards. It
+is the staging deploy authority above widened to the host and the database, and it carries the same
+fix-forward obligation: a wave that breaks stage gets it working again before it stops.
+
+It does not widen anything else. **Still never:** a production host, a production deploy, reading or
+moving a private key at `secret/brewmdm/mdm-vendor-signing`, `secret/brewmdm/stage/mdm-push` or
+`secret/brewmdm/stage/mdm-scep-ca`, any request-time touch of `secret/brewmdm/stage/mdm-scep-root`,
+a fabricated customer in the signing registry, an Apple portal or enterprise-verification ceremony,
+a production release, or the lab-Mac GUI click above. Reversibility does not expand this list.
+
+Why it exists: wave 92 delivered the whole MDM spine, custody, dispatcher and identity import, then
+stopped at the deploy because `brewmdm-app`'s Btrfs root had gone read-only, and the old wording made
+host mutation Rob's. The root ran three no-progress audits and parked the goal as blocked, which was
+the correct reading of the rule and the wrong outcome for the project: the corruption predated the
+wave by six days (a corrupt leaf at 2026-08-30T19:42Z, a `parent transid verify failed` on every boot
+since) and the fix was a rebuild that needed nothing from Rob except the decision. The host was
+recreated from scratch on 2026-09-05 with the reserved MAC, the old tailnet node deleted first so the
+bare name could be reused, and the tailnet IPv4 set back to `100.69.4.26` through the device API
+because Traefik, `app.brewmdm.uk` and the reconcile unit all bake it in. **That recreate path in
+`environments/proxmox/README.md` is the reviewed recovery procedure a future root was waiting for.**
+
+Two consequences for goal files. **Every goal carries the fan-out protocol's §1 run contract with
+an explicit `External-write authority` line naming this grant**, because wave 92's goal had no
+contract block at all and its done-when needed a host write its rules forbade, which is exactly the
+intersection check the protocol's pre-flight names. And **a stop on stage state is not a park**: the
+root exhausts this authority first, and only a stop that lands on the still-never list above is a
+real boundary.
+
+The OpenBao AppRole credentials for a recreated host still need an admin token, and that token is
+Rob's OIDC login: `bao login -method=oidc` in his own shell, then
+`environments/openbao/bootstrap-approles.sh <role>` per role. That is the one step of a rebuild the
+root cannot do alone, so the goal names it as a Rob action up front rather than discovering it at
+the provision step.
 
 ## The same goal defect recurred in wave 39 — the rule below was not enough (2026-08-17)
 
