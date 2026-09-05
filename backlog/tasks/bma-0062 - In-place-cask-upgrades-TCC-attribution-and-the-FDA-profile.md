@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-27 09:37'
+updated_date: '2026-09-05 12:06'
 labels:
   - containment
   - docs
@@ -59,6 +59,12 @@ Wave 71 read-only boundary: both hosts report no DEP/MDM enrollment. The install
 Wave 71 correction and TCC readback: both installed test daemons are launchd-managed as system/uk.brewmdm.daemon, running as brewmdm from the signed BrewMDMDaemon.app executable (Team ID YU65KTP3N8, version 0.3.38-wave69.1dc51a8-test). Read-only queries of each system TCC.db returned zero rows for client uk.brewmdm.daemon. This proves no recorded grant for that identifier, not cask behavior. A test PPPC artifact must target uk.brewmdm.daemon; production requires its distinct app.brewmdm.daemon identity. No profile or TCC mutation occurred.
 
 Wave 71 installed-host read-only evidence: both test daemons run as system/uk.brewmdm.daemon from the signed BrewMDMDaemon.app, Team ID YU65KTP3N8, version 0.3.38-wave69.1dc51a8-test, root:wheel mode 0755. Corrected root-readable queries of both system TCC databases returned zero rows for client uk.brewmdm.daemon. This proves no recorded grant row, not TCC attribution or in-place cask preservation. No PPPC profile, TCC/profile mutation or cask upgrade occurred; AC3 remains excluded because the protocol seam was not chosen. Resume with an exact-identity PPPC artifact/review and authorized profile install, then a natural cask upgrade preserving settings on macos26 before macos27.
+
+CROSS-REPO DEPENDENCY RECORDED 2026-09-05. Control-plane BMC-0131 AC2 now names this task's PPPC profile explicitly: 'BMA-0062's PPPC profile is delivered through this path and the resulting TCC grants are observed on the device'. It previously said 'the mode-1 kit's PPPC profile', which was wrong twice over. The mode-1 kit is deliberately formula-only and ships no PPPC payload, and wave 91 proved on macos26 that formula install, upgrade and containment need none, with zero TCC rows for the daemon identity before and after. That evidence retired the kit's PPPC payload; it never retired this task.
+
+So this task is now on the critical path for two things, not one: in-place cask upgrades here, and the control plane's proof that raw profile delivery reaches a device and has an observable effect. AC2 there cannot close until AC2 here ships the artifact, and no lane may manufacture a PPPC profile in the control-plane repo to work around it.
+
+Nothing else about this task changes. The exact identity to target is still the signed daemon, production app.brewmdm.daemon and test uk.brewmdm.daemon, Team ID YU65KTP3N8, and still not the CLI identity uk.brewmdm.cli.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
