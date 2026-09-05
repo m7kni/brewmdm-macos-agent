@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-05 20:46'
+updated_date: '2026-09-05 21:21'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `a173b7c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `3632626`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -248,8 +248,8 @@ A lane that tries these burns hours or builds something thrown away.
   reached the Screen Sharing prompt and correctly stopped there.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
   key through repository secrets, changing the production trust root, or signing manifests. All four
-  would be thrown away. Vault writes need a short-lived admin token the operator mints; script the
-  whole onboarding and have him run it, which also keeps the token out of the transcript.
+  would be thrown away. Vault writes need a short-lived admin token, and the root mints it itself:
+  see "A successful `bao login` is Rob's approval" below. Keep the token out of the transcript.
 - **Production endpoint-update keypairs**, and revoking superseded third-party keys.
 - **Production host mutation and runner configuration.** **CORRECTION 2026-09-05: this bullet used
   to read "Host mutation and runner configuration", and the stage half is now WRONG.** Rob granted the
@@ -269,10 +269,12 @@ is the staging deploy authority above widened to the host and the database, and 
 fix-forward obligation: a wave that breaks stage gets it working again before it stops.
 
 It does not widen anything else. **Still never:** a production host, a production deploy, reading or
-moving a private key at `secret/brewmdm/mdm-vendor-signing`, `secret/brewmdm/stage/mdm-push` or
-`secret/brewmdm/stage/mdm-scep-ca`, any request-time touch of `secret/brewmdm/stage/mdm-scep-root`,
-a fabricated customer in the signing registry, an Apple portal or enterprise-verification ceremony,
-a production release, or the lab-Mac GUI click above. Reversibility does not expand this list.
+moving a private key at `secret/brewmdm/mdm-vendor-signing` or `secret/brewmdm/stage/mdm-scep-ca`,
+any request-time touch of `secret/brewmdm/stage/mdm-scep-root`, a fabricated customer in the
+signing registry, an Apple portal or enterprise-verification ceremony, a production release, or the
+lab-Mac GUI click above. The stage push key at `secret/brewmdm/stage/mdm-push` has exactly one
+permitted movement, the by-path import below, and nothing else. Reversibility does not expand this
+list.
 
 Why it exists: wave 92 delivered the whole MDM spine, custody, dispatcher and identity import, then
 stopped at the deploy because `brewmdm-app`'s Btrfs root had gone read-only, and the old wording made
@@ -292,11 +294,27 @@ intersection check the protocol's pre-flight names. And **a stop on stage state 
 root exhausts this authority first, and only a stop that lands on the still-never list above is a
 real boundary.
 
-The OpenBao AppRole credentials for a recreated host still need an admin token, and that token is
-Rob's OIDC login: `bao login -method=oidc` in his own shell, then
-`environments/openbao/bootstrap-approles.sh <role>` per role. That is the one step of a rebuild the
-root cannot do alone, so the goal names it as a Rob action up front rather than discovering it at
-the provision step.
+#### A successful `bao login` is Rob's approval (Rob, 2026-09-05)
+
+**The root runs `bao login -method=oidc -no-print` itself, whenever it needs an admin token.** It
+opens Rob's browser; he approves there or he does not. **A login that succeeds is his approval for
+the commands that follow it**, so the root does not ask again and does not park on "needs an admin
+token". Never omit `-no-print`, never echo `bao print token`; use `BAO_TOKEN=$(bao print token)
+<command>` inline. The token's own policies read `default` and the admin authority sits in
+`identity_policies`, so `bao token lookup` showing only `default` is not a failed login. It lasts an
+hour; log in again rather than caching it.
+
+That covers, concretely: `environments/openbao/bootstrap-approles.sh <role>` for a recreated host
+(four roles for `brewmdm-app`: `brewmdm-app-host`, `brewmdm-stage-app`, `brewmdm-prod-app`,
+`brewmdm-alloy`; the alloy run re-mints `brewmdm-db`'s file too, harmlessly), and **the one
+permitted movement of the stage push private key** for `mdm-import-push`: read it from
+`secret/brewmdm/stage/mdm-push` with `bao kv get -field=<field>` and pipe it straight over SSH into
+`sudo install -m 0600 /dev/stdin <root-only tmpfs path>` on `brewmdm-app`, the certificate likewise,
+then the import inside the container, then `shred -u` both files. The value never touches a
+terminal, a shell variable, argv or a local file; field names come from `bao kv metadata get`, never
+from printing the secret. Everything else "never read, print, copy or move a private key" forbids
+stays forbidden, and the vendor signing key and the offline SCEP root are outside this paragraph
+entirely.
 
 ## The same goal defect recurred in wave 39 — the rule below was not enough (2026-08-17)
 
