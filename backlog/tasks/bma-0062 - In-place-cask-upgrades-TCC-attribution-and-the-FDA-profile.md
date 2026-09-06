@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-06 13:57'
+updated_date: '2026-09-06 17:54'
 labels:
   - containment
   - docs
@@ -25,7 +25,7 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
-- [ ] #2 A PPPC profile scoped to our signed binaries ships with deployment documentation
+- [x] #2 A PPPC profile scoped to our signed binaries ships with deployment documentation
 - [ ] #3 The permission state is collected as a device fact and visible in the console
 - [ ] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
 <!-- AC:END -->
@@ -71,6 +71,10 @@ Nothing else about this task changes. The exact identity to target is still the 
 Wave94 source ready: added exact-identity production/test PPPC Services payloads, daemon FDA probe with nonmutating App Management undetermined, root periodic bounded metadata snapshot and device-facts transport null preservation. Full just check exited 0; final diagnostic lint and 33 apply tests passed. CodeRabbit completed on source slice under m7kni plan: fixed both critical PPPC Services keys and minor bounded diagnostic; major capitalization rejected after fresh native profiles XML reported _computerlevel. No live PPPC/TCC/cask proof yet. Existing CI workflow core reference mismatch prevents release until the requested no-repin exception is resolved. No acceptance criteria checked from source-only evidence.
 
 Wave94 resume boundary: source is on main at 5b267a. CI34035593918 failed only the packaging mirror gate: CI and release workflows still checkout core 3df9b81 while Package.resolved selects v0.1.6 at 23ab311. A concrete six-file alignment patch is prepared at control-plane codex/wave94-ci-core-alignment.patch and remains unapplied under the explicit no-repin instruction. After an authorized correction and exact-head green CI, use the one authorized signed test-variant release with existing floor 400, record its build in docs/endpoint-update-release.md, then complete the single stage rebuild and MDM re-enrolment before PPPC, TCC and cask proofs in goal section 6. No release or lab proof occurred. BMA-0077 tracks the generated nullable profile wire defect for a later authorized protocol cut.
+
+Wave95 signed test release0.3.52-wave95.dd9cb4f (run34042974550, floor400) carries the shipped exact-daemon PPPC artifacts and deployment guide. After rebuilt-stage MDM enrollment, test PPPC delivery94090910-49fe-4309-aeb9-e25f3e2ff537 was acknowledged16:44:28.31724Z; native managed TCC overrides AllFiles/AppBundles Allowed=true foruk.brewmdm.daemon and fresh facts32c07891-2e32-4035-9baf-bf6f2200e1cb at16:44:53.167525Z show FDAgranted/AppManagementundetermined. AC2 checked. AC1/4 remain open at a newly measured protocol boundary: mountedhomebrew-upgrade of installedcaskfont-fira-code6.2 returns400 and createsnooperation because public API and pinned operation.v1 request/offer permit casks only forhomebrew-uninstall. No outdatedcask exists and no settings-preserving appupgrade occurred. An agent cask upgrade requires a later authorized protocol contract change and consumer cut; do not bypass this with directbrew and call it executor proof. AC3 waits for live console display.
+
+Wave95 follow-through: installed agent privacy facts are live and PPPC effective. Console proof remains open: native uppercase profile UUID causes the server reader503 and root is fixing that boundary; Browserpluginconnection then becameunavailable despiteChrome/extension/nativehostchecks andanewwindowretry, withRobpingedforreconnection. Do notcheckAC3 fromAPIorfixtureevidence. Exactresume is correctedstageAPI thenliveconsole route/nav/link andFDAgranted withprofile sources; caskAC1/4stillrequireslaterauthorizedprotocolcontract.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

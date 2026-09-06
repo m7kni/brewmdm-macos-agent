@@ -191,3 +191,16 @@ gh api orgs/m7kni/actions/runners -q '.runners[]|select(.busy==true)|.name'
 Values before 2026-08-19 were not recorded and are not recoverable. Both lab
 endpoints held no floor record when 400 was dispatched, so 400 is the effective
 floor for the lab fleet regardless of what preceded it.
+
+Wave 95 installation follow-through (2026-09-06): the package above was hand-installed on macos26 at
+16:32:07Z after the single stage rebuild and MDM reenrolment. Receipt
+`uk.brewmdm.agent.test` reports `0.3.52-wave95.dd9cb4f-test`; fresh daemon/root-helper PIDs were
+28467/28482. The collector subsequently reported both profile metadata and privacy grants.
+The same signed package then installed through MDM twice, with the corrected-server attempt
+finishing in native PackageKit at 17:40:24Z (guest log 10:40:24; receipt install-time 1788716424).
+Its initial `Installing=true` inventory response remained acknowledged. Later native lists omitted
+the UI bundle, so positive server verification remains unproven despite the successful installer.
+A one-byte damaged copy was rejected by macOS with hash error 710 and reached `not-installed` after
+three inventory checks. The archived UI app was restored after that negative result; the receipt
+stayed unchanged. First-run UI reached “This Mac is already enrolled” using its existing binding.
+macos27 retains its previous package. This was one release, with no production package dispatch.
