@@ -61,7 +61,7 @@ perl -0pi -e 's/4c95f03b24c5d4a18aac28151d95c412ef6b5d4b/aaaaaaaaaaaaaaaaaaaaaaa
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/3df9b81a2a9238108a904833e8783820f070bcb9/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/23ab311a7046a573abab4ef435bfc6ae2e0debf5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-agent-core-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"

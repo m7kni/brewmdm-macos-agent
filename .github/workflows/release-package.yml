@@ -212,9 +212,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: 3df9b81a2a9238108a904833e8783820f070bcb9
+          ref: 23ab311a7046a573abab4ef435bfc6ae2e0debf5
           fetch-depth: 0
-          path: .private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9
+          path: .private-dependencies/agent-core-23ab311a7046a573abab4ef435bfc6ae2e0debf5
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -231,11 +231,11 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-4c95f03b24c5d4a18aac28151d95c412ef6b5d4b"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9" rev-parse HEAD)" = \
-            '3df9b81a2a9238108a904833e8783820f070bcb9'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-23ab311a7046a573abab4ef435bfc6ae2e0debf5" rev-parse HEAD)" = \
+            '23ab311a7046a573abab4ef435bfc6ae2e0debf5'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-3df9b81a2a9238108a904833e8783820f070bcb9"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-23ab311a7046a573abab4ef435bfc6ae2e0debf5"
 
       - name: Install checksum-verified actionlint
         shell: bash
