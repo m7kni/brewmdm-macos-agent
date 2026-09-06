@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-05 21:21'
+updated_date: '2026-09-06 11:05'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `3632626`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `e24825b`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -238,14 +238,25 @@ A lane that tries these burns hours or builds something thrown away.
   monotonic counter whose only home was per-endpoint state that re-enrolment deletes, so the
   programme-wide value was reconstructible from nothing. It is now a table in
   `macos-agent/docs/endpoint-update-release.md`; **append every dispatched value to it.**
-- **Anything requiring a GUI click.** The SSH/osascript path has no Accessibility or TCC authority,
-  and querying the companion's accessibility tree hangs rather than failing. **MDM enrolment on a lab
-  Mac is the standing case, and it has a fixed protocol (Rob, 2026-09-05):** user-approved MDM has no
-  CLI path, the lab guests are UTM VMs on `mbp14`, and Rob does the click. The root deploys, generates
-  the enrolment profile, copies it to the guest, writes the exact approval steps into the report's
-  questions section, parks that one lane and carries on with everything else. Never guess, look up or
-  submit a guest password, and never enable Remote Management to drive the login screen; wave 92
-  reached the Screen Sharing prompt and correctly stopped there.
+- **A GUI action on a lab Mac that peekaboo cannot perform.** **CORRECTION 2026-09-06: this bullet
+  used to make every lab-Mac GUI click Rob's, and that is now WRONG.** peekaboo is installed on
+  `macos26` and `macos27` and Rob granted it Accessibility, Input Monitoring and Screen Recording, so
+  the root drives the guest GUI itself: `ssh macos26 /usr/local/bin/pb see --tree --app "System
+  Settings"`, `pb click`, `pb press`, `pb see --mode screen --path /tmp/x.png`. `pb` wraps
+  `sudo -n launchctl asuser 501 sudo -n -u rob /usr/local/bin/peekaboo`, which is what puts the call
+  in the console session; a bare `peekaboo` over ssh cannot reach the window server, and
+  `/usr/local/bin` is not on the non-interactive PATH. After any TCC change, `pb daemon stop` and
+  `pkill -u rob -f "peekaboo daemon"` before retrying. **MDM enrolment on a lab Mac is the standing
+  case:** the root generates the profile, copies it to the guest, opens it, walks System Settings >
+  General > Device Management through peekaboo, and supplies the guest password from
+  `secret/brewmdm/lab/macos-vms` (field `guest_password`) by piping `bao kv get -field=guest_password`
+  over ssh into `launchctl asuser 501 sudo -u rob pbcopy`, then `pb press cmd+v`, then clearing the
+  clipboard. The value never appears in argv, a terminal, a variable or a file on either side. Still
+  never: guessing or looking up a password anywhere else, or enabling Remote Management. When
+  peekaboo genuinely cannot perform the action (a prompt it cannot see, a grant it lacks), the root
+  writes the exact steps into the report's questions section and pings Rob; that is the only click
+  that is still his. Wave 92 reached the Screen Sharing prompt under the old rule and correctly
+  stopped there; wave 94 onward does not stop there.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
   key through repository secrets, changing the production trust root, or signing manifests. All four
   would be thrown away. Vault writes need a short-lived admin token, and the root mints it itself:
@@ -271,10 +282,18 @@ fix-forward obligation: a wave that breaks stage gets it working again before it
 It does not widen anything else. **Still never:** a production host, a production deploy, reading or
 moving a private key at `secret/brewmdm/mdm-vendor-signing` or `secret/brewmdm/stage/mdm-scep-ca`,
 any request-time touch of `secret/brewmdm/stage/mdm-scep-root`, a fabricated customer in the
-signing registry, an Apple portal or enterprise-verification ceremony, a production release, or the
-lab-Mac GUI click above. The stage push key at `secret/brewmdm/stage/mdm-push` has exactly one
-permitted movement, the by-path import below, and nothing else. Reversibility does not expand this
-list.
+signing registry, an Apple portal or enterprise-verification ceremony, a production release, or a
+lab-Mac GUI action peekaboo cannot perform (see the corrected bullet above; the click itself is now
+the root's). The stage push key at `secret/brewmdm/stage/mdm-push` has exactly one permitted
+movement, the by-path import below, and it may be repeated once per stage rebuild under "A
+custody-bearing stage rebuild" further down. Reversibility does not expand this list.
+
+**macos27 (Rob, 2026-09-06):** its apsd cannot create the protected BAA reference key
+(`errSecInteractionNotAllowed`), so it never receives a push token although its enrolment is
+user-approved. One bounded diagnostic is authorised: remove the `io.m7kni.vm.optimise` restrictions
+profile on macos27 only, retest apsd, and reinstall the profile afterwards whatever the outcome.
+Nothing else on that guest changes, and a second reboot is not evidence. Until it works, macos26 is
+the MDM lab Mac.
 
 Why it exists: wave 92 delivered the whole MDM spine, custody, dispatcher and identity import, then
 stopped at the deploy because `brewmdm-app`'s Btrfs root had gone read-only, and the old wording made
@@ -856,6 +875,23 @@ system/uk.brewmdm.daemon` bound the socket within 45 seconds.
 Deploying a schema-bearing commit means dropping the database and re-enrolling both VMs. It is
 the assistant's job, not a lane's, and takes about 40 minutes. **A full drop and load is standing
 authorised — do it and report it; never ask, and never flag it as a risk.**
+
+### A custody-bearing stage rebuild (Rob, 2026-09-06)
+
+Stage now holds an Apple-issued push identity in `mdm_push_custody` and real MDM enrolments, and the
+pre-v1 schema guard still refuses anything but an empty database or the exact digest. Rob's
+decision: **a wave batches every schema change it carries and rebuilds stage once, at the end of its
+source work, not per lane.** The rebuild is: stop the app container, count `mdm_push_custody` and
+record it, drop and recreate `brewmdm`, restore CONNECT to both application roles, deploy, then move
+the stage push key by path exactly as "A successful `bao login` is Rob's approval" shapes it and run
+`mdm-import-push`, then re-enrol the two lab agents, then re-enrol the lab Mac into MDM through
+peekaboo (the corrected GUI bullet above). For stage, the OpenBao escrow at
+`secret/brewmdm/stage/mdm-push` IS the custody export and a successful `mdm-import-push` replay that
+loads the same certificate and topic IS the verification the custody runbook asks for; the
+environments runbook and `docs/mdm-push-custody.md` say so. **Every goal and every report names the
+rebuild and the MDM re-enrolment as a line item**, because each one costs a real device enrolment
+and Rob asked to be reminded of that on main every time. A forward-migration ledger that makes this
+unnecessary is v1 work on the control-plane board, not something a wave improvises with a table copy.
 
 **STOP THE CONTROL PLANE BEFORE YOU DROP, or the drop silently undoes itself — 2026-08-24.** The
 running container reconnects to the recreated database and re-applies *its own* schema within
