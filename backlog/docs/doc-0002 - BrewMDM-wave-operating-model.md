@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-06 11:05'
+updated_date: '2026-09-06 12:23'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `e24825b`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `fca5a61`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -241,17 +241,24 @@ A lane that tries these burns hours or builds something thrown away.
 - **A GUI action on a lab Mac that peekaboo cannot perform.** **CORRECTION 2026-09-06: this bullet
   used to make every lab-Mac GUI click Rob's, and that is now WRONG.** peekaboo is installed on
   `macos26` and `macos27` and Rob granted it Accessibility, Input Monitoring and Screen Recording, so
-  the root drives the guest GUI itself: `ssh macos26 /usr/local/bin/pb see --tree --app "System
-  Settings"`, `pb click`, `pb press`, `pb see --mode screen --path /tmp/x.png`. `pb` wraps
-  `sudo -n launchctl asuser 501 sudo -n -u rob /usr/local/bin/peekaboo`, which is what puts the call
-  in the console session; a bare `peekaboo` over ssh cannot reach the window server, and
-  `/usr/local/bin` is not on the non-interactive PATH. After any TCC change, `pb daemon stop` and
-  `pkill -u rob -f "peekaboo daemon"` before retrying. **MDM enrolment on a lab Mac is the standing
-  case:** the root generates the profile, copies it to the guest, opens it, walks System Settings >
-  General > Device Management through peekaboo, and supplies the guest password from
-  `secret/brewmdm/lab/macos-vms` (field `guest_password`) by piping `bao kv get -field=guest_password`
-  over ssh into `launchctl asuser 501 sudo -u rob pbcopy`, then `pb press cmd+v`, then clearing the
-  clipboard. The value never appears in argv, a terminal, a variable or a file on either side. Still
+  the root drives the guest GUI itself through the LaunchAgent daemon `boo.peekaboo.daemon`:
+  `ssh macos26 '/usr/local/bin/peekaboo <verb> <args> --bridge-socket "/Users/rob/Library/Application
+  Support/Peekaboo/daemon.sock"'`, flags after the leaf command. That daemon lives in `gui/501` and
+  holds all three grants; a bare `peekaboo` over ssh, or the older `/usr/local/bin/pb` wrapper, can
+  never capture the screen, and `/usr/local/bin` is not on the non-interactive PATH. After any TCC
+  change, `sudo launchctl kickstart -k gui/501/boo.peekaboo.daemon`. Proven 2026-09-06 on both
+  guests: `see --tree --no-screenshot --app X` for ids and bounds, `see --app X --path` for a real
+  PNG, `press <key> --window-id <id>` (the titled window's `window_id` from `window list --app X
+  --json`; `--app` fails when the app has several windows), and the clipboard paste path. `type`
+  does not work: paste. On macOS 27.0 the System Settings sidebar rows are AXButtons and `click
+  --on` reports success without navigating; use `click --at <centre> --global --foreground` from the
+  element's bounds. On macOS 26 the rows are AXStaticText and `click --on <id> --snapshot <snap>`
+  works. **MDM enrolment on a lab Mac is the standing case:** the root generates the profile, copies
+  it to the guest, opens it, walks System Settings > General > Device Management through peekaboo,
+  and supplies the guest password from `secret/brewmdm/lab/macos-vms` (field `guest_password`) by
+  piping `bao kv get -field=guest_password` over ssh into `sudo -n launchctl asuser 501 sudo -n -u
+  rob pbcopy`, then `press cmd+v --window-id <id>`, then `pbcopy < /dev/null`. The value never
+  appears in argv, a terminal, a variable or a file on either side. Still
   never: guessing or looking up a password anywhere else, or enabling Remote Management. When
   peekaboo genuinely cannot perform the action (a prompt it cannot see, a grant it lacks), the root
   writes the exact steps into the report's questions section and pings Rob; that is the only click
