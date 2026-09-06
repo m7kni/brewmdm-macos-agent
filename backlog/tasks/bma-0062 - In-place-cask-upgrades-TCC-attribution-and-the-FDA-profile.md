@@ -1,11 +1,11 @@
 ---
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-06 13:16'
+updated_date: '2026-09-06 13:57'
 labels:
   - containment
   - docs
@@ -69,6 +69,8 @@ So this task is now on the critical path for two things, not one: in-place cask 
 Nothing else about this task changes. The exact identity to target is still the signed daemon, production app.brewmdm.daemon and test uk.brewmdm.daemon, Team ID YU65KTP3N8, and still not the CLI identity uk.brewmdm.cli.
 
 Wave94 source ready: added exact-identity production/test PPPC Services payloads, daemon FDA probe with nonmutating App Management undetermined, root periodic bounded metadata snapshot and device-facts transport null preservation. Full just check exited 0; final diagnostic lint and 33 apply tests passed. CodeRabbit completed on source slice under m7kni plan: fixed both critical PPPC Services keys and minor bounded diagnostic; major capitalization rejected after fresh native profiles XML reported _computerlevel. No live PPPC/TCC/cask proof yet. Existing CI workflow core reference mismatch prevents release until the requested no-repin exception is resolved. No acceptance criteria checked from source-only evidence.
+
+Wave94 resume boundary: source is on main at 5b267a. CI34035593918 failed only the packaging mirror gate: CI and release workflows still checkout core 3df9b81 while Package.resolved selects v0.1.6 at 23ab311. A concrete six-file alignment patch is prepared at control-plane codex/wave94-ci-core-alignment.patch and remains unapplied under the explicit no-repin instruction. After an authorized correction and exact-head green CI, use the one authorized signed test-variant release with existing floor 400, record its build in docs/endpoint-update-release.md, then complete the single stage rebuild and MDM re-enrolment before PPPC, TCC and cask proofs in goal section 6. No release or lab proof occurred. BMA-0077 tracks the generated nullable profile wire defect for a later authorized protocol cut.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
