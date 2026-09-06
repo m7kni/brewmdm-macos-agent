@@ -14,7 +14,7 @@ test -f "$workflow" || fail
 test -f "$packager" || fail
 test -f "$preinstall" || fail
 
-protocol_revision='179ca164bf0d349014999d57ebfd9fa7d10f0d98'
+protocol_revision='4c95f03b24c5d4a18aac28151d95c412ef6b5d4b'
 core_revision='3df9b81a2a9238108a904833e8783820f070bcb9'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
