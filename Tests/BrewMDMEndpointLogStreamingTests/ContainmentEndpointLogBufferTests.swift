@@ -459,13 +459,17 @@ func containmentSlowProductionBoundaryLeavesDetectableGap() async throws {
         now: 1
     )
     let fallback = CapturingFallbackLossMarker()
+    // The attempt must still be in flight when the boundary blocks the third
+    // synchronous write, so the timeout has to outlast the two real writes that
+    // precede it. A loaded CI runner has taken longer than 75 ms for those two,
+    // which made the attempt give up before the boundary ever saw ordinal 3.
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: await outbox.makeRecorder(now: { 1 }, unixNanoseconds: { 77 }),
         retryPolicy: .testing(
             maximumAttempts: 1,
-            wallClockBudget: .milliseconds(250),
-            attemptTimeout: .milliseconds(75)
+            wallClockBudget: .seconds(2),
+            attemptTimeout: .milliseconds(750)
         ),
         unixNanoseconds: { 77 },
         fallbackLossMarker: { marker in fallback.record(marker) }
@@ -473,7 +477,7 @@ func containmentSlowProductionBoundaryLeavesDetectableGap() async throws {
     buffer.record(containmentRecord("one"))
     let flushTask = Task { await buffer.flush() }
     defer { boundary.release() }
-    try await boundary.waitUntilBlocked()
+    try await boundary.waitUntilBlocked(timeout: .seconds(5))
 
     await flushTask.value
 
