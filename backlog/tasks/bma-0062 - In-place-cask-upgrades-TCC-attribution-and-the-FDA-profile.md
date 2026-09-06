@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-06 19:31'
+updated_date: '2026-09-06 19:52'
 labels:
   - containment
   - docs
@@ -77,6 +77,8 @@ Wave95 signed test release0.3.52-wave95.dd9cb4f (run34042974550, floor400) carri
 Wave95 follow-through: installed agent privacy facts are live and PPPC effective. Console proof remains open: native uppercase profile UUID causes the server reader503 and root is fixing that boundary; Browserpluginconnection then becameunavailable despiteChrome/extension/nativehostchecks andanewwindowretry, withRobpingedforreconnection. Do notcheckAC3 fromAPIorfixtureevidence. Exactresume is correctedstageAPI thenliveconsole route/nav/link andFDAgranted withprofile sources; caskAC1/4stillrequireslaterauthorizedprotocolcontract.
 
 Main thread 2026-09-06, cask upgrade restriction traced for Rob. The protocol rule is deliberate and has two independent reasons. First, this task's own premise: without Full Disk Access Homebrew falls back to delete-and-reinstall for a cask upgrade, which macOS treats as an uninstall and which destroys Dock position, notification settings and login items. The schema encodes that as a gate: brewmdm-protocol/schema/operation.v1.schema.json pins target.kind cask to operation uninstall in both operationRequest and operationOffer. Second and separately, docs/protocol-batch-2026-08-17-homebrew-mirror-coordinates.md makes materialisation and endpoint operation formula-bottle-only and refuses a cask request atomically, because casks are not bottled and cannot be mirrored offline. Lifting the schema rule does not lift the mirror rule. The change surface if it is ever authorised: both allOf clauses in operation.v1.schema.json; the generated Go, Swift and TypeScript codecs via typescript/scripts/generate-operation.mts; vectors/valid/operation-offer-v1.json and vectors/invalid/operation-v1.json; the refusal assertions in typescript/test/operation.test.ts, go/protocol/operation_test.go and swift OperationProtocolTests.swift; a batch document; and this agent's HomebrewContainmentScheduledInvocation, which maps casks only to uninstall and has no upgrade branch at all. Rob's distinction between casks with real versioning and apps that self-update does not exist anywhere in the schema today: reference carries only kind and identity, so that policy would be new design work rather than a relaxation.
+
+Rob's decision 2026-09-06, after main traced the restriction. BrewMDM should support cask upgrades. The settings-loss reason behind the schema gate is addressable now that wave 95 granted Full Disk Access to the exact signed daemon through the PPPC profile, so AC1 and AC4 become the proof that justifies lifting the gate rather than work blocked by it; if the proof fails, the gate stays. The offline-mirror refusal is a separate reason and stays refused, which Rob considers acceptable because the offline mirror is niche. Homebrew's --greedy flag is how self-updating casks are handled, and both behaviours are legitimate fleet policy, so it becomes an explicit choice rather than a silent default. BMA-0078 carries the contract change, the mirror refusal test and the greedy option; this task keeps the live TCC and settings-preservation proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
