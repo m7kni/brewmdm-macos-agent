@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-06 19:52'
+updated_date: '2026-09-06 20:36'
 labels:
   - containment
   - docs
@@ -26,7 +26,7 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 <!-- AC:BEGIN -->
 - [ ] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
 - [x] #2 A PPPC profile scoped to our signed binaries ships with deployment documentation
-- [ ] #3 The permission state is collected as a device fact and visible in the console
+- [x] #3 The permission state is collected as a device fact and visible in the console
 - [ ] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
 <!-- AC:END -->
 
@@ -79,10 +79,20 @@ Wave95 follow-through: installed agent privacy facts are live and PPPC effective
 Main thread 2026-09-06, cask upgrade restriction traced for Rob. The protocol rule is deliberate and has two independent reasons. First, this task's own premise: without Full Disk Access Homebrew falls back to delete-and-reinstall for a cask upgrade, which macOS treats as an uninstall and which destroys Dock position, notification settings and login items. The schema encodes that as a gate: brewmdm-protocol/schema/operation.v1.schema.json pins target.kind cask to operation uninstall in both operationRequest and operationOffer. Second and separately, docs/protocol-batch-2026-08-17-homebrew-mirror-coordinates.md makes materialisation and endpoint operation formula-bottle-only and refuses a cask request atomically, because casks are not bottled and cannot be mirrored offline. Lifting the schema rule does not lift the mirror rule. The change surface if it is ever authorised: both allOf clauses in operation.v1.schema.json; the generated Go, Swift and TypeScript codecs via typescript/scripts/generate-operation.mts; vectors/valid/operation-offer-v1.json and vectors/invalid/operation-v1.json; the refusal assertions in typescript/test/operation.test.ts, go/protocol/operation_test.go and swift OperationProtocolTests.swift; a batch document; and this agent's HomebrewContainmentScheduledInvocation, which maps casks only to uninstall and has no upgrade branch at all. Rob's distinction between casks with real versioning and apps that self-update does not exist anywhere in the schema today: reference carries only kind and identity, so that policy would be new design work rather than a relaxation.
 
 Rob's decision 2026-09-06, after main traced the restriction. BrewMDM should support cask upgrades. The settings-loss reason behind the schema gate is addressable now that wave 95 granted Full Disk Access to the exact signed daemon through the PPPC profile, so AC1 and AC4 become the proof that justifies lifting the gate rather than work blocked by it; if the proof fails, the gate stays. The offline-mirror refusal is a separate reason and stays refused, which Rob considers acceptable because the offline mirror is niche. Homebrew's --greedy flag is how self-updating casks are handled, and both behaviours are legitimate fleet policy, so it becomes an explicit choice rather than a silent default. BMA-0078 carries the contract change, the mirror refusal test and the greedy option; this task keeps the live TCC and settings-preservation proof.
+
+Wave 96 live console proof on unchanged stage 849c257. Root signed in through Chrome using the current host-bind-mount development credential by clipboard only, cleared after submission. Browser plugin selected Chrome but tab discovery twice failed with Codex auth token is unavailable. Fallback used Peekaboo daemon for all navigation and keyboard actions; local classic Peekaboo capture supplied screenshots because daemon capture refused its older process-lifetime capability. Indeterminate action receipts were checked visually rather than blindly retried.
+
+Route proof: dashboard -> Fleet sidebar -> /fleet -> macos26 device link -> /fleet/devices/b32fb6dd-5196-426f-8987-c95cecab62c6?tab=diagnostics. Exact endpoint ID and agent 0.3.52-wave95.dd9cb4f are visible. That one device renders MDM provider, High-confidence correlation and confidence high. MDM-reported installed profiles show BrewMDM daemon privacy as Raw upload / Managed, BrewMDM enrolment as Enrolment / Managed, and VM optimisation as Other / Unmanaged. The independently endpoint-attributed installed-profile section shows those same three entries as Raw upload, Enrolment and Other. Daemon privacy grants show Full Disk Access Granted and App Management Undetermined. The Review uncorrelated enrolments link reaches /fleet/mdm-enrolments and visibly says No uncorrelated MDM enrolments yet and No MDM device channels currently need correlation review. This is a rendered empty result, not unavailable.
+
+Evidence: codex/wave96-console-evidence.json lists SHA-256 and capture times for wave96-console-dashboard.png, fleet-nav.png, fleet-list.png, device.png, dual-source.png and uncorrelated.png. No existing enrolment was changed before capture. Custody remains exactly 3d35f4a7-a491-4387-bc6d-c5ae89e14732 with its certificate, original topic and zero onboarding sessions. Fresh DeviceInformation a1596411-910e-4a13-b724-aa76e798e1fb produced APNs delivered at 20:02:52.960516845Z, sent 20:02:53.203791Z, Acknowledged 20:02:53.437792Z on attempt 1. Both agent last_seen_at values were current at 20:02:35Z.
+
+AC3 is satisfied by the collected device fact and live console rendering. AC1 and AC4 remain reserved for BMA-0078 and the main-owned protocol cut; neither VM bootstrap token nor cask upgrade is retried in this wave.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 71: Parked after exact signed-identity and zero-TCC-row readback; PPPC and live cask behavior remain unproven.
+
+Wave 96 supersedes the AC3 console park. The live macos26 device reached through Fleet and its actual device link showed daemon privacy Full Disk Access Granted and App Management Undetermined, together with MDM and endpoint source attribution. The judgement preceded any guest reenrolment. Evidence is control-plane codex/wave96-console-evidence.json and wave96-console-dual-source.png. AC1 and AC4 remain outside this wave: BMA-0078 carries the authorised cask-upgrade contract change, which requires the separately owned protocol cut and greedy decision. No cask-upgrade proof or protocol repin occurred.
 <!-- SECTION:FINAL_SUMMARY:END -->
