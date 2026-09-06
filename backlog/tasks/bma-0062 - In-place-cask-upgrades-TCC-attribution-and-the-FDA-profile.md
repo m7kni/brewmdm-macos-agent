@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-06 17:54'
+updated_date: '2026-09-06 19:31'
 labels:
   - containment
   - docs
@@ -75,6 +75,8 @@ Wave94 resume boundary: source is on main at 5b267a. CI34035593918 failed only t
 Wave95 signed test release0.3.52-wave95.dd9cb4f (run34042974550, floor400) carries the shipped exact-daemon PPPC artifacts and deployment guide. After rebuilt-stage MDM enrollment, test PPPC delivery94090910-49fe-4309-aeb9-e25f3e2ff537 was acknowledged16:44:28.31724Z; native managed TCC overrides AllFiles/AppBundles Allowed=true foruk.brewmdm.daemon and fresh facts32c07891-2e32-4035-9baf-bf6f2200e1cb at16:44:53.167525Z show FDAgranted/AppManagementundetermined. AC2 checked. AC1/4 remain open at a newly measured protocol boundary: mountedhomebrew-upgrade of installedcaskfont-fira-code6.2 returns400 and createsnooperation because public API and pinned operation.v1 request/offer permit casks only forhomebrew-uninstall. No outdatedcask exists and no settings-preserving appupgrade occurred. An agent cask upgrade requires a later authorized protocol contract change and consumer cut; do not bypass this with directbrew and call it executor proof. AC3 waits for live console display.
 
 Wave95 follow-through: installed agent privacy facts are live and PPPC effective. Console proof remains open: native uppercase profile UUID causes the server reader503 and root is fixing that boundary; Browserpluginconnection then becameunavailable despiteChrome/extension/nativehostchecks andanewwindowretry, withRobpingedforreconnection. Do notcheckAC3 fromAPIorfixtureevidence. Exactresume is correctedstageAPI thenliveconsole route/nav/link andFDAgranted withprofile sources; caskAC1/4stillrequireslaterauthorizedprotocolcontract.
+
+Main thread 2026-09-06, cask upgrade restriction traced for Rob. The protocol rule is deliberate and has two independent reasons. First, this task's own premise: without Full Disk Access Homebrew falls back to delete-and-reinstall for a cask upgrade, which macOS treats as an uninstall and which destroys Dock position, notification settings and login items. The schema encodes that as a gate: brewmdm-protocol/schema/operation.v1.schema.json pins target.kind cask to operation uninstall in both operationRequest and operationOffer. Second and separately, docs/protocol-batch-2026-08-17-homebrew-mirror-coordinates.md makes materialisation and endpoint operation formula-bottle-only and refuses a cask request atomically, because casks are not bottled and cannot be mirrored offline. Lifting the schema rule does not lift the mirror rule. The change surface if it is ever authorised: both allOf clauses in operation.v1.schema.json; the generated Go, Swift and TypeScript codecs via typescript/scripts/generate-operation.mts; vectors/valid/operation-offer-v1.json and vectors/invalid/operation-v1.json; the refusal assertions in typescript/test/operation.test.ts, go/protocol/operation_test.go and swift OperationProtocolTests.swift; a batch document; and this agent's HomebrewContainmentScheduledInvocation, which maps casks only to uninstall and has no upgrade branch at all. Rob's distinction between casks with real versioning and apps that self-update does not exist anywhere in the schema today: reference carries only kind and identity, so that policy would be new design work rather than a relaxation.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
