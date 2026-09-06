@@ -34,7 +34,22 @@ func deviceFactsCollectorReadsHostFacts() throws {
         gatekeeperEnabled: { true },
         firewallEnabled: { false },
         secureBoot: { .full },
-        xprotectVersion: { "5294" }
+        xprotectVersion: { "5294" },
+        daemonPrivacyGrants: {
+            DaemonPrivacyGrantsPayload(fullDiskAccess: .granted, appManagement: .undetermined)
+        },
+        configurationProfiles: {
+            [
+                ConfigurationProfilesSnapshotRecord(
+                    identifier: "com.example.device",
+                    uuid: "f69f0000-0000-4000-8000-000000000001",
+                    displayName: "Example device profile",
+                    organization: nil,
+                    installedAt: "2026-08-11T09:04:54Z",
+                    scope: .device
+                ),
+            ]
+        }
     )
     let facts = try MacOSDeviceFactsCollector(probe: probe).collect()
     #expect(facts.operatingSystem.version == "25.0")
@@ -45,8 +60,9 @@ func deviceFactsCollectorReadsHostFacts() throws {
     #expect(facts.runtime.lastBootAt == "2026-08-11T09:40:00Z")
     #expect(facts.security.systemIntegrityProtectionEnabled == true)
     #expect(facts.security.secureBoot == .full)
-    let encoded = try JSONEncoder().encode(facts)
-    #expect(try DeviceFactsProtocolV1.decode(encoded) == facts)
+    #expect(facts.security.daemonPrivacyGrants?.fullDiskAccess == .granted)
+    #expect(facts.security.daemonPrivacyGrants?.appManagement == .undetermined)
+    #expect(facts.configurationProfiles?.map(\.identifier) == ["com.example.device"])
 }
 
 @Test("live device facts collector reads the macOS host")

@@ -1,11 +1,11 @@
 ---
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-05 12:06'
+updated_date: '2026-09-06 13:16'
 labels:
   - containment
   - docs
@@ -39,6 +39,8 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 71 Lane Q: perform the installed-host TCC/FDA investigation and prepare the PPPC artifact/documentation for AC1, AC2 and AC4; AC3 remains excluded pending a future protocol seam.
+
+Wave 94: produce exact-daemon PPPC artifacts and safe privacy probes against the already pinned device-facts contract. Resolve root-only profile collection within an existing bounded privilege path before implementation; no signing-helper expansion. Root owns one signed test release, MDM PPPC delivery, TCC readback and settings-preserving cask upgrade after rebuilt stage and restored custody. Console half is on the control-plane board.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -65,6 +67,8 @@ CROSS-REPO DEPENDENCY RECORDED 2026-09-05. Control-plane BMC-0131 AC2 now names 
 So this task is now on the critical path for two things, not one: in-place cask upgrades here, and the control plane's proof that raw profile delivery reaches a device and has an observable effect. AC2 there cannot close until AC2 here ships the artifact, and no lane may manufacture a PPPC profile in the control-plane repo to work around it.
 
 Nothing else about this task changes. The exact identity to target is still the signed daemon, production app.brewmdm.daemon and test uk.brewmdm.daemon, Team ID YU65KTP3N8, and still not the CLI identity uk.brewmdm.cli.
+
+Wave94 source ready: added exact-identity production/test PPPC Services payloads, daemon FDA probe with nonmutating App Management undetermined, root periodic bounded metadata snapshot and device-facts transport null preservation. Full just check exited 0; final diagnostic lint and 33 apply tests passed. CodeRabbit completed on source slice under m7kni plan: fixed both critical PPPC Services keys and minor bounded diagnostic; major capitalization rejected after fresh native profiles XML reported _computerlevel. No live PPPC/TCC/cask proof yet. Existing CI workflow core reference mismatch prevents release until the requested no-repin exception is resolved. No acceptance criteria checked from source-only evidence.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

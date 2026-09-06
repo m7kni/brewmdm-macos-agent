@@ -17,6 +17,8 @@ kept out of this published child site.
   the process-memory boundary for claims and sessions.
 - [Reading an endpoint](endpoint-diagnostics.md) gives the safe path for
   inspecting persisted logs and update refusals.
+- [Daemon privacy grants](daemon-privacy-grants.md) documents the exact PPPC
+  profiles, device-fact probes, and bounded profile inventory snapshot.
 
 ## Implemented source
 

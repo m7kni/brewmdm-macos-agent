@@ -129,7 +129,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMEndpointApply",
-            dependencies: ["BrewMDMEndpointUpdate"] + endpointUpdateDependencies,
+            dependencies: ["BrewMDMEndpointUpdate", "BrewMDMInventoryCollector"] + endpointUpdateDependencies,
             swiftSettings: variantSwiftSettings
         ),
         .target(

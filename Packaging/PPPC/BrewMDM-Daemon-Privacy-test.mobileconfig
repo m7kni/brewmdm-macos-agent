@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>Services</key>
+      <dict>
+        <key>SystemPolicyAllFiles</key>
+        <array>
+          <dict>
+            <key>Allowed</key><true/>
+            <key>CodeRequirement</key>
+            <string>identifier "uk.brewmdm.daemon" and anchor apple generic and certificate leaf[subject.OU] = "YU65KTP3N8"</string>
+            <key>Identifier</key><string>uk.brewmdm.daemon</string>
+            <key>IdentifierType</key><string>bundleID</string>
+            <key>StaticCode</key><true/>
+          </dict>
+        </array>
+        <key>SystemPolicyAppBundles</key>
+        <array>
+          <dict>
+            <key>Allowed</key><true/>
+            <key>CodeRequirement</key>
+            <string>identifier "uk.brewmdm.daemon" and anchor apple generic and certificate leaf[subject.OU] = "YU65KTP3N8"</string>
+            <key>Identifier</key><string>uk.brewmdm.daemon</string>
+            <key>IdentifierType</key><string>bundleID</string>
+            <key>StaticCode</key><true/>
+          </dict>
+        </array>
+      </dict>
+      <key>PayloadDescription</key><string>Grants Full Disk Access and App Management only to the test BrewMDM daemon.</string>
+      <key>PayloadDisplayName</key><string>BrewMDM Daemon Privacy</string>
+      <key>PayloadIdentifier</key><string>uk.brewmdm.daemon-privacy.payload</string>
+      <key>PayloadOrganization</key><string>M7KNI Ltd</string>
+      <key>PayloadType</key><string>com.apple.TCC.configuration-profile-policy</string>
+      <key>PayloadUUID</key><string>9A512019-0E6D-4388-B4D5-73FCED9C06B8</string>
+      <key>PayloadVersion</key><integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDescription</key><string>Privacy grants for the test BrewMDM daemon.</string>
+  <key>PayloadDisplayName</key><string>BrewMDM Daemon Privacy</string>
+  <key>PayloadIdentifier</key><string>uk.brewmdm.daemon-privacy</string>
+  <key>PayloadOrganization</key><string>M7KNI Ltd</string>
+  <key>PayloadScope</key><string>System</string>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadUUID</key><string>4F4A9A8C-7FBB-4856-8E82-49DF9AB56FEC</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict>
+</plist>

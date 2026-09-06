@@ -19,11 +19,11 @@ BrewMDM-<version>-<variant>.pkg
 Do not substitute one variant for the other. Their package receipt identifiers,
 code identifiers, and endpoint-update trust roots are intentionally different.
 
-No PPPC profile is distributed with this kit. Formula installation and formula
-removal both completed on a lab Mac with no BrewMDM PPPC payload, no TCC prompt
-or denial, and no matching TCC database row. Cask installation and upgrades
-remain refused. Do not create or deploy a speculative Full Disk Access or App
-Management grant.
+Formula installation and formula removal both completed on a lab Mac with no
+BrewMDM PPPC payload, no TCC prompt or denial, and no matching TCC database row.
+Cask installation and upgrades use the exact-daemon profile documented in
+[Daemon privacy grants](daemon-privacy-grants.md). Deploy only the profile that
+matches the package variant. Do not create or deploy a broader grant.
 
 ## Before deployment
 
@@ -38,8 +38,9 @@ Management grant.
 
 3. For a test package, use only a disposable lab group. A test package has
    prefix `uk.brewmdm`; a production package has prefix `app.brewmdm`.
-4. Do not upload a PPPC profile for this agent. A profile must never grant
-   permissions that the measured operations did not require.
+4. For a cask package or cask upgrade, deploy the matching exact-daemon PPPC
+   profile from [Daemon privacy grants](daemon-privacy-grants.md). Formula-only
+   deployments need no profile.
 
 ## Deploy the package
 

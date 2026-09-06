@@ -31,6 +31,8 @@ package struct DeviceFactsHostProbe: Sendable {
     package let firewallEnabled: @Sendable () throws -> Bool?
     package let secureBoot: @Sendable () throws -> SecureBootStateV1?
     package let xprotectVersion: @Sendable () throws -> String?
+    package let daemonPrivacyGrants: @Sendable () throws -> DaemonPrivacyGrantsPayload
+    package let configurationProfiles: @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?
 
     package init(
         now: @escaping @Sendable () throws -> Date,
@@ -50,7 +52,9 @@ package struct DeviceFactsHostProbe: Sendable {
         gatekeeperEnabled: @escaping @Sendable () throws -> Bool?,
         firewallEnabled: @escaping @Sendable () throws -> Bool?,
         secureBoot: @escaping @Sendable () throws -> SecureBootStateV1?,
-        xprotectVersion: @escaping @Sendable () throws -> String?
+        xprotectVersion: @escaping @Sendable () throws -> String?,
+        daemonPrivacyGrants: @escaping @Sendable () throws -> DaemonPrivacyGrantsPayload,
+        configurationProfiles: @escaping @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?
     ) {
         self.now = now
         self.operatingSystem = operatingSystem
@@ -70,6 +74,8 @@ package struct DeviceFactsHostProbe: Sendable {
         self.firewallEnabled = firewallEnabled
         self.secureBoot = secureBoot
         self.xprotectVersion = xprotectVersion
+        self.daemonPrivacyGrants = daemonPrivacyGrants
+        self.configurationProfiles = configurationProfiles
     }
 }
 
@@ -103,8 +109,9 @@ public struct MacOSDeviceFactsCollector: Sendable {
                 systemIntegrityProtectionEnabled: try probe.systemIntegrityProtectionEnabled(),
                 fileVaultEnabled: try probe.fileVaultEnabled(), gatekeeperEnabled: try probe.gatekeeperEnabled(),
                 firewallEnabled: try probe.firewallEnabled(), secureBoot: try probe.secureBoot(),
-                xprotectVersion: try probe.xprotectVersion()
-            )
+                xprotectVersion: try probe.xprotectVersion(), daemonPrivacyGrants: try probe.daemonPrivacyGrants()
+            ),
+            configurationProfiles: try probe.configurationProfiles()?.map(DeviceFactsPayload.ConfigurationProfile.init)
         )
         do {
             return try DeviceFactsProtocolV1.decode(JSONEncoder().encode(payload))
@@ -127,6 +134,7 @@ private struct DeviceFactsPayload: Encodable {
     let hardware: Hardware
     let runtime: Runtime
     let security: Security
+    let configurationProfiles: [ConfigurationProfile]?
     struct OperatingSystem: Encodable { let name, version, build: String }
     struct Hardware: Encodable {
         let modelIdentifier, marketingName: String?
@@ -140,6 +148,26 @@ private struct DeviceFactsPayload: Encodable {
         let systemIntegrityProtectionEnabled, fileVaultEnabled, gatekeeperEnabled, firewallEnabled: Bool?
         let secureBoot: SecureBootStateV1?
         let xprotectVersion: String?
+        let daemonPrivacyGrants: DaemonPrivacyGrantsPayload
+    }
+    struct ConfigurationProfile: Encodable {
+        let record: ConfigurationProfilesSnapshotRecord
+
+        init(_ record: ConfigurationProfilesSnapshotRecord) { self.record = record }
+
+        enum CodingKeys: String, CodingKey {
+            case identifier, uuid, displayName, organization, installedAt, scope
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(record.identifier, forKey: .identifier)
+            try container.encode(record.uuid, forKey: .uuid)
+            try container.encode(record.displayName, forKey: .displayName)
+            try container.encode(record.organization, forKey: .organization)
+            try container.encode(record.installedAt, forKey: .installedAt)
+            try container.encode(record.scope, forKey: .scope)
+        }
     }
 }
 
@@ -193,6 +221,15 @@ private extension DeviceFactsHostProbe {
                     if let version = Bundle(path: path)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !version.isEmpty { return version }
                 }
                 return nil
+            },
+            daemonPrivacyGrants: {
+                DaemonPrivacyGrantsPayload(
+                    fullDiskAccess: DaemonPrivacyGrantProbe.liveFullDiskAccess(),
+                    appManagement: .undetermined
+                )
+            },
+            configurationProfiles: {
+                try? ConfigurationProfilesSnapshot().readFresh()
             }
         )
     }
