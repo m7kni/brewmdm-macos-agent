@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-07 19:32'
+updated_date: '2026-09-07 19:38'
 labels:
   - containment
   - protocol
@@ -79,6 +79,8 @@ Wave 98 live park, 2026-09-07. Existing test package 0.3.53-wave98.a6fe293-test 
 Root fixture setup installed enabled kitty@nightly, version latest, into /Applications/BrewMDM-Wave98-Fixture/kitty.app as the brewmdm service user. Prior deadbeef@nightly attempt was refused because the cask was disabled; no such cask installed. The scoped appdir remains owned by brewmdm. Genuine application preference /Users/rob/.config/kitty/kitty.conf contains font_size 14. Before, after include and after skip reads are identical: bundle inode 918524, mtime_ns 1788729394698647652, config bytes font_size 14 followed by newline, empty defaults export for net.kovidgoyal.kitty, zero persistent Dock entries and zero matching user/system TCC rows. Login-item nonroot read refused authorization; separate sudo sfltool read succeeded, with no fixture item. Dock Keep in Dock action returned bridge on the exact daemon socket but refused menu selection. Kitty launch timed out after appearing as running in Dock. These are empty or refused surfaces, not nonempty preservation proof. FDA is granted to the daemon in fresh live device facts; the shell config and empty defaults would survive without FDA.
 
 Precise resume: first fix the installed executor authoritative state contract. MacOSHomebrewProcessRunner performs outdated JSON collection without greedy, while HomebrewContainmentCoordinator.operationIsAuthorized requires isOutdated for cask upgrades. A latest cask is excluded by that non-greedy collection, so passing an include policy only at process invocation is insufficient. Confirm policy admission separately and add a meaningful real prestate test for latest and self-updating casks under both policies. A new installed package needs a later authorized test release because wave 98 release authority is spent. Preserve this fixture and all evidence; no direct brew upgrade can substitute. Then obtain populated Dock/login and application setting baselines through accepted daemon receipts, restart the daemon before measurement, submit fresh include and skip operations, and require actual execution plus journal and before/after evidence. AC1 and AC4 remain unchecked. Evidence in control-plane codex/wave98-c-before.json, wave98-c-after-include.json, wave98-c-after-skip.json, wave98-c-include-journal.json, wave98-c-skip-journal.json and wave98-c-gui-actions.jsonl.
+
+Wave 98 refusal diagnosis confirmed at 19:37Z: live Owner effective-policy response for macos26 has effectiveRevision 1 and casks.admission open. The service account exact non-greedy outdated JSON query returns formulae [] and casks []. Thus policy admission is not the unresolved prerequisite; the latest fixture fails the isOutdated condition before process invocation. Evidence: control-plane codex/wave98-c-effective-policy.jsonl and wave98-c-outdated-without-greedy.json. Resume at greedy-aware authoritative cask state and its contract tests, then a later authorized installed package and the preserved live witness. Existing package release authority remains spent.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
