@@ -9,22 +9,25 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
         package let reference: HomebrewPackageReferenceV1
         package let contentDigest: Data
         package let isOutdated: Bool
+        package let isOutdatedGreedy: Bool
 
         package init(
             reference: HomebrewPackageReferenceV1,
             contentDigest: Data,
-            isOutdated: Bool = false
+            isOutdated: Bool = false,
+            isOutdatedGreedy: Bool = false
         ) {
             self.reference = reference
             self.contentDigest = contentDigest
             self.isOutdated = isOutdated
+            self.isOutdatedGreedy = isOutdatedGreedy
         }
     }
 
     fileprivate func canonicalRecoveryBytes() throws -> Data {
         var output = Data()
         try Self.appendRecoveryFrame(
-            Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8),
+            Data("brewmdm.homebrew-authoritative-state-recovery/v2".utf8),
             to: &output
         )
         for entry in entries {
@@ -32,6 +35,7 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
             try Self.appendRecoveryFrame(Data(entry.reference.identity.utf8), to: &output)
             try Self.appendRecoveryFrame(entry.contentDigest, to: &output)
             try Self.appendRecoveryFrame(Data([entry.isOutdated ? 1 : 0]), to: &output)
+            try Self.appendRecoveryFrame(Data([entry.isOutdatedGreedy ? 1 : 0]), to: &output)
         }
         guard UInt64(output.count) <= OperationTransportLimitsV1.messageIngressBytes else {
             throw HomebrewContainmentCoordinatorError.invalidState
@@ -45,7 +49,7 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
         }
         var cursor = bytes.startIndex
         guard try Self.readRecoveryFrame(bytes, cursor: &cursor)
-            == Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8)
+            == Data("brewmdm.homebrew-authoritative-state-recovery/v2".utf8)
         else { throw HomebrewContainmentCoordinatorError.invalidState }
         var parsed: [Entry] = []
         while cursor != bytes.endIndex {
@@ -53,16 +57,19 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
             let identityBytes = try Self.readRecoveryFrame(bytes, cursor: &cursor)
             let contentDigest = try Self.readRecoveryFrame(bytes, cursor: &cursor)
             let outdated = try Self.readRecoveryFrame(bytes, cursor: &cursor)
+            let outdatedGreedy = try Self.readRecoveryFrame(bytes, cursor: &cursor)
             guard let kind = String(data: kindBytes, encoding: .utf8),
                   let identity = String(data: identityBytes, encoding: .utf8),
                   let packageKind = HomebrewPackageKindV1(rawValue: kind),
                   contentDigest.count == Int(HomebrewContainmentReportV1Limits.digestBytes),
-                  outdated == Data([0]) || outdated == Data([1])
+                  outdated == Data([0]) || outdated == Data([1]),
+                  outdatedGreedy == Data([0]) || outdatedGreedy == Data([1])
             else { throw HomebrewContainmentCoordinatorError.invalidState }
             parsed.append(Entry(
                 reference: HomebrewPackageReferenceV1(kind: packageKind, identity: identity),
                 contentDigest: contentDigest,
-                isOutdated: outdated == Data([1])
+                isOutdated: outdated == Data([1]),
+                isOutdatedGreedy: outdatedGreedy == Data([1])
             ))
         }
         try self.init(entries: parsed)
@@ -96,16 +103,17 @@ package struct HomebrewAuthoritativePackageState: Equatable, Sendable {
 
     private static func hash(_ entries: [Entry]) throws -> Data {
         var bytes = Data()
-        // v2 is a replacement commitment. `isOutdated` is execution authority for
-        // upgrades, so omitting it would allow the same digest to represent two
-        // materially different preconditions.
-        for frame in [Data("brewmdm.homebrew-authoritative-state/v2".utf8)]
+        // v3 is a replacement commitment. Both outdated flags are execution
+        // authority for upgrades, so omitting either would allow the same digest
+        // to represent materially different preconditions.
+        for frame in [Data("brewmdm.homebrew-authoritative-state/v3".utf8)]
             + entries.flatMap({ entry in
                 [
                     Data(entry.reference.kind.rawValue.utf8),
                     Data(entry.reference.identity.utf8),
                     entry.contentDigest,
                     Data([entry.isOutdated ? 1 : 0]),
+                    Data([entry.isOutdatedGreedy ? 1 : 0]),
                 ]
             })
         {
@@ -1486,7 +1494,8 @@ package actor HomebrewContainmentCoordinator:
                 operation: operation,
                 target: target,
                 preState: preState,
-                postState: postState
+                postState: postState,
+                caskUpgradePolicy: caskUpgradePolicy
             )
         if unexpectedChanges.contains(where: { $0.admission == .denied }) {
             outcome = .containmentBreach
@@ -1604,11 +1613,18 @@ package actor HomebrewContainmentCoordinator:
             return false
         }
         if operation == .upgrade {
-            let isOutdated = state.entries.first(where: { $0.reference == target })?.isOutdated == true
+            let entry = state.entries.first(where: { $0.reference == target })
             if target.kind == .cask {
-                return caskUpgradePolicy != nil && isOutdated
+                switch caskUpgradePolicy {
+                case .skipSelfUpdating:
+                    return entry?.isOutdated == true
+                case .includeSelfUpdating:
+                    return entry?.isOutdatedGreedy == true
+                case nil:
+                    return false
+                }
             }
-            return isOutdated
+            return entry?.isOutdated == true
         }
         return true
     }
@@ -1675,7 +1691,8 @@ package actor HomebrewContainmentCoordinator:
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1,
         preState: HomebrewAuthoritativePackageState,
-        postState: HomebrewAuthoritativePackageState
+        postState: HomebrewAuthoritativePackageState,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
     ) -> Bool {
         let preEntry = preState.entries.first { $0.reference == target }
         let postEntry = postState.entries.first { $0.reference == target }
@@ -1685,10 +1702,26 @@ package actor HomebrewContainmentCoordinator:
         case .uninstall:
             return postEntry == nil
         case .upgrade:
-            return (target.kind == .formula || target.kind == .cask)
-                && preEntry?.isOutdated == true
-                && postEntry?.isOutdated == false
-                && preEntry?.contentDigest != postEntry?.contentDigest
+            guard let preEntry, let postEntry else { return false }
+            let ordinaryUpgradeCompleted = preEntry.contentDigest != postEntry.contentDigest
+                && preEntry.isOutdated
+                && !postEntry.isOutdated
+            switch target.kind {
+            case .formula:
+                return ordinaryUpgradeCompleted
+            case .cask:
+                switch caskUpgradePolicy {
+                case .skipSelfUpdating:
+                    return ordinaryUpgradeCompleted
+                case .includeSelfUpdating:
+                    if preEntry.isOutdated {
+                        return ordinaryUpgradeCompleted
+                    }
+                    return preEntry.isOutdatedGreedy
+                case nil:
+                    return false
+                }
+            }
         case .tapAdd:
             return false
         }

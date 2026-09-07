@@ -133,6 +133,13 @@ struct HomebrewProcessSpecification: Sendable {
         }
     }
 
+    init(greedyOutdated: Void = ()) {
+        arguments = ["outdated", "--json=v2", "--greedy"]
+        stdoutLimit = 64 * 1024 * 1024
+        stderrLimit = 64 * 1024
+        timeout = .seconds(120)
+    }
+
     init(
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1,
@@ -868,6 +875,13 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         }
         let stdout = try await execute(
             specification: HomebrewProcessSpecification(command: command)
+        )
+        return HomebrewCommandOutput(stdout: stdout)
+    }
+
+    public func collectGreedyOutdated() async throws -> HomebrewCommandOutput {
+        let stdout = try await execute(
+            specification: HomebrewProcessSpecification(greedyOutdated: ())
         )
         return HomebrewCommandOutput(stdout: stdout)
     }

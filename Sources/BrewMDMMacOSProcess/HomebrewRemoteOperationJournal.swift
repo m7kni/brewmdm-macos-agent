@@ -7,6 +7,7 @@ package enum HomebrewRemoteOperationJournalError: Error, Equatable, Sendable {
     case unavailable
     case corrupt
     case conflict
+    case unsupportedRecoveryVersion
 }
 
 package enum OperationPresentationTransactionBoundary: Sendable {
@@ -325,23 +326,32 @@ package struct JournalEnvelopeV1: Codable, Sendable {
                   journal.startReceiptDigest == digest(.startReceipt(receipt))
             else { throw HomebrewRemoteOperationJournalError.corrupt }
         }
-        if let recoveryContext {
-            let context = try HomebrewContainmentRemoteRecoveryContext(
-                canonicalBytes: recoveryContext
-            )
-            guard let preStateDigest = journal.preStateDigest else {
-                throw HomebrewRemoteOperationJournalError.corrupt
-            }
-      let decodedPreStateDigest =
-        try DeviceAuthenticationProtocolV2
-                .decodeCanonicalBase64URL(
-                    preStateDigest,
-                    expectedByteCount: Int(CommandLimitsV1.digestBytes)
+        let needsRecoveryContext = !(journal.phase == "terminal"
+            && journal.terminalDisposition == "completed"
+            && result != nil && resultReceipt != nil)
+        if let recoveryContext, needsRecoveryContext {
+            if Self.hasExplicitUnsupportedV1State(recoveryContext)
+            {
+                // The outer envelope, record, and offer remain validated below.
+                // The incompatible state is never recovered or terminalized.
+            } else {
+                let context = try HomebrewContainmentRemoteRecoveryContext(
+                    canonicalBytes: recoveryContext
                 )
-            guard context.plan.operation == decodedOffer.operation,
-                  context.plan.target == decodedOffer.target,
-                  context.preStateDigest == decodedPreStateDigest
-            else { throw HomebrewRemoteOperationJournalError.corrupt }
+                guard let preStateDigest = journal.preStateDigest else {
+                    throw HomebrewRemoteOperationJournalError.corrupt
+                }
+                let decodedPreStateDigest =
+                    try DeviceAuthenticationProtocolV2
+                    .decodeCanonicalBase64URL(
+                        preStateDigest,
+                        expectedByteCount: Int(CommandLimitsV1.digestBytes)
+                    )
+                guard context.plan.operation == decodedOffer.operation,
+                      context.plan.target == decodedOffer.target,
+                      context.preStateDigest == decodedPreStateDigest
+                else { throw HomebrewRemoteOperationJournalError.corrupt }
+            }
         }
         if let report {
             let value = try decodeHomebrewContainmentReportV1(report)
@@ -476,6 +486,46 @@ package struct JournalEnvelopeV1: Codable, Sendable {
             else { throw HomebrewRemoteOperationJournalError.corrupt }
         }
         try validatePhase(journal)
+        if needsRecoveryContext, let recoveryContext,
+           Self.hasExplicitUnsupportedV1State(recoveryContext)
+        {
+            throw HomebrewRemoteOperationJournalError.unsupportedRecoveryVersion
+        }
+    }
+
+    // This is a classifier only. The frame remains invalid for recovery; a
+    // known old journal must stop safely without becoming terminal evidence.
+    fileprivate static func hasExplicitUnsupportedV1State(_ bytes: Data) -> Bool {
+        guard UInt64(bytes.count) <= OperationTransportLimitsV1.messageIngressBytes else {
+            return false
+        }
+        var cursor = bytes.startIndex
+        func frame(_ source: Data, cursor: inout Data.Index) -> Data? {
+            let lengthBytes = Int(HomebrewContainmentReportV1Limits.frameLengthBytes)
+            guard source.distance(from: cursor, to: source.endIndex) >= lengthBytes else {
+                return nil
+            }
+            guard lengthBytes <= MemoryLayout<UInt64>.size else { return nil }
+            var count: UInt64 = 0
+            for _ in 0 ..< lengthBytes {
+                count = (count << UInt8.bitWidth) | UInt64(source[cursor])
+                cursor = source.index(after: cursor)
+            }
+            guard count <= UInt64(source.distance(from: cursor, to: source.endIndex)) else {
+                return nil
+            }
+            let end = source.index(cursor, offsetBy: Int(count))
+            defer { cursor = end }
+            return Data(source[cursor ..< end])
+        }
+        guard frame(bytes, cursor: &cursor)
+                == Data("brewmdm.remote-start-recovery-context/v1".utf8),
+              frame(bytes, cursor: &cursor) != nil,
+              let stateBytes = frame(bytes, cursor: &cursor)
+        else { return false }
+        var stateCursor = stateBytes.startIndex
+        return frame(stateBytes, cursor: &stateCursor)
+            == Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8)
     }
 
   private static func integrity(
@@ -1049,6 +1099,10 @@ package final class HomebrewRemoteOperationJournalCommitter:
     // Reading the journal is deliberately also strict offer reconstruction. It is
     // never a source of new authority: the envelope's integrity and protocol
     // decoder have already bound every coordinate before this returns.
+    package func validateRecoveryCompatibility() throws {
+        _ = try journal.read()
+    }
+
     package func recoverOperation() throws -> HomebrewContainmentRemoteOperation? {
         guard let envelope = try journal.read() else { return nil }
         let record = try decodeOperationJournalRecordV1(envelope.record)

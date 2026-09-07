@@ -52,6 +52,18 @@ func outdatedInvocationIsFixed() {
     #expect(specification.timeout == inventory.timeout)
 }
 
+@Test("greedy outdated invocation is a second fixed native Homebrew registration")
+func greedyOutdatedInvocationIsFixed() {
+    let inventory = HomebrewProcessSpecification(command: .inventory)
+    let specification = HomebrewProcessSpecification(greedyOutdated: ())
+
+    #expect(HomebrewProcessSpecification.executablePath == "/opt/homebrew/bin/brew")
+    #expect(specification.arguments == ["outdated", "--json=v2", "--greedy"])
+    #expect(specification.stdoutLimit == inventory.stdoutLimit)
+    #expect(specification.stderrLimit == inventory.stderrLimit)
+    #expect(specification.timeout == inventory.timeout)
+}
+
 @Test("process environment contains only fixed and account-local values")
 func processEnvironmentIsSanitized() {
     let environment = HomebrewProcessEnvironment.make(

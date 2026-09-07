@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import BrewMDMInventoryCollector
 import Foundation
 import Testing
 
@@ -312,6 +313,99 @@ struct HomebrewMutationProcessBoundaryTests {
         #expect(originalState.digest != changedState.digest)
     }
 
+    @Test("authoritative state keeps normal and greedy cask outdated results independent")
+    func authoritativeStateProjectsGreedyCaskOutdatedState() throws {
+        let latest = cask(token: "latest", version: "1.0", autoUpdates: false)
+        let selfUpdating = cask(token: "self-updating", version: "2.0", autoUpdates: true)
+        let ordinary = cask(token: "ordinary", version: "3.0", autoUpdates: false, outdated: true)
+        let normal = HomebrewInventoryContentV2(
+            hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+            installed: HomebrewInventoryContentV1(
+                hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+                sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+                formulae: [],
+                casks: [latest, ordinary, selfUpdating]
+            ),
+            outdated: HomebrewInventoryOutdatedProjectionV2(
+                sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+                formulae: [],
+                casks: [outdatedCask(ordinary)]
+            ),
+            catalogueMetadata: []
+        )
+        let greedyOutdated = HomebrewInventoryOutdatedProjectionV2(
+            sourceFormat: HomebrewInventoryProtocolV2.outdatedSourceFormat,
+            formulae: [],
+            casks: [outdatedCask(latest), outdatedCask(ordinary), outdatedCask(selfUpdating)]
+        )
+
+        let state = try HomebrewAuthoritativeStateProjection.project(
+            normal,
+            greedyOutdated: greedyOutdated
+        )
+
+        let latestEntry = try #require(state.entries.first {
+            $0.reference.identity == "homebrew/cask/latest"
+        })
+        let selfUpdatingEntry = try #require(state.entries.first {
+            $0.reference.identity == "homebrew/cask/self-updating"
+        })
+        let ordinaryEntry = try #require(state.entries.first {
+            $0.reference.identity == "homebrew/cask/ordinary"
+        })
+        #expect(latestEntry.isOutdated == false)
+        #expect(latestEntry.isOutdatedGreedy == true)
+        #expect(selfUpdatingEntry.isOutdated == false)
+        #expect(selfUpdatingEntry.isOutdatedGreedy == true)
+        #expect(ordinaryEntry.isOutdated == true)
+        #expect(ordinaryEntry.isOutdatedGreedy == true)
+    }
+
+    @Test("greedy outdated decoder admits only a bounded independently validated projection")
+    func greedyOutdatedDecoderRejectsMalformedUnknownAndDuplicateNames() throws {
+        let installed = HomebrewInventoryContentV1(
+            hashRevision: HomebrewInventoryProtocolV1.contentHashRevision,
+            sourceFormat: HomebrewInventoryProtocolV1.sourceFormat,
+            formulae: [],
+            casks: [
+                cask(token: "latest", version: "1.0", autoUpdates: false),
+                cask(token: "ordinary", version: "1.0", autoUpdates: false),
+            ]
+        )
+        let valid = HomebrewCommandOutput(stdout: Data("""
+        {"formulae":[],"casks":[
+          {"name":"latest","installed_versions":["1.0"],"current_version":"2.0","pinned":false,"pinned_version":null},
+          {"name":"ordinary","installed_versions":["1.0"],"current_version":"2.0","pinned":false,"pinned_version":null}
+        ]}
+        """.utf8))
+
+        let projected = try HomebrewInventoryCollector.decodeGreedyOutdated(
+            valid,
+            installed: installed
+        )
+        #expect(projected.casks.map(\.identity.token) == ["latest", "ordinary"])
+
+        let malformed = HomebrewCommandOutput(stdout: Data("{}".utf8))
+        let unknown = HomebrewCommandOutput(stdout: Data("""
+        {"formulae":[],"casks":[{"name":"unknown","installed_versions":["1.0"],"current_version":"2.0","pinned":false,"pinned_version":null}]}
+        """.utf8))
+        let duplicate = HomebrewCommandOutput(stdout: Data("""
+        {"formulae":[],"casks":[
+          {"name":"latest","installed_versions":["1.0"],"current_version":"2.0","pinned":false,"pinned_version":null},
+          {"name":"latest","installed_versions":["1.0"],"current_version":"2.0","pinned":false,"pinned_version":null}
+        ]}
+        """.utf8))
+        #expect(throws: Error.self) {
+            try HomebrewInventoryCollector.decodeGreedyOutdated(malformed, installed: installed)
+        }
+        #expect(throws: Error.self) {
+            try HomebrewInventoryCollector.decodeGreedyOutdated(unknown, installed: installed)
+        }
+        #expect(throws: Error.self) {
+            try HomebrewInventoryCollector.decodeGreedyOutdated(duplicate, installed: installed)
+        }
+    }
+
     @Test("authoritative package digests include the V2 outdated projection")
     func authoritativeStateDigestIncludesOutdatedProjection() throws {
         let original = inventoryContent(
@@ -566,18 +660,35 @@ struct HomebrewMutationProcessBoundaryTests {
         )
     }
 
-    private func cask(version: String) -> HomebrewInventoryCaskV1 {
+    private func cask(
+        token: String = "firefox",
+        version: String,
+        autoUpdates: Bool? = true,
+        outdated: Bool = false
+    ) -> HomebrewInventoryCaskV1 {
         HomebrewInventoryCaskV1(
             identity: HomebrewInventoryIdentityV1(
                 kind: .cask,
                 tap: nil,
-                token: "firefox"
+                token: token
             ),
             installedVersion: version,
             pinned: false,
             pinnedVersion: nil,
-            autoUpdates: true,
-            outdated: false
+            autoUpdates: autoUpdates,
+            outdated: outdated
+        )
+    }
+
+    private func outdatedCask(
+        _ cask: HomebrewInventoryCaskV1
+    ) -> HomebrewInventoryOutdatedRecordV2 {
+        HomebrewInventoryOutdatedRecordV2(
+            identity: cask.identity,
+            installedVersions: [cask.installedVersion],
+            currentVersion: "next",
+            pinned: false,
+            pinnedVersion: nil
         )
     }
 

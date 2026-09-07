@@ -80,6 +80,16 @@ public struct HomebrewInventoryCollector: Sendable {
         self.clock = clock
     }
 
+    public static func decodeGreedyOutdated(
+        _ output: HomebrewCommandOutput,
+        installed: HomebrewInventoryContentV1
+    ) throws -> HomebrewInventoryOutdatedProjectionV2 {
+        try GreedyOutdatedProjectionDecoder.decode(
+            output.stdout,
+            installed: installed
+        )
+    }
+
     public func collect(
         agentVersion: String,
         catalogueFormulaIdentities: [String]
@@ -204,5 +214,61 @@ public struct HomebrewInventoryCollector: Sendable {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
         return formatter.string(from: date)
+    }
+}
+
+private enum GreedyOutdatedProjectionDecoder {
+    static func decode(
+        _ data: Data,
+        installed: HomebrewInventoryContentV1
+    ) throws -> HomebrewInventoryOutdatedProjectionV2 {
+        guard data.count <= HomebrewInventoryLimits.maximumContentEncodedBytes else {
+            throw HomebrewInventorySourceError.limitExceeded
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let formulae = root["formulae"] as? [[String: Any]],
+              let casks = root["casks"] as? [[String: Any]],
+              formulae.count <= HomebrewInventoryLimits.maximumPackageRecords,
+              casks.count <= HomebrewInventoryLimits.maximumPackageRecords - formulae.count
+        else { throw HomebrewInventorySourceError.invalidSource }
+
+        let formulaNames = try names(from: formulae)
+        let caskNames = try names(from: casks)
+        var transientInstalled = installed
+        for index in transientInstalled.formulae.indices {
+            transientInstalled.formulae[index].outdated = matches(
+                transientInstalled.formulae[index].identity,
+                names: formulaNames
+            )
+        }
+        for index in transientInstalled.casks.indices {
+            transientInstalled.casks[index].outdated = matches(
+                transientInstalled.casks[index].identity,
+                names: caskNames
+            )
+        }
+        return try HomebrewInventorySourceV2.decodeOutdatedAndProject(
+            data,
+            installed: transientInstalled
+        )
+    }
+
+    private static func names(from records: [[String: Any]]) throws -> Set<String> {
+        var names = Set<String>()
+        for record in records {
+            guard let name = record["name"] as? String,
+                  !name.isEmpty,
+                  names.insert(name).inserted
+            else { throw HomebrewInventorySourceError.invalidSource }
+        }
+        return names
+    }
+
+    private static func matches(
+        _ identity: HomebrewInventoryIdentityV1,
+        names: Set<String>
+    ) -> Bool {
+        names.contains(identity.token)
+            || identity.tap.map { names.contains("\($0)/\(identity.token)") } == true
     }
 }

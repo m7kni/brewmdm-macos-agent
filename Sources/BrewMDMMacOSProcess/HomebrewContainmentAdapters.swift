@@ -59,6 +59,13 @@ enum HomebrewAuthoritativeStateProjection {
     static func project(
         _ content: HomebrewInventoryContentV2
     ) throws -> HomebrewAuthoritativePackageState {
+        try project(content, greedyOutdated: content.outdated)
+    }
+
+    static func project(
+        _ content: HomebrewInventoryContentV2,
+        greedyOutdated: HomebrewInventoryOutdatedProjectionV2
+    ) throws -> HomebrewAuthoritativePackageState {
         try HomebrewInventoryConformance.validate(content)
 
         let formulaEntries = try content.installed.formulae.map { formula in
@@ -66,6 +73,9 @@ enum HomebrewAuthoritativeStateProjection {
                 reference: reference(formula.identity),
                 contentDigest: try digest(scopedContent(content, formula: formula)),
                 isOutdated: content.outdated.formulae.contains {
+                    reference($0.identity) == reference(formula.identity)
+                },
+                isOutdatedGreedy: greedyOutdated.formulae.contains {
                     reference($0.identity) == reference(formula.identity)
                 }
             )
@@ -75,6 +85,9 @@ enum HomebrewAuthoritativeStateProjection {
                 reference: reference(cask.identity),
                 contentDigest: try digest(scopedContent(content, cask: cask)),
                 isOutdated: content.outdated.casks.contains {
+                    reference($0.identity) == reference(cask.identity)
+                },
+                isOutdatedGreedy: greedyOutdated.casks.contains {
                     reference($0.identity) == reference(cask.identity)
                 }
             )
@@ -164,14 +177,42 @@ package struct HomebrewInventoryAuthoritativeStateCollector:
     HomebrewAuthoritativeStateCollecting, Sendable
 {
     private let collectContent: @Sendable () async throws -> HomebrewInventoryContentV2
+    private let collectContents: (@Sendable () async throws -> (
+        content: HomebrewInventoryContentV2,
+        greedyOutdated: HomebrewInventoryOutdatedProjectionV2
+    ))?
 
     package init(
         collectContent: @escaping @Sendable () async throws -> HomebrewInventoryContentV2
     ) {
         self.collectContent = collectContent
+        collectContents = nil
+    }
+
+    package init(
+        collectContents: @escaping @Sendable () async throws -> (
+            content: HomebrewInventoryContentV2,
+            greedyOutdated: HomebrewInventoryOutdatedProjectionV2
+        )
+    ) {
+        collectContent = { try await collectContents().content }
+        self.collectContents = collectContents
     }
 
     package func collect() async throws -> HomebrewAuthoritativePackageState {
-        try HomebrewAuthoritativeStateProjection.project(try await collectContent())
+        let content: HomebrewInventoryContentV2
+        let greedyOutdated: HomebrewInventoryOutdatedProjectionV2
+        if let collectContents {
+            let pair = try await collectContents()
+            content = pair.content
+            greedyOutdated = pair.greedyOutdated
+        } else {
+            content = try await collectContent()
+            greedyOutdated = content.outdated
+        }
+        return try HomebrewAuthoritativeStateProjection.project(
+            content,
+            greedyOutdated: greedyOutdated
+        )
     }
 }

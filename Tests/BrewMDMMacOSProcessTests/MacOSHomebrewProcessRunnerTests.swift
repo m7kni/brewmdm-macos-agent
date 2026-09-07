@@ -17,6 +17,16 @@ func runnerReturnsExecutorStdout() async throws {
     #expect(await executor.environments[0]["PATH"] == "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 }
 
+@Test("runner uses the fixed greedy outdated registration")
+func runnerCollectsGreedyOutdated() async throws {
+    let executor = RecordingHomebrewProcessExecutor(stdout: Data("{}".utf8))
+    let runner = packageRunner(executor: executor)
+
+    _ = try await runner.collectGreedyOutdated()
+
+    #expect(await executor.arguments == [["outdated", "--json=v2", "--greedy"]])
+}
+
 @Test("formula state and metadata processes use the package-specific HOME")
 func formulaStateAndMetadataProcessesUsePackageHome() async throws {
     let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)

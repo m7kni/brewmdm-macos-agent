@@ -24,6 +24,42 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(current.digest != outdated.digest)
     }
 
+    @Test("greedy outdated state contributes independently to the authoritative state digest")
+    func greedyOutdatedStateContributesToAuthoritativeStateDigest() throws {
+        let target = reference(.cask, "homebrew/cask/example")
+        let current = try authoritativeState([
+            stateEntry(target, marker: 0x10, isOutdated: false, isOutdatedGreedy: false),
+        ])
+        let greedyOutdated = try authoritativeState([
+            stateEntry(target, marker: 0x10, isOutdated: false, isOutdatedGreedy: true),
+        ])
+
+        #expect(current.digest != greedyOutdated.digest)
+    }
+
+    @Test("v1 authoritative state recovery frames are refused")
+    func v1AuthoritativeStateRecoveryFrameIsRefused() throws {
+        let target = reference(.cask, "homebrew/cask/example")
+        let state = try authoritativeState([
+            stateEntry(target, marker: 0x10, isOutdated: false, isOutdatedGreedy: true),
+        ])
+        let context = try HomebrewContainmentRemoteRecoveryContext(
+            plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            ),
+            preState: state
+        )
+        var bytes = try context.canonicalBytes()
+        let v2 = Data("brewmdm.homebrew-authoritative-state-recovery/v2".utf8)
+        let v1 = Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8)
+        let range = try #require(bytes.range(of: v2))
+        bytes.replaceSubrange(range, with: v1)
+
+        #expect(throws: HomebrewContainmentCoordinatorError.invalidState) {
+            try HomebrewContainmentRemoteRecoveryContext(canonicalBytes: bytes)
+        }
+    }
+
     @Test("tap launch boundary refuses a changed accepted start pre-state")
     func tapLaunchBoundaryRefusesChangedAcceptedStartPreState() async throws {
         let policy = try await makePolicyContext(
@@ -1411,25 +1447,46 @@ struct HomebrewContainmentCoordinatorTests {
     }
 
     @Test(
-        "remote cask upgrade requires and preserves the explicit policy",
+        "remote cask upgrade authorization and postcondition follow the explicit policy",
         arguments: [
-            HomebrewCaskUpgradePolicyV1.skipSelfUpdating,
-            HomebrewCaskUpgradePolicyV1.includeSelfUpdating,
+            ("latest", false, true, HomebrewCaskUpgradePolicyV1.skipSelfUpdating, false),
+            ("latest", false, true, HomebrewCaskUpgradePolicyV1.includeSelfUpdating, true),
+            ("self-updating", false, true, HomebrewCaskUpgradePolicyV1.skipSelfUpdating, false),
+            ("self-updating", false, true, HomebrewCaskUpgradePolicyV1.includeSelfUpdating, true),
+            ("current", false, false, HomebrewCaskUpgradePolicyV1.includeSelfUpdating, false),
+            ("ordinary", true, true, HomebrewCaskUpgradePolicyV1.skipSelfUpdating, true),
+            ("ordinary", true, true, HomebrewCaskUpgradePolicyV1.includeSelfUpdating, true),
         ]
     )
     func remoteCaskUpgradeUsesExplicitPolicy(
-        _ caskUpgradePolicy: HomebrewCaskUpgradePolicyV1
+        _ shape: String,
+        _ isOutdated: Bool,
+        _ isOutdatedGreedy: Bool,
+        _ caskUpgradePolicy: HomebrewCaskUpgradePolicyV1,
+        _ isAuthorized: Bool
     ) async throws {
-        let target = reference(.cask, "homebrew/cask/firefox")
+        let target = reference(.cask, "homebrew/cask/\(shape)")
         let policy = try await makePolicyContext(
             formulae: rules(admission: .open),
             casks: rules(admission: .open)
         )
         let before = try authoritativeState([
-            stateEntry(target, marker: 0x11, isOutdated: true),
+            stateEntry(
+                target,
+                marker: 0x11,
+                isOutdated: isOutdated,
+                isOutdatedGreedy: isOutdatedGreedy
+            ),
         ])
         let after = try authoritativeState([
-            stateEntry(target, marker: 0x22, isOutdated: false),
+            stateEntry(
+                target,
+                marker: 0x22,
+                isOutdated: false,
+                // `latest` and auto-updating casks remain greedily outdated
+                // after a successful greedy upgrade.
+                isOutdatedGreedy: shape == "ordinary" ? false : true
+            ),
         ])
         let executor = FixedExecutor()
         let committer = RecordingRemoteCommitter()
@@ -1440,7 +1497,9 @@ struct HomebrewContainmentCoordinatorTests {
                 target: target,
                 references: [target]
             )),
-            stateCollector: StateCollector(states: [before, before, before, after]),
+            stateCollector: StateCollector(
+                states: isAuthorized ? [before, before, before, after] : [before]
+            ),
             executor: executor,
             reportSink: ReportSink()
         )
@@ -1462,10 +1521,119 @@ struct HomebrewContainmentCoordinatorTests {
 
         let result = try await coordinator.executeRemote(operation, committer: committer)
 
+        #expect(result.outcome == (isAuthorized ? .executedContained : .targetDenied))
+        #expect(await executor.executionCount == (isAuthorized ? 1 : 0))
+        #expect(await executor.caskUpgradePolicies == (
+            isAuthorized ? [caskUpgradePolicy] : []
+        ))
+    }
+
+    @Test("remote greedy-only cask upgrade accepts unchanged retained inventory metadata")
+    func remoteGreedyOnlyCaskUpgradeAcceptsUnchangedRetainedMetadata() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([
+            stateEntry(target, marker: 0x31, isOutdatedGreedy: true),
+        ])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, before]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000215",
+                target: target,
+                policy: policy,
+                caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
         #expect(result.outcome == .executedContained)
-        #expect(result.report?.target == HomebrewContainmentTargetV1(target))
         #expect(await executor.executionCount == 1)
-        #expect(await executor.caskUpgradePolicies == [caskUpgradePolicy])
+    }
+
+    @Test("remote greedy-only cask upgrade rejects a removed target")
+    func remoteGreedyOnlyCaskUpgradeRejectsRemovedTarget() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([
+            stateEntry(target, marker: 0x32, isOutdatedGreedy: true),
+        ])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, try authoritativeState([])]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000216",
+                target: target,
+                policy: policy,
+                caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .executionFailedContained)
+        #expect(await executor.executionCount == 1)
+    }
+
+    @Test("remote ordinary-outdated cask upgrade rejects a still-outdated post-state under include policy")
+    func remoteOrdinaryOutdatedCaskUpgradeRejectsStillOutdatedPostState() async throws {
+        let target = reference(.cask, "homebrew/cask/ordinary")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([
+            stateEntry(target, marker: 0x33, isOutdated: true, isOutdatedGreedy: true),
+        ])
+        let after = try authoritativeState([
+            stateEntry(target, marker: 0x34, isOutdated: true, isOutdatedGreedy: true),
+        ])
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000217",
+                target: target,
+                policy: policy,
+                caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .executionFailedContained)
+        #expect(await executor.executionCount == 1)
     }
 
     @Test("remote cask upgrade without policy is denied before prediction or mutation")
@@ -2324,7 +2492,8 @@ struct HomebrewContainmentCoordinatorTests {
     private func stateEntry(
         _ reference: HomebrewPackageReferenceV1,
         marker: UInt8,
-        isOutdated: Bool = false
+        isOutdated: Bool = false,
+        isOutdatedGreedy: Bool = false
     ) -> HomebrewAuthoritativePackageState.Entry {
         HomebrewAuthoritativePackageState.Entry(
             reference: reference,
@@ -2332,7 +2501,31 @@ struct HomebrewContainmentCoordinatorTests {
                 repeating: marker,
                 count: Int(HomebrewContainmentReportV1Limits.digestBytes)
             ),
-            isOutdated: isOutdated
+            isOutdated: isOutdated,
+            isOutdatedGreedy: isOutdatedGreedy
+        )
+    }
+
+    private func remoteUpgradeOperation(
+        id: String,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1
+    ) -> HomebrewContainmentRemoteOperation {
+        HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: id)!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            caskUpgradePolicy: caskUpgradePolicy,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
         )
     }
 

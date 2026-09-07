@@ -45,6 +45,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case operationOfferLongPollFallback = "operation-offer-long-poll-fallback"
     case operationStarted = "operation-started"
     case operationTerminal = "operation-terminal"
+    case operationRecoveryRefused = "operation-recovery-refused"
     case catalogueQuerySucceeded = "catalogue-query-succeeded"
     case catalogueQueryFailed = "catalogue-query-failed"
     case catalogueRequestSucceeded = "catalogue-request-succeeded"
@@ -72,7 +73,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
              .catalogueQuerySucceeded,
              .rootHelperRequestCompleted:
             .debug
-        case .enrollmentRefused, .policyReconciliationRefused, .convergenceBlocked,
+        case .operationRecoveryRefused, .enrollmentRefused, .policyReconciliationRefused, .convergenceBlocked,
              .inventoryCollectionFailed, .inventoryPublicationFailed,
              .dependencyEdgesPublicationFailed, .customAttributePublicationFailed,
              .catalogueQueryFailed, .catalogueRequestFailed,
@@ -98,6 +99,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
 
 package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case concurrentRun
+    case unsupportedRecoveryVersion
     case bindingConflict
     case keyUnavailable
     case enrollmentFailed
@@ -184,6 +186,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     package var value: String {
         switch self {
         case .concurrentRun: "concurrent-run"
+        case .unsupportedRecoveryVersion: "unsupported-recovery-version"
         case .bindingConflict: "binding-conflict"
         case .keyUnavailable: "key-unavailable"
         case .enrollmentFailed: "enrollment-failed"

@@ -74,13 +74,19 @@ enum BrewMDMContainmentExecutorMain {
                 try await currentPolicyContext(store: policyStore)
             }
         )
-        let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
+        let stateCollector = HomebrewInventoryAuthoritativeStateCollector(collectContents: {
             let policy = try await currentPolicyContext(store: policyStore)
-            return try await inventory.collect(
+            let content = try await inventory.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
             ).content
-        }
+            let greedyOutput = try await processRunner.collectGreedyOutdated()
+            let greedyOutdated = try HomebrewInventoryCollector.decodeGreedyOutdated(
+                greedyOutput,
+                installed: content.installed
+            )
+            return (content, greedyOutdated)
+        })
         let reportSink = HomebrewContainmentOneShotReportSink { report in
             let identity = try await validatedIdentity()
             let origin = try canonicalOrigin(identity.binding.origin)

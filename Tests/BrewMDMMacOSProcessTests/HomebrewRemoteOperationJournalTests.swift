@@ -7,6 +7,47 @@ import Testing
 
 @Suite("remote operation journal")
 struct HomebrewRemoteOperationJournalTests {
+    @Test("completed results retain opaque legacy recovery without reinterpreting it")
+    func completedLegacyRecoveryRemainsTerminal() async throws {
+        let fixture = try JournalFixture()
+        try await fixture.persistResultPending()
+        try fixture.markCompleted(includeReceipt: true)
+        let current = try #require(try fixture.journal.read())
+        let offer = try decodeOperationOfferV1(current.offer)
+        let context = try HomebrewContainmentRemoteRecoveryContext(
+            plan: .init(operation: offer.operation, target: offer.target, references: [offer.target]),
+            preState: HomebrewAuthoritativePackageState(entries: [])
+        )
+        var legacy = try context.canonicalBytes()
+        let header = Data("brewmdm.homebrew-authoritative-state-recovery/v2".utf8)
+        let range = try #require(legacy.range(of: header))
+        legacy.replaceSubrange(range, with: Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8))
+        try fixture.journal.write(try JournalEnvelopeV1(
+            record: current.record, offer: current.offer,
+            preflightRecord: current.preflightRecord,
+            acknowledgementRequest: current.acknowledgementRequest,
+            acknowledgementReceipt: current.acknowledgementReceipt,
+            startRequest: current.startRequest, startReceipt: current.startReceipt,
+            recoveryContext: legacy, report: current.report,
+            resultPriorRecord: current.resultPriorRecord,
+            result: current.result, resultReceipt: current.resultReceipt
+        ))
+        let retained = try #require(try fixture.journal.read())
+        #expect(retained.recoveryContext == legacy)
+        #expect(try decodeOperationJournalRecordV1(retained.record).terminalDisposition == "completed")
+        #expect(throws: HomebrewContainmentCoordinatorError.invalidState) {
+            try HomebrewContainmentRemoteRecoveryContext(canonicalBytes: legacy)
+        }
+        try fixture.committer.validateRecoveryCompatibility()
+        let successor = try JournalFixture(ordinal: 1).offer
+        _ = try fixture.committer.persistReceivedOffer(successor)
+        let successorRecord = try decodeOperationJournalRecordV1(
+            try #require(try fixture.journal.read()).record
+        )
+        #expect(successorRecord.operationId == successor.operationId)
+        #expect(successorRecord.phase == "received")
+    }
+
     @Test("absent journal is not execution authority")
     func absentIsNotAuthority() throws {
         let fixture = try JournalFixture()

@@ -23,6 +23,18 @@ struct BrewMDMEndpointLogTests {
         #expect(record.message == "event=policy-reconciliation-refused cause=policy-authority-changed")
     }
 
+    @Test("unsupported recovery is a closed error-level refusal")
+    func unsupportedRecoveryRefusalRendering() {
+        let record = BrewMDMEndpointLogRecord(
+            component: .daemon,
+            event: .operationRecoveryRefused,
+            cause: .unsupportedRecoveryVersion
+        )
+
+        #expect(record.level == .error)
+        #expect(record.message == "event=operation-recovery-refused cause=unsupported-recovery-version")
+    }
+
     @Test("command observation socket failures record a closed error type only")
     func commandObservationSocketFailureRendering() {
         let record = BrewMDMEndpointLogRecord(

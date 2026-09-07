@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Darwin
 import Foundation
 import Testing
@@ -175,6 +176,43 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(await fixture.events.values == ["run-received"])
     }
 
+    @Test("an obsolete recovery state permanently refuses without execution, polling, or terminalization")
+    func obsoleteRecoveryStateIsRetainedAndPermanentlyRefused() async throws {
+        let fixture = try WorkerFixture(
+            poll: { Issue.record("must not poll past an obsolete recovery state"); return nil }
+        )
+        try await fixture.persistStartAccepted()
+        let retainedBytes = try fixture.replaceRecoveryStateV2WithV1()
+        let runner = WorkerRunner(
+            journal: fixture.journal,
+            events: fixture.events,
+            disposition: .terminalReplay
+        )
+
+        #expect(await fixture.worker(runner: runner).runCycle() == .unsupportedRecoveryVersion)
+        #expect(try Data(contentsOf: fixture.journalURL) == retainedBytes)
+        #expect(throws: HomebrewRemoteOperationJournalError.unsupportedRecoveryVersion) {
+            try fixture.journal.read()
+        }
+        let retainedObject = try #require(
+            JSONSerialization.jsonObject(with: retainedBytes) as? [String: Any]
+        )
+        let recoveryContext = try #require(
+            (retainedObject["recoveryContext"] as? String).flatMap { Data(base64Encoded: $0) }
+        )
+        #expect(throws: HomebrewContainmentCoordinatorError.invalidState) {
+            try HomebrewContainmentRemoteRecoveryContext(
+                canonicalBytes: recoveryContext
+            )
+        }
+        let record = try decodeOperationJournalRecordV1(try #require(
+            (retainedObject["record"] as? String).flatMap { Data(base64Encoded: $0) }
+        ))
+        #expect(record.phase == "start-accepted")
+        #expect(record.terminalDisposition == nil)
+        #expect(await fixture.events.values.isEmpty)
+    }
+
     @Test("a crash-recovered pending failure blocks the adapter and poll until delivery")
     func pendingFailureTransportFailureBlocksPoll() async throws {
         let fixture = try WorkerFixture(
@@ -302,6 +340,9 @@ private final class WorkerFixture: @unchecked Sendable {
     let client: HomebrewRemoteOperationClient
     let offer: OperationOfferV1
     let events = WorkerEvents()
+    var journalURL: URL {
+        directory.appending(path: "homebrew-remote-operation.v1")
+    }
 
     init(
         poll: @escaping @Sendable () async throws -> OperationOfferV1?,
@@ -394,6 +435,124 @@ private final class WorkerFixture: @unchecked Sendable {
             ),
             preStateDigest: context.preStateDigest, recoveryContext: context
         ))
+    }
+
+    func replaceRecoveryStateV2WithV1() throws -> Data {
+        let envelope = try #require(try journal.read())
+        var recoveryContext = try #require(envelope.recoveryContext)
+        let v2 = Data("brewmdm.homebrew-authoritative-state-recovery/v2".utf8)
+        let v1 = Data("brewmdm.homebrew-authoritative-state-recovery/v1".utf8)
+        let range = try #require(recoveryContext.range(of: v2))
+        recoveryContext.replaceSubrange(range, with: v1)
+
+        var object = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as? [String: Any]
+        )
+        object["recoveryContext"] = recoveryContext.base64EncodedString()
+        object["integrity"] = try workerJournalIntegrity(
+            envelope: envelope,
+            recoveryContext: recoveryContext
+        ).base64EncodedString()
+        let retained = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        try retained.write(to: journalURL, options: .atomic)
+        guard chmod(journalURL.path, S_IRUSR | S_IWUSR) == 0 else {
+            throw WorkerFixtureError.unavailable
+        }
+        return retained
+    }
+}
+
+private func workerJournalIntegrity(
+    envelope: JournalEnvelopeV1,
+    recoveryContext: Data
+) throws -> Data {
+    try WorkerJournalUnsignedEnvelope(
+        schema: envelope.schema,
+        version: envelope.version,
+        record: envelope.record,
+        offer: envelope.offer,
+        preflightRecord: envelope.preflightRecord,
+        acknowledgementRequest: envelope.acknowledgementRequest,
+        acknowledgementReceipt: envelope.acknowledgementReceipt,
+        startRequest: envelope.startRequest,
+        startReceipt: envelope.startReceipt,
+        recoveryContext: recoveryContext,
+        report: envelope.report,
+        outputManifest: envelope.outputManifest,
+        outputChunk: envelope.outputChunk,
+        outputChunkReceipt: envelope.outputChunkReceipt,
+        resultPriorRecord: envelope.resultPriorRecord,
+        result: envelope.result,
+        resultReceipt: envelope.resultReceipt,
+        failureRequest: envelope.failureRequest,
+        failureReceipt: envelope.failureReceipt
+    ).sha256()
+}
+
+private struct WorkerJournalUnsignedEnvelope: Encodable {
+    let schema: String
+    let version: UInt64
+    let record: Data
+    let offer: Data
+    let preflightRecord: Data?
+    let acknowledgementRequest: Data?
+    let acknowledgementReceipt: Data?
+    let startRequest: Data?
+    let startReceipt: Data?
+    let recoveryContext: Data?
+    let report: Data?
+    let outputManifest: Data?
+    let outputChunk: Data?
+    let outputChunkReceipt: Data?
+    let resultPriorRecord: Data?
+    let result: Data?
+    let resultReceipt: Data?
+    let failureRequest: Data?
+    let failureReceipt: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case schema, version, record, offer, preflightRecord, acknowledgementRequest
+        case acknowledgementReceipt, startRequest, startReceipt, recoveryContext, report
+        case outputManifest, outputChunk, outputChunkReceipt, resultPriorRecord, result
+        case resultReceipt, failureRequest, failureReceipt
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schema, forKey: .schema)
+        try container.encode(version, forKey: .version)
+        try container.encode(record, forKey: .record)
+        try container.encode(offer, forKey: .offer)
+        let optionalFields: [(CodingKeys, Data?)] = [
+            (.preflightRecord, preflightRecord),
+            (.acknowledgementRequest, acknowledgementRequest),
+            (.acknowledgementReceipt, acknowledgementReceipt),
+            (.startRequest, startRequest),
+            (.startReceipt, startReceipt),
+            (.recoveryContext, recoveryContext),
+            (.report, report),
+            (.outputManifest, outputManifest),
+            (.outputChunk, outputChunk),
+            (.outputChunkReceipt, outputChunkReceipt),
+            (.resultPriorRecord, resultPriorRecord),
+            (.result, result),
+            (.resultReceipt, resultReceipt),
+            (.failureRequest, failureRequest),
+            (.failureReceipt, failureReceipt),
+        ]
+        for (key, value) in optionalFields {
+            if let value {
+                try container.encode(value, forKey: key)
+            } else {
+                try container.encodeNil(forKey: key)
+            }
+        }
+    }
+
+    func sha256() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return Data(SHA256.hash(data: try encoder.encode(self)))
     }
 }
 

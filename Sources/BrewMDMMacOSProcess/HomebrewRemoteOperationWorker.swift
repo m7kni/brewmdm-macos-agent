@@ -54,6 +54,7 @@ package enum HomebrewRemoteOperationWorkerCycleOutcome: Equatable, Sendable {
     case cancelled
     case immediateRepoll
     case recoveryRetry(afterSeconds: UInt64)
+    case unsupportedRecoveryVersion
     case operationProcessed
 }
 
@@ -107,6 +108,12 @@ package struct HomebrewRemoteOperationWorker: Sendable {
 
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
         guard !Task.isCancelled else { return .cancelled }
+
+        do {
+            try committer.validateRecoveryCompatibility()
+        } catch HomebrewRemoteOperationJournalError.unsupportedRecoveryVersion {
+            return .unsupportedRecoveryVersion
+        } catch { return recoveryRetry }
 
         // Start no more than one tap transition before this cycle's policy
         // opportunity. An in-flight transition blocks successors, not policy.

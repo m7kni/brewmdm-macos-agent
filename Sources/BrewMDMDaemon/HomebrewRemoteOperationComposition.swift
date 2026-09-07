@@ -262,6 +262,7 @@ package struct HomebrewInventoryPublicationTrigger: Sendable {
 
 package struct HomebrewRemoteOperationComposition: Sendable {
     private let worker: HomebrewRemoteOperationWorker
+    private let recoveryLogger: any BrewMDMEndpointLogging
 
     package init(
         agentVersion: String,
@@ -274,6 +275,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         inventoryChangeMonitor: HomebrewInventoryChangeMonitor,
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) {
+        self.recoveryLogger = logger
         let authenticatedTransport = HomebrewRemoteAuthenticatedTransport(
             custodian: custodian,
             statusStore: statusStore,
@@ -329,13 +331,20 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         )
         let reportLatch = DarwinHomebrewContainmentReportLatch()
         let invocationGate = DarwinHomebrewContainmentInvocationGate()
-        let stateCollector = HomebrewInventoryAuthoritativeStateCollector {
+        let greedyOutdatedRunner = MacOSHomebrewProcessRunner()
+        let stateCollector = HomebrewInventoryAuthoritativeStateCollector(collectContents: {
             let policy = try await policyProvider.enforcementContext()
-            return try await inventoryCollector.collect(
+            let content = try await inventoryCollector.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
             ).content
-        }
+            let greedyOutput = try await greedyOutdatedRunner.collectGreedyOutdated()
+            let greedyOutdated = try HomebrewInventoryCollector.decodeGreedyOutdated(
+                greedyOutput,
+                installed: content.installed
+            )
+            return (content, greedyOutdated)
+        })
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
             predictor: MacOSHomebrewDependencyPlanPredictor(),
@@ -426,6 +435,15 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 } catch {
                     return
                 }
+            case .unsupportedRecoveryVersion:
+                recoveryLogger.record(.init(
+                    component: .daemon,
+                    event: .operationRecoveryRefused,
+                    cause: .unsupportedRecoveryVersion
+                ))
+                // An incompatible in-flight journal is retained for operator
+                // recovery. Do not poll ahead or reinterpret it as terminal.
+                return
             }
         }
     }
