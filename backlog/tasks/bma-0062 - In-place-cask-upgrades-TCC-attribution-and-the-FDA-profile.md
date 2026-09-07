@@ -1,11 +1,11 @@
 ---
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-07 19:38'
+updated_date: '2026-09-07 23:55'
 labels:
   - containment
   - docs
@@ -24,15 +24,15 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
+- [x] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
 - [x] #2 A PPPC profile scoped to our signed binaries ships with deployment documentation
 - [x] #3 The permission state is collected as a device fact and visible in the console
-- [ ] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
+- [x] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -41,6 +41,8 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 Wave 71 Lane Q: perform the installed-host TCC/FDA investigation and prepare the PPPC artifact/documentation for AC1, AC2 and AC4; AC3 remains excluded pending a future protocol seam.
 
 Wave 94: produce exact-daemon PPPC artifacts and safe privacy probes against the already pinned device-facts contract. Resolve root-only profile collection within an existing bounded privilege path before implementation; no signing-helper expansion. Root owns one signed test release, MDM PPPC delivery, TCC readback and settings-preserving cask upgrade after rebuilt stage and restored custody. Console half is on the control-plane board.
+
+Wave99: test-first greedy-aware authoritative state with independent isOutdated/isOutdatedGreedy, recovery/v2 explicit v1 refusal, state digest/v3, and policy-aware authorization and postcondition. Root owns one later test release and populated-settings live witness. No protocol cut.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -97,6 +99,16 @@ Root fixture setup installed enabled kitty@nightly, version latest, into /Applic
 Precise resume: first fix the installed executor authoritative state contract. MacOSHomebrewProcessRunner performs outdated JSON collection without greedy, while HomebrewContainmentCoordinator.operationIsAuthorized requires isOutdated for cask upgrades. A latest cask is excluded by that non-greedy collection, so passing an include policy only at process invocation is insufficient. Confirm policy admission separately and add a meaningful real prestate test for latest and self-updating casks under both policies. A new installed package needs a later authorized test release because wave 98 release authority is spent. Preserve this fixture and all evidence; no direct brew upgrade can substitute. Then obtain populated Dock/login and application setting baselines through accepted daemon receipts, restart the daemon before measurement, submit fresh include and skip operations, and require actual execution plus journal and before/after evidence. AC1 and AC4 remain unchecked. Evidence in control-plane codex/wave98-c-before.json, wave98-c-after-include.json, wave98-c-after-skip.json, wave98-c-include-journal.json, wave98-c-skip-journal.json and wave98-c-gui-actions.jsonl.
 
 Wave 98 refusal diagnosis confirmed at 19:37Z: live Owner effective-policy response for macos26 has effectiveRevision 1 and casks.admission open. The service account exact non-greedy outdated JSON query returns formulae [] and casks []. Thus policy admission is not the unresolved prerequisite; the latest fixture fails the isOutdated condition before process invocation. Evidence: control-plane codex/wave98-c-effective-policy.jsonl and wave98-c-outdated-without-greedy.json. Resume at greedy-aware authoritative cask state and its contract tests, then a later authorized installed package and the preserved live witness. Existing package release authority remains spent.
+
+Wave99 live closure, 2026-09-07. Source 3a98e67 passed the frozen complete just check (21 test-bundle summaries, 1210 tests, plus packaging) and exact-source CI34169607732, eight successful jobs. Sole test release34169906943 produced 0.3.54-wave99.3a98e67-test, floor400, package SHA256 a943d43cb5e9bcb03d0e4fdd12860f324dd7242252b6edd710a7be43c1263236. Sidecar, provenance, signature, Gatekeeper and staple passed. Installed macos26 then macos27; each daemon explicitly restarted and all six doctor checks passed. Production key step skipped. No second dispatch.
+
+macos26 fresh facts7fe8477f-7da0-4bff-a2c9-034303323cb0 collected23:44:43Z show installed uk.brewmdm.daemon-privacy and FDAgranted. Populated GUI-established baseline contains four kitty configuration settings, Dock index18/GUID1072813465 and enabled/allowed login item088D3D73-464C-42A5-A007-0BC75FFB55C2. Include operation23dda0bc-6283-491d-b876-bd6ce7245e1a succeeded, attempt1, output captured. Native PID48439 at23:47:20Z, parent restarted daemon47363, UID502, argv /opt/homebrew/Library/Homebrew/vendor/portable-ruby/current/bin/ruby -W1 --disable=gems,rubyopt /opt/homebrew/Library/Homebrew/brew.rb upgrade --cask --greedy homebrew/cask/kitty@nightly. App-directory inode918524 retained; executable SHA256 changed from3a04d176c905cdcfcf54971a2476cdf853bb4500d33f4b5b495da9fb64657e73 to a3719cba4b338c2b157eaae2c510847fa17a015a13a49ef107cea1bf9d160990. Complete configuration, Dock entry and login item remained equal. This is a real in-place upgrade under granted FDA, not a causal comparison against revoked FDA or proof for every cask.
+
+Skip operationea36bc97-1ef4-42a8-9fdf-3bafd2094ef2 terminated target-denied at23:49:37Z with accepted server result failed, no start request/receipt, no output captured. Its four-minute observer saw zero upgrade processes; config, Dock, login and complete bundle snapshot remained equal. Ordinary outdated is empty; greedy lists kitty@nightly/latest. Thus refusal is the expected skip policy negative control, not execution proof.
+
+Explicit root procedural departure under Rob's architectural authority: goal7 step7 literally asks both operations to execute without target-denied, while frozen skip semantics require denial of this greedy-only fixture. Accept the real include argv/success/populated preservation as AC1/4 proof and skip denial as the negative control. Do not weaken semantics or claim skip execution. The authorized test package precedes this lab proof; general production release remains uncommissioned. Agent-local recovery/v2 and digest/v3 do not change protocol. Nonterminal v1 journals are explicitly refused and retained; validated completed journals retain old recovery context as opaque history.
+
+Evidence in control-plane codex/wave99-cask-{before-include,after-include,after-skip}.json, wave99-cask-{include,skip}-{process.jsonl,journal.json,preservation.json}, wave99-postinstall-facts.json, wave99-package-verification.json, wave99-macos26-package-install.log, wave99-macos27-package-install.log, wave99-agent-gate-summary.json and wave99-cask-acceptance-decision.md.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -105,4 +117,6 @@ Wave 98 refusal diagnosis confirmed at 19:37Z: live Owner effective-policy respo
 Wave 71: Parked after exact signed-identity and zero-TCC-row readback; PPPC and live cask behavior remain unproven.
 
 Wave 96 supersedes the AC3 console park. The live macos26 device reached through Fleet and its actual device link showed daemon privacy Full Disk Access Granted and App Management Undetermined, together with MDM and endpoint source attribution. The judgement preceded any guest reenrolment. Evidence is control-plane codex/wave96-console-evidence.json and wave96-console-dual-source.png. AC1 and AC4 remain outside this wave: BMA-0078 carries the authorised cask-upgrade contract change, which requires the separately owned protocol cut and greedy decision. No cask-upgrade proof or protocol repin occurred.
+
+Wave99: live greedy include succeeded on macos26 with installed daemon PPPC/FDA, changed executable bytes and retained populated config/Dock/login settings. Skip correctly refused the greedy-only fixture before launch. Both lab Macs run the verified sole test package. Root explicitly reconciled the goal execution wording with the frozen skip truth table; no production release is implied.
 <!-- SECTION:FINAL_SUMMARY:END -->
