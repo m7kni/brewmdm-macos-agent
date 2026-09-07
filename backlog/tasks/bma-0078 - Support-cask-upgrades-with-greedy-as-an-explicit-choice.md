@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-07 10:49'
+updated_date: '2026-09-07 16:40'
 labels:
   - containment
   - protocol
@@ -71,6 +71,8 @@ AC2, AC3 and AC4 remain, and they are the real work:
   AC4. BMA-0062 AC1 and AC4 still have to prove settings survive an in-place upgrade with Full Disk Access granted. The contract permitting a cask upgrade is not authority to ship one: if that proof fails the gate returns and the batch document is superseded rather than amended.
 
 Wave97 AC2 is proved by the mirror publication service own test in control-plane internal/mirrorassignment/cask_refusal_test.go: a valid formula reaches the publication transaction, while a cask mirror configuration returns ErrInvalidInput with zero transaction entries and unchanged state. It does not use the operation decoder. This proves atomic configuration admission; no end-to-end offline operation execution path exists, and BMC-0009.03 retains that separate implementation boundary. AC3 now passes caskUpgradePolicy through the journal, adapter, coordinator and process boundary: include-self-updating adds --greedy, skip-self-updating does not, and absent policy fails closed. Compatibility implementations that cannot carry policy also fail closed. Focused containment checks passed80 tests; complete root just check exited0 and CodeRabbit found zero findings. Evidence: control-plane codex/wave97-lane-d-evidence.md and wave97-agent-just-check-confirmed.log. No live cask operation, release or new agent installation occurred. AC4 remains unchecked: resume with BMA-0062 AC1/AC4 settings preservation under Full Disk Access before any release can offer this path. Target-only cask planning retains the existing post-state containment check and does not establish dependency-free cask execution.
+
+Wave 98 note, main 2026-09-07: AC4 stays parked behind BMA-0062 AC1/AC4, which wave 98 now commissions with test release 0.3.53-wave98.a6fe293. The control plane has no caskUpgradePolicy anywhere yet; that server half is wave 98 control-plane work and is what makes the live witness possible.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

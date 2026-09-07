@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-06 20:36'
+updated_date: '2026-09-07 16:40'
 labels:
   - containment
   - docs
@@ -87,6 +87,8 @@ Route proof: dashboard -> Fleet sidebar -> /fleet -> macos26 device link -> /fle
 Evidence: codex/wave96-console-evidence.json lists SHA-256 and capture times for wave96-console-dashboard.png, fleet-nav.png, fleet-list.png, device.png, dual-source.png and uncorrelated.png. No existing enrolment was changed before capture. Custody remains exactly 3d35f4a7-a491-4387-bc6d-c5ae89e14732 with its certificate, original topic and zero onboarding sessions. Fresh DeviceInformation a1596411-910e-4a13-b724-aa76e798e1fb produced APNs delivered at 20:02:52.960516845Z, sent 20:02:53.203791Z, Acknowledged 20:02:53.437792Z on attempt 1. Both agent last_seen_at values were current at 20:02:35Z.
 
 AC3 is satisfied by the collected device fact and live console rendering. AC1 and AC4 remain reserved for BMA-0078 and the main-owned protocol cut; neither VM bootstrap token nor cask upgrade is retried in this wave.
+
+Wave 98 commissioned by Rob 2026-09-07 for AC1 and AC4. Main dispatched the standing-authorised test release 0.3.53-wave98.a6fe293 (run 34143775973, floor 400) from the head that carries the explicit cask upgrade policy. Prerequisite found on main: the control plane never emits caskUpgradePolicy, so the wave lands that first (persisted per operation through the BMC-0186 migration ledger, Owner API and console) before any live cask operation. The witness is on macos26, which already holds the PPPC profile with effective Full Disk Access: a manually installed fixture cask with a defaults domain, a Dock entry and a login item recorded before; an agent-delivered homebrew-upgrade with include-self-updating that the containment journal shows as brew upgrade --cask --greedy; the same settings read back identical after; and a skip-self-updating control on the same cask that leaves it untouched. Cask INSTALL stays refused, so the fixture is installed by the root over ssh and that is recorded as fixture setup, not executor proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
