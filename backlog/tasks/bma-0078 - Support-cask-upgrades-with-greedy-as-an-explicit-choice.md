@@ -4,7 +4,7 @@ title: 'Support cask upgrades, with greedy as an explicit choice'
 status: To Do
 assignee: []
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-06 19:52'
+updated_date: '2026-09-07 08:57'
 labels:
   - containment
   - protocol
@@ -29,7 +29,7 @@ Change surface, counted 2026-09-06: both allOf clauses in operation.v1.schema.js
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operation contract permits upgrade for cask targets, with a batch document recording why the settings-loss gate was lifted
+- [x] #1 The operation contract permits upgrade for cask targets, with a batch document recording why the settings-loss gate was lifted
 - [ ] #2 The offline mirror still refuses casks atomically, proven by its own test rather than by the schema
 - [ ] #3 The containment executor gains a cask upgrade path and greedy is an explicit choice, not a silent default
 - [ ] #4 BMA-0062 AC1 and AC4 prove settings survive an in-place upgrade before the gate is lifted in a release
@@ -40,3 +40,26 @@ Change surface, counted 2026-09-06: both allOf clauses in operation.v1.schema.js
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Main thread 2026-09-07 cut the contract half. Rob authorised the cut on 2026-09-07; the freeze is brewmdm-protocol/docs/protocol-batch-2026-09-07-cask-upgrade-and-swift-null-encoding.md and the revision is 0cd98ba.
+
+AC1 is closed. Both allOf clauses in operation.v1.schema.json now permit upgrade as well as uninstall for a cask target, and the batch document records why the settings-loss gate was lifted and what remains unproved.
+
+Cask install stays refused, which the task did not ask about either way. The settings-loss reason was always an upgrade concern; install is refused because the product does not manage cask acquisition, which is a separate product decision and is out of this batch. Say so rather than letting it read as an oversight.
+
+The greedy choice landed as a wire member rather than a local default:
+  caskUpgradePolicy: enum ["skip-self-updating", "include-self-updating"]
+required exactly when operation is upgrade and target.kind is cask, forbidden everywhere else, with no default. skip-self-updating is brew upgrade --cask; include-self-updating adds --greedy. The contract therefore cannot express a silent default, which is the point: no consumer can acquire one by accident. It sits inside the offer digest preimage, because two offers differing only in it are different instructions to the endpoint, and a Go, Swift and TypeScript test each prove the two digests differ.
+
+Enforcement is in all three strict decoders. Each extends its exact-key set when the record is a cask upgrade, so required-when and forbidden-otherwise are one check rather than two. Five invalid vectors cover both halves plus the closed vocabulary and the still-refused install, and all three languages consume them.
+
+Consumers repinned in the documented order: agent-core v0.1.7 (7cf7ecb), control-plane ae359b2, macos-agent 6b1b0b7. Every gate and exact-head CI passed.
+
+AC2, AC3 and AC4 remain, and they are the real work:
+  AC2. The offline mirror refusal must stop resting on the operation schema. homebrew-mirror-configuration:v1 pins packageKind to the constant formula and has no cask mode, so it is unaffected by the lift, but nothing tests that a cask request through the mirror path is refused atomically now that the schema no longer refuses it upstream.
+  AC3. HomebrewContainmentScheduledInvocation maps casks to uninstall only and has no upgrade branch at all. The executor path is new code in this repo, and it must read caskUpgradePolicy rather than defaulting.
+  AC4. BMA-0062 AC1 and AC4 still have to prove settings survive an in-place upgrade with Full Disk Access granted. The contract permitting a cask upgrade is not authority to ship one: if that proof fails the gate returns and the batch document is superseded rather than amended.
+<!-- SECTION:NOTES:END -->

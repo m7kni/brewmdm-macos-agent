@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-06 13:53'
+updated_date: '2026-09-07 08:57'
 labels: []
 dependencies: []
 references:
@@ -23,8 +24,8 @@ Wave94 found that the pinned Swift Codable encoder omits nil profile metadata wh
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Generated Swift encoding emits explicit JSON null for nullable configuration profile fields while preserving absent versus empty configurationProfiles.
-- [ ] #2 The next authorized protocol and core releases carry the correction and both products pass their pin contracts.
+- [x] #1 Generated Swift encoding emits explicit JSON null for nullable configuration profile fields while preserving absent versus empty configurationProfiles.
+- [x] #2 The next authorized protocol and core releases carry the correction and both products pass their pin contracts.
 - [ ] #3 The agent workaround is removed only after a regression proves strict device-facts round-trip compatibility.
 <!-- AC:END -->
 
@@ -33,3 +34,20 @@ Wave94 found that the pinned Swift Codable encoder omits nil profile metadata wh
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Main thread 2026-09-07 cut the protocol correction Rob authorised, and widened its scope with a reason.
+
+Protocol 0cd98ba changes scripts/generate-device-inventory.mjs so the generated Swift emits an explicit encode(to:) rather than relying on the synthesised encoder, which omits a nil optional instead of writing null. AC1 and AC2 are closed: the generated encoding emits null for the required-and-nullable members, absent versus empty configurationProfiles is preserved by encodeIfPresent, and agent-core v0.1.7 (7cf7ecb) plus this repo's repin (6b1b0b7) both pass their pin contracts.
+
+Scope was widened deliberately. This task names configuration profiles because that is where wave 94 saw the rejection, but go/protocol/device_inventory.go uses exactObject for hardware, runtime and security too, so every required-and-nullable member in those structures had the identical latent defect. Shipping a fix that left three sibling structures broken, in a cut that repins four repositories, was not defensible. The correction now covers ConfigurationProfileV1, DeviceHardwareV1, DeviceRuntimeV1, DeviceSecurityV1 and HomebrewFormulaIdentityV1. DeviceFactsV1.configurationProfiles and DeviceSecurityV1.daemonPrivacyGrants are genuinely optional and keep being omitted, so absent and null stay distinct; the generator uses encodeIfPresent for exactly those two.
+
+Red before green, captured with the generated encode forced back to encodeIfPresent for one member:
+  XCTAssertTrue failed - configurationProfiles.displayName
+  XCTAssertEqual failed: threw error "invalidRecord"
+The second line is the wave 94 rejection reproduced from a fixture.
+
+AC3 stays unchecked and is this repo's work. Sources/BrewMDMReportingTransport/DeviceFactsReportClient.swift still re-materialises the three profile members by hand through JSONSerialization in DeviceFactsWireEncoder. Removing it needs a wire regression that encodes a real DeviceFactsV1 with nil members through the shipping path and proves the control plane's strict decoder accepts it. Until that exists the workaround is harmless duplication, and removing it on the strength of the protocol test alone would be exactly the false pass the operating model warns about: the protocol test exercises the protocol package, not this product's transport.
+<!-- SECTION:NOTES:END -->
