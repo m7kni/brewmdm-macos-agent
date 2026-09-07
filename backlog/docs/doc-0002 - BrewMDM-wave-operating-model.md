@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-06 12:23'
+updated_date: '2026-09-07 21:10'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `fca5a61`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `aec17fd`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -646,24 +646,30 @@ Naming these is the highest-value thing any goal does. Every one has already bit
   `git ls-tree -r --name-only <third parent>`) before believing a stash is empty or safe to discard.
   **Anything a wave parks and a later wave must integrate belongs on a pushed branch, not a stash** —
   a stash is one reflog expiry from gone and lives on one machine.
-- **There is no migration runner, so any schema change forces a full stage drop-and-recreate.**
-  `internal/schema/apply.go` concatenates every `db/schema` fragment, hashes it, and refuses an
-  existing database whose recorded digest differs — `ErrSchemaMismatch`, "drop and recreate the
-  BrewMDM database". There is no incremental path and the numbered prefixes are concatenation order,
-  not versions (gaps are harmless; ordering is numeric prefix with a lexicographic tiebreak, so even
-  a duplicate prefix is deterministic). **Before planning any deploy, compare
-  `db/schema/schema.sha256` on `main` against `SELECT digest FROM brewmdm_schema_state` on the
-  target.** If they differ, that deploy destroys every endpoint row, every enrolment claim, the Owner
-  user and credential, and the whole audit log — so sequence it against the agent lifecycle work
-  rather than discovering it mid-run. Dropping and reloading stage is standing-authorised; doing it
-  without noticing you were going to is what costs a wave.
-  **The corollary is the half wave 75 missed: when the digests MATCH, the deploy carries no
-  drop and no schema data loss.** It is still an ordinary deploy — reconcile it, then run
-  `just verify stage` and re-check the endpoint rows, because plenty else can fail. What it
-  cannot do is destroy the enrolments. Wave 75 integrated a large control-plane slice, correctly
-  recorded that existing stage health did not prove the new source was deployed, and then left it
-  undeployed — so six tasks stayed unprovable. Check the digests before deciding *either* way:
-  "a deploy is destructive" is true only when they differ.
+- **A forward-migration ledger exists, so a schema change no longer forces a stage drop.**
+  `internal/schema/apply.go` still concatenates every `db/schema` fragment and hashes it, and the
+  whole-schema digest in `brewmdm_schema_state` is still the identity guard. What changed is what
+  happens when the recorded digest differs from `db/schema/schema.sha256`: `Apply` walks the
+  immutable chain in `db/migrations` from the recorded digest to the source digest, applies each
+  step transactionally, and records it in `brewmdm_schema_migrations`. A database at an **unknown**
+  digest, a gap or fork in the chain, or an altered prior step is still refused.
+  **A lane carrying a schema change writes a `db/migrations/NNN_*.sql` step** with its
+  `from-digest`/`to-digest` header and the gzipped prior-shape snapshot under
+  `db/migrations/snapshots/`, and never plans a drop. `db/schema` numbered prefixes remain
+  concatenation order, not versions (gaps are harmless; ordering is numeric prefix with a
+  lexicographic tiebreak, so even a duplicate prefix is deterministic). The `db/migrations` ids are
+  the versions, and they are append-only and immutable once pushed.
+  **Before planning any deploy, still compare `db/schema/schema.sha256` on `main` against
+  `SELECT digest FROM brewmdm_schema_state` on the target** — but a difference now names the steps
+  that will run, not the data that will be lost. When the digests MATCH the deploy carries no schema
+  change at all. It is still an ordinary deploy — reconcile it, run `just verify stage` and re-check
+  the endpoint rows, because plenty else can fail. Wave 75 integrated a large control-plane slice,
+  correctly recorded that existing stage health did not prove the new source was deployed, and then
+  left it undeployed — so six tasks stayed unprovable. Check the digests before deciding *either*
+  way.
+  **Standing authorisation to drop and reload stage is NOT withdrawn.** It is simply no longer what a
+  schema change means. Reach for it only when the chain genuinely cannot carry the database forward,
+  and say in the report why it could not.
 - **A release-signing failure names the stage it stopped at, not the thing that is broken.** Every
   release makes **eleven** baseline network calls to Apple's secure timestamp server, plus whatever
   the bounded retries add — two bundle signings in
@@ -879,9 +885,11 @@ is terminal — `main.swift:246` sets `.failedClosed` and returns, so nothing re
 on 200 responses for six minutes and changed nothing; `sudo launchctl kickstart -k
 system/uk.brewmdm.daemon` bound the socket within 45 seconds.
 
-Deploying a schema-bearing commit means dropping the database and re-enrolling both VMs. It is
-the assistant's job, not a lane's, and takes about 40 minutes. **A full drop and load is standing
-authorised — do it and report it; never ask, and never flag it as a risk.**
+Deploying a schema-bearing commit is an ordinary deploy: the new image walks its migration steps at
+startup, keeps custody and both enrolments, and costs no re-enrolment. Verify the ledger and the
+retained identities afterwards instead of budgeting forty minutes for a rebuild. **A full drop and
+load remains standing authorised — do it and report it; never ask, and never flag it as a risk — but
+it is no longer what a schema change means.**
 
 ### A custody-bearing stage rebuild (Rob, 2026-09-06)
 
@@ -897,8 +905,9 @@ peekaboo (the corrected GUI bullet above). For stage, the OpenBao escrow at
 loads the same certificate and topic IS the verification the custody runbook asks for; the
 environments runbook and `docs/mdm-push-custody.md` say so. **Every goal and every report names the
 rebuild and the MDM re-enrolment as a line item**, because each one costs a real device enrolment
-and Rob asked to be reminded of that on main every time. A forward-migration ledger that makes this
-unnecessary is v1 work on the control-plane board, not something a wave improvises with a table copy.
+and Rob asked to be reminded of that on main every time. **Wave 98 landed the forward-migration
+ledger, so this whole procedure is now the exception rather than the schema-change route** — it
+applies to a deliberate rebuild, not to carrying a schema change to stage.
 
 **STOP THE CONTROL PLANE BEFORE YOU DROP, or the drop silently undoes itself — 2026-08-24.** The
 running container reconnects to the recreated database and re-applies *its own* schema within
@@ -1045,9 +1054,12 @@ rather than from a binding that points at dropped rows.
   are stored as `jsonb`, so there are no per-platform columns. A lane planning off the old wording
   budgets for building something already built. The enrolment half of the old claim stands: the
   enrolment schemas carry no facts.
-- Schema is applied **whole**, compared against a digest — there is no incremental migration, so a
-  changed file reapplies everything. Migration numbers are an append-only registry: pre-assign them in
-  the goal, and a lane wanting a different one stops and says so.
+- Schema is applied **whole** on an empty database and compared against a digest; an existing
+  database at a known prior digest is walked forward through the immutable `db/migrations` chain
+  instead. A changed `db/schema` file therefore needs a matching migration step. `db/schema` numbers
+  are an append-only registry for concatenation order: pre-assign them in the goal, and a lane
+  wanting a different one stops and says so. The same holds for `db/migrations` ids, which are
+  additionally immutable once pushed.
 - **Owner API header contracts**, each of which returns a bare 400 or 401 with no explanation: every
   owner route needs a double-submit `X-CSRF-Token` equal to the `__Host-brewmdm-csrf` cookie
   **including on GET**; the enrolment claim *list* route rejects any request carrying a
