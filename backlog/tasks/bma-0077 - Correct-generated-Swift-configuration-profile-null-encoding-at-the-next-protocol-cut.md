@@ -3,10 +3,11 @@ id: BMA-0077
 title: >-
   Correct generated Swift configuration-profile null encoding at the next
   protocol cut
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@codex'
 created_date: '2026-09-06 13:53'
-updated_date: '2026-09-07 08:57'
+updated_date: '2026-09-07 10:49'
 labels: []
 dependencies: []
 references:
@@ -26,14 +27,20 @@ Wave94 found that the pinned Swift Codable encoder omits nil profile metadata wh
 <!-- AC:BEGIN -->
 - [x] #1 Generated Swift encoding emits explicit JSON null for nullable configuration profile fields while preserving absent versus empty configurationProfiles.
 - [x] #2 The next authorized protocol and core releases carry the correction and both products pass their pin contracts.
-- [ ] #3 The agent workaround is removed only after a regression proves strict device-facts round-trip compatibility.
+- [x] #3 The agent workaround is removed only after a regression proves strict device-facts round-trip compatibility.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 just check
-- [ ] #2 just --fmt --check
+- [x] #1 just check
+- [x] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 97 lane E: shipping-path Swift wire regression with nil members and strict Go decoder proof, retain discriminating red/green, then remove redundant null rematerialization.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -50,4 +57,12 @@ Red before green, captured with the generated encode forced back to encodeIfPres
 The second line is the wave 94 rejection reproduced from a fixture.
 
 AC3 stays unchecked and is this repo's work. Sources/BrewMDMReportingTransport/DeviceFactsReportClient.swift still re-materialises the three profile members by hand through JSONSerialization in DeviceFactsWireEncoder. Removing it needs a wire regression that encodes a real DeviceFactsV1 with nil members through the shipping path and proves the control plane's strict decoder accepts it. Until that exists the workaround is harmless duplication, and removing it on the strength of the protocol test alone would be exactly the false pass the operating model warns about: the protocol test exercises the protocol package, not this product's transport.
+
+Wave97 AC3 is proved through the actual DeviceFactsReportClient transport. With the pre-cut generated Swift contract in isolated retained worktrees, the nil-member regression fails with invalidFacts before send. The current protocol/core pins emit a 770-byte payload, SHA256 5e0177b8fd3afe2d0a15b60d6a3450aa77118e6c7e92ce6eba7e7931ede3928a, accepted by the pinned control-plane strict Go decoder. DeviceFactsWireEncoder now uses JSONEncoder directly with the existing size bound and decode-before-send check. This is shipping-path source and cross-language byte proof, not a live device or deployed-agent proof. Canonical pins are unchanged. Evidence: control-plane codex/wave97-lane-e-evidence.md and wave97-root-swift-wire-go-decoder.log. Root complete just check exited0, including formatting, tests, release build, variant and packaging checks; CodeRabbit completed with zero findings. An unchanged shutdown timing test failed once, passed unchanged in isolation, then passed in this full rerun; no unrelated test was changed. Exact-head CI follows this source commit.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave97 AC3 is proved through the actual DeviceFactsReportClient transport. With the pre-cut generated Swift contract in isolated retained worktrees, the nil-member regression fails with invalidFacts before send. The current protocol/core pins emit a 770-byte payload, SHA256 5e0177b8fd3afe2d0a15b60d6a3450aa77118e6c7e92ce6eba7e7931ede3928a, accepted by the pinned control-plane strict Go decoder. DeviceFactsWireEncoder now uses JSONEncoder directly with the existing size bound and decode-before-send check. This is shipping-path source and cross-language byte proof, not a live device or deployed-agent proof. Canonical pins are unchanged. Evidence: control-plane codex/wave97-lane-e-evidence.md and wave97-root-swift-wire-go-decoder.log. Root complete just check exited0, including formatting, tests, release build, variant and packaging checks; CodeRabbit completed with zero findings. An unchanged shutdown timing test failed once, passed unchanged in isolation, then passed in this full rerun; no unrelated test was changed. Exact-head CI follows this source commit.
+<!-- SECTION:FINAL_SUMMARY:END -->

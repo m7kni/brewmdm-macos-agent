@@ -43,6 +43,7 @@ package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
     package let canonicalOfferDigest: Data
     package let operation: HomebrewContainmentOperation
     package let target: HomebrewPackageReferenceV1
+    package let caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
     package let targetBinding: HomebrewContainmentRemoteTargetBinding
     package let policyIdentity: HomebrewContainmentRemotePolicyIdentity
 
@@ -52,6 +53,7 @@ package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
         canonicalOfferDigest: Data,
         operation: HomebrewContainmentOperation,
         target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1? = nil,
         targetBinding: HomebrewContainmentRemoteTargetBinding,
         policyIdentity: HomebrewContainmentRemotePolicyIdentity
     ) {
@@ -60,6 +62,7 @@ package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
         self.canonicalOfferDigest = canonicalOfferDigest
         self.operation = operation
         self.target = target
+        self.caskUpgradePolicy = caskUpgradePolicy
         self.targetBinding = targetBinding
         self.policyIdentity = policyIdentity
     }

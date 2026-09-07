@@ -69,23 +69,7 @@ public struct DeviceFactsReportClient: Sendable {
 
 private enum DeviceFactsWireEncoder {
   static func encode(_ facts: DeviceFactsV1) throws -> Data {
-    let encoded = try JSONEncoder().encode(facts)
-    guard var root = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-      throw DeviceFactsReportError.invalidFacts
-    }
-    if let profiles = facts.configurationProfiles {
-      root["configurationProfiles"] = profiles.map { profile in
-        [
-          "identifier": profile.identifier,
-          "uuid": profile.uuid,
-          "displayName": profile.displayName ?? NSNull(),
-          "organization": profile.organization ?? NSNull(),
-          "installedAt": profile.installedAt ?? NSNull(),
-          "scope": profile.scope.rawValue,
-        ] as [String: Any]
-      }
-    }
-    let body = try JSONSerialization.data(withJSONObject: root)
+    let body = try JSONEncoder().encode(facts)
     guard body.count <= Int(DeviceFactsLimitsV1.outerIngressBytes) else {
       throw DeviceFactsReportError.invalidFacts
     }

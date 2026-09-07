@@ -135,9 +135,15 @@ struct HomebrewProcessSpecification: Sendable {
 
     init(
         operation: HomebrewPolicyOperationV1,
-        target: HomebrewPackageReferenceV1
+        target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1? = nil
     ) throws {
         try Self.validate(target)
+        if caskUpgradePolicy != nil,
+           operation != .upgrade || target.kind != .cask
+        {
+            throw HomebrewMutationProcessError.unsupportedOperation
+        }
         switch operation {
         case .install:
             guard target.kind == .formula else {
@@ -148,10 +154,19 @@ struct HomebrewProcessSpecification: Sendable {
             let kindArgument = target.kind == .formula ? "--formula" : "--cask"
             arguments = ["uninstall", kindArgument, target.identity]
         case .upgrade:
-            guard target.kind == .formula else {
-                throw HomebrewMutationProcessError.unsupportedOperation
+            if target.kind == .cask {
+                guard let caskUpgradePolicy else {
+                    throw HomebrewMutationProcessError.unsupportedOperation
+                }
+                var caskArguments = ["upgrade", "--cask"]
+                if caskUpgradePolicy == .includeSelfUpdating {
+                    caskArguments.append("--greedy")
+                }
+                caskArguments.append(target.identity)
+                arguments = caskArguments
+            } else {
+                arguments = ["upgrade", "--formula", "--force-bottle", target.identity]
             }
-            arguments = ["upgrade", "--formula", "--force-bottle", target.identity]
         case .tapAdd:
             throw HomebrewMutationProcessError.unsupportedOperation
         }
@@ -937,10 +952,23 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
     ) async throws {
+        try await execute(
+            operation: operation,
+            target: target,
+            caskUpgradePolicy: nil
+        )
+    }
+
+    package func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
+    ) async throws {
         _ = try await runner.execute(
             specification: HomebrewProcessSpecification(
                 operation: operation,
-                target: target
+                target: target,
+                caskUpgradePolicy: caskUpgradePolicy
             )
         )
     }
@@ -949,7 +977,12 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
     operation: HomebrewPolicyOperationV1,
     target: HomebrewPackageReferenceV1
   ) async -> HomebrewOperationOutputCapture {
-    await executeCapturing(operation: operation, target: target, secretContext: .empty)
+    await executeCapturing(
+      operation: operation,
+      target: target,
+      caskUpgradePolicy: nil,
+      secretContext: .empty
+    )
   }
 
   package func executeCapturing(
@@ -957,9 +990,40 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
     target: HomebrewPackageReferenceV1,
     secretContext: HomebrewEndpointSecretContext
   ) async -> HomebrewOperationOutputCapture {
+    await executeCapturing(
+      operation: operation,
+      target: target,
+      caskUpgradePolicy: nil,
+      secretContext: secretContext
+    )
+  }
+
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
+  ) async -> HomebrewOperationOutputCapture {
+    await executeCapturing(
+      operation: operation,
+      target: target,
+      caskUpgradePolicy: caskUpgradePolicy,
+      secretContext: .empty
+    )
+  }
+
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
+    secretContext: HomebrewEndpointSecretContext
+  ) async -> HomebrewOperationOutputCapture {
     let specification: HomebrewProcessSpecification
     do {
-      specification = try HomebrewProcessSpecification(operation: operation, target: target)
+      specification = try HomebrewProcessSpecification(
+        operation: operation,
+        target: target,
+        caskUpgradePolicy: caskUpgradePolicy
+      )
       let context = try CurrentMacOSHost.context()
       try MacOSHostSupport.validate(
         effectiveUserID: context.effectiveUserID,
@@ -1094,9 +1158,17 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
                 target: target
             )
         case .upgrade:
-            // Cask upgrade is outside the fixed formula-only command vocabulary.
-            guard target.kind == .formula else {
-                throw HomebrewMutationProcessError.unsupportedOperation
+            // Casks may affect dependencies, but this product has no typed,
+            // execution-binding cask dependency query. Keep the plan
+            // target-only rather than inventing one; the coordinator evaluates
+            // every post-state change outside that plan as admitted divergence
+            // or a containment breach, never as contained execution.
+            if target.kind == .cask {
+                return HomebrewDependencyPlanV2(
+                    operation: operation,
+                    target: target,
+                    references: try canonicalizeHomebrewPackageReferencesV1([target])
+                )
             }
             let output = try await runner.execute(
                 specification: HomebrewProcessSpecification(dependencyPlanFor: target)

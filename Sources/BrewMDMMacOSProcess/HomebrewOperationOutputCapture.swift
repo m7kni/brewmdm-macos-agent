@@ -147,9 +147,46 @@ package protocol HomebrewFixedOperationOutputCapturing: HomebrewFixedOperationEx
     target: HomebrewPackageReferenceV1,
     secretContext: HomebrewEndpointSecretContext
   ) async -> HomebrewOperationOutputCapture
+  func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
+    secretContext: HomebrewEndpointSecretContext
+  ) async -> HomebrewOperationOutputCapture
 }
 
 extension HomebrewFixedOperationOutputCapturing {
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
+    secretContext: HomebrewEndpointSecretContext
+  ) async -> HomebrewOperationOutputCapture {
+    guard caskUpgradePolicy == nil else {
+      return HomebrewOperationOutputCapture(
+        summary: OperationOutputSummaryV1(
+          stdoutCategories: [], stderrCategories: [], termination: "io-failed"
+        ),
+        truncated: false,
+        succeeded: false
+      )
+    }
+    guard !(operation == .upgrade && target.kind == .cask) else {
+      return HomebrewOperationOutputCapture(
+        summary: OperationOutputSummaryV1(
+          stdoutCategories: [], stderrCategories: [], termination: "io-failed"
+        ),
+        truncated: false,
+        succeeded: false
+      )
+    }
+    return await executeCapturing(
+      operation: operation,
+      target: target,
+      secretContext: secretContext
+    )
+  }
+
   package func executeCapturing(
     operation: HomebrewPolicyOperationV1,
     target: HomebrewPackageReferenceV1,

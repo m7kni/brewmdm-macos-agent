@@ -81,8 +81,32 @@ struct HomebrewMutationProcessBoundaryTests {
         ])
     }
 
-    @Test("cask upgrade fails before a mutation process is launched")
-    func caskUpgradeFailsBeforeMutation() async {
+    @Test(arguments: [
+        (HomebrewCaskUpgradePolicyV1.skipSelfUpdating, [
+            "upgrade", "--cask", "homebrew/cask/firefox",
+        ]),
+        (HomebrewCaskUpgradePolicyV1.includeSelfUpdating, [
+            "upgrade", "--cask", "--greedy", "homebrew/cask/firefox",
+        ]),
+    ])
+    func caskUpgradeUsesOnlyTheExplicitPolicy(
+        policy: HomebrewCaskUpgradePolicyV1,
+        arguments: [String]
+    ) throws {
+        let specification = try HomebrewProcessSpecification(
+            operation: .upgrade,
+            target: HomebrewPackageReferenceV1(
+                kind: .cask,
+                identity: "homebrew/cask/firefox"
+            ),
+            caskUpgradePolicy: policy
+        )
+
+        #expect(specification.arguments == arguments)
+    }
+
+    @Test("cask upgrade without an explicit policy fails before a mutation process is launched")
+    func caskUpgradeWithoutPolicyFailsBeforeMutation() async {
         let process = RecordingMutationProcessExecutor()
         let executor = MacOSHomebrewFixedOperationExecutor(processExecutor: process)
 
@@ -126,6 +150,25 @@ struct HomebrewMutationProcessBoundaryTests {
 
         #expect(await process.arguments == [
             ["uninstall", "--cask", "homebrew/cask/firefox"],
+        ])
+    }
+
+    @Test("the production adapter forwards the explicit cask upgrade policy")
+    func fixedExecutorForwardsCaskUpgradePolicy() async throws {
+        let process = RecordingMutationProcessExecutor()
+        let executor = MacOSHomebrewFixedOperationExecutor(runner: packageRunner(process))
+
+        try await executor.execute(
+            operation: .upgrade,
+            target: HomebrewPackageReferenceV1(
+                kind: .cask,
+                identity: "homebrew/cask/firefox"
+            ),
+            caskUpgradePolicy: .includeSelfUpdating
+        )
+
+        #expect(await process.arguments == [
+            ["upgrade", "--cask", "--greedy", "homebrew/cask/firefox"],
         ])
     }
 
@@ -409,8 +452,8 @@ struct HomebrewMutationProcessBoundaryTests {
         #expect(await process.arguments.isEmpty)
     }
 
-    @Test("cask upgrade is unsupported before a dependency query")
-    func caskUpgradePredictionFailsBeforeDependencyQuery() async {
+    @Test("cask upgrade prediction is target-only and executes no dependency query")
+    func caskUpgradePredictionIsTargetOnly() async throws {
         let process = RecordingMutationProcessExecutor()
         let predictor = MacOSHomebrewDependencyPlanPredictor(processExecutor: process)
         let target = HomebrewPackageReferenceV1(
@@ -418,9 +461,13 @@ struct HomebrewMutationProcessBoundaryTests {
             identity: "homebrew/cask/firefox"
         )
 
-        await #expect(throws: HomebrewMutationProcessError.unsupportedOperation) {
-            try await predictor.predict(operation: .upgrade, target: target)
-        }
+        let plan = try await predictor.predict(operation: .upgrade, target: target)
+
+        #expect(plan == HomebrewDependencyPlanV2(
+            operation: .upgrade,
+            target: target,
+            references: [target]
+        ))
         #expect(await process.arguments.isEmpty)
     }
 

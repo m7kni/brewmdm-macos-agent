@@ -1733,6 +1733,7 @@ package final class HomebrewRemoteOperationJournalCommitter:
             canonicalOfferDigest: try digestData(offer.offerDigest),
             operation: operation,
             target: offer.target,
+            caskUpgradePolicy: offer.caskUpgradePolicy,
             targetBinding: HomebrewContainmentRemoteTargetBinding(
                 endpointID: offer.targetBinding.endpointId,
                 deviceKeyID: offer.targetBinding.deviceKeyId,

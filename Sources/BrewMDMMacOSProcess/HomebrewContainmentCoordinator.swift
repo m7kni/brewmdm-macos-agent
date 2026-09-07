@@ -306,6 +306,29 @@ package protocol HomebrewFixedOperationExecuting: Sendable {
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
     ) async throws
+    func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
+    ) async throws
+}
+
+extension HomebrewFixedOperationExecuting {
+    package func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
+    ) async throws {
+        guard caskUpgradePolicy == nil else {
+            // A legacy implementation cannot safely receive a cask policy:
+            // delegating here would silently discard the wire instruction.
+            throw HomebrewMutationProcessError.unsupportedOperation
+        }
+        guard !(operation == .upgrade && target.kind == .cask) else {
+            throw HomebrewMutationProcessError.unsupportedOperation
+        }
+        try await execute(operation: operation, target: target)
+    }
 }
 
 package protocol HomebrewEndpointSecretProviding: Sendable {
@@ -734,6 +757,7 @@ package actor HomebrewContainmentCoordinator:
             executionID: executionID,
             operation: requestedOperation,
             target: target,
+            caskUpgradePolicy: nil,
             scheduledReconciliation: false
         )
     }
@@ -747,6 +771,7 @@ package actor HomebrewContainmentCoordinator:
             executionID: executionID,
             operation: requestedOperation,
             target: target,
+            caskUpgradePolicy: nil,
             scheduledReconciliation: true
         )
     }
@@ -770,6 +795,7 @@ package actor HomebrewContainmentCoordinator:
             executionID: remoteOperation.operationID,
             operation: remoteOperation.operation,
             target: remoteOperation.target,
+            caskUpgradePolicy: remoteOperation.caskUpgradePolicy,
             scheduledReconciliation: false
         )
     }
@@ -863,6 +889,7 @@ package actor HomebrewContainmentCoordinator:
         executionID: UUID,
         operation requestedOperation: HomebrewContainmentOperation,
         target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
         scheduledReconciliation: Bool
     ) async throws -> HomebrewContainmentExecutionResult {
         guard !isOperationInProgress else {
@@ -916,13 +943,24 @@ package actor HomebrewContainmentCoordinator:
             target: target,
             references: targetOnlyReferences
         )
-        guard operationIsAuthorized(
-            requestedOperation,
-            target: target,
-            policy: policy,
-            state: preState,
-            scheduledReconciliation: scheduledReconciliation
-        ) else {
+        let authorized: Bool
+        if scheduledReconciliation {
+            authorized = scheduledOperationIsAuthorized(
+                requestedOperation,
+                target: target,
+                policy: policy,
+                state: preState
+            )
+        } else {
+            authorized = operationIsAuthorized(
+                requestedOperation,
+                target: target,
+                caskUpgradePolicy: caskUpgradePolicy,
+                policy: policy,
+                state: preState
+            )
+        }
+        guard authorized else {
             return try await record(
                 outcome: .targetDenied,
                 executionID: executionID,
@@ -1363,13 +1401,18 @@ package actor HomebrewContainmentCoordinator:
             let capture = await captureExecutor.executeCapturing(
                 operation: operation,
                 target: target,
+                caskUpgradePolicy: caskUpgradePolicy,
                 secretContext: secretContext
             )
             activeRemoteOutputCapture = capture
             executionSucceeded = capture.succeeded
         } else {
         do {
-            try await executor.execute(operation: operation, target: target)
+            try await executor.execute(
+                operation: operation,
+                target: target,
+                caskUpgradePolicy: caskUpgradePolicy
+            )
             executionSucceeded = true
         } catch {
             executionSucceeded = false
@@ -1553,20 +1596,29 @@ package actor HomebrewContainmentCoordinator:
     private func operationIsAuthorized(
         _ operation: HomebrewContainmentOperation,
         target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
         policy: PolicyEnforcementContext,
-        state: HomebrewAuthoritativePackageState,
-        scheduledReconciliation: Bool
+        state: HomebrewAuthoritativePackageState
     ) -> Bool {
-        guard scheduledReconciliation else {
-            guard admission(for: target, using: policy) == .admitted else {
-                return false
-            }
-            if operation == .upgrade {
-                return target.kind == .formula
-                    && state.entries.first(where: { $0.reference == target })?.isOutdated == true
-            }
-            return true
+        guard admission(for: target, using: policy) == .admitted else {
+            return false
         }
+        if operation == .upgrade {
+            let isOutdated = state.entries.first(where: { $0.reference == target })?.isOutdated == true
+            if target.kind == .cask {
+                return caskUpgradePolicy != nil && isOutdated
+            }
+            return isOutdated
+        }
+        return true
+    }
+
+    private func scheduledOperationIsAuthorized(
+        _ operation: HomebrewContainmentOperation,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext,
+        state: HomebrewAuthoritativePackageState
+    ) -> Bool {
         let formulae = state.entries.compactMap {
             $0.reference.kind == .formula ? $0.reference.identity : nil
         }
@@ -1604,12 +1656,11 @@ package actor HomebrewContainmentCoordinator:
         scheduledReconciliation: Bool
     ) -> Bool {
         if scheduledReconciliation {
-            guard operationIsAuthorized(
+            guard scheduledOperationIsAuthorized(
                 requestedOperation,
                 target: plan.target,
                 policy: policy,
-                state: state,
-                scheduledReconciliation: true
+                state: state
             ) else { return false }
             if requestedOperation == .uninstall {
                 return plan.references == [plan.target]
@@ -1634,7 +1685,7 @@ package actor HomebrewContainmentCoordinator:
         case .uninstall:
             return postEntry == nil
         case .upgrade:
-            return target.kind == .formula
+            return (target.kind == .formula || target.kind == .cask)
                 && preEntry?.isOutdated == true
                 && postEntry?.isOutdated == false
                 && preEntry?.contentDigest != postEntry?.contentDigest

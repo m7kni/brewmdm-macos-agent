@@ -5,25 +5,24 @@ import Testing
 
 @testable import BrewMDMReportingTransport
 
-@Test("device facts reporting preserves null profile metadata required by the pinned protocol")
-func deviceFactsReportingPreservesNullProfileMetadata() async throws {
+@Test("device facts reporting emits required nil members as null through the shipping path")
+func deviceFactsReportingEmitsRequiredNilMembersAsNull() async throws {
     let facts = try DeviceFactsProtocolV1.decode(Data("""
     {
       "hashRevision":"brewmdm.device-facts/v1",
       "collectedAt":"2026-09-06T09:20:00Z",
       "operatingSystem":{"name":"macOS","version":"26.0","build":"25A100"},
       "hardware":{
-        "modelIdentifier":"Mac16,1","marketingName":"MacBook Pro",
-        "architecture":"arm64","chip":"Apple M4",
-        "physicalMemoryBytes":18000000000,"storageCapacityBytes":1000000000000,
-        "storageFreeBytes":500000000000,"serialNumber":"SERIAL123"
+        "modelIdentifier":null,"marketingName":null,
+        "architecture":"arm64","chip":null,
+        "physicalMemoryBytes":null,"storageCapacityBytes":null,
+        "storageFreeBytes":null,"serialNumber":null
       },
-      "runtime":{"uptimeSeconds":3600,"lastBootAt":"2026-09-06T08:20:00Z","locale":"en_GB","timeZone":"Europe/London"},
+      "runtime":{"uptimeSeconds":null,"lastBootAt":null,"locale":null,"timeZone":null},
       "security":{
-        "systemIntegrityProtectionEnabled":true,"fileVaultEnabled":true,
-        "gatekeeperEnabled":true,"firewallEnabled":true,"secureBoot":"full",
-        "xprotectVersion":"5294",
-        "daemonPrivacyGrants":{"fullDiskAccess":"undetermined","appManagement":"undetermined"}
+        "systemIntegrityProtectionEnabled":null,"fileVaultEnabled":null,
+        "gatekeeperEnabled":null,"firewallEnabled":null,"secureBoot":null,
+        "xprotectVersion":null
       },
       "configurationProfiles":[{"identifier":"com.example.device","uuid":"f69f0000-0000-4000-8000-000000000001","displayName":null,"organization":null,"installedAt":null,"scope":"device"}]
     }
@@ -38,8 +37,40 @@ func deviceFactsReportingPreservesNullProfileMetadata() async throws {
     try await client.report()
 
     let body = try #require(transport.body)
+    if let artifactPath = ProcessInfo.processInfo.environment["BREWMDM_DEVICE_FACTS_ARTIFACT"] {
+        try body.write(to: URL(fileURLWithPath: artifactPath), options: [.atomic])
+    }
+
     #expect(try DeviceFactsProtocolV1.decode(body) == facts)
     let root = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+    let hardware = try #require(root["hardware"] as? [String: Any])
+    for key in [
+        "modelIdentifier",
+        "marketingName",
+        "chip",
+        "physicalMemoryBytes",
+        "storageCapacityBytes",
+        "storageFreeBytes",
+        "serialNumber",
+    ] {
+        #expect(hardware[key] is NSNull, "hardware.\(key)")
+    }
+    let runtime = try #require(root["runtime"] as? [String: Any])
+    for key in ["uptimeSeconds", "lastBootAt", "locale", "timeZone"] {
+        #expect(runtime[key] is NSNull, "runtime.\(key)")
+    }
+    let security = try #require(root["security"] as? [String: Any])
+    for key in [
+        "systemIntegrityProtectionEnabled",
+        "fileVaultEnabled",
+        "gatekeeperEnabled",
+        "firewallEnabled",
+        "secureBoot",
+        "xprotectVersion",
+    ] {
+        #expect(security[key] is NSNull, "security.\(key)")
+    }
+    #expect(security["daemonPrivacyGrants"] == nil)
     let profile = try #require((root["configurationProfiles"] as? [[String: Any]])?.first)
     #expect(profile["displayName"] is NSNull)
     #expect(profile["organization"] is NSNull)

@@ -4,6 +4,7 @@
 inheritance: true
 reviews:
   path_filters:
+  - '**'
   - Package.resolved
   path_instructions:
   - path: '{Package.swift,Package.resolved,Scripts/*protocol*,Scripts/*agent-core*,Scripts/check-package-policy*}'

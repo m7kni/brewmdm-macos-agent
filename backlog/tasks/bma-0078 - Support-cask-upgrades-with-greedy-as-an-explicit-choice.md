@@ -1,10 +1,11 @@
 ---
 id: BMA-0078
 title: 'Support cask upgrades, with greedy as an explicit choice'
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-07 08:57'
+updated_date: '2026-09-07 10:49'
 labels:
   - containment
   - protocol
@@ -30,16 +31,22 @@ Change surface, counted 2026-09-06: both allOf clauses in operation.v1.schema.js
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The operation contract permits upgrade for cask targets, with a batch document recording why the settings-loss gate was lifted
-- [ ] #2 The offline mirror still refuses casks atomically, proven by its own test rather than by the schema
-- [ ] #3 The containment executor gains a cask upgrade path and greedy is an explicit choice, not a silent default
+- [x] #2 The offline mirror still refuses casks atomically, proven by its own test rather than by the schema
+- [x] #3 The containment executor gains a cask upgrade path and greedy is an explicit choice, not a silent default
 - [ ] #4 BMA-0062 AC1 and AC4 prove settings survive an in-place upgrade before the gate is lifted in a release
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 just check
-- [ ] #2 just --fmt --check
+- [x] #1 just check
+- [x] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 97 lane D: implement the landed explicit caskUpgradePolicy contract in containment and independently test atomic offline mirror refusal. No release or live cask upgrade; AC4 remains with BMA-0062.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -62,4 +69,12 @@ AC2, AC3 and AC4 remain, and they are the real work:
   AC2. The offline mirror refusal must stop resting on the operation schema. homebrew-mirror-configuration:v1 pins packageKind to the constant formula and has no cask mode, so it is unaffected by the lift, but nothing tests that a cask request through the mirror path is refused atomically now that the schema no longer refuses it upstream.
   AC3. HomebrewContainmentScheduledInvocation maps casks to uninstall only and has no upgrade branch at all. The executor path is new code in this repo, and it must read caskUpgradePolicy rather than defaulting.
   AC4. BMA-0062 AC1 and AC4 still have to prove settings survive an in-place upgrade with Full Disk Access granted. The contract permitting a cask upgrade is not authority to ship one: if that proof fails the gate returns and the batch document is superseded rather than amended.
+
+Wave97 AC2 is proved by the mirror publication service own test in control-plane internal/mirrorassignment/cask_refusal_test.go: a valid formula reaches the publication transaction, while a cask mirror configuration returns ErrInvalidInput with zero transaction entries and unchanged state. It does not use the operation decoder. This proves atomic configuration admission; no end-to-end offline operation execution path exists, and BMC-0009.03 retains that separate implementation boundary. AC3 now passes caskUpgradePolicy through the journal, adapter, coordinator and process boundary: include-self-updating adds --greedy, skip-self-updating does not, and absent policy fails closed. Compatibility implementations that cannot carry policy also fail closed. Focused containment checks passed80 tests; complete root just check exited0 and CodeRabbit found zero findings. Evidence: control-plane codex/wave97-lane-d-evidence.md and wave97-agent-just-check-confirmed.log. No live cask operation, release or new agent installation occurred. AC4 remains unchecked: resume with BMA-0062 AC1/AC4 settings preservation under Full Disk Access before any release can offer this path. Target-only cask planning retains the existing post-state containment check and does not establish dependency-free cask execution.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave97 AC2 is proved by the mirror publication service own test in control-plane internal/mirrorassignment/cask_refusal_test.go: a valid formula reaches the publication transaction, while a cask mirror configuration returns ErrInvalidInput with zero transaction entries and unchanged state. It does not use the operation decoder. This proves atomic configuration admission; no end-to-end offline operation execution path exists, and BMC-0009.03 retains that separate implementation boundary. AC3 now passes caskUpgradePolicy through the journal, adapter, coordinator and process boundary: include-self-updating adds --greedy, skip-self-updating does not, and absent policy fails closed. Compatibility implementations that cannot carry policy also fail closed. Focused containment checks passed80 tests; complete root just check exited0 and CodeRabbit found zero findings. Evidence: control-plane codex/wave97-lane-d-evidence.md and wave97-agent-just-check-confirmed.log. No live cask operation, release or new agent installation occurred. AC4 remains unchecked: resume with BMA-0062 AC1/AC4 settings preservation under Full Disk Access before any release can offer this path. Target-only cask planning retains the existing post-state containment check and does not establish dependency-free cask execution.
+<!-- SECTION:FINAL_SUMMARY:END -->

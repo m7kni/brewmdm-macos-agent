@@ -1410,6 +1410,112 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await committer.reportDeliveryCount == 1)
     }
 
+    @Test(
+        "remote cask upgrade requires and preserves the explicit policy",
+        arguments: [
+            HomebrewCaskUpgradePolicyV1.skipSelfUpdating,
+            HomebrewCaskUpgradePolicyV1.includeSelfUpdating,
+        ]
+    )
+    func remoteCaskUpgradeUsesExplicitPolicy(
+        _ caskUpgradePolicy: HomebrewCaskUpgradePolicyV1
+    ) async throws {
+        let target = reference(.cask, "homebrew/cask/firefox")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([
+            stateEntry(target, marker: 0x11, isOutdated: true),
+        ])
+        let after = try authoritativeState([
+            stateEntry(target, marker: 0x22, isOutdated: false),
+        ])
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: StateCollector(states: [before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000212")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            caskUpgradePolicy: caskUpgradePolicy,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .executedContained)
+        #expect(result.report?.target == HomebrewContainmentTargetV1(target))
+        #expect(await executor.executionCount == 1)
+        #expect(await executor.caskUpgradePolicies == [caskUpgradePolicy])
+    }
+
+    @Test("remote cask upgrade without policy is denied before prediction or mutation")
+    func remoteCaskUpgradeWithoutPolicyFailsClosed() async throws {
+        let target = reference(.cask, "homebrew/cask/firefox")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([
+            stateEntry(target, marker: 0x11, isOutdated: true),
+        ])
+        let executor = FixedExecutor()
+        let predictor = PlanPredictor(plan: HomebrewDependencyPlanV2(
+            operation: .upgrade,
+            target: target,
+            references: [target]
+        ))
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: predictor,
+            stateCollector: StateCollector(states: [before]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+        let operation = HomebrewContainmentRemoteOperation(
+            operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000213")!,
+            deliveryAttemptID: remoteDeliveryAttemptID,
+            canonicalOfferDigest: remoteOfferDigest,
+            operation: .upgrade,
+            target: target,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: "20000000-0000-4000-8000-000000000001",
+                deviceKeyID: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: "fingerprint",
+                authorityVersion: 1
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(policy)
+        )
+
+        let result = try await coordinator.executeRemote(
+            operation,
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .targetDenied)
+        #expect(await predictor.predictionCount == 0)
+        #expect(await executor.executionCount == 0)
+    }
+
     @Test("remote formula upgrade enforces direct candidate licence admission")
     func remoteUpgradeEnforcesCandidateLicenceAdmission() async throws {
         let target = reference(.formula, "homebrew/core/gpl-example")
@@ -2630,6 +2736,7 @@ private actor StateCollector: HomebrewAuthoritativeStateCollecting {
 private actor FixedExecutor: HomebrewFixedOperationExecuting {
     private let failing: Bool
     private(set) var executionCount = 0
+    private(set) var caskUpgradePolicies: [HomebrewCaskUpgradePolicyV1?] = []
 
     init(failing: Bool = false) {
         self.failing = failing
@@ -2639,6 +2746,18 @@ private actor FixedExecutor: HomebrewFixedOperationExecuting {
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
     ) throws {
+        executionCount += 1
+        if failing {
+            throw TestBoundaryError.unavailable
+        }
+    }
+
+    func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
+    ) throws {
+        caskUpgradePolicies.append(caskUpgradePolicy)
         executionCount += 1
         if failing {
             throw TestBoundaryError.unavailable
