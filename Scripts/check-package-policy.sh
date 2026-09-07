@@ -27,7 +27,7 @@ if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then
   fail "plutil could not extract 'pins' from $resolved -- not a valid plist/JSON or missing that key"
 fi
 
-revision='4c95f03b24c5d4a18aac28151d95c412ef6b5d4b'
+revision='0cd98badb7c5bf46b7135a02842d155319470bca'
 url='https://github.com/brewmdm/protocol.git'
 
 count=$(grep -Fxc "let protocolRevision = \"$revision\"" "$manifest" || true)
