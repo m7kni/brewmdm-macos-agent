@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-07 21:10'
+updated_date: '2026-09-08 08:27'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `aec17fd`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `ebab5de`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -153,7 +153,7 @@ safety.
     a comparison is still forbidden.
 - The root commits and pushes **straight to `main`**. Never a PR, never rewritten history, never a
   force-push. Children do neither unless their lane delegates that exact action.
-  - **`dot-github` rejects a push roughly every time, and it is release-please, not a conflict you
+  - **`m7kni-github` rejects a push roughly every time, and it is release-please, not a conflict you
     caused.** The `release-please` bot lands a `chore(main): release x.y.z` commit on that repo's
     `main` between your read and your push; it has now happened on four consecutive waves. Fetch,
     **rebase**, push again. Never force-push it, and do not go looking for what you did wrong.
@@ -1162,10 +1162,11 @@ rather than from a binding that points at dropped rows.
 - **Local checkout directories were renamed to match their GitHub repository names on 2026-08-19.**
   `~/repos/brewmdm/brewmdm-control-plane`, `-macos-agent`, `-protocol`, `-environments`, `-website`.
   The long-standing warning that the directory name is NOT the repository name is retired; the obvious
-  inference is now correct. **`dot-github/` is the deliberate exception** — `.github/` locally would be
-  hidden from `ls` and skipped by `rg`'s default dot-directory exclusion — so do not "finish the job".
-  Unlike the org rename, a stale short path now fails loudly rather than silently redirecting, because
-  the directory is simply absent.
+  inference is now correct. **`m7kni/.github` is the deliberate exception, and it sits at
+  `~/repos/m7kni-github`, outside the `brewmdm/` tree** — it is an org-wide repository, not a BrewMDM
+  one, and `.github/` locally would be hidden from `ls` and skipped by `rg`'s default dot-directory
+  exclusion — so do not "finish the job". A stale path now fails loudly rather than silently
+  redirecting, because the directory is simply absent.
 - **A plain stop/start of a staging VM does NOT rotate its SSH host key — proven 2026-08-19**, twice
   in a row on VM 120. What rotates the key is `cc_ssh` deleting and regenerating `/etc/ssh/ssh_host_*`
   when cloud-init decides it is looking at a **new instance**; the restart was never the trigger. The
