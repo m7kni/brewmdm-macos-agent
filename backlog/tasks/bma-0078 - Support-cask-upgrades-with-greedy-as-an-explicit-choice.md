@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-08 17:12'
+updated_date: '2026-09-08 21:39'
 labels:
   - containment
   - protocol
@@ -99,6 +99,8 @@ PROVISIONAL, Rob 2026-09-08. Main reviewed wave 99 against source and confirmed 
 What makes it provisional: the execution proof came from root measuring the app executable's SHA out of band, NOT from the executor. BMA-0079 records that `targetPostconditionSatisfied`'s greedy-only branch returns a pre-state flag that `operationIsAuthorized` has already required to be true, so for a `latest` cask the outcome collapses to 'brew exited 0' and a no-op would record as executed-contained. Re-verify these criteria once BMA-0079 lands and the executor can prove a greedy upgrade in band, with a real no-op test. Do not untick them in the meantime and do not treat them as fully closed. See [[BMA-0079]].
 
 Wave100 closeout: AC4 remains checked provisionally, not re-ticked or re-verified. BMA-0079 source is still unlanded at security/production-launch-seam boundaries. Resume only after accepted source and a future explicitly authorised signed test package/install proves both a real no-op non-success and a genuine greedy-only upgrade success through native executor evidence. No release or agent install occurred in wave100.
+
+Wave101 AC4 remains provisional. Required Lane D native no-op and genuine greedy-upgrade re-verification did not run because BMA-0079 source remained unlanded. No release/install occurred; floor400 is declared undelivered. This unattempted proof does not disprove the existing provisional premise, so its tick is retained explicitly as provisional. Resume with accepted launch-bound source, exact CI and an authorized test package, then resolve AC4 using executor-owned evidence.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

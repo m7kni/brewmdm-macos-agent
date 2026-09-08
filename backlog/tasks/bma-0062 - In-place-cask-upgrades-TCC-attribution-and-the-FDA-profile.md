@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-08 17:12'
+updated_date: '2026-09-08 21:39'
 labels:
   - containment
   - docs
@@ -115,6 +115,8 @@ PROVISIONAL, Rob 2026-09-08. Main reviewed wave 99 against source and confirmed 
 What makes it provisional: the execution proof came from root measuring the app executable's SHA out of band, NOT from the executor. BMA-0079 records that `targetPostconditionSatisfied`'s greedy-only branch returns a pre-state flag that `operationIsAuthorized` has already required to be true, so for a `latest` cask the outcome collapses to 'brew exited 0' and a no-op would record as executed-contained. Re-verify these criteria once BMA-0079 lands and the executor can prove a greedy upgrade in band, with a real no-op test. Do not untick them in the meantime and do not treat them as fully closed. See [[BMA-0079]].
 
 Wave100 closeout: AC1 and AC4 remain checked provisionally as instructed, not re-ticked or re-verified. BMA-0079 did not land: its candidate is parked at security findings and an older production launch seam requiring explicit amendment authority. Future live verification requires BMA-0079 source acceptance first, then an explicitly authorised signed test package/install, a real induced no-op yielding non-success and a genuine greedy-only mutation yielding success with the executor-emitted witness; no operator byte measurement may substitute. Wave100 had no release authority.
+
+Wave101 live re-verification was not attempted: BMA-0079 source did not land after independent SECURITY blocked the first frozen candidate and root failed to dispatch its prepared correction. Lane D made no workflow dispatch or host installation; rollback floor400 remains declared undelivered. AC1/AC4 remain provisional, not newly verified and not disproven by an unattempted check. Resume after accepted launch-bound source, exact CI and the separately authorized test package; require induced no-op non-success and genuine upgrade success from its own in-band witness.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
