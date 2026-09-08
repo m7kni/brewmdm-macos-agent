@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-08 15:47'
+updated_date: '2026-09-08 17:12'
 labels:
   - containment
   - protocol
@@ -97,6 +97,8 @@ Evidence in control-plane codex/wave99-cask-{before-include,after-include,after-
 PROVISIONAL, Rob 2026-09-08. Main reviewed wave 99 against source and confirmed these criteria as met, but provisionally. The include upgrade genuinely executed (captured argv `brew upgrade --cask --greedy homebrew/cask/kitty@nightly`, PID 48439, executable SHA256 3a04d176... to a3719cba...) and the config, Dock entry and login item were preserved byte-identically. Skip refusing a greedy-only `latest` target is the correct negative control, not a gap: `operationIsAuthorized` requires isOutdated for skipSelfUpdating and a `latest` cask is never ordinarily outdated, so the wave 99 goal's literal 'both policies execute' wording was unsatisfiable without weakening authorization. Root kept the seam, which was the right call.
 
 What makes it provisional: the execution proof came from root measuring the app executable's SHA out of band, NOT from the executor. BMA-0079 records that `targetPostconditionSatisfied`'s greedy-only branch returns a pre-state flag that `operationIsAuthorized` has already required to be true, so for a `latest` cask the outcome collapses to 'brew exited 0' and a no-op would record as executed-contained. Re-verify these criteria once BMA-0079 lands and the executor can prove a greedy upgrade in band, with a real no-op test. Do not untick them in the meantime and do not treat them as fully closed. See [[BMA-0079]].
+
+Wave100 closeout: AC4 remains checked provisionally, not re-ticked or re-verified. BMA-0079 source is still unlanded at security/production-launch-seam boundaries. Resume only after accepted source and a future explicitly authorised signed test package/install proves both a real no-op non-success and a genuine greedy-only upgrade success through native executor evidence. No release or agent install occurred in wave100.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

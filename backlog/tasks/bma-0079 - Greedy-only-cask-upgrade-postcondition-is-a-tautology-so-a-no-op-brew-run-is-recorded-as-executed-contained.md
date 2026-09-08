@@ -3,9 +3,11 @@ id: BMA-0079
 title: >-
   Greedy-only cask upgrade postcondition is a tautology, so a no-op brew run is
   recorded as executed-contained
-status: To Do
-assignee: []
+status: Parked
+assignee:
+  - '@codex'
 created_date: '2026-09-08 15:30'
+updated_date: '2026-09-08 17:12'
 labels: []
 dependencies: []
 priority: high
@@ -42,3 +44,17 @@ The dropped digest comparison was deliberate and the reason is sound: a `latest`
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave100 root freeze1: coordinator-local bounded installed app-bundle byte witness from installed receipt/config/Caskroom, with no change to protocol, state digest or recovery contracts. Test induced no-op against real temporary artifact bytes first and retain failure; then genuine byte mutation and unavailable evidence. Equal bytes record failed-contained; unavailable records containment-unknown. Root owns full gate, review, commits and source acceptance. No release; provisional BMA0062 AC1/4 and BMA0078 AC4 live re-verification parks for a future authorized package.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave100 active checkpoint17:02Z: first real filesystem no-op regression failed on old coordinator exactly as expected (executedContained instead of executionFailedContained); log control-plane/codex/wave100-b-evidence/red-noop-first.txt. Initial65-test green was rejected by independent Sol/high SECURITY for actual receipt mismatch, stale prelaunch timing, noncanonical ordering, traversal omissions, descriptor races and unbounded metadata. Terra/high cycle1 is correcting only new local observer/witness seam; old v3 digest/v2 recovery/report wire remain frozen. No source commit or release/install. Root owns integrated gate, CodeRabbit, new SECURITY review, source AC closure and exact release park. Other wave state and authority ledger in control-plane/codex/wave100-run-state.json; binding goal codex/goal-2026-09-08-wave100.md. Do not treat this checkpoint as completion.
+
+Wave100 candidate remains unlanded and all ACs unchecked. First no-op test correctly failed on the old postcondition: executedContained instead of executionFailedContained (control-plane/codex/wave100-b-evidence/red-noop-first.txt). Root chose bounded canonical app-bundle byte evidence, but final security review found unsupported/ambiguous receipts, incomplete enumeration, directory-generation/metadata races, and a production pre-spawn gap after the coordinator observation. The production executor/spawner seam predates this wave and cannot be amended under delegated section9 authority; no second redispatch was spent on a known hard boundary. Source/test candidate remains in primary worktree and control-plane/codex/wave100-unlanded-b.patch. Full just check failed lint235 vs baseline234; CodeRabbit attempt failed workspace authentication401 with no completed review. No release/install occurred. Resume requires explicit authority for a production launch-bound evidence handshake and its tests, correction of the remaining filesystem blockers, clean full gate and completed review, then source acceptance before any later authorised live proof.
+<!-- SECTION:NOTES:END -->
