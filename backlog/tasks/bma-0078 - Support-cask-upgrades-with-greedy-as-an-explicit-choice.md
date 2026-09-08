@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-08 21:39'
+updated_date: '2026-09-08 23:07'
 labels:
   - containment
   - protocol
@@ -101,6 +101,8 @@ What makes it provisional: the execution proof came from root measuring the app 
 Wave100 closeout: AC4 remains checked provisionally, not re-ticked or re-verified. BMA-0079 source is still unlanded at security/production-launch-seam boundaries. Resume only after accepted source and a future explicitly authorised signed test package/install proves both a real no-op non-success and a genuine greedy-only upgrade success through native executor evidence. No release or agent install occurred in wave100.
 
 Wave101 AC4 remains provisional. Required Lane D native no-op and genuine greedy-upgrade re-verification did not run because BMA-0079 source remained unlanded. No release/install occurred; floor400 is declared undelivered. This unattempted proof does not disprove the existing provisional premise, so its tick is retained explicitly as provisional. Resume with accepted launch-bound source, exact CI and an authorized test package, then resolve AC4 using executor-owned evidence.
+
+Wave101 final disposition: AC4 remain explicitly provisional. A completed both bounded corrections but final independent SECURITY blocked the repeated false-pass/cleared-post-state family; its source did not land. Lane D made zero dispatches and no installation or executor-witness live proof on either host. Floor400 remains declared undelivered and unspent. Unattempted proof is not a disproven premise, so provisional ticks are retained without claiming re-verification. Resume after accepted BMA-0079 source and exact-SHA CI, then the authorized test release and native no-op/genuine-upgrade witness proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

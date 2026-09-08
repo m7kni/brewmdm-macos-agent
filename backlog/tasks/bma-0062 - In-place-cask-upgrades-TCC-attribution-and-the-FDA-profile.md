@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-08 21:39'
+updated_date: '2026-09-08 23:07'
 labels:
   - containment
   - docs
@@ -117,6 +117,8 @@ What makes it provisional: the execution proof came from root measuring the app 
 Wave100 closeout: AC1 and AC4 remain checked provisionally as instructed, not re-ticked or re-verified. BMA-0079 did not land: its candidate is parked at security findings and an older production launch seam requiring explicit amendment authority. Future live verification requires BMA-0079 source acceptance first, then an explicitly authorised signed test package/install, a real induced no-op yielding non-success and a genuine greedy-only mutation yielding success with the executor-emitted witness; no operator byte measurement may substitute. Wave100 had no release authority.
 
 Wave101 live re-verification was not attempted: BMA-0079 source did not land after independent SECURITY blocked the first frozen candidate and root failed to dispatch its prepared correction. Lane D made no workflow dispatch or host installation; rollback floor400 remains declared undelivered. AC1/AC4 remain provisional, not newly verified and not disproven by an unattempted check. Resume after accepted launch-bound source, exact CI and the separately authorized test package; require induced no-op non-success and genuine upgrade success from its own in-band witness.
+
+Wave101 final disposition: AC1/AC4 remain explicitly provisional. A completed both bounded corrections but final independent SECURITY blocked the repeated false-pass/cleared-post-state family; its source did not land. Lane D made zero dispatches and no installation or executor-witness live proof on either host. Floor400 remains declared undelivered and unspent. Unattempted proof is not a disproven premise, so provisional ticks are retained without claiming re-verification. Resume after accepted BMA-0079 source and exact-SHA CI, then the authorized test release and native no-op/genuine-upgrade witness proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
