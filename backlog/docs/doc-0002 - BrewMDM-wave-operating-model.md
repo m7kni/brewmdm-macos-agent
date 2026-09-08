@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-08 08:27'
+updated_date: '2026-09-08 23:36'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `ebab5de`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `9d00229`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -264,6 +264,24 @@ A lane that tries these burns hours or builds something thrown away.
   writes the exact steps into the report's questions section and pings Rob; that is the only click
   that is still his. Wave 92 reached the Screen Sharing prompt under the old rule and correctly
   stopped there; wave 94 onward does not stop there.
+  - **A `SecurityAgent` admin-password prompt is the one field the clipboard route above can never
+    fill, and installing a configuration profile always raises one.** Two independent walls, verified
+    live on macos27 on 2026-09-07 and hit again by wave 101 on 2026-09-08. First, SecurityAgent holds
+    Secure Input while its prompt is up — `ioreg -l | grep kCGSSessionSecureInputPID` reports its own
+    pid — and macOS drops every synthetic keyboard event for the duration, so `press cmd+v
+    --window-id <id>` is inert there and no receipt shape, retry or tool version changes that. The
+    native context menu has no actionable **Paste** item in that field either; wave 101 proved that
+    twice, by right-click and by focus/`AXShowMenu`, and burned its lane finding it. Second,
+    `sudo profiles install -type configuration -path <file>` no longer exists: it exits 1 with
+    `profiles tool no longer supports installs.  Use System Settings Profiles to add configuration
+    profiles.` So the only two routes onto a guest are System Settings plus **one human keystroke
+    from Rob**, or an MDM `InstallProfile` command — and that second route needs a working push
+    channel, which macos27 does not have.
+    **The consequence is a prohibition: never remove a configuration profile from macos27 intending
+    to reinstall it.** Wave 101 removed `io.m7kni.vm.optimise` for an authorised diagnostic, could
+    not put it back by any available route, and left the guest short a profile. A stale prompt also
+    holds Secure Input for the whole session and blocks all other GUI automation on that guest;
+    `sudo kill -9` the SecurityAgent pid to release it, because a plain `kill` is ignored.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
   key through repository secrets, changing the production trust root, or signing manifests. All four
   would be thrown away. Vault writes need a short-lived admin token, and the root mints it itself:
