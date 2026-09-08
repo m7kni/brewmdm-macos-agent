@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-08 23:36'
+updated_date: '2026-09-08 23:53'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `9d00229`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `e3ba0ed`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -293,8 +293,15 @@ A lane that tries these burns hours or builds something thrown away.
   full stage authority" below. Before that it read "Deploys, host mutation and runner configuration",
   and the deploy half was corrected on 2026-08-14. Production hosts, production deploys and runner
   configuration remain his. Do not restore either old wording.
-
-### The wave root holds full stage authority (Rob, 2026-09-05)
+  - **Inventory the signing pool with `ps -o comm=`, never `ps -o args=`.** The self-hosted
+    `Runner.Listener` processes run with `--jitconfig`, and that argument is a live registration
+    credential carrying the runner's own RSA key, not an opaque handle — so an `args` probe prints
+    working credentials into the transcript, where no later artifact redaction can reach them.
+    `gh api` is the route to prefer, but note `orgs/m7kni/actions/runners` needs `admin:org` and 403s
+    on the ordinary token; that 403 is not a reason to fall back to a wider host probe. **The signing
+    pool also spans `macmini`, which is NOT in the host fence above**, and the same hosts carry other
+    projects' runners under `/opt/portie-ci`. A release preflight that genuinely needs the pool's
+    state asks Rob rather than widening the fence itself.
 
 **The root of a wave may mutate the stage hosts and the stage database without asking, for any
 valid reason, and records every exercise of that authority in the report.** That covers, on
