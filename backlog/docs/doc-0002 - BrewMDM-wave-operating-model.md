@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-08 23:53'
+updated_date: '2026-09-09 22:41'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `e3ba0ed`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `8ae255e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -277,9 +277,18 @@ A lane that tries these burns hours or builds something thrown away.
     profiles.` So the only two routes onto a guest are System Settings plus **one human keystroke
     from Rob**, or an MDM `InstallProfile` command — and that second route needs a working push
     channel, which macos27 does not have.
-    **The consequence is a prohibition: never remove a configuration profile from macos27 intending
-    to reinstall it.** Wave 101 removed `io.m7kni.vm.optimise` for an authorised diagnostic, could
-    not put it back by any available route, and left the guest short a profile. A stale prompt also
+    **The consequence is a prohibition, and it covers EVERY lab guest, not just macos27: never
+    remove a configuration profile or an MDM enrolment in an unattended run intending to reinstall
+    it.** Wave 101 removed `io.m7kni.vm.optimise` from macos27 for an authorised diagnostic, could
+    not put it back by any available route, and left the guest short a profile. Wave 103's goal then
+    read the prohibition as macos27-specific, granted macos26 enrolment removal in a **fully
+    unattended** run, and made restoration a "completion obligation" of that lane. The obligation was
+    unsatisfiable by construction: re-enrolment raises the same SecurityAgent prompt, so the lab was
+    left with no enrolled endpoint at all. **The MDM `InstallProfile` escape does not rescue this
+    one** — the device channel that would carry the command is exactly what removal checks out, so
+    removing an enrolment destroys the only route back that does not need Rob's keystroke. A wave
+    that wants this proof schedules it against a window when Rob is at the keyboard, or does not
+    remove the enrolment. A stale prompt also
     holds Secure Input for the whole session and blocks all other GUI automation on that guest;
     `sudo kill -9` the SecurityAgent pid to release it, because a plain `kill` is ignored.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
@@ -495,6 +504,22 @@ marker surviving.
 ## False-pass traps in this codebase
 
 Naming these is the highest-value thing any goal does. Every one has already bitten.
+
+- **`GOFLAGS=-count=1 just <recipe>` does nothing, and the run still says `ok`.** The control-plane
+  justfile exports `GOFLAGS` to carry the mandatory `-tags=http2legacy`, and a `just` `export X := "…"`
+  assigns unconditionally — it discards whatever the caller set. So the `-count=1` never reaches
+  `go test`, Go's test cache serves every invocation after the first, and a loop of 150 iterations
+  reports 150 passes having run the test once. Wave 103's Lane E claimed exactly that. Fixed on main
+  at `1258fdb` by appending to `env('GOFLAGS', '')` and refusing a caller-supplied `-tags` outright,
+  but the general trap outlives the fix: **check `just --evaluate | grep '^GOFLAGS'` before trusting
+  any repetition count, and read the run output for `(cached)`.** A repetition count is not evidence;
+  a repetition count with no `(cached)` line in it is.
+- **A lane that changes a global build or environment variable can silently invalidate another
+  lane's verification method, and one-file-one-owner does not catch it.** Wave 103 had Lane D own the
+  justfile and Lane E own a test. Lane D's `export GOFLAGS` landed in the same commit as Lane E's
+  change and destroyed Lane E's ability to defeat the test cache — neither lane touched the other's
+  file and neither could have noticed. **When a lane's brief changes a variable every recipe reads,
+  say so in the goal and name which other lanes' evidence depends on it.**
 
 - **RESTART THE DAEMON BEFORE MEASURING ANY CONVERGENCE OR RUNTIME-SURFACE BEHAVIOUR.** A daemon that
   failed closed at startup keeps polling and keeps updating `last_seen_at` while having started none
