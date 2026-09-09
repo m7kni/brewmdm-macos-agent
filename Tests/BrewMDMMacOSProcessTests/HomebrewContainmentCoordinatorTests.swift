@@ -1483,8 +1483,8 @@ struct HomebrewContainmentCoordinatorTests {
                 target,
                 marker: 0x22,
                 isOutdated: false,
-                // `latest` and auto-updating casks remain greedily outdated
-                // after a successful greedy upgrade.
+                // `latest` remains greedily outdated; a concrete-version
+                // `auto_updates` cask clears the flag after a greedy upgrade.
                 isOutdatedGreedy: shape == "ordinary" ? false : true
             ),
         ])
@@ -1501,6 +1501,7 @@ struct HomebrewContainmentCoordinatorTests {
                 states: isAuthorized ? [before, before, before, after] : [before]
             ),
             executor: executor,
+            greedyCaskArtifactObserver: ChangedGreedyCaskArtifactObserver(),
             reportSink: ReportSink()
         )
         let operation = HomebrewContainmentRemoteOperation(
@@ -1521,31 +1522,37 @@ struct HomebrewContainmentCoordinatorTests {
 
         let result = try await coordinator.executeRemote(operation, committer: committer)
 
-        #expect(result.outcome == (isAuthorized ? .executedContained : .targetDenied))
+        let requiresLaunchWitness = isAuthorized && !isOutdated && isOutdatedGreedy
+        #expect(result.outcome == (requiresLaunchWitness ? .containmentUnknown : (isAuthorized ? .executedContained : .targetDenied)))
         #expect(await executor.executionCount == (isAuthorized ? 1 : 0))
         #expect(await executor.caskUpgradePolicies == (
             isAuthorized ? [caskUpgradePolicy] : []
         ))
     }
 
-    @Test("remote greedy-only cask upgrade accepts unchanged retained inventory metadata")
-    func remoteGreedyOnlyCaskUpgradeAcceptsUnchangedRetainedMetadata() async throws {
+    @Test("remote greedy-only cask no-op is not contained when its installed app bytes are unchanged")
+    func remoteGreedyOnlyCaskNoOpIsNotContainedWhenInstalledAppBytesAreUnchanged() async throws {
         let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
         let policy = try await makePolicyContext(
             formulae: rules(admission: .open),
             casks: rules(admission: .open)
         )
         let before = try authoritativeState([
-            stateEntry(target, marker: 0x31, isOutdatedGreedy: true),
+            stateEntry(target, marker: 0x31, isOutdated: false, isOutdatedGreedy: true),
         ])
-        let executor = FixedExecutor()
+        let executor = UnchangedWitnessExecutor()
+        let diagnostics = RecordingGreedyCaskArtifactDiagnosticEmitter()
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
             predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
                 operation: .upgrade, target: target, references: [target]
             )),
-            stateCollector: StateCollector(states: [before, before, before, before]),
+            stateCollector: StateCollector(states: [before, before, before, before, before, before, before]),
             executor: executor,
+            greedyCaskArtifactObserver: DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root),
+            greedyCaskArtifactDiagnosticEmitter: diagnostics,
             reportSink: ReportSink()
         )
 
@@ -1559,8 +1566,594 @@ struct HomebrewContainmentCoordinatorTests {
             committer: RecordingRemoteCommitter()
         )
 
+        #expect(result.outcome == .executionFailedContained)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unchanged)
+        #expect(diagnostics.statuses == [.unchanged])
+        #expect(await executor.launchBoundCalls == 1)
+    }
+
+    @Test("remote greedy-only cask upgrade with a non-production witness remains unknown")
+    func remoteGreedyOnlyCaskUpgradeRecordsChangedInstalledAppBytes() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([
+            stateEntry(target, marker: 0x31, isOutdatedGreedy: true),
+        ])
+        let executor = FileMutatingExecutor(file: fixture.executable)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state, state, state, state, state, state]),
+            executor: executor,
+            greedyCaskArtifactObserver: ChangedGreedyCaskArtifactObserver(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000218",
+                target: target,
+                policy: policy,
+                caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        // A test-only executor cannot claim the production launch-bound contract.
+        // The concrete POSIX-spawner mutation proof lives with its implementation.
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unavailable)
+    }
+
+    @Test("greedy witness starts after remote revalidation work and not before it")
+    func greedyWitnessStartsAfterRemoteRevalidationWork() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([
+            stateEntry(target, marker: 0x31, isOutdatedGreedy: true),
+        ])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: BundleMutatingPolicyProvider(
+                context: policy, file: fixture.executable, mutateOnRequest: 3
+            ),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state, state, state]),
+            executor: FixedExecutor(),
+            greedyCaskArtifactObserver: DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000220",
+                target: target, policy: policy, caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unavailable)
+    }
+
+    @Test("remote greedy-only cask upgrade with unavailable installed-artifact evidence is unknown")
+    func remoteGreedyOnlyCaskUpgradeWithUnavailableArtifactEvidenceIsUnknown() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([
+            stateEntry(target, marker: 0x31, isOutdatedGreedy: true),
+        ])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
+            predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: StateCollector(states: [state, state, state, state]),
+            executor: FixedExecutor(),
+            greedyCaskArtifactObserver: UnavailableGreedyCaskArtifactObserver(),
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000219",
+                target: target,
+                policy: policy,
+                caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unavailable)
+    }
+
+    @Test("greedy cask artifact observer rejects Caskroom disagreement and escaping bundle links")
+    func greedyCaskArtifactObserverRejectsCaskroomDisagreementAndEscapingBundleLinks() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let disagreement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { disagreement.remove() }
+        try disagreement.pointCaskroomLink(at: disagreement.root.appendingPathComponent("other.app"))
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: disagreement.root).observe(target: target)
+                == .unavailable
+        )
+
+        let escapingLink = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { escapingLink.remove() }
+        try escapingLink.addEscapingBundleLink()
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: escapingLink.root).observe(target: target)
+                == .unavailable
+        )
+
+        let parentSwap = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { parentSwap.remove() }
+        try parentSwap.replaceContentsWithExternalLink()
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: parentSwap.root).observe(target: target)
+                == .unavailable
+        )
+    }
+
+    @Test("greedy cask artifact observer bounds an oversized bundle manifest")
+    func greedyCaskArtifactObserverBoundsAnOversizedBundleManifest() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        try fixture.addRegularFiles(count: 4_096)
+
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root).observe(target: target)
+                == .unavailable
+        )
+    }
+
+    @Test("greedy cask artifact observer bounds receipt metadata before parsing")
+    func greedyCaskArtifactObserverBoundsReceiptMetadataBeforeParsing() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        try fixture.writeOversizedReceipt()
+
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root).observe(target: target)
+                == .unavailable
+        )
+    }
+
+    @Test("greedy cask artifact manifest is independent of directory enumeration order")
+    func greedyCaskArtifactManifestIsIndependentOfDirectoryEnumerationOrder() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let observer = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+        try fixture.writeOrderedFiles(["z", "a"])
+        let first = observer.observe(target: target)
+        try fixture.writeOrderedFiles(["a", "z"])
+        let second = observer.observe(target: target)
+
+        guard case let .available(firstDigest) = first,
+              case let .available(secondDigest) = second else {
+            Issue.record("both enumeration orders must produce available evidence")
+            return
+        }
+        #expect(firstDigest == secondDigest)
+    }
+
+    @Test("greedy cask artifact observer rejects unreviewed receipts, multiple versions, and traversal entries")
+    func greedyCaskArtifactObserverRejectsUnsupportedReceiptAndTraversalShapes() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let unsupportedReceipt = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { unsupportedReceipt.remove() }
+        try unsupportedReceipt.writeReceipt(
+            #"{"source":{"tap":"homebrew/cask","version":"latest"},"uninstall_artifacts":[{"app":["Example.app"]},{"binary":["example"]}]}"#
+        )
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: unsupportedReceipt.root).observe(target: target)
+                == .unavailable
+        )
+
+        let multipleVersions = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { multipleVersions.remove() }
+        try multipleVersions.addAdditionalCaskroomVersion("previous")
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: multipleVersions.root).observe(target: target)
+                == .unavailable
+        )
+
+        let traversalFailure = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { traversalFailure.remove() }
+        try traversalFailure.addUnsupportedTraversalEntry()
+        #expect(
+            DarwinHomebrewGreedyCaskArtifactObserver(prefix: traversalFailure.root).observe(target: target)
+                == .unavailable
+        )
+    }
+
+    @Test("greedy cask artifact observer detects root and parent replacement during observation")
+    func greedyCaskArtifactObserverDetectsLocationReplacementDuringObservation() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let rootReplacement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { rootReplacement.remove() }
+        let rootObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: rootReplacement.root,
+            beforeFinalStabilityCheck: { _ = try? rootReplacement.replaceRootPath() }
+        )
+        #expect(rootObserver.observe(target: target) == .unavailable)
+
+        let caskroomReplacement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { caskroomReplacement.remove() }
+        let caskroomObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: caskroomReplacement.root,
+            beforeFinalStabilityCheck: { _ = try? caskroomReplacement.replaceCaskroomPath() }
+        )
+        #expect(caskroomObserver.observe(target: target) == .unavailable)
+
+        let metadataReplacement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { metadataReplacement.remove() }
+        let metadataObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: metadataReplacement.root,
+            beforeFinalStabilityCheck: { _ = try? metadataReplacement.replaceMetadataPath() }
+        )
+        #expect(metadataObserver.observe(target: target) == .unavailable)
+    }
+
+    @Test(
+        "greedy cask artifact observer detects internal-link and metadata replacement during observation"
+    )
+    func greedyCaskArtifactObserverDetectsLinkAndMetadataReplacementDuringObservation() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let linkReplacement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { linkReplacement.remove() }
+        try linkReplacement.addInternalBundleLink()
+        let linkObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: linkReplacement.root,
+            beforeManifest: { _ = try? linkReplacement.replaceInternalBundleLinkWithEscape() }
+        )
+        #expect(linkObserver.observe(target: target) == .unavailable)
+
+        let metadataReplacement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { metadataReplacement.remove() }
+        let metadataObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: metadataReplacement.root,
+            beforeFinalStabilityCheck: { _ = try? metadataReplacement.rewriteConfig() }
+        )
+        #expect(metadataObserver.observe(target: target) == .unavailable)
+    }
+
+    @Test("greedy cask observer produces available stable and changing artifact evidence")
+    func greedyCaskArtifactObserverProducesAvailableStableAndChangingEvidence() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let observer = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+
+        guard case let .available(first) = observer.observe(target: target) else {
+            Issue.record("valid fixture must produce an available control observation")
+            return
+        }
+        guard case let .available(second) = observer.observe(target: target) else {
+            Issue.record("unchanged valid fixture must stay available")
+            return
+        }
+        #expect(first == second)
+
+        try Data("changed".utf8).write(to: fixture.executable, options: .atomic)
+        guard case let .available(changed) = observer.observe(target: target) else {
+            Issue.record("covered executable mutation must remain observable")
+            return
+        }
+        #expect(changed != first)
+    }
+
+    @Test("greedy cask observer supports bounded contained internal links")
+    func greedyCaskArtifactObserverSupportsContainedInternalLinks() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        try fixture.addSupportedInternalLinks()
+        let observer = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+        guard case let .available(before) = observer.observe(target: target) else {
+            Issue.record("supported contained link graph must be available")
+            return
+        }
+        try Data("mutate".utf8).write(to: fixture.frameworkPython, options: .atomic)
+        guard case let .available(after) = observer.observe(target: target) else {
+            Issue.record("supported contained link graph must remain available after a terminal change")
+            return
+        }
+        #expect(before != after)
+    }
+
+    @Test("greedy cask observer rejects contained-link escapes and cycles")
+    func greedyCaskArtifactObserverRejectsContainedLinkEscapesAndCycles() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        for shape in ["absolute", "escape", "chained-escape", "self", "cycle", "over-limit"] {
+            let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+            defer { fixture.remove() }
+            switch shape {
+            case "absolute": try fixture.addLink("Contents/MacOS/absolute", target: "/tmp/outside")
+            case "escape": try fixture.addLink("Contents/MacOS/escape", target: "../../../outside")
+            case "chained-escape":
+                try fixture.addLink("Contents/MacOS/chained-escape", target: "contained")
+                try fixture.addLink("Contents/MacOS/contained", target: "../../../outside")
+            case "self": try fixture.addLink("Contents/MacOS/self", target: "self")
+            case "cycle":
+                try fixture.addLink("Contents/MacOS/first", target: "second")
+                try fixture.addLink("Contents/MacOS/second", target: "first")
+            default: try fixture.addLinkChain(65)
+            }
+            #expect(
+                DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root).observe(target: target) == .unavailable,
+                "shape=\(shape)"
+            )
+        }
+        let permitted = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { permitted.remove() }
+        try permitted.addLinkChain(64)
+        guard case .available = DarwinHomebrewGreedyCaskArtifactObserver(prefix: permitted.root).observe(target: target) else {
+            Issue.record("a contained link chain at the expansion bound must remain available")
+            return
+        }
+    }
+
+    @Test("greedy cask observer detects late file and link mutations")
+    func greedyCaskArtifactObserverDetectsLateFileAndLinkMutations() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let file = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { file.remove() }
+        let fileHit = LockedFlag()
+        let inodeBefore = try file.inode(of: file.executable)
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: file.root, beforeFinalStabilityCheck: {
+            fileHit.set()
+            try? file.overwriteSameLengthExecutable(with: Data("afterx".utf8))
+        }).observe(target: target) == .unavailable)
+        #expect(fileHit.value)
+        #expect(try file.inode(of: file.executable) == inodeBefore)
+
+        let link = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { link.remove() }
+        try link.addSupportedInternalLinks()
+        let linkHit = LockedFlag()
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: link.root, beforeFinalStabilityCheck: {
+            linkHit.set()
+            try? link.retargetLink("Contents/Frameworks/Python.framework/Python", to: "Versions/3.14/Python")
+        }).observe(target: target) == .unavailable)
+        #expect(linkHit.value)
+
+        let targetFile = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { targetFile.remove() }
+        try targetFile.addSupportedInternalLinks()
+        let targetFileHit = LockedFlag()
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: targetFile.root, beforeFinalStabilityCheck: {
+            targetFileHit.set()
+            try? Data("mutate".utf8).write(to: targetFile.frameworkPython, options: .atomic)
+        }).observe(target: target) == .unavailable)
+        #expect(targetFileHit.value)
+    }
+
+    @Test("greedy cask observer rejects unbound and escaping wrapper executables")
+    func greedyCaskArtifactObserverRejectsUnboundAndEscapingWrapperExecutables() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let oneElement = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { oneElement.remove() }
+        try oneElement.writeReceiptWithWrapper(["example"])
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: oneElement.root).observe(target: target) == .unavailable)
+
+        let escaping = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { escaping.remove() }
+        try escaping.writeReceiptWithWrapper([
+            "example", ["executable": escaping.appBundle.path + "/Contents/MacOS/../../outside"],
+        ])
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: escaping.root).observe(target: target) == .unavailable)
+    }
+
+    @Test("greedy cask observer detects same-inode generation, version, and staging-link races")
+    func greedyCaskArtifactObserverDetectsGenerationVersionAndStagingLinkRaces() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let generation = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { generation.remove() }
+        let generationHit = LockedFlag()
+        let generationObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: generation.root,
+            beforeFinalStabilityCheck: {
+                generationHit.set()
+                try? generation.mutateCaskDirectoryInPlace()
+            }
+        )
+        #expect(generationObserver.observe(target: target) == .unavailable)
+        #expect(generationHit.value)
+
+        let version = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { version.remove() }
+        let versionHit = LockedFlag()
+        let versionObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: version.root,
+            beforeFinalStabilityCheck: {
+                versionHit.set()
+                try? version.addAdditionalCaskroomVersion("second")
+            }
+        )
+        #expect(versionObserver.observe(target: target) == .unavailable)
+        #expect(versionHit.value)
+
+        let staging = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { staging.remove() }
+        let stagingHit = LockedFlag()
+        let stagingObserver = DarwinHomebrewGreedyCaskArtifactObserver(
+            prefix: staging.root,
+            beforeFinalStabilityCheck: {
+                stagingHit.set()
+                try? staging.replaceStagingLink()
+            }
+        )
+        #expect(stagingObserver.observe(target: target) == .unavailable)
+        #expect(stagingHit.value)
+    }
+
+    @Test("greedy cask observer requires a canonical absolute staging link")
+    func greedyCaskArtifactObserverRequiresCanonicalAbsoluteStagingLink() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let absolute = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { absolute.remove() }
+        guard case .available = DarwinHomebrewGreedyCaskArtifactObserver(prefix: absolute.root)
+            .observe(target: target)
+        else {
+            Issue.record("the native absolute staging link must remain available")
+            return
+        }
+
+        let relative = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { relative.remove() }
+        try relative.replaceStagingLink(with: "../../Applications/Example.app")
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: relative.root).observe(target: target)
+            == .unavailable)
+
+        let ambiguous = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { ambiguous.remove() }
+        try ambiguous.replaceStagingLink(with: ambiguous.root.appendingPathComponent(
+            "Applications/./Example.app"
+        ).path)
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: ambiguous.root).observe(target: target)
+            == .unavailable)
+    }
+
+    @Test("greedy cask observer bounds physical depth")
+    func greedyCaskArtifactObserverBoundsPhysicalDepth() throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+
+        let permitted = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { permitted.remove() }
+        try permitted.addNestedDirectories(componentLength: 8, depth: 62)
+        guard case .available = DarwinHomebrewGreedyCaskArtifactObserver(prefix: permitted.root)
+            .observe(target: target)
+        else {
+            Issue.record("a physical path at the depth bound must remain available")
+            return
+        }
+
+        let deep = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { deep.remove() }
+        try deep.addNestedDirectories(componentLength: 8, depth: 63)
+        #expect(DarwinHomebrewGreedyCaskArtifactObserver(prefix: deep.root).observe(target: target)
+            == .unavailable)
+    }
+
+    @Test("launch-bound changed witness permits a greedy flag cleared by upgrade")
+    func launchBoundChangedWitnessPermitsClearedGreedyFlag() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([stateEntry(target, marker: 0x31, isOutdatedGreedy: true)])
+        let after = try authoritativeState([stateEntry(target, marker: 0x32)])
+        let executor = ChangedWitnessExecutor()
+        let stateCollector = StateCollector(states: [before, before, before, before, after])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
+            stateCollector: stateCollector,
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000221",
+                target: target, policy: policy, caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
         #expect(result.outcome == .executedContained)
-        #expect(await executor.executionCount == 1)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .changed)
+        #expect(await executor.launchBoundCalls == 1)
+        #expect(await stateCollector.collectionCount == 5)
+        #expect(await stateCollector.lastCollectedState == after)
+    }
+
+    @Test("concrete-version auto_updates cask accepts a changed launch-bound witness when its greedy flag clears")
+    func concreteVersionAutoUpdatesCaskAcceptsChangedLaunchBoundWitnessWhenGreedyFlagClears() async throws {
+        let target = reference(.cask, "homebrew/cask/auto_updates")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let before = try authoritativeState([stateEntry(target, marker: 0x41, isOutdatedGreedy: true)])
+        let after = try authoritativeState([
+            stateEntry(target, marker: 0x42, isOutdated: false, isOutdatedGreedy: false),
+        ])
+        let executor = ChangedWitnessExecutor()
+        let stateCollector = StateCollector(states: [before, before, before, before, after])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
+            stateCollector: stateCollector,
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000223",
+                target: target, policy: policy, caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .executedContained)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .changed)
+        #expect(await executor.launchBoundCalls == 1)
+        #expect(await stateCollector.collectionCount == 5)
+        #expect(await stateCollector.lastCollectedState == after)
+    }
+
+    @Test("legacy executor is invoked but cannot claim launch-bound evidence")
+    func legacyExecutorIsInvokedButCannotClaimLaunchBoundEvidence() async throws {
+        let target = reference(.cask, "homebrew/cask/latest")
+        let policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        let state = try authoritativeState([stateEntry(target, marker: 0x31, isOutdatedGreedy: true)])
+        let executor = NonLaunchBoundCapturingExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
+            stateCollector: StateCollector(states: [state, state, state, state, state, state, state]),
+            executor: executor,
+            reportSink: ReportSink()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000222",
+                target: target, policy: policy, caskUpgradePolicy: .includeSelfUpdating
+            ),
+            committer: RecordingRemoteCommitter()
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unavailable)
+        #expect(await executor.captureCalls == 1)
     }
 
     @Test("remote greedy-only cask upgrade rejects a removed target")
@@ -1571,15 +2164,15 @@ struct HomebrewContainmentCoordinatorTests {
             casks: rules(admission: .open)
         )
         let before = try authoritativeState([
-            stateEntry(target, marker: 0x32, isOutdatedGreedy: true),
+            stateEntry(target, marker: 0x32, isOutdated: false, isOutdatedGreedy: true),
         ])
-        let executor = FixedExecutor()
+        let executor = ChangedWitnessExecutor()
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
             predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
                 operation: .upgrade, target: target, references: [target]
             )),
-            stateCollector: StateCollector(states: [before, before, before, try authoritativeState([])]),
+            stateCollector: StateCollector(states: [before, before, before, before, try authoritativeState([])]),
             executor: executor,
             reportSink: ReportSink()
         )
@@ -1595,7 +2188,8 @@ struct HomebrewContainmentCoordinatorTests {
         )
 
         #expect(result.outcome == .executionFailedContained)
-        #expect(await executor.executionCount == 1)
+        #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .changed)
+        #expect(await executor.launchBoundCalls == 1)
     }
 
     @Test("remote ordinary-outdated cask upgrade rejects a still-outdated post-state under include policy")
@@ -2914,6 +3508,7 @@ private actor BlockingPlanPredictor: HomebrewDependencyPlanPredicting {
 private actor StateCollector: HomebrewAuthoritativeStateCollecting {
     private var remainingStates: [HomebrewAuthoritativePackageState]
     private(set) var collectionCount = 0
+    private(set) var lastCollectedState: HomebrewAuthoritativePackageState?
 
     init(states: [HomebrewAuthoritativePackageState]) {
         remainingStates = states
@@ -2922,7 +3517,30 @@ private actor StateCollector: HomebrewAuthoritativeStateCollecting {
     func collect() throws -> HomebrewAuthoritativePackageState {
         collectionCount += 1
         guard !remainingStates.isEmpty else { throw TestBoundaryError.exhausted }
-        return remainingStates.removeFirst()
+        let state = remainingStates.removeFirst()
+        lastCollectedState = state
+        return state
+    }
+}
+
+private actor BundleMutatingPolicyProvider: HomebrewPolicyEnforcementContextProviding {
+    private let context: PolicyEnforcementContext
+    private let file: URL
+    private let mutateOnRequest: Int
+    private var requests = 0
+
+    init(context: PolicyEnforcementContext, file: URL, mutateOnRequest: Int) {
+        self.context = context
+        self.file = file
+        self.mutateOnRequest = mutateOnRequest
+    }
+
+    func enforcementContext() throws -> PolicyEnforcementContext {
+        requests += 1
+        if requests == mutateOnRequest {
+            try Data("changed-before-launch".utf8).write(to: file, options: .atomic)
+        }
+        return context
     }
 }
 
@@ -2954,6 +3572,425 @@ private actor FixedExecutor: HomebrewFixedOperationExecuting {
         executionCount += 1
         if failing {
             throw TestBoundaryError.unavailable
+        }
+    }
+}
+
+private final class GreedyCaskFilesystemFixture: @unchecked Sendable {
+    let root: URL
+    let appBundle: URL
+    let executable: URL
+
+    init(cask: String) throws {
+        root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            .appendingPathComponent(".build/brewmdm-greedy-cask-\(UUID().uuidString)", isDirectory: true)
+        let caskroom = root.appendingPathComponent("Caskroom/\(cask)", isDirectory: true)
+        let metadata = caskroom.appendingPathComponent(".metadata", isDirectory: true)
+        appBundle = root.appendingPathComponent("Applications/Example.app", isDirectory: true)
+        executable = appBundle.appendingPathComponent("Contents/MacOS/example")
+        try FileManager.default.createDirectory(
+            at: appBundle.appendingPathComponent("Contents/MacOS", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+        try Data("before".utf8).write(to: executable, options: .atomic)
+        try Data("""
+        {"source":{"tap":"homebrew/cask","version":"latest"},
+        "uninstall_artifacts":[{"app":["Example.app"]},
+        {"command_wrapper":["example",{"executable":"\(executable.path)"}]},
+        {"zap":[{"trash":"~/Library/Example"}]}]}
+        """.utf8).write(
+            to: metadata.appendingPathComponent("INSTALL_RECEIPT.json"), options: .atomic
+        )
+        try Data("""
+        {"explicit":{"appdir":"\(root.appendingPathComponent("Applications").path)"}}
+        """.utf8).write(
+            to: metadata.appendingPathComponent("config.json"), options: .atomic
+        )
+        let latest = caskroom.appendingPathComponent("latest", isDirectory: true)
+        try FileManager.default.createDirectory(at: latest, withIntermediateDirectories: true)
+        guard symlink(
+            appBundle.path,
+            latest.appendingPathComponent("Example.app").path
+        ) == 0 else { throw TestBoundaryError.unavailable }
+    }
+
+    private var displacedPaths: [URL] = []
+
+    func remove() {
+        try? FileManager.default.removeItem(at: root)
+        for path in displacedPaths { try? FileManager.default.removeItem(at: path) }
+    }
+
+    func writeReceipt(_ receipt: String) throws {
+        try Data(receipt.utf8).write(
+            to: root.appendingPathComponent("Caskroom/latest/.metadata/INSTALL_RECEIPT.json"),
+            options: .atomic
+        )
+    }
+
+    func addAdditionalCaskroomVersion(_ version: String) throws {
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("Caskroom/latest/\(version)", isDirectory: true),
+            withIntermediateDirectories: false
+        )
+    }
+
+    func addUnsupportedTraversalEntry() throws {
+        let entry = appBundle.appendingPathComponent("Contents/MacOS/unsupported")
+        guard mkfifo(entry.path, S_IRUSR | S_IWUSR) == 0 else {
+            throw TestBoundaryError.unavailable
+        }
+    }
+
+    func replaceRootPath() throws {
+        let displaced = root.deletingLastPathComponent()
+            .appendingPathComponent(root.lastPathComponent + "-displaced", isDirectory: true)
+        try FileManager.default.moveItem(at: root, to: displaced)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        displacedPaths.append(displaced)
+    }
+
+    func replaceCaskroomPath() throws {
+        let caskroom = root.appendingPathComponent("Caskroom", isDirectory: true)
+        let displaced = root.appendingPathComponent("Caskroom-displaced", isDirectory: true)
+        try FileManager.default.moveItem(at: caskroom, to: displaced)
+        try FileManager.default.createDirectory(at: caskroom, withIntermediateDirectories: false)
+        displacedPaths.append(displaced)
+    }
+
+    func replaceMetadataPath() throws {
+        let metadata = root.appendingPathComponent("Caskroom/latest/.metadata", isDirectory: true)
+        let displaced = root.appendingPathComponent("Caskroom/latest/.metadata-displaced", isDirectory: true)
+        try FileManager.default.moveItem(at: metadata, to: displaced)
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: false)
+        displacedPaths.append(displaced)
+    }
+
+    var frameworkPython: URL {
+        appBundle.appendingPathComponent("Contents/Frameworks/Python.framework/Versions/3.14/Python")
+    }
+
+    func addSupportedInternalLinks() throws {
+        let quickContents = appBundle.appendingPathComponent("Contents/Quick.app/Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: quickContents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appBundle.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: frameworkPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: frameworkPython.deletingLastPathComponent().appendingPathComponent("Resources"), withIntermediateDirectories: true)
+        try Data("python".utf8).write(to: frameworkPython, options: .atomic)
+        try addLink("Contents/Quick.app/Contents/Resources", target: "../../Resources")
+        try addLink("Contents/Quick.app/Contents/MacOS/example", target: "../../../MacOS/example")
+        try addLink("Contents/Frameworks/Python.framework/Versions/Current", target: "3.14")
+        try addLink("Contents/Frameworks/Python.framework/Resources", target: "Versions/Current/Resources")
+        try addLink("Contents/Frameworks/Python.framework/Python", target: "Versions/Current/Python")
+    }
+
+    func addLink(_ relative: String, target: String) throws {
+        let path = appBundle.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard symlink(target, path.path) == 0 else { throw TestBoundaryError.unavailable }
+    }
+
+    func retargetLink(_ relative: String, to target: String) throws {
+        let path = appBundle.appendingPathComponent(relative)
+        try FileManager.default.removeItem(at: path)
+        guard symlink(target, path.path) == 0 else { throw TestBoundaryError.unavailable }
+    }
+
+    func addLinkChain(_ count: Int) throws {
+        for index in 0 ..< count {
+            let next = index + 1 < count ? "chain-\(index + 1)" : "example"
+            try addLink("Contents/MacOS/chain-\(index)", target: next)
+        }
+    }
+
+    func addInternalBundleLink() throws {
+        try FileManager.default.createSymbolicLink(
+            at: appBundle.appendingPathComponent("Contents/MacOS/internal"),
+            withDestinationURL: executable
+        )
+    }
+
+    func replaceInternalBundleLinkWithEscape() throws {
+        let link = appBundle.appendingPathComponent("Contents/MacOS/internal")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(
+            at: link,
+            withDestinationURL: root.appendingPathComponent("outside")
+        )
+    }
+
+    func rewriteConfig() throws {
+        try Data(#"{"explicit":{"appdir":"/Applications"}}"#.utf8).write(
+            to: root.appendingPathComponent("Caskroom/latest/.metadata/config.json"),
+            options: .atomic
+        )
+    }
+
+    func writeReceiptWithWrapper(_ wrapper: [Any]) throws {
+        let receipt: [String: Any] = [
+            "source": ["tap": "homebrew/cask", "version": "latest"],
+            "uninstall_artifacts": [
+                ["app": ["Example.app"]],
+                ["command_wrapper": wrapper],
+                ["zap": [["trash": "~/Library/Example"]]],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: receipt).write(
+            to: root.appendingPathComponent("Caskroom/latest/.metadata/INSTALL_RECEIPT.json"),
+            options: .atomic
+        )
+    }
+
+    func mutateCaskDirectoryInPlace() throws {
+        try Data("generation".utf8).write(
+            to: root.appendingPathComponent("Caskroom/latest/generation"),
+            options: .atomic
+        )
+    }
+
+    func replaceStagingLink() throws {
+        let link = root.appendingPathComponent("Caskroom/latest/latest/Example.app")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(
+            at: link, withDestinationURL: root.appendingPathComponent("Applications/Other.app")
+        )
+    }
+
+    func replaceStagingLink(with target: String) throws {
+        let link = root.appendingPathComponent("Caskroom/latest/latest/Example.app")
+        try FileManager.default.removeItem(at: link)
+        guard symlink(target, link.path) == 0 else { throw TestBoundaryError.unavailable }
+    }
+
+    func pointCaskroomLink(at destination: URL) throws {
+        let link = root.appendingPathComponent("Caskroom/latest/latest/Example.app")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: destination)
+    }
+
+    func addEscapingBundleLink() throws {
+        let outside = root.appendingPathComponent("outside")
+        try Data("outside".utf8).write(to: outside, options: .atomic)
+        try FileManager.default.createSymbolicLink(
+            at: appBundle.appendingPathComponent("Contents/MacOS/escaping"),
+            withDestinationURL: outside
+        )
+    }
+
+    func replaceContentsWithExternalLink() throws {
+        let contents = appBundle.appendingPathComponent("Contents", isDirectory: true)
+        let external = root.appendingPathComponent("external-contents", isDirectory: true)
+        try FileManager.default.moveItem(at: contents, to: external)
+        try FileManager.default.createSymbolicLink(at: contents, withDestinationURL: external)
+    }
+
+    func addRegularFiles(count: Int) throws {
+        let directory = appBundle.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for index in 0 ..< count {
+            try Data().write(to: directory.appendingPathComponent("entry-\(index)"), options: .atomic)
+        }
+    }
+
+    func addNestedDirectories(componentLength: Int, depth: Int) throws {
+        var directory = appBundle.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for index in 0 ..< depth {
+            directory.appendPathComponent(
+                String(format: "%0*d", componentLength, index), isDirectory: true
+            )
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+    }
+
+    func overwriteSameLengthExecutable(with data: Data) throws {
+        guard data.count == (try Data(contentsOf: executable)).count else {
+            throw TestBoundaryError.unavailable
+        }
+        let handle = try FileHandle(forWritingTo: executable)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+    }
+
+    func inode(of file: URL) throws -> UInt64 {
+        var info = stat()
+        guard lstat(file.path, &info) == 0 else { throw TestBoundaryError.unavailable }
+        return UInt64(info.st_ino)
+    }
+
+    func writeOversizedReceipt() throws {
+        try Data(repeating: 0x20, count: 1 * 1_024 * 1_024 + 1).write(
+            to: root.appendingPathComponent("Caskroom/latest/.metadata/INSTALL_RECEIPT.json"),
+            options: .atomic
+        )
+    }
+
+    func writeOrderedFiles(_ names: [String]) throws {
+        let directory = appBundle.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try? FileManager.default.removeItem(at: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for name in names {
+            try Data(name.utf8).write(to: directory.appendingPathComponent(name), options: .atomic)
+        }
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = false
+    var value: Bool { lock.withLock { storage } }
+    func set() { lock.withLock { storage = true } }
+}
+
+private actor ChangedWitnessExecutor: HomebrewLaunchBoundFixedOperationCapturing {
+    private(set) var launchBoundCalls = 0
+
+    func execute(operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1) {}
+    func execute(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?
+    ) {}
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) -> HomebrewOperationOutputCapture { successfulCapture() }
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?,
+        secretContext _: HomebrewEndpointSecretContext,
+        launchObservation _: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+    ) -> HomebrewFixedOperationCaptureResult {
+        launchBoundCalls += 1
+        return .init(
+            capture: successfulCapture(),
+            greedyCaskArtifactWitness: .changed(
+                preSHA256: Data(repeating: 0x41, count: 32),
+                postSHA256: Data(repeating: 0x42, count: 32)
+            )
+        )
+    }
+}
+
+private actor UnchangedWitnessExecutor: HomebrewLaunchBoundFixedOperationCapturing {
+    private(set) var launchBoundCalls = 0
+
+    func execute(operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1) {}
+    func execute(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?
+    ) {}
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) -> HomebrewOperationOutputCapture { successfulCapture() }
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?,
+        secretContext _: HomebrewEndpointSecretContext,
+        launchObservation _: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+    ) -> HomebrewFixedOperationCaptureResult {
+        launchBoundCalls += 1
+        return .init(
+            capture: successfulCapture(),
+            greedyCaskArtifactWitness: .unchanged(sha256: Data(repeating: 0x41, count: 32))
+        )
+    }
+}
+
+private actor NonLaunchBoundCapturingExecutor: HomebrewFixedOperationOutputCapturing {
+    private(set) var captureCalls = 0
+
+    func execute(operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1) {}
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) -> HomebrewOperationOutputCapture {
+        captureCalls += 1
+        return successfulCapture()
+    }
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?,
+        secretContext _: HomebrewEndpointSecretContext
+    ) -> HomebrewOperationOutputCapture {
+        captureCalls += 1
+        return successfulCapture()
+    }
+}
+
+private struct UnavailableGreedyCaskArtifactObserver: HomebrewGreedyCaskArtifactObserving {
+    func observe(target _: HomebrewPackageReferenceV1) -> HomebrewGreedyCaskArtifactObservation {
+        .unavailable
+    }
+}
+
+private final class RecordingGreedyCaskArtifactDiagnosticEmitter: @unchecked Sendable,
+    HomebrewGreedyCaskArtifactDiagnosticEmitting
+{
+    private(set) var statuses: [HomebrewGreedyCaskArtifactNativeDiagnostic.Status] = []
+
+    func emit(_ diagnostic: HomebrewGreedyCaskArtifactNativeDiagnostic) {
+        statuses.append(diagnostic.status)
+    }
+}
+
+private final class ChangedGreedyCaskArtifactObserver: @unchecked Sendable,
+    HomebrewGreedyCaskArtifactObserving
+{
+    private var remaining = [
+        HomebrewGreedyCaskArtifactObservation.available(Data(repeating: 0x41, count: 32)),
+        .available(Data(repeating: 0x42, count: 32)),
+    ]
+
+    func observe(target _: HomebrewPackageReferenceV1) -> HomebrewGreedyCaskArtifactObservation {
+        remaining.removeFirst()
+    }
+}
+
+private actor FileMutatingExecutor: HomebrewFixedOperationOutputCapturing {
+    private let file: URL
+
+    init(file: URL) {
+        self.file = file
+    }
+
+    func execute(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) throws {
+        try Data("after".utf8).write(to: file, options: .atomic)
+    }
+
+    func execute(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?
+    ) throws {
+        try Data("after".utf8).write(to: file, options: .atomic)
+    }
+
+    func executeCapturing(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async -> HomebrewOperationOutputCapture {
+        do {
+            try execute(operation: operation, target: target)
+            return successfulCapture()
+        } catch {
+            return failedCapture()
         }
     }
 }
@@ -3358,7 +4395,13 @@ private actor CoordinatorLicenceEvidenceRunner: HomebrewCommandRunning,
               identities == ["homebrew/core/gpl-example"]
         else { throw TestBoundaryError.unavailable }
         metadataRequestCount += 1
-        let body = #"{"formulae":[{"name":"gpl-example","tap":"homebrew/core","full_name":"homebrew/core/gpl-example","desc":null,"homepage":null,"versions":{"stable":"1"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false,"license":"GPL-3.0-only"}],"casks":[]}"#
+        let body = #"""
+        {"formulae":[
+        {"name":"gpl-example","tap":"homebrew/core","full_name":"homebrew/core/gpl-example",
+        "desc":null,"homepage":null,"versions":{"stable":"1"},"installed":[],
+        "linked_keg":null,"keg_only":false,"pinned":false,"outdated":false,
+        "license":"GPL-3.0-only"}],"casks":[]}
+        """#
         return HomebrewCommandOutput(stdout: Data(body.utf8))
     }
 
@@ -3371,6 +4414,31 @@ private actor CoordinatorLicenceEvidenceRunner: HomebrewCommandRunning,
         }
         return HomebrewCommandOutput(stdout: Data())
     }
+}
+
+private func successfulCapture() -> HomebrewOperationOutputCapture {
+    HomebrewOperationOutputCapture(
+        summary: OperationOutputSummaryV1(stdoutCategories: [], stderrCategories: [], termination: "succeeded"),
+        truncated: false, succeeded: true
+    )
+}
+
+private func failedCapture() -> HomebrewOperationOutputCapture {
+    HomebrewOperationOutputCapture(
+        summary: OperationOutputSummaryV1(stdoutCategories: [], stderrCategories: [], termination: "io-failed"),
+        truncated: false, succeeded: false
+    )
+}
+
+private func testWitness(
+    _ pre: HomebrewGreedyCaskArtifactObservation?,
+    _ post: HomebrewGreedyCaskArtifactObservation?
+) -> HomebrewGreedyCaskArtifactWitness {
+    guard case let .available(preDigest)? = pre,
+          case let .available(postDigest)? = post
+    else { return .unavailable }
+    return preDigest == postDigest ? .unchanged(sha256: preDigest)
+        : .changed(preSHA256: preDigest, postSHA256: postDigest)
 }
 
 private enum TestBoundaryError: Error {

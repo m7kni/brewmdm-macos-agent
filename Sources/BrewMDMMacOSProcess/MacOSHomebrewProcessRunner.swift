@@ -224,6 +224,15 @@ struct HomebrewProcessSpecification: Sendable {
         timeout = readBoundary.timeout
     }
 
+    // Package-local fixture constructor. It is used only to exercise the POSIX
+    // launch boundary without invoking Homebrew from unit tests.
+    init(testArguments: [String], timeout: Duration = .seconds(15)) {
+        arguments = testArguments
+        stdoutLimit = 64 * 1024
+        stderrLimit = 64 * 1024
+        self.timeout = timeout
+    }
+
     private static func validate(_ target: HomebrewPackageReferenceV1) throws {
         do {
             guard try canonicalizeHomebrewPackageReferencesV1([target]) == [target] else {
@@ -701,6 +710,17 @@ private protocol HomebrewProcessOutputCapturing: HomebrewProcessExecuting {
   ) async -> HomebrewOperationOutputCapture
 }
 
+private protocol HomebrewProcessLaunchBoundOutputCapturing:
+  HomebrewProcessOutputCapturing
+{
+  func executeCapturing(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String],
+    redactionValues: [String],
+    launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest
+  ) async -> HomebrewFixedOperationCaptureResult
+}
+
 // Read-only command execution is deliberately a separate capability from the
 // containment executor.  The latter is the only mutation boundary; this seam
 // shares its process implementation and bounded output behaviour without
@@ -732,6 +752,19 @@ struct HomebrewSpawnedProcess: Sendable {
     let processIdentifier: pid_t
     var stdoutRead: Int32
     var stderrRead: Int32
+    let launchObservation: HomebrewGreedyCaskArtifactObservation?
+
+    init(
+        processIdentifier: pid_t,
+        stdoutRead: Int32,
+        stderrRead: Int32,
+        launchObservation: HomebrewGreedyCaskArtifactObservation? = nil
+    ) {
+        self.processIdentifier = processIdentifier
+        self.stdoutRead = stdoutRead
+        self.stderrRead = stderrRead
+        self.launchObservation = launchObservation
+    }
 }
 
 protocol HomebrewProcessSpawning: Sendable {
@@ -739,12 +772,49 @@ protocol HomebrewProcessSpawning: Sendable {
         specification: HomebrewProcessSpecification,
         environment: [String: String]
     ) throws -> HomebrewSpawnedProcess
+    func spawnHomebrew(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String],
+        launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+    ) throws -> HomebrewSpawnedProcess
 }
 
-private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
+extension HomebrewProcessSpawning {
+    func spawnHomebrew(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String],
+        launchObservation _: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+    ) throws -> HomebrewSpawnedProcess {
+        // Existing spawners do not claim launch-bound observation support.
+        try spawnHomebrew(specification: specification, environment: environment)
+    }
+}
+
+struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
+    // Tests use this seam to mutate after all spawn setup but before the
+    // witness pre-image. Production always uses the no-op default.
+    let beforeLaunchObservation: @Sendable () -> Void
+    private let executablePath: String
+
+    init(
+        executablePath: String = HomebrewProcessSpecification.executablePath,
+        beforeLaunchObservation: @escaping @Sendable () -> Void = {}
+    ) {
+        self.executablePath = executablePath
+        self.beforeLaunchObservation = beforeLaunchObservation
+    }
+
     func spawnHomebrew(
         specification: HomebrewProcessSpecification,
         environment: [String: String]
+    ) throws -> HomebrewSpawnedProcess {
+        try spawnHomebrew(specification: specification, environment: environment, launchObservation: nil)
+    }
+
+    func spawnHomebrew(
+        specification: HomebrewProcessSpecification,
+        environment: [String: String],
+        launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest?
     ) throws -> HomebrewSpawnedProcess {
         var descriptors = try HomebrewPipeDescriptors.open()
         defer { descriptors.closeAll() }
@@ -781,7 +851,7 @@ private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
         }
 
         var processIdentifier: pid_t = 0
-        let arguments = [HomebrewProcessSpecification.executablePath] + specification.arguments
+        let arguments = [executablePath] + specification.arguments
     let environmentVariables =
       environment
             .map { "\($0.key)=\($0.value)" }
@@ -789,18 +859,23 @@ private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
         let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
             withMutableCStringArray(arguments) { argumentPointers in
                 withMutableCStringArray(environmentVariables) { environmentPointers in
-                    posix_spawn(
+                    // This is the final synchronous point before posix_spawn.
+                    // No fallible setup or callback may intervene after this read.
+                    beforeLaunchObservation()
+                    let preObservation = launchObservation?.observe()
+                    let result = posix_spawn(
                         &processIdentifier,
-                        HomebrewProcessSpecification.executablePath,
+                        executablePath,
                         &fileActions,
                         &attributes,
                         argumentPointers,
                         environmentPointers
                     )
+                    return (result, preObservation)
                 }
             }
         }
-        guard spawnResult == 0 else {
+        guard spawnResult.0 == 0 else {
             throw MacOSHomebrewProcessError.launchFailed
         }
 
@@ -809,7 +884,8 @@ private struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
         let spawned = HomebrewSpawnedProcess(
             processIdentifier: processIdentifier,
             stdoutRead: descriptors.stdoutRead,
-            stderrRead: descriptors.stderrRead
+            stderrRead: descriptors.stderrRead,
+            launchObservation: spawnResult.1
         )
         descriptors.stdoutRead = -1
         descriptors.stderrRead = -1
@@ -946,7 +1022,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
 }
 
 package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecuting,
-  HomebrewFixedOperationOutputCapturing, Sendable
+  HomebrewFixedOperationOutputCapturing, HomebrewLaunchBoundFixedOperationCapturing, Sendable
 {
     private let runner: MacOSHomebrewProcessRunner
 
@@ -1069,6 +1145,55 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
       return output.complete(error: .launchFailed)
     }
   }
+
+  package func executeCapturing(
+    operation: HomebrewPolicyOperationV1,
+    target: HomebrewPackageReferenceV1,
+    caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
+    secretContext: HomebrewEndpointSecretContext,
+    launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+  ) async -> HomebrewFixedOperationCaptureResult {
+    guard let launchObservation else {
+      return .init(
+        capture: await executeCapturing(
+          operation: operation, target: target, caskUpgradePolicy: caskUpgradePolicy,
+          secretContext: secretContext
+        ),
+        greedyCaskArtifactWitness: .notRequired
+      )
+    }
+    let specification: HomebrewProcessSpecification
+    do {
+      specification = try HomebrewProcessSpecification(
+        operation: operation, target: target, caskUpgradePolicy: caskUpgradePolicy
+      )
+      let context = try CurrentMacOSHost.context()
+      try MacOSHostSupport.validate(
+        effectiveUserID: context.effectiveUserID, architecture: context.architecture,
+        operatingSystemMajor: context.operatingSystemMajor
+      )
+      let executionHome = try runner.makePackageExecutionHome()
+      let protectedEnvironment = HomebrewProcessEnvironment.packageExecutionProtected(
+        accountName: context.accountName, serviceHomeDirectory: context.homeDirectory,
+        executionHomeDirectory: executionHome.path, temporaryDirectory: context.temporaryDirectory
+      )
+      var environment = try DarwinHomebrewConfigurationStore().environment(over: protectedEnvironment)
+      environment.merge(secretContext.environment) { _, secret in secret }
+      environment.merge(protectedEnvironment) { _, protected in protected }
+      try executionHome.validateImmediatelyBeforeSpawn()
+      guard let capturing = runner.launchBoundOutputCapturingExecutor else {
+        var output = HomebrewSafeOutputAccumulator()
+        return .init(capture: output.complete(error: .launchFailed), greedyCaskArtifactWitness: .unavailable)
+      }
+      return await capturing.executeCapturing(
+        specification: specification, environment: environment,
+        redactionValues: secretContext.redactionValues, launchObservation: launchObservation
+      )
+    } catch {
+      var output = HomebrewSafeOutputAccumulator()
+      return .init(capture: output.complete(error: .launchFailed), greedyCaskArtifactWitness: .unavailable)
+    }
+  }
 }
 
 package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExecuting,
@@ -1131,6 +1256,12 @@ extension MacOSHomebrewProcessRunner {
     (any HomebrewReadOnlyCommandOutputCapturing)?
   {
     executor as? any HomebrewReadOnlyCommandOutputCapturing
+  }
+
+  fileprivate var launchBoundOutputCapturingExecutor:
+    (any HomebrewProcessLaunchBoundOutputCapturing)?
+  {
+    executor as? any HomebrewProcessLaunchBoundOutputCapturing
   }
 }
 
@@ -1205,7 +1336,7 @@ package struct MacOSHomebrewDependencyPlanPredictor: HomebrewDependencyPlanPredi
 }
 
 struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
-  HomebrewReadOnlyCommandOutputCapturing
+  HomebrewProcessLaunchBoundOutputCapturing, HomebrewReadOnlyCommandOutputCapturing
 {
     private let spawner: any HomebrewProcessSpawning
 
@@ -1226,8 +1357,10 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
         }
         let worker = Task.detached {
       var output = HomebrewLegacyOutputAccumulator(specification: specification)
+      var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       return try Self.executeSynchronously(
-        specification: specification, environment: environment, spawner: spawner, output: &output
+        specification: specification, environment: environment, spawner: spawner, output: &output,
+        preObservation: &ignoredObservation
             )
         }
         return try await withTaskCancellationHandler {
@@ -1244,9 +1377,11 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
   ) async -> HomebrewOperationOutputCapture {
     let worker = Task.detached { () -> HomebrewOperationOutputCapture in
       var output = HomebrewSafeOutputAccumulator(redactionValues: redactionValues)
+      var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       do {
         return try Self.executeSynchronously(
-          specification: specification, environment: environment, spawner: spawner, output: &output
+          specification: specification, environment: environment, spawner: spawner, output: &output,
+          preObservation: &ignoredObservation
         )
       } catch let error as MacOSHomebrewProcessError {
         return output.complete(error: error)
@@ -1261,15 +1396,50 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
     }
   }
 
+  func executeCapturing(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String],
+    redactionValues: [String],
+    launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest
+  ) async -> HomebrewFixedOperationCaptureResult {
+    let worker = Task.detached { () -> HomebrewFixedOperationCaptureResult in
+      var output = HomebrewSafeOutputAccumulator(redactionValues: redactionValues)
+      var preObservation: HomebrewGreedyCaskArtifactObservation?
+      let capture: HomebrewOperationOutputCapture
+      do {
+        capture = try Self.executeSynchronously(
+          specification: specification, environment: environment, spawner: spawner,
+          output: &output, launchObservation: launchObservation, preObservation: &preObservation
+        )
+      } catch let error as MacOSHomebrewProcessError {
+        capture = output.complete(error: error)
+      } catch {
+        capture = output.complete(error: .launchFailed)
+      }
+      // executeSynchronously only returns or throws after normal reap or the
+      // synchronous terminate-and-reap cleanup path has completed.
+      let postObservation = preObservation.map { _ in launchObservation.observe() }
+      return .init(
+        capture: capture,
+        greedyCaskArtifactWitness: Self.classifyLaunchWitness(
+          pre: preObservation, post: postObservation, capture: capture
+        )
+      )
+    }
+    return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+  }
+
   func executeReadOnlyCommand(
     specification: HomebrewProcessSpecification,
     environment: [String: String]
   ) async -> HomebrewReadOnlyCommandExecution {
     let worker = Task.detached { () -> HomebrewReadOnlyCommandExecution in
       var output = HomebrewReadOnlyCommandOutputAccumulator()
+      var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       do {
         return try Self.executeSynchronously(
-          specification: specification, environment: environment, spawner: spawner, output: &output
+          specification: specification, environment: environment, spawner: spawner, output: &output,
+          preObservation: &ignoredObservation
         )
       } catch let error as MacOSHomebrewProcessError {
         return output.complete(error: error)
@@ -1288,16 +1458,20 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
         specification: HomebrewProcessSpecification,
         environment: [String: String],
     spawner: any HomebrewProcessSpawning,
-    output: inout Output
+    output: inout Output,
+    launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest? = nil,
+    preObservation: inout HomebrewGreedyCaskArtifactObservation?
   ) throws -> Output.Output {
         guard !Task.isCancelled else {
             throw MacOSHomebrewProcessError.cancelled
         }
         var spawned = try spawner.spawnHomebrew(
             specification: specification,
-            environment: environment
+            environment: environment,
+            launchObservation: launchObservation
         )
         let processIdentifier = spawned.processIdentifier
+        preObservation = spawned.launchObservation
         var descriptors = HomebrewPipeDescriptors(
             stdoutRead: spawned.stdoutRead,
             stdoutWrite: -1,
@@ -1403,6 +1577,20 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
             )
         }
     }
+
+  private static func classifyLaunchWitness(
+    pre: HomebrewGreedyCaskArtifactObservation?,
+    post: HomebrewGreedyCaskArtifactObservation?,
+    capture: HomebrewOperationOutputCapture
+  ) -> HomebrewGreedyCaskArtifactWitness {
+    guard capture.succeeded,
+          case let .available(preDigest)? = pre,
+          case let .available(postDigest)? = post
+    else { return .unavailable }
+    return preDigest == postDigest
+      ? .unchanged(sha256: preDigest)
+      : .changed(preSHA256: preDigest, postSHA256: postDigest)
+  }
 
   private static func drain<Output: HomebrewProcessOutputAccumulating>(
         descriptor: inout Int32,

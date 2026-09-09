@@ -3,11 +3,11 @@ id: BMA-0079
 title: >-
   Greedy-only cask upgrade postcondition is a tautology, so a no-op brew run is
   recorded as executed-contained
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-09-08 15:30'
-updated_date: '2026-09-08 23:52'
+updated_date: '2026-09-09 08:42'
 labels: []
 dependencies: []
 priority: high
@@ -34,9 +34,9 @@ The dropped digest comparison was deliberate and the reason is sound: a `latest`
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A greedy-only cask upgrade that changes nothing on disk is NOT reported as executed-contained; a real test drives the no-op case and asserts the failing outcome
-- [ ] #2 The executor produces its own in-band evidence that a greedy-only upgrade changed the installed artifact, rather than relying on an operator measuring bytes by hand
-- [ ] #3 Where a greedy-only upgrade is genuinely unverifiable in band, the recorded outcome says so explicitly instead of claiming contained execution
+- [x] #1 A greedy-only cask upgrade that changes nothing on disk is NOT reported as executed-contained; a real test drives the no-op case and asserts the failing outcome
+- [x] #2 The executor produces its own in-band evidence that a greedy-only upgrade changed the installed artifact, rather than relying on an operator measuring bytes by hand
+- [x] #3 Where a greedy-only upgrade is genuinely unverifiable in band, the recorded outcome says so explicitly instead of claiming contained execution
 <!-- AC:END -->
 
 ## Definition of Done
@@ -51,6 +51,8 @@ The dropped digest comparison was deliberate and the reason is sound: a `latest`
 Wave100 root freeze1: coordinator-local bounded installed app-bundle byte witness from installed receipt/config/Caskroom, with no change to protocol, state digest or recovery contracts. Test induced no-op against real temporary artifact bytes first and retain failure; then genuine byte mutation and unavailable evidence. Equal bytes record failed-contained; unavailable records containment-unknown. Root owns full gate, review, commits and source acceptance. No release; provisional BMA0062 AC1/4 and BMA0078 AC4 live re-verification parks for a future authorized package.
 
 Wave101: authorized production executor/spawner seam amendment. Root freezes pre-witness immediately before posix_spawn after detached scheduling and all setup, post-witness after process completion, with executor-owned typed evidence and no coordinator fallback. Independent Sol/high design review precedes Terra/high implementation. Preserve and correct wave100 filesystem observer, add pre-spawn mutation/no-op regression, close all five security blockers, SwiftLint at most234, full gate and CodeRabbit plus final independent SECURITY. One root-only test release follows exact-source CI, then native no-op/genuine-upgrade proof. Canonical run record is brewmdm-control-plane/codex/wave101-lane-contract.md.
+
+Wave102 narrow correction on frozen wave101 candidate: red-first cleared-greedy-state regression with actual consumption assertion, remove added postEntry conjunct and only touched over-queued fixture/comment. Full gate SwiftLint <=234, CodeRabbit and one independent delta SECURITY, then root source acceptance and CI before release.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -73,6 +75,8 @@ Wave101 correction1 passed79 coordinator/19 process focused tests, full just che
 Wave101 final stop supersedes the earlier premature park and its same-run resumption. Correction2 passed81 coordinator tests,19 runner tests and the complete root just check (exit0, control-plane/codex/wave101-a-correction2-full-check.log), with SwiftLint234/234 and frozen hashes unchanged. Independent Sol/high SECURITY BLOCK in wave101-a-correction2-security-final.md confirms the repeated false-pass family: the cleared-greedy-flag test queues six before states then after, but execution consumes only five states, so after never reaches the postcondition. Production again requires postEntry.isOutdatedGreedy and rejects a genuine changed upgrade when that flag clears. The explicitly final correction attempt therefore stops under section9; no further repair this wave. Other corrected tests now discriminate, but remaining resource/fixture surfaces are not independently allowed after this stop. Source remains unlanded in four owned files. Patch SHA256 6fc657298a5ae097c764be182b6045ceef36c6f0a74c37fcd72372672e32e787; four file hashes in wave101-a-correction2-identity.json. CodeRabbit second/final pass was zero on correction1; correction2 used root delta review and independent SECURITY, not a third pass. All ACs remain unchecked. Lane D was never dispatched; floor400 is declared undelivered and unspent. Resume in a new authorized bounded cycle at the actual cleared-state predicate and a fixture asserting the consumed post-state, then independent SECURITY, full gate, accepted source and exact CI before live release proof.
 
 Main, 2026-09-09, re-derived against the working tree at 590c913 and confirmed by Rob: the wave 101 stop was correct, and the remaining fix is far smaller than wave 101 believed. Correction2 added a second conjunct at HomebrewContainmentCoordinator.swift:2784, so the cask includeSelfUpdating branch now returns preEntry.isOutdatedGreedy AND postEntry.isOutdatedGreedy. That is a REGRESSION, not an incomplete fix. isOutdatedGreedy is membership in brew outdated --json=v2 --greedy, and for an auto_updates cask carrying a concrete version a successful upgrade makes installed equal tap, so the cask leaves that list and the flag CLEARS. requiresGreedyCaskArtifactEvidence gates on exactly that shape, so the branch rejects the dominant real case. Both success branches at lines 2563 and 2568 require the postcondition AND the witness, so a .changed filesystem witness cannot rescue it: a genuine upgrade reports executionFailedContained. The committed single-term predicate is vacuous inside an authorised operation because operationIsAuthorized already requires isOutdatedGreedy, so with it restored the new launch-bound witness alone decides the outcome, which is what AC1 to AC3 actually ask for. The test at HomebrewContainmentCoordinatorTests.swift:2062 queues seven states while the path consumes exactly five, so the changed post-state is never reached; were it consumed the assertion on line 2087 would fail, which independently proves the regression. Its fixture comment at line 1486 states the wrong belief in full. Resume narrowly: delete the added conjunct, make the fixture consume and assert the actual final state, keep the rest of correction2, re-run independent SECURITY on that diff only. Do not open a fresh three-cycle budget.
+
+Wave102 source acceptance: retained the frozen Wave101 candidate, removed only the erroneous postEntry.isOutdatedGreedy conjunct, corrected the touched five-state/four-policy fixture with actual consumed-state assertions, and added the separate concrete-version auto_updates cleared-flag regression. That exact new test ran RED before the fix with executionFailedContained instead of executedContained (wave102-b-red-first-auto-updates.log); final focused coordinator82 and runner19 passed. Full just check exit0, SwiftLint234/234, complete CodeRabbit on m7kni plan0 findings, independent Sol/high delta SECURITY ALLOW (wave102-b-security.md). Delta SHA256471a7f1bbdc3c657caac4350e6cc170ed028b7318a7f4acce5474829530a526e; runner files remain byte-identical to frozen candidate. AC1-3 checked at source only: launch-bound changed evidence is mandatory, unchanged is non-success and unavailable remains explicitly unverifiable. Native opt-in/isolated helper/notarized-package fixture skips are not passes. Hardware proof follows exact-source CI through Lane C only. No protocol cut or new correction budget.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
