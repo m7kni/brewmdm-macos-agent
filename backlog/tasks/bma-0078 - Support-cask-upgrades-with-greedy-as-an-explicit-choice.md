@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-08 23:07'
+updated_date: '2026-09-09 09:15'
 labels:
   - containment
   - protocol
@@ -103,6 +103,8 @@ Wave100 closeout: AC4 remains checked provisionally, not re-ticked or re-verifie
 Wave101 AC4 remains provisional. Required Lane D native no-op and genuine greedy-upgrade re-verification did not run because BMA-0079 source remained unlanded. No release/install occurred; floor400 is declared undelivered. This unattempted proof does not disprove the existing provisional premise, so its tick is retained explicitly as provisional. Resume with accepted launch-bound source, exact CI and an authorized test package, then resolve AC4 using executor-owned evidence.
 
 Wave101 final disposition: AC4 remain explicitly provisional. A completed both bounded corrections but final independent SECURITY blocked the repeated false-pass/cleared-post-state family; its source did not land. Lane D made zero dispatches and no installation or executor-witness live proof on either host. Floor400 remains declared undelivered and unspent. Unattempted proof is not a disproven premise, so provisional ticks are retained without claiming re-verification. Resume after accepted BMA-0079 source and exact-SHA CI, then the authorized test release and native no-op/genuine-upgrade witness proof.
+
+Wave102 resolves the provisional live status using test package0.3.51-wave102.7d3ccf8-test, release34331320165. On macos26, operation3d5fc0f9 upgraded the populated kitty fixture with executor-owned changed witness0cbc7f83... to8a3817ec..., report executed-contained and server succeeded. Configuration (four real kitty.conf settings), Dock index/GUID, enabled/allowed login item088D3D73 and app-directory inode918524 remained equal. Current facts7d9789c4 collected09:05:26Z contain uk.brewmdm.daemon-privacy and FDAgranted. This re-verifies BMA0062 AC1/AC4 and BMA0078 AC4 against in-band evidence and resolves their provisional status positively. The induced no-op later returned execution-failed-contained and preserved the same settings; concrete auto_updates Amethyst0.24.2 to0.24.3 separately succeeded with changed witness. Evidence: control-plane codex/wave102-c-preservation-result.json, wave102-c-kitty-journal.json, wave102-c-native-final.json and wave102-c-postinstall-facts.json. Scope is this real macos26 in-place upgrade under granted FDA, not a revoked-FDA comparison, every possible cask or production release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -111,4 +113,6 @@ Wave101 final disposition: AC4 remain explicitly provisional. A completed both b
 Wave97 AC2 is proved by the mirror publication service own test in control-plane internal/mirrorassignment/cask_refusal_test.go: a valid formula reaches the publication transaction, while a cask mirror configuration returns ErrInvalidInput with zero transaction entries and unchanged state. It does not use the operation decoder. This proves atomic configuration admission; no end-to-end offline operation execution path exists, and BMC-0009.03 retains that separate implementation boundary. AC3 now passes caskUpgradePolicy through the journal, adapter, coordinator and process boundary: include-self-updating adds --greedy, skip-self-updating does not, and absent policy fails closed. Compatibility implementations that cannot carry policy also fail closed. Focused containment checks passed80 tests; complete root just check exited0 and CodeRabbit found zero findings. Evidence: control-plane codex/wave97-lane-d-evidence.md and wave97-agent-just-check-confirmed.log. No live cask operation, release or new agent installation occurred. AC4 remains unchecked: resume with BMA-0062 AC1/AC4 settings preservation under Full Disk Access before any release can offer this path. Target-only cask planning retains the existing post-state containment check and does not establish dependency-free cask execution.
 
 Wave99: live greedy include succeeded on macos26 with installed daemon PPPC/FDA, changed executable bytes and retained populated config/Dock/login settings. Skip correctly refused the greedy-only fixture before launch. Both lab Macs run the verified sole test package. Root explicitly reconciled the goal execution wording with the frozen skip truth table; no production release is implied.
+
+Wave102 reverified the formerly provisional cask preservation criteria on installed source7d3ccf8 using the executor's own changed witness and populated settings readback.
 <!-- SECTION:FINAL_SUMMARY:END -->

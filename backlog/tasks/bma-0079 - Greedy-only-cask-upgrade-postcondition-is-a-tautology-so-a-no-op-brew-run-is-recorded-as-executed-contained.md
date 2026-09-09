@@ -3,11 +3,11 @@ id: BMA-0079
 title: >-
   Greedy-only cask upgrade postcondition is a tautology, so a no-op brew run is
   recorded as executed-contained
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-08 15:30'
-updated_date: '2026-09-09 08:42'
+updated_date: '2026-09-09 09:15'
 labels: []
 dependencies: []
 priority: high
@@ -41,8 +41,8 @@ The dropped digest comparison was deliberate and the reason is sound: a `latest`
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 just check
-- [ ] #2 just --fmt --check
+- [x] #1 just check
+- [x] #2 just --fmt --check
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -77,10 +77,18 @@ Wave101 final stop supersedes the earlier premature park and its same-run resump
 Main, 2026-09-09, re-derived against the working tree at 590c913 and confirmed by Rob: the wave 101 stop was correct, and the remaining fix is far smaller than wave 101 believed. Correction2 added a second conjunct at HomebrewContainmentCoordinator.swift:2784, so the cask includeSelfUpdating branch now returns preEntry.isOutdatedGreedy AND postEntry.isOutdatedGreedy. That is a REGRESSION, not an incomplete fix. isOutdatedGreedy is membership in brew outdated --json=v2 --greedy, and for an auto_updates cask carrying a concrete version a successful upgrade makes installed equal tap, so the cask leaves that list and the flag CLEARS. requiresGreedyCaskArtifactEvidence gates on exactly that shape, so the branch rejects the dominant real case. Both success branches at lines 2563 and 2568 require the postcondition AND the witness, so a .changed filesystem witness cannot rescue it: a genuine upgrade reports executionFailedContained. The committed single-term predicate is vacuous inside an authorised operation because operationIsAuthorized already requires isOutdatedGreedy, so with it restored the new launch-bound witness alone decides the outcome, which is what AC1 to AC3 actually ask for. The test at HomebrewContainmentCoordinatorTests.swift:2062 queues seven states while the path consumes exactly five, so the changed post-state is never reached; were it consumed the assertion on line 2087 would fail, which independently proves the regression. Its fixture comment at line 1486 states the wrong belief in full. Resume narrowly: delete the added conjunct, make the fixture consume and assert the actual final state, keep the rest of correction2, re-run independent SECURITY on that diff only. Do not open a fresh three-cycle budget.
 
 Wave102 source acceptance: retained the frozen Wave101 candidate, removed only the erroneous postEntry.isOutdatedGreedy conjunct, corrected the touched five-state/four-policy fixture with actual consumed-state assertions, and added the separate concrete-version auto_updates cleared-flag regression. That exact new test ran RED before the fix with executionFailedContained instead of executedContained (wave102-b-red-first-auto-updates.log); final focused coordinator82 and runner19 passed. Full just check exit0, SwiftLint234/234, complete CodeRabbit on m7kni plan0 findings, independent Sol/high delta SECURITY ALLOW (wave102-b-security.md). Delta SHA256471a7f1bbdc3c657caac4350e6cc170ed028b7318a7f4acce5474829530a526e; runner files remain byte-identical to frozen candidate. AC1-3 checked at source only: launch-bound changed evidence is mandatory, unchanged is non-success and unavailable remains explicitly unverifiable. Native opt-in/isolated helper/notarized-package fixture skips are not passes. Hardware proof follows exact-source CI through Lane C only. No protocol cut or new correction budget.
+
+Wave102 installed proof complete on macos26 with signed test package0.3.51-wave102.7d3ccf8-test, source7d3ccf8, release34331320165, floor400. The package digest from its own sidecar is5645b293be785b56b49c8c7cbbcd4052867e58f76fde01bf7b3d616d267c9f05; provenance, signature, Gatekeeper and staple passed; both guests installed successfully and settled doctor checks all passed.
+AC1 live: induced kitty no-op1dbe0260 emitted unchanged with identical in-band digests8a3817ec... despite brew termination succeeded, report execution-failed-contained and server failed. The initial repeatbc06249e was target-denied before launch and is not no-op proof. Archive of Homebrew LATEST_DOWNLOAD_SHA256 made the real current bundle eligible without altering app bytes or executor.
+AC2 live: concrete-version auto_updates Amethyst0.24.2 to0.24.3 operation6fe9fd79 emitted changed30af62fd... toaa4c2aa1..., report executed-contained/server succeeded; ordinary outdated was empty and greedy included0.24.2 before, greedy empty after. Homebrew6.0.22 now upgrades auto_updates in ordinary mode by default; its supported HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1 fixture setting selected the required branch and was archived afterwards.
+AC3 live: Rectangle0.99 to1.100 operation0a60659e emitted unavailable, report containment-unknown/server failed with brew termination succeeded. Its uninstall receipt key is outside the frozen supported app/command_wrapper/zap shape. This is explicitly unverifiable, not positive proof. The supported Amethyst fixture completed the positive check without changing that seam.
+Populated kitty upgrade3d5fc0f9 emitted changed and executed-contained while preserving configuration, Dock/login item and app-directory inode918524 under current FDAgranted facts. BMA0062 AC1/4 and BMA0078 AC4 are reverified. Two new fixture apps remain installed; official tap/config and package temporary files are archived. Evidence is brewmdm-control-plane/codex/wave102-c-{native-final,amethyst-journal,noop-induced-journal,preservation-result,package-verification}.json. No production dispatch, second test dispatch, protocol cut or source widening.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave101 partial: launch-bound candidate preserved unlanded after repeated false-pass/post-state SECURITY BLOCK. Full local gate passed but no source acceptance or release. Resume boundary and exact patch identity are in the final implementation note.
+
+Wave102 closes source and installed proof: changed concrete auto_updates upgrade succeeds, unchanged artifact fails despite brew exit0, unsupported witness reports containment-unknown. Full source gate SwiftLint234/234, CodeRabbit0, independent delta SECURITY ALLOW, exact source CI34330669896 and release34331320165 success.
 <!-- SECTION:FINAL_SUMMARY:END -->

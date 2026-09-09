@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-08 23:07'
+updated_date: '2026-09-09 09:15'
 labels:
   - containment
   - docs
@@ -119,6 +119,8 @@ Wave100 closeout: AC1 and AC4 remain checked provisionally as instructed, not re
 Wave101 live re-verification was not attempted: BMA-0079 source did not land after independent SECURITY blocked the first frozen candidate and root failed to dispatch its prepared correction. Lane D made no workflow dispatch or host installation; rollback floor400 remains declared undelivered. AC1/AC4 remain provisional, not newly verified and not disproven by an unattempted check. Resume after accepted launch-bound source, exact CI and the separately authorized test package; require induced no-op non-success and genuine upgrade success from its own in-band witness.
 
 Wave101 final disposition: AC1/AC4 remain explicitly provisional. A completed both bounded corrections but final independent SECURITY blocked the repeated false-pass/cleared-post-state family; its source did not land. Lane D made zero dispatches and no installation or executor-witness live proof on either host. Floor400 remains declared undelivered and unspent. Unattempted proof is not a disproven premise, so provisional ticks are retained without claiming re-verification. Resume after accepted BMA-0079 source and exact-SHA CI, then the authorized test release and native no-op/genuine-upgrade witness proof.
+
+Wave102 resolves the provisional live status using test package0.3.51-wave102.7d3ccf8-test, release34331320165. On macos26, operation3d5fc0f9 upgraded the populated kitty fixture with executor-owned changed witness0cbc7f83... to8a3817ec..., report executed-contained and server succeeded. Configuration (four real kitty.conf settings), Dock index/GUID, enabled/allowed login item088D3D73 and app-directory inode918524 remained equal. Current facts7d9789c4 collected09:05:26Z contain uk.brewmdm.daemon-privacy and FDAgranted. This re-verifies BMA0062 AC1/AC4 and BMA0078 AC4 against in-band evidence and resolves their provisional status positively. The induced no-op later returned execution-failed-contained and preserved the same settings; concrete auto_updates Amethyst0.24.2 to0.24.3 separately succeeded with changed witness. Evidence: control-plane codex/wave102-c-preservation-result.json, wave102-c-kitty-journal.json, wave102-c-native-final.json and wave102-c-postinstall-facts.json. Scope is this real macos26 in-place upgrade under granted FDA, not a revoked-FDA comparison, every possible cask or production release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -129,4 +131,6 @@ Wave 71: Parked after exact signed-identity and zero-TCC-row readback; PPPC and 
 Wave 96 supersedes the AC3 console park. The live macos26 device reached through Fleet and its actual device link showed daemon privacy Full Disk Access Granted and App Management Undetermined, together with MDM and endpoint source attribution. The judgement preceded any guest reenrolment. Evidence is control-plane codex/wave96-console-evidence.json and wave96-console-dual-source.png. AC1 and AC4 remain outside this wave: BMA-0078 carries the authorised cask-upgrade contract change, which requires the separately owned protocol cut and greedy decision. No cask-upgrade proof or protocol repin occurred.
 
 Wave99: live greedy include succeeded on macos26 with installed daemon PPPC/FDA, changed executable bytes and retained populated config/Dock/login settings. Skip correctly refused the greedy-only fixture before launch. Both lab Macs run the verified sole test package. Root explicitly reconciled the goal execution wording with the frozen skip truth table; no production release is implied.
+
+Wave102 reverified the formerly provisional cask preservation criteria on installed source7d3ccf8 using the executor's own changed witness and populated settings readback.
 <!-- SECTION:FINAL_SUMMARY:END -->
