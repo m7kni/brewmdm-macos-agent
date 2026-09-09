@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-14 15:44'
-updated_date: '2026-08-19 15:31'
+updated_date: '2026-09-09 17:32'
 labels:
   - design-approved
   - diagnostics
@@ -139,6 +139,8 @@ The canonical full root-state/revoked-set finding and producer-recovery-without-
 Wave 47 dependency reconciliation encoded the same-board prerequisite recorded in the resume history: the signed endpoint-log stream foundation in BMA-0003 must exist before the privileged persistence implementation can consume its authority contract.
 
 Wave 48 fallback disposition: NOT STARTED. The task remains Parked after its third adversarial design BLOCK, whose resume boundary requires new authority before correcting clock rollback, advertisement renewal, crash-safe binding rotation and the nonexistent directive-generation comparison, followed by a fresh PASS before any protocol cut. Its explicit same-board dependency BMA-0003 is also Parked by this wave at BLOCK C0/H5/M1/L0. No design revision, protocol, source, package, host or endpoint work ran.
+
+Wave 103 accepted doc-0003 G3 obligation: redesign the diagnostics privileged-action packet before implementation. It must bind bootstrap, replay, final launch authority, clock and crash recovery, use explicit deny-only recovery, and bound every admission and refusal resource. Obtain fresh independent review before source work. No implementation is commissioned in this wave.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
