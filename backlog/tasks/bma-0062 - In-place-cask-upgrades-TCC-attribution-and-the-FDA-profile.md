@@ -1,11 +1,11 @@
 ---
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
-status: Done
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-09 09:15'
+updated_date: '2026-09-09 16:58'
 labels:
   - containment
   - docs
@@ -24,10 +24,10 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
+- [ ] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
 - [x] #2 A PPPC profile scoped to our signed binaries ships with deployment documentation
 - [x] #3 The permission state is collected as a device fact and visible in the console
-- [x] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
+- [ ] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
 <!-- AC:END -->
 
 ## Definition of Done
@@ -121,6 +121,10 @@ Wave101 live re-verification was not attempted: BMA-0079 source did not land aft
 Wave101 final disposition: AC1/AC4 remain explicitly provisional. A completed both bounded corrections but final independent SECURITY blocked the repeated false-pass/cleared-post-state family; its source did not land. Lane D made zero dispatches and no installation or executor-witness live proof on either host. Floor400 remains declared undelivered and unspent. Unattempted proof is not a disproven premise, so provisional ticks are retained without claiming re-verification. Resume after accepted BMA-0079 source and exact-SHA CI, then the authorized test release and native no-op/genuine-upgrade witness proof.
 
 Wave102 resolves the provisional live status using test package0.3.51-wave102.7d3ccf8-test, release34331320165. On macos26, operation3d5fc0f9 upgraded the populated kitty fixture with executor-owned changed witness0cbc7f83... to8a3817ec..., report executed-contained and server succeeded. Configuration (four real kitty.conf settings), Dock index/GUID, enabled/allowed login item088D3D73 and app-directory inode918524 remained equal. Current facts7d9789c4 collected09:05:26Z contain uk.brewmdm.daemon-privacy and FDAgranted. This re-verifies BMA0062 AC1/AC4 and BMA0078 AC4 against in-band evidence and resolves their provisional status positively. The induced no-op later returned execution-failed-contained and preserved the same settings; concrete auto_updates Amethyst0.24.2 to0.24.3 separately succeeded with changed witness. Evidence: control-plane codex/wave102-c-preservation-result.json, wave102-c-kitty-journal.json, wave102-c-native-final.json and wave102-c-postinstall-facts.json. Scope is this real macos26 in-place upgrade under granted FDA, not a revoked-FDA comparison, every possible cask or production release.
+
+CORRECTION, main, 2026-09-09. AC1 and AC4 were moved from provisional to resolved-positive by wave 102 on hardware evidence whose entry condition was manufactured. The proof reached the greedy branch only because a fixture brew.env set HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1 on the guest. The daemon never sets that variable - MacOSHomebrewProcessRunner.swift:297-325 builds the Homebrew environment and it is absent - and requiresGreedyCaskArtifactEvidence at HomebrewContainmentCoordinator.swift:2805 needs !preEntry.isOutdated, which an auto_updates concrete-version cask does not satisfy under Homebrew 6.0.22 defaults. Both guests are now confirmed clean of brew.env, so the evidence is not reproducible as recorded.
+
+AC1 and AC4 are unchecked and back to provisional. Rob's decision 2026-09-09: re-prove against a cask that is greedy-only under DEFAULT Homebrew, which means a version :latest cask. Tracked as BMA-0080. Do not re-tick these on wave 102's evidence.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
