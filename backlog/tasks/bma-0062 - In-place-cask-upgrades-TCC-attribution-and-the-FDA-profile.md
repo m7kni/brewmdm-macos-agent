@@ -1,11 +1,11 @@
 ---
 id: BMA-0062
 title: 'In-place cask upgrades: TCC attribution and the FDA profile'
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:48'
-updated_date: '2026-09-09 16:58'
+updated_date: '2026-09-09 18:44'
 labels:
   - containment
   - docs
@@ -24,10 +24,10 @@ macOS attributes an elevated file write to the elevation chain rather than to th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
+- [x] #1 Cask-upgrade behaviour under TCC is proven on a real installed Mac and recorded, not inferred
 - [x] #2 A PPPC profile scoped to our signed binaries ships with deployment documentation
 - [x] #3 The permission state is collected as a device fact and visible in the console
-- [ ] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
+- [x] #4 An in-place cask upgrade preserving app settings is proven live on a lab endpoint with the profile installed
 <!-- AC:END -->
 
 ## Definition of Done
@@ -125,6 +125,8 @@ Wave102 resolves the provisional live status using test package0.3.51-wave102.7d
 CORRECTION, main, 2026-09-09. AC1 and AC4 were moved from provisional to resolved-positive by wave 102 on hardware evidence whose entry condition was manufactured. The proof reached the greedy branch only because a fixture brew.env set HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1 on the guest. The daemon never sets that variable - MacOSHomebrewProcessRunner.swift:297-325 builds the Homebrew environment and it is absent - and requiresGreedyCaskArtifactEvidence at HomebrewContainmentCoordinator.swift:2805 needs !preEntry.isOutdated, which an auto_updates concrete-version cask does not satisfy under Homebrew 6.0.22 defaults. Both guests are now confirmed clean of brew.env, so the evidence is not reproducible as recorded.
 
 AC1 and AC4 are unchecked and back to provisional. Rob's decision 2026-09-09: re-prove against a cask that is greedy-only under DEFAULT Homebrew, which means a version :latest cask. Tracked as BMA-0080. Do not re-tick these on wave 102's evidence.
+
+Wave 103 final re-verification, 2026-09-09. BMA-0080 re-proved AC1 and AC4 under the daemon's default Homebrew environment, without the wave 102 brew.env fixture. macos26 had the shipped exact-daemon PPPC/FDA grant and populated application configuration, Dock entry and enabled login item. A greedy-only kitty@nightly latest upgrade returned the executor's launch-bound status=changed witness and executed-contained; the induced no-op returned status=unchanged and execution-failed-contained. Both retained the populated settings and app-directory inode. This resolves the provisional correction positively. Scope remains this installed lab endpoint under granted FDA, not a revoked-FDA comparison or every possible cask. Evidence: BMA-0080 and brewmdm-control-plane/codex/wave103-b-*.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -1,11 +1,11 @@
 ---
 id: BMA-0078
 title: 'Support cask upgrades, with greedy as an explicit choice'
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-06 19:51'
-updated_date: '2026-09-09 16:58'
+updated_date: '2026-09-09 18:44'
 labels:
   - containment
   - protocol
@@ -33,7 +33,7 @@ Change surface, counted 2026-09-06: both allOf clauses in operation.v1.schema.js
 - [x] #1 The operation contract permits upgrade for cask targets, with a batch document recording why the settings-loss gate was lifted
 - [x] #2 The offline mirror still refuses casks atomically, proven by its own test rather than by the schema
 - [x] #3 The containment executor gains a cask upgrade path and greedy is an explicit choice, not a silent default
-- [ ] #4 BMA-0062 AC1 and AC4 prove settings survive an in-place upgrade before the gate is lifted in a release
+- [x] #4 BMA-0062 AC1 and AC4 prove settings survive an in-place upgrade before the gate is lifted in a release
 <!-- AC:END -->
 
 ## Definition of Done
@@ -107,6 +107,8 @@ Wave101 final disposition: AC4 remain explicitly provisional. A completed both b
 Wave102 resolves the provisional live status using test package0.3.51-wave102.7d3ccf8-test, release34331320165. On macos26, operation3d5fc0f9 upgraded the populated kitty fixture with executor-owned changed witness0cbc7f83... to8a3817ec..., report executed-contained and server succeeded. Configuration (four real kitty.conf settings), Dock index/GUID, enabled/allowed login item088D3D73 and app-directory inode918524 remained equal. Current facts7d9789c4 collected09:05:26Z contain uk.brewmdm.daemon-privacy and FDAgranted. This re-verifies BMA0062 AC1/AC4 and BMA0078 AC4 against in-band evidence and resolves their provisional status positively. The induced no-op later returned execution-failed-contained and preserved the same settings; concrete auto_updates Amethyst0.24.2 to0.24.3 separately succeeded with changed witness. Evidence: control-plane codex/wave102-c-preservation-result.json, wave102-c-kitty-journal.json, wave102-c-native-final.json and wave102-c-postinstall-facts.json. Scope is this real macos26 in-place upgrade under granted FDA, not a revoked-FDA comparison, every possible cask or production release.
 
 CORRECTION, main, 2026-09-09. AC4 was moved from provisional to resolved-positive by wave 102 on the same hardware evidence as BMA-0062 AC1/AC4, and that evidence's entry condition was manufactured by a fixture brew.env setting HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1. The daemon never sets that variable and the guests are now clean of the file, so the proof is not reproducible as recorded. AC4 is unchecked and back to provisional. Re-prove against a version :latest cask, which is greedy-only under default Homebrew. Tracked as BMA-0080.
+
+Wave 103 final re-verification, 2026-09-09. BMA-0062 AC1 and AC4 are resolved positively through BMA-0080 under default Homebrew with no brew.env, prohibited Homebrew variable or added tap. The real greedy-only latest-cask upgrade returned executor status=changed and executed-contained; the induced no-op returned status=unchanged and execution-failed-contained. Populated settings, Dock entry, enabled login item and app-directory inode remained preserved under the exact-daemon FDA profile. This closes the release gate represented by AC4; it does not dispatch or declare a release. Evidence: BMA-0080 and brewmdm-control-plane/codex/wave103-b-*.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
