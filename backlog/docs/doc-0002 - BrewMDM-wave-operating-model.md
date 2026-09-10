@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-09 22:41'
+updated_date: '2026-09-10 01:11'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `8ae255e`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `dc9a360`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -288,7 +288,17 @@ A lane that tries these burns hours or builds something thrown away.
     one** — the device channel that would carry the command is exactly what removal checks out, so
     removing an enrolment destroys the only route back that does not need Rob's keystroke. A wave
     that wants this proof schedules it against a window when Rob is at the keyboard, or does not
-    remove the enrolment. A stale prompt also
+    remove the enrolment.
+    **An enrolment profile's SCEP challenge is valid for FIFTEEN MINUTES** -
+    `internal/mdm/enrol/postgres.go:48` inserts it with `time.Now().Add(15 * time.Minute)`. Mint the
+    profile with the human already waiting, never in advance: one generated at the start of a lane is
+    dead before the prompt is reached, and the failure then lands AFTER the password is typed rather
+    than before. Wave 103 retained a profile for a later attempt that had expired four hours earlier.
+    The working shape, proven 2026-09-09: pre-navigate System Settings to General > Device Management
+    first, then mint, transfer and install inside one window. Two peekaboo mechanics from the same
+    run: `app launch` on a not-running app is refused without `--foreground`, `see --no-screenshot` is
+    refused without `--tree`, and element ids change between snapshots - resolve the element and click
+    it from the SAME snapshot in one operation or the click fails `Snapshot is stale`. A stale prompt also
     holds Secure Input for the whole session and blocks all other GUI automation on that guest;
     `sudo kill -9` the SecurityAgent pid to release it, because a plain `kill` is ignored.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
