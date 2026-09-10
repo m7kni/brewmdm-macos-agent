@@ -4,7 +4,7 @@ title: Design immutable per-device prefix provenance and a shared ownership core
 status: Parked
 assignee: []
 created_date: '2026-08-17 09:15'
-updated_date: '2026-08-20 12:52'
+updated_date: '2026-09-09 17:32'
 labels:
   - v2
   - bug
@@ -129,6 +129,8 @@ Narrowest reversible decision: do not implement or land the widened helper. The 
 DESIGN DOCUMENT RELOCATED TO A BRANCH, 2026-08-20 — nothing was landed and nothing was lost. `docs/immutable-prefix-provenance-root-transitions.md`, the 291-line frozen design fenced by waves 50-52, is now committed on the pushed branch `wip/bma-0029-prefix-provenance-design` and `main` is clean. Restore it with `git checkout wip/bma-0029-prefix-provenance-design -- docs/immutable-prefix-provenance-root-transitions.md`.
 
 It moved because it existed only as an untracked file with no backup anywhere. The park is unchanged: the document itself states that implementation requires its own owned lane, tests, a fresh security review and exact-package evidence.
+
+Wave 103 accepted doc-0003 G4 obligation: before implementation, redesign explicit enrollment prepare, dispatch, commit, replay, and abort transitions, naming the principal that owns each durable record. Preserve server-authoritative refusal, immutable provenance, restart-safe ambiguous dispatch, and uninstall or reinstall recovery. No implementation is commissioned in this wave.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-04 08:59'
+updated_date: '2026-09-08 23:52'
 labels: []
 dependencies: []
 priority: high
@@ -79,4 +79,6 @@ What is being accepted, stated plainly so the cost is not rediscovered later:
 No mechanism prevents concurrent scheduling of an iOS simulator job and a BrewMDM signing or Swift-test job. That is the answer to the second half of this criterion: there is none, by decision.
 
 The mitigation that remains, and it is a discipline rather than a mechanism: every BMA-0074 attempt records the 1-minute load average AND the runner inventory on both Macs before it starts, per AC1 and the 08:25Z note above. A quiet load average alone has already been shown to certify the wrong window.
+
+Runner JIT credential exposure, 2026-09-08, accepted by Rob 2026-09-09 - recorded so it is not re-raised. Wave 101 ran a read-only signing-pool inventory with ps -o args= after the org runners API returned 403 for missing admin:org scope. All three Runner.Listener processes on mbp14 run with --jitconfig, and that blob is a live registration credential carrying the runner RSA key, not an opaque handle - verified 2026-09-09 by counting the flag without printing its value. The listeners were still up on the same configs a day later, so the credential was live, and .credentials, .credentials_rsaparams and .runner exist on disk because the runner materialises the JIT blob itself. Exposure reached the Codex transcript and its tailnet-only Forgejo backup and nothing public; the durable artifact wave101-d-runner-inventory.json was redacted to [arguments masked] before it landed. Rob accepted the residual risk rather than re-registering the runners. STANDING INSTRUCTION: inventory the pool with ps -o comm= and never -o args=, and prefer gh api over a host probe. The probe also reached macmini and /opt/portie-ci, neither of which is BrewMDM and macmini is not in the operating model host fence.
 <!-- SECTION:NOTES:END -->

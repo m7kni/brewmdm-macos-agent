@@ -4,7 +4,7 @@ title: Endpoint tap trust enforcement
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:48'
-updated_date: '2026-08-29 00:51'
+updated_date: '2026-09-09 17:32'
 labels:
   - policy
 milestone: m-3
@@ -70,4 +70,6 @@ Fresh independent REVIEW/SECURITY ALLOW is still required. It was not commission
 Wave 78 fresh independent review — BLOCK, 2026-08-29
 
 The repaired packet still lacks three contracts: numeric values for tapTrustEntries and tapTrustGenerationMaximum; legal cross-field combinations plus exhaustive outcome-to-top-level-state aggregation and exact collision definitions; and a coherent managed-home mutation boundary naming the trust-store path, owner/mode, and locking/serialization while the daemon writes it. Remote binding, deny-before-cleanup ordering, LKG fail-closed behavior, managed-entry-only reporting, and the BMA-0047 predecessor are otherwise clear. Keep Parked. Resume by repairing those numeric, state-legality/aggregation, and writable-store contracts, then obtain a fresh REVIEW/SECURITY ALLOW before BMP-0019 or endpoint implementation.
+
+Wave 103 accepted doc-0003 G2 obligation: before any implementation attempt, produce one consolidated managed-store trust contract with exact numeric limits, a legal state table, collision and omission rules, custody, and serialization. Preserve the service-owned managed-home boundary, avoid user-store introspection, and obtain a fresh independent ALLOW. No implementation is commissioned in this wave.
 <!-- SECTION:NOTES:END -->

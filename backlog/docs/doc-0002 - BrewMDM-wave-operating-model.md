@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-08 08:27'
+updated_date: '2026-09-10 01:11'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `ebab5de`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `dc9a360`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -264,6 +264,43 @@ A lane that tries these burns hours or builds something thrown away.
   writes the exact steps into the report's questions section and pings Rob; that is the only click
   that is still his. Wave 92 reached the Screen Sharing prompt under the old rule and correctly
   stopped there; wave 94 onward does not stop there.
+  - **A `SecurityAgent` admin-password prompt is the one field the clipboard route above can never
+    fill, and installing a configuration profile always raises one.** Two independent walls, verified
+    live on macos27 on 2026-09-07 and hit again by wave 101 on 2026-09-08. First, SecurityAgent holds
+    Secure Input while its prompt is up — `ioreg -l | grep kCGSSessionSecureInputPID` reports its own
+    pid — and macOS drops every synthetic keyboard event for the duration, so `press cmd+v
+    --window-id <id>` is inert there and no receipt shape, retry or tool version changes that. The
+    native context menu has no actionable **Paste** item in that field either; wave 101 proved that
+    twice, by right-click and by focus/`AXShowMenu`, and burned its lane finding it. Second,
+    `sudo profiles install -type configuration -path <file>` no longer exists: it exits 1 with
+    `profiles tool no longer supports installs.  Use System Settings Profiles to add configuration
+    profiles.` So the only two routes onto a guest are System Settings plus **one human keystroke
+    from Rob**, or an MDM `InstallProfile` command — and that second route needs a working push
+    channel, which macos27 does not have.
+    **The consequence is a prohibition, and it covers EVERY lab guest, not just macos27: never
+    remove a configuration profile or an MDM enrolment in an unattended run intending to reinstall
+    it.** Wave 101 removed `io.m7kni.vm.optimise` from macos27 for an authorised diagnostic, could
+    not put it back by any available route, and left the guest short a profile. Wave 103's goal then
+    read the prohibition as macos27-specific, granted macos26 enrolment removal in a **fully
+    unattended** run, and made restoration a "completion obligation" of that lane. The obligation was
+    unsatisfiable by construction: re-enrolment raises the same SecurityAgent prompt, so the lab was
+    left with no enrolled endpoint at all. **The MDM `InstallProfile` escape does not rescue this
+    one** — the device channel that would carry the command is exactly what removal checks out, so
+    removing an enrolment destroys the only route back that does not need Rob's keystroke. A wave
+    that wants this proof schedules it against a window when Rob is at the keyboard, or does not
+    remove the enrolment.
+    **An enrolment profile's SCEP challenge is valid for FIFTEEN MINUTES** -
+    `internal/mdm/enrol/postgres.go:48` inserts it with `time.Now().Add(15 * time.Minute)`. Mint the
+    profile with the human already waiting, never in advance: one generated at the start of a lane is
+    dead before the prompt is reached, and the failure then lands AFTER the password is typed rather
+    than before. Wave 103 retained a profile for a later attempt that had expired four hours earlier.
+    The working shape, proven 2026-09-09: pre-navigate System Settings to General > Device Management
+    first, then mint, transfer and install inside one window. Two peekaboo mechanics from the same
+    run: `app launch` on a not-running app is refused without `--foreground`, `see --no-screenshot` is
+    refused without `--tree`, and element ids change between snapshots - resolve the element and click
+    it from the SAME snapshot in one operation or the click fails `Snapshot is stale`. A stale prompt also
+    holds Secure Input for the whole session and blocks all other GUI automation on that guest;
+    `sudo kill -9` the SecurityAgent pid to release it, because a plain `kill` is ignored.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
   key through repository secrets, changing the production trust root, or signing manifests. All four
   would be thrown away. Vault writes need a short-lived admin token, and the root mints it itself:
@@ -275,8 +312,15 @@ A lane that tries these burns hours or builds something thrown away.
   full stage authority" below. Before that it read "Deploys, host mutation and runner configuration",
   and the deploy half was corrected on 2026-08-14. Production hosts, production deploys and runner
   configuration remain his. Do not restore either old wording.
-
-### The wave root holds full stage authority (Rob, 2026-09-05)
+  - **Inventory the signing pool with `ps -o comm=`, never `ps -o args=`.** The self-hosted
+    `Runner.Listener` processes run with `--jitconfig`, and that argument is a live registration
+    credential carrying the runner's own RSA key, not an opaque handle — so an `args` probe prints
+    working credentials into the transcript, where no later artifact redaction can reach them.
+    `gh api` is the route to prefer, but note `orgs/m7kni/actions/runners` needs `admin:org` and 403s
+    on the ordinary token; that 403 is not a reason to fall back to a wider host probe. **The signing
+    pool also spans `macmini`, which is NOT in the host fence above**, and the same hosts carry other
+    projects' runners under `/opt/portie-ci`. A release preflight that genuinely needs the pool's
+    state asks Rob rather than widening the fence itself.
 
 **The root of a wave may mutate the stage hosts and the stage database without asking, for any
 valid reason, and records every exercise of that authority in the report.** That covers, on
@@ -470,6 +514,22 @@ marker surviving.
 ## False-pass traps in this codebase
 
 Naming these is the highest-value thing any goal does. Every one has already bitten.
+
+- **`GOFLAGS=-count=1 just <recipe>` does nothing, and the run still says `ok`.** The control-plane
+  justfile exports `GOFLAGS` to carry the mandatory `-tags=http2legacy`, and a `just` `export X := "…"`
+  assigns unconditionally — it discards whatever the caller set. So the `-count=1` never reaches
+  `go test`, Go's test cache serves every invocation after the first, and a loop of 150 iterations
+  reports 150 passes having run the test once. Wave 103's Lane E claimed exactly that. Fixed on main
+  at `1258fdb` by appending to `env('GOFLAGS', '')` and refusing a caller-supplied `-tags` outright,
+  but the general trap outlives the fix: **check `just --evaluate | grep '^GOFLAGS'` before trusting
+  any repetition count, and read the run output for `(cached)`.** A repetition count is not evidence;
+  a repetition count with no `(cached)` line in it is.
+- **A lane that changes a global build or environment variable can silently invalidate another
+  lane's verification method, and one-file-one-owner does not catch it.** Wave 103 had Lane D own the
+  justfile and Lane E own a test. Lane D's `export GOFLAGS` landed in the same commit as Lane E's
+  change and destroyed Lane E's ability to defeat the test cache — neither lane touched the other's
+  file and neither could have noticed. **When a lane's brief changes a variable every recipe reads,
+  say so in the goal and name which other lanes' evidence depends on it.**
 
 - **RESTART THE DAEMON BEFORE MEASURING ANY CONVERGENCE OR RUNTIME-SURFACE BEHAVIOUR.** A daemon that
   failed closed at startup keeps polling and keeps updating `last_seen_at` while having started none
