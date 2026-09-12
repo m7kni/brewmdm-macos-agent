@@ -88,10 +88,11 @@ test -x "$package_root/Library/PrivilegedHelperTools/app.brewmdm.root-helper"
 
 daemon_plist="$package_root/Library/LaunchDaemons/app.brewmdm.daemon.plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :MachServices:app.brewmdm.daemon.status' "$daemon_plist")" = true
+test "$(/usr/libexec/PlistBuddy -c 'Print :MachServices:app.brewmdm.daemon.policy-refresh' "$daemon_plist")" = true
 test "$(/usr/bin/xmllint --xpath 'count(/plist/dict/key)' - <<EOF
 $(/usr/bin/plutil -extract MachServices xml1 -o - "$daemon_plist")
 EOF
-)" = 1
+)" = 2
 
 root_helper_plist="$package_root/Library/LaunchDaemons/app.brewmdm.root-helper.plist"
 test "$(/usr/bin/plutil -extract Program raw -o - "$root_helper_plist")" = \

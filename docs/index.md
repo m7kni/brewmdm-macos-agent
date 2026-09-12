@@ -25,8 +25,11 @@ kept out of this published child site.
 The package contains these runtime layers:
 
 - `BrewMDMDaemon` owns enrollment binding, policy convergence, inventory
-  reconciliation, containment scheduling, reporting, endpoint updates, local
+  reconciliation, reporting, endpoint updates, local
   status, and endpoint-log streaming.
+- launchd owns containment scheduling through the containment daemon's
+  `StartInterval`; `BrewMDMContainmentExecutor` is the scheduled one-shot
+  entry point.
 - `BrewMDMContainmentExecutor` is a separate one-shot operation entry point.
   It runs the fixed, non-root Homebrew operation boundary and reports through
   the bounded endpoint-log recorder.

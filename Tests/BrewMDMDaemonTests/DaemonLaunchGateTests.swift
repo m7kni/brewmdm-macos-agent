@@ -51,6 +51,15 @@ struct DaemonLaunchGateTests {
             configuration.mutationClientIdentity.designatedRequirement
                 == "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and identifier \"\(BrewMDMExecutableContract.appBundleIdentifier)\""
         )
+        #expect(
+            configuration.policyRefreshConfiguration.machServiceName.rawValue
+                == BrewMDMDaemonPolicyRefreshContract.machServiceName
+        )
+        #expect(
+            configuration.policyRefreshConfiguration.clientIdentity.bundleIdentifier
+                == String(BrewMDMExecutableContract.daemonBundleIdentifier.dropLast(".daemon".count))
+                    + ".containment"
+        )
         #expect(throws: BrewMDMDaemonStatusLaunchError.unexpectedSelfIdentifier) {
             try BrewMDMDaemonStatusLaunchConfiguration.make(
                 signingInfo: DaemonSigningInfoFixture(.init(

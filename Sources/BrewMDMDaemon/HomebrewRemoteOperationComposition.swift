@@ -870,7 +870,7 @@ private struct HomebrewRemotePolicyProvider:
     }
 }
 
-private struct HomebrewRemotePolicyRefresher:
+package struct HomebrewRemotePolicyRefresher:
     HomebrewContainmentRemotePolicyRefreshing, Sendable
 {
     let custodian: BrewMDMEnrollmentCustodian
@@ -878,7 +878,19 @@ private struct HomebrewRemotePolicyRefresher:
     let store: DarwinAtomicPolicyTrustStore
     let keyProvider: any DeviceIdentityKeyProvider
 
-    func refresh() async throws {
+    package init(
+        custodian: BrewMDMEnrollmentCustodian,
+        bindingStore: any BrewMDMEnrollmentBindingStoring,
+        store: DarwinAtomicPolicyTrustStore,
+        keyProvider: any DeviceIdentityKeyProvider
+    ) {
+        self.custodian = custodian
+        self.bindingStore = bindingStore
+        self.store = store
+        self.keyProvider = keyProvider
+    }
+
+    package func refresh() async throws {
         _ = try await refreshAndReturnAcceptance()
     }
 

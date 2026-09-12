@@ -14,6 +14,7 @@ package struct BrewMDMDaemonStatusLaunchConfiguration: Sendable {
     package let machServiceName: BrewMDMDaemonStatusMachServiceName
     package let clientIdentities: BrewMDMCodeSigningIdentitySet
     package let mutationClientIdentity: BrewMDMCodeSigningIdentity
+    package let policyRefreshConfiguration: BrewMDMDaemonPolicyRefreshLaunchConfiguration
 
     package static func make(
         signingInfo: any BrewMDMSelfSigningInfoProviding
@@ -37,6 +38,9 @@ package struct BrewMDMDaemonStatusLaunchConfiguration: Sendable {
             mutationClientIdentity: BrewMDMCodeSigningIdentity(
                 teamIdentifier: selfIdentity.teamIdentifier,
                 bundleIdentifier: BrewMDMExecutableContract.appBundleIdentifier
+            ),
+            policyRefreshConfiguration: try BrewMDMDaemonPolicyRefreshLaunchConfiguration.make(
+                signingInfo: signingInfo
             )
         )
     }

@@ -89,6 +89,10 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     Int(CommandLimitsV1.ingressBytes), Int(OperationTransportLimitsV1.messageIngressBytes)
   )
   private static let operationOutputBodyLimit = Int(OperationOutputLimitsV1.ingressBytes)
+  /// The wall-clock ceiling this transport allows one agent request, end to end.
+  /// Named because callers outside the transport bound themselves by it; it is
+  /// the single source of truth for both default parameters below.
+  package static let defaultResourceTimeoutInterval: TimeInterval = 60
   private static let operationPollTimeout = TimeInterval(
     OperationTransportLimitsV1.longPollWaitSeconds + OperationTransportLimitsV1.recoveryPollSeconds
   )
@@ -739,7 +743,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   static func makeConfiguration(
     protocolClasses: [AnyClass]? = nil,
     requestTimeoutInterval: TimeInterval = 30,
-    resourceTimeoutInterval: TimeInterval = 60
+    resourceTimeoutInterval: TimeInterval = Self.defaultResourceTimeoutInterval
   ) -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -766,7 +770,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     idempotencyKey: String?,
     credential: DeviceSessionCredential?,
     timeoutInterval: TimeInterval = 30,
-    resourceTimeoutInterval: TimeInterval = 60
+    resourceTimeoutInterval: TimeInterval = Self.defaultResourceTimeoutInterval
   ) async throws -> AgentHTTPResponse {
     guard body.map({ data in bodyLimit.map { data.count <= $0 } ?? false }) ?? true else {
       throw AgentHTTPTransportError.requestTooLarge

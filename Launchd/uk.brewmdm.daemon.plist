@@ -18,6 +18,8 @@
     <dict>
         <key>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.daemon.status</key>
         <true/>
+        <key>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.daemon.policy-refresh</key>
+        <true/>
     </dict>
     <key>KeepAlive</key>
     <true/>

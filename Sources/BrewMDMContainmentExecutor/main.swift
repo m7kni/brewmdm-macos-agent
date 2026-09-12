@@ -7,6 +7,7 @@ import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
 import BrewMDMReportingTransport
+import BrewMDMXPC
 import CryptoKit
 import Darwin
 import Foundation
@@ -215,15 +216,32 @@ enum BrewMDMContainmentExecutorMain {
     ) async throws {
         let identity = try await validatedIdentity()
         let origin = try canonicalOrigin(identity.binding.origin)
-        let sessionAcquirer = ContainmentSessionAcquirer(
-            binding: identity.binding,
-            signingKey: identity.signingKey
+        let direct = DirectPolicyRefreshAdapter {
+            _ = try await PolicyRefreshClient(
+                sessionAcquirer: ContainmentSessionAcquirer(
+                    binding: identity.binding,
+                    signingKey: identity.signingKey
+                ),
+                transport: URLSessionAgentHTTPTransport(baseOrigin: origin),
+                store: store
+            ).refresh(authority: try identity.binding.policyBootstrapAuthority())
+        }
+        guard let configuration = try? BrewMDMContainmentPolicyRefreshLaunchConfiguration.make(
+            signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
+        ) else {
+            try await direct.refreshPolicy()
+            return
+        }
+        let daemon = DaemonPolicyRefreshAdapter(
+            client: BrewMDMDaemonPolicyRefreshClient(
+                machServiceName: configuration.machServiceName,
+                daemonIdentity: configuration.daemonIdentity
+            )
         )
-        _ = try await PolicyRefreshClient(
-            sessionAcquirer: sessionAcquirer,
-            transport: URLSessionAgentHTTPTransport(baseOrigin: origin),
-            store: store
-        ).refresh(authority: try identity.binding.policyBootstrapAuthority())
+        try await BrewMDMContainmentPolicyRefreshCoordinator(
+            daemon: daemon,
+            direct: direct
+        ).refresh()
     }
 
     private static func currentPolicyContext(
@@ -308,6 +326,28 @@ private struct ContainmentSessionAcquirer: DeviceSessionAcquiring {
             signingKey: signingKey
         )
     }
+}
+
+private struct DaemonPolicyRefreshAdapter: BrewMDMContainmentPolicyRefreshing {
+    let client: any BrewMDMDaemonPolicyRefreshRequesting
+
+    func refreshPolicy() async throws {
+        do {
+            try await client.refreshPolicy()
+        } catch {
+            throw BrewMDMContainmentPolicyRefreshError.unavailable
+        }
+    }
+}
+
+private struct DirectPolicyRefreshAdapter: BrewMDMContainmentPolicyRefreshing {
+    let operation: @Sendable () async throws -> Void
+
+    init(operation: @escaping @Sendable () async throws -> Void) {
+        self.operation = operation
+    }
+
+    func refreshPolicy() async throws { try await operation() }
 }
 
 private enum ContainmentCompositionError: Error {

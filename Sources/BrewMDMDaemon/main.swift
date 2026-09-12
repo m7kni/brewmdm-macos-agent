@@ -226,6 +226,7 @@ endpointLogger.record(.init(
 ))
 let configurationReader = DarwinBrewMDMEnrollmentConfigurationReader()
 let bindingStore = DarwinBrewMDMEnrollmentBindingStore()
+let policyStore = DarwinAtomicPolicyTrustStore()
 let deviceIdentityKeyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider
 do {
   deviceIdentityKeyProvider = try DarwinBrewMDMDaemonDeviceIdentityKeyProvider()
@@ -251,6 +252,19 @@ let catalogueSubmitter = BrewMDMDaemonSelfInstallSubmitter(
   custodian: custodian,
   logger: endpointLogger
 )
+let policyRefreshPerformer = BrewMDMDaemonPolicyRefreshPerformer(
+  refresher: HomebrewRemotePolicyRefresher(
+    custodian: custodian,
+    bindingStore: bindingStore,
+    store: policyStore,
+    keyProvider: deviceIdentityKeyProvider
+  )
+)
+let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
+  machServiceName: statusConfiguration.policyRefreshConfiguration.machServiceName,
+  clientIdentity: statusConfiguration.policyRefreshConfiguration.clientIdentity,
+  performer: policyRefreshPerformer
+)
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,
@@ -271,6 +285,7 @@ let inventoryCollector = HomebrewInventoryCollector(
 )
 
 statusListener.activate()
+policyRefreshListener.activate()
 let observationRuntimeTermination = DaemonObservationRuntimeTermination()
 let daemonRuntime = Task {
   guard
@@ -293,7 +308,6 @@ let daemonRuntime = Task {
   } catch {
     userOriginStatus = .shimInvalid
   }
-  let policyStore = DarwinAtomicPolicyTrustStore()
   let runtimeSurfaceStatusJournal = DarwinRuntimeSurfaceStatusJournal.shared
   let startupRecovery = DaemonStartupRecovery()
   let startup = await startupRecovery.acquire(
@@ -551,7 +565,8 @@ let terminationCoordinator = DaemonTerminationCoordinator(
 )
 terminationCoordinator.installSignalSource()
 withExtendedLifetime(
-  (statusListener, statusStore, custodian, catalogueSubmitter, inventoryCollector, terminationCoordinator)
+  (statusListener, policyRefreshListener, statusStore, custodian, catalogueSubmitter,
+   policyRefreshPerformer, inventoryCollector, terminationCoordinator)
 ) {
   dispatchMain()
 }

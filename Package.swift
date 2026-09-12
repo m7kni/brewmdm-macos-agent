@@ -176,6 +176,7 @@ let package = Package(
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
                 "BrewMDMEnrollmentDependencies.swift",
+                "BrewMDMContainmentPolicyRefresh.swift",
                 "BrewMDMInstalledVersionProjection.swift",
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
@@ -217,6 +218,7 @@ let package = Package(
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
                 "BrewMDMEnrollmentDependencies.swift",
+                "BrewMDMContainmentPolicyRefresh.swift",
                 "BrewMDMInstalledVersionProjection.swift",
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
@@ -250,6 +252,7 @@ let package = Package(
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMEnrollmentCustodian.swift",
                 "BrewMDMEnrollmentDependencies.swift",
+                "BrewMDMContainmentPolicyRefresh.swift",
                 "BrewMDMInstalledVersionProjection.swift",
                 "HomebrewInventoryChangeMonitor.swift",
                 "HomebrewRemoteOperationComposition.swift",
@@ -279,6 +282,7 @@ let package = Package(
                 "BrewMDMMacOSProcess",
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
+                "BrewMDMXPC",
             ]
         ),
         .executableTarget(
