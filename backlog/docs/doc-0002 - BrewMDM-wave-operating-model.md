@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-10 01:11'
+updated_date: '2026-09-12 12:25'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `dc9a360`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `3216084`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -286,9 +286,22 @@ A lane that tries these burns hours or builds something thrown away.
     unsatisfiable by construction: re-enrolment raises the same SecurityAgent prompt, so the lab was
     left with no enrolled endpoint at all. **The MDM `InstallProfile` escape does not rescue this
     one** — the device channel that would carry the command is exactly what removal checks out, so
-    removing an enrolment destroys the only route back that does not need Rob's keystroke. A wave
-    that wants this proof schedules it against a window when Rob is at the keyboard, or does not
-    remove the enrolment.
+    removing an enrolment destroys the only route back that does not need Rob's keystroke.
+    **Relaxed for `macos26` ONLY (Rob, 2026-09-12), because wave 106 proved a route back that needs
+    no keystroke:** `just lab-snapshot macOS26` in `environments` stops the UTM guest, APFS-clones its
+    raw disk and `AuxiliaryStorage` into `~/brewmdm-lab-snapshots/<guest>-<UTC>/` on `mbp14`, and
+    restarts it (stop 0.7 s, clone 0.03 s, start 0.7 s, ssh-ready 2 s); `just lab-restore macOS26
+    <snapshot>` clones the pair back and the guest returns User Approved with the same profile
+    identity, daemon, peekaboo socket and unchanged server enrolment rows. So a wave may remove a
+    profile or the enrolment from `macos26` **only** when all three hold: a `lab-snapshot` receipt
+    taken in the same wave precedes the removal, `lab-restore` of that snapshot is the lane's
+    mandated recovery whatever the outcome, and the lane's completion proof is the post-restore
+    readback identical on every field above. A removal without the receipt is still the prohibition.
+    `macos27` has no restore proof and stays under the absolute rule: a wave that wants a removal
+    there schedules it against a window when Rob is at the keyboard, or does not remove the
+    enrolment. The recipes never read `macOS27.utm`, never write `config.plist`, and refuse any
+    guest name but `macOS26`; a 40 GB stopped-disk hash exceeds the 60 s bound, so the manifest
+    records size plus mtime for the raw image and a mandatory SHA-256 for `AuxiliaryStorage`.
     **An enrolment profile's SCEP challenge is valid for FIFTEEN MINUTES** -
     `internal/mdm/enrol/postgres.go:48` inserts it with `time.Now().Add(15 * time.Minute)`. Mint the
     profile with the human already waiting, never in advance: one generated at the start of a lane is
@@ -301,6 +314,17 @@ A lane that tries these burns hours or builds something thrown away.
     it from the SAME snapshot in one operation or the click fails `Snapshot is stale`. A stale prompt also
     holds Secure Input for the whole session and blocks all other GUI automation on that guest;
     `sudo kill -9` the SecurityAgent pid to release it, because a plain `kill` is ignored.
+    **Three more, from wave 106 (2026-09-10):** peekaboo 4.3.0's `window list` records carry
+    `pid`, `bundle_id` and `app_name` only, never `process_start_identity`, so a process-start identity
+    for a window's owner comes from `app list` keyed by that pid and is inferred, never observed; a
+    fixture that puts the field on a window record proves the parser and not the fix. Two
+    `com.apple.appkit.xpc.openAndSavePanelService` processes coexist on `macos26` whenever another app
+    has ever opened a file panel (TextEdit keeps one alive across restarts), so a picker producer that
+    filters on that bundle id alone finds two candidates and fails closed with "could not resolve
+    exactly one"; discriminate by the host app in `app_name`, which peekaboo renders as
+    `Open and Save Panel Service (<sheet> (<host app>))`. And a picker left open is a pixels-only
+    window that refuses Escape: release it with `sudo kill -9 <panel-service pid>` after re-reading
+    the pid and identity together.
 - **The OpenBao signing path.** Explicitly forbid building a self-hosted workaround, transporting a
   key through repository secrets, changing the production trust root, or signing manifests. All four
   would be thrown away. Vault writes need a short-lived admin token, and the root mints it itself:
