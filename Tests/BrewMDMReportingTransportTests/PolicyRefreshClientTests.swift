@@ -221,39 +221,140 @@ struct PolicyRefreshClientTests {
     }
   }
 
-  @Test("rollback and local persistence failures report refused and failed at refresh boundary")
-  func rollbackAndPersistenceFailureCreateAcknowledgements() async throws {
+  @Test("an older losing refresh stays unacknowledged while a genuine rollback reports refused")
+  func rollbackAcknowledgementsDistinguishLosingWriters() async throws {
     let initial = try PolicyTestFixture(effectiveRevision: 11)
     let rollback = try PolicyTestFixture(rootKey: initial.rootKey, effectiveRevision: 10)
     let store = InMemoryPolicyTrustStore()
-    try await PolicyTrustManager(store: store).bootstrap(
-      initial.bootstrap, authority: initial.authority
-    )
+    try await PolicyTrustManager(store: store).bootstrap(initial.bootstrap, authority: initial.authority)
     #expect(try await PolicyTrustManager(store: store).accept(initial.envelope) == .accepted)
     let journal = InMemoryPolicyApplicationAcknowledgementJournal()
     let transport = PolicyTestTransport(
       effectiveResponse: AgentHTTPResponse(
-        statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(rollback.envelope)
+        statusCode: 200, retryAfter: nil, body: try rollback.versionLockEnvelope()
       ),
-      acknowledgementResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+      acknowledgementResponse: acknowledgementReceipt()
     )
+    let receiptTransport = PolicyVersionLockReceiptTransport()
+    let receiptJournal = InMemoryVersionLockApplicationReceiptJournal()
     let reporter = PolicyApplicationAcknowledgementReporter(
       sessionAcquirer: PolicyTestSessions(), transport: transport, journal: journal,
       acknowledgementID: { "123e4567-e89b-42d3-a456-426614174094" }
     )
     let client = PolicyRefreshClient(
       sessionAcquirer: PolicyTestSessions(), transport: transport, store: store,
-      acknowledgementReporter: reporter
+      acknowledgementReporter: reporter,
+      versionLockReceiptReporter: try versionLockReporter(
+        fixture: rollback, transport: receiptTransport, journal: receiptJournal
+      )
     )
 
     await #expect(throws: PolicyRefreshError.responseRejected) {
       _ = try await client.refresh(authority: initial.authority)
     }
-    #expect((await journal.pending()).map(\.reason) == ["rollback"])
+    #expect(await journal.pending().isEmpty)
+    #expect(await transport.acknowledgements.isEmpty)
+    #expect(await receiptTransport.bodies.isEmpty)
+    #expect(try await receiptJournal.pending().isEmpty)
 
+    let genuineRollback = try PolicyTestFixture(
+      rootKey: initial.rootKey, baselineRevision: 8, effectiveRevision: 11
+    )
+    let genuineJournal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let genuineTransport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(
+        statusCode: 200, retryAfter: nil, body: try genuineRollback.versionLockEnvelope()
+      ),
+      acknowledgementResponse: acknowledgementReceipt()
+    )
+    let genuineReceiptTransport = PolicyVersionLockReceiptTransport()
+    let genuineReceiptJournal = InMemoryVersionLockApplicationReceiptJournal()
+    let genuineReporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: PolicyTestSessions(), transport: genuineTransport, journal: genuineJournal,
+      acknowledgementID: { "123e4567-e89b-42d3-a456-426614174092" }
+    )
+    let genuineClient = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: genuineTransport, store: store,
+      acknowledgementReporter: genuineReporter,
+      versionLockReceiptReporter: try versionLockReporter(
+        fixture: genuineRollback, transport: genuineReceiptTransport, journal: genuineReceiptJournal
+      )
+    )
+    await #expect(throws: PolicyRefreshError.responseRejected) {
+      _ = try await genuineClient.refresh(authority: initial.authority)
+    }
+    #expect(await genuineTransport.acknowledgements.count == 1)
+    #expect(await genuineJournal.pending().isEmpty)
+    #expect(await genuineReceiptTransport.bodies.count == 1)
+    #expect(try await genuineReceiptJournal.pending().isEmpty)
+
+  }
+
+  @Test("a rollback with an independently advanced effective revision remains acknowledged")
+  func effectiveRevisionAdvanceStillAcknowledgesRollback() async throws {
+    let initial = try PolicyTestFixture(effectiveRevision: 11)
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(
+      initial.bootstrap, authority: initial.authority
+    )
+    #expect(try await PolicyTrustManager(store: store).accept(initial.envelope) == .accepted)
+    let effectiveAdvance = try PolicyTestFixture(rootKey: initial.rootKey, baselineRevision: 6, effectiveRevision: 12)
+    let effectiveAdvanceJournal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let effectiveAdvanceTransport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(effectiveAdvance.envelope)),
+      acknowledgementResponse: acknowledgementReceipt()
+    )
+    let effectiveAdvanceClient = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: effectiveAdvanceTransport, store: store,
+      acknowledgementReporter: PolicyApplicationAcknowledgementReporter(
+        sessionAcquirer: PolicyTestSessions(), transport: effectiveAdvanceTransport, journal: effectiveAdvanceJournal, acknowledgementID: { "123e4567-e89b-42d3-a456-426614174091" })
+    )
+    await #expect(throws: PolicyRefreshError.responseRejected) {
+      _ = try await effectiveAdvanceClient.refresh(authority: initial.authority)
+    }
+    #expect(await effectiveAdvanceTransport.acknowledgements.count == 1)
+    #expect(await effectiveAdvanceJournal.pending().isEmpty)
+  }
+
+  @Test("a rollback with an independently advanced signing epoch remains acknowledged")
+  func signingEpochAdvanceStillAcknowledgesRollback() async throws {
+    let initial = try PolicyTestFixture(effectiveRevision: 11)
+    let rotatedStore = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: rotatedStore).bootstrap(initial.bootstrap, authority: initial.authority)
+    #expect(try await PolicyTrustManager(store: rotatedStore).accept(initial.envelope) == .accepted)
+    let nextRoot = P256.Signing.PrivateKey()
+    try await PolicyTrustManager(store: rotatedStore).transition(initial.transition(to: nextRoot))
+    let signingAdvance = try PolicyTestFixture(instanceId: initial.instanceId, deviceId: initial.deviceId, rootKey: nextRoot, policyKeyEpoch: 4, baselineRevision: 7, effectiveRevision: 11)
+    let signingAdvanceJournal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let signingAdvanceTransport = PolicyTestTransport(
+      effectiveResponse: AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: try JSONEncoder().encode(signingAdvance.envelope)),
+      acknowledgementResponse: acknowledgementReceipt()
+    )
+    let signingAdvanceClient = PolicyRefreshClient(
+      sessionAcquirer: PolicyTestSessions(), transport: signingAdvanceTransport, store: rotatedStore,
+      acknowledgementReporter: PolicyApplicationAcknowledgementReporter(
+        sessionAcquirer: PolicyTestSessions(), transport: signingAdvanceTransport, journal: signingAdvanceJournal, acknowledgementID: { "123e4567-e89b-42d3-a456-426614174090" })
+    )
+    await #expect(throws: PolicyRefreshError.responseRejected) {
+      _ = try await signingAdvanceClient.refresh(authority: initial.authority)
+    }
+    #expect(await signingAdvanceTransport.acknowledgements.count == 1)
+    #expect(await signingAdvanceJournal.pending().isEmpty)
+  }
+
+  @Test("persistence failures remain acknowledged as refused")
+  func persistenceFailureRemainsAcknowledgedAsRefused() async throws {
+    let initial = try PolicyTestFixture(effectiveRevision: 11)
+    let store = InMemoryPolicyTrustStore()
+    try await PolicyTrustManager(store: store).bootstrap(initial.bootstrap, authority: initial.authority)
+    #expect(try await PolicyTrustManager(store: store).accept(initial.envelope) == .accepted)
     let failedJournal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let failureAcknowledgementTransport = PolicyTestTransport(
+      acknowledgementResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+    )
     let failedReporter = PolicyApplicationAcknowledgementReporter(
-      sessionAcquirer: PolicyTestSessions(), transport: transport, journal: failedJournal,
+      sessionAcquirer: PolicyTestSessions(), transport: failureAcknowledgementTransport,
+      journal: failedJournal,
       acknowledgementID: { "123e4567-e89b-42d3-a456-426614174093" }
     )
     let failureTransport = PolicyTestTransport(
@@ -820,6 +921,8 @@ private struct PolicyTestFixture {
     instanceId: String = "123e4567-e89b-42d3-a456-426614174000",
     deviceId: String = "123e4567-e89b-42d3-a456-426614174001",
     rootKey: P256.Signing.PrivateKey? = nil,
+    policyKeyEpoch: UInt64 = 3,
+    baselineRevision: UInt64 = 7,
     effectiveRevision: UInt64 = 11
   ) throws {
     self.instanceId = instanceId
@@ -835,7 +938,7 @@ private struct PolicyTestFixture {
       activeDeviceKeyFingerprint: deviceKeyFingerprint,
       deviceAuthorityVersion: 9,
       canonicalOrigin: "https://control.brewmdm.example",
-      expectedPolicyKeyEpoch: 3
+      expectedPolicyKeyEpoch: policyKeyEpoch
     )
 
     var bootstrap = PolicyTrustBootstrapV2(
@@ -844,7 +947,7 @@ private struct PolicyTestFixture {
       deviceKeyFingerprint: deviceKeyFingerprint,
       deviceAuthorityVersion: 9,
       canonicalOrigin: "https://control.brewmdm.example",
-      policyKeyEpoch: 3,
+      policyKeyEpoch: policyKeyEpoch,
       policyRootPublicKey: rootPublicKey,
       policyRootFingerprint: rootFingerprint,
       signature: Self.placeholderSignature
@@ -865,19 +968,21 @@ private struct PolicyTestFixture {
     var envelope = EffectivePolicyEnvelopeV2(
       instanceId: instanceId,
       deviceId: deviceId,
-      baselineRevision: 7,
+      baselineRevision: baselineRevision,
       effectiveRevision: effectiveRevision,
-      signingKeyEpoch: 3,
+      signingKeyEpoch: policyKeyEpoch,
       issuedAt: 1_785_753_600,
       payload: payload,
       canonicalPayloadSha256: Self.digest(payloadBytes),
       canonicalPayloadLength: UInt64(payloadBytes.count),
-      signatures: [EffectivePolicySignatureV2(epoch: 3, signature: Self.placeholderSignature)]
+      signatures: [EffectivePolicySignatureV2(
+        epoch: policyKeyEpoch, signature: Self.placeholderSignature
+      )]
     )
     let signedBytes = try EffectivePolicyProtocolV2.buildSignedBytes(envelope)
     envelope.signatures = [
       EffectivePolicySignatureV2(
-        epoch: 3,
+        epoch: policyKeyEpoch,
         signature: try Self.signature(rootKey, bytes: signedBytes)
       )
     ]
@@ -926,6 +1031,29 @@ private struct PolicyTestFixture {
     return try JSONEncoder().encode(v3)
   }
 
+  func transition(to nextRoot: P256.Signing.PrivateKey) throws -> PolicyTrustTransitionV2 {
+    let currentPublicKey = Self.encode(rootKey.publicKey.x963Representation)
+    let nextPublicKey = Self.encode(nextRoot.publicKey.x963Representation)
+    var transition = PolicyTrustTransitionV2(
+      instanceId: instanceId,
+      currentKeyEpoch: envelope.signingKeyEpoch,
+      currentKeyFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(currentPublicKey),
+      nextKeyEpoch: envelope.signingKeyEpoch + 1,
+      nextPolicyRootPublicKey: nextPublicKey,
+      nextKeyFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(nextPublicKey),
+      rootSignature: Self.placeholderSignature,
+      newKeyProof: Self.placeholderSignature
+    )
+    transition.rootSignature = try Self.signature(
+      rootKey, bytes: EffectivePolicyProtocolV2.buildTransitionBytes(transition)
+    )
+    transition.newKeyProof = try Self.signature(
+      nextRoot,
+      bytes: EffectivePolicyProtocolV2.buildTransitionBytes(transition, proofOfPossession: true)
+    )
+    return transition
+  }
+
   private static func encode(_ data: Data) -> String {
     EffectivePolicyProtocolV2.encodeCanonicalBase64URL(data)
   }
@@ -942,4 +1070,28 @@ private struct PolicyTestFixture {
 
   fileprivate static let placeholderSignature =
     "lEOTu7dk0Yvn7z4J_sjOFS3A2IxOoehwCcwOM68mLLl0M7yLYt4w3ZPoTxhSRiJL-cDAHgLA2vnCJMDkCsqopA"
+}
+
+private func acknowledgementReceipt() -> AgentHTTPResponse {
+  AgentHTTPResponse(
+    statusCode: 200, retryAfter: nil,
+    body: Data(#"{"status":"committed","receivedAt":"2026-09-06T12:00:00Z"}"#.utf8)
+  )
+}
+
+private func versionLockReporter(
+  fixture: PolicyTestFixture,
+  transport: any VersionLockApplicationReceiptTransport,
+  journal: InMemoryVersionLockApplicationReceiptJournal
+) throws -> VersionLockApplicationReceiptReporter {
+  VersionLockApplicationReceiptReporter(
+    sessionAcquirer: PolicyTestSessions(), transport: transport, journal: journal,
+    identity: try VersionLockReceiptIdentity(
+      instanceID: fixture.instanceId, deviceID: fixture.deviceId,
+      keyID: "123e4567-e89b-42d3-a456-426614174002",
+      keyFingerprint: Data(SHA256.hash(data: fixture.rootKey.publicKey.x963Representation)),
+      deviceAuthorityVersion: 9
+    ),
+    signingKey: PolicyVersionLockReceiptSigningKey(key: fixture.rootKey)
+  )
 }

@@ -95,6 +95,76 @@ public protocol BrewMDMDaemonPolicyRefreshPerforming: Sendable {
     func refreshPolicy() async -> BrewMDMDaemonPolicyRefreshOutcome
 }
 
+package actor BrewMDMDaemonPolicyRefreshCoalescer {
+    /// A bounded number of containment calls may await a daemon refresh already
+    /// in flight. Further callers retain the existing refused outcome and take
+    /// the executor's direct-mint fallback path.
+    package static let maximumWaiters = 8
+
+    private let performer: any BrewMDMDaemonPolicyRefreshPerforming
+    private var inFlight: Task<BrewMDMDaemonPolicyRefreshOutcome, Never>?
+    private var waiters: [UUID: CheckedContinuation<BrewMDMDaemonPolicyRefreshOutcome, Never>] = [:]
+#if DEBUG
+    private var waiterCountObserver: (Int, CheckedContinuation<Void, Never>)?
+#endif
+
+    package init(performer: any BrewMDMDaemonPolicyRefreshPerforming) {
+        self.performer = performer
+    }
+
+    package func refreshPolicy() async -> BrewMDMDaemonPolicyRefreshOutcome {
+        if inFlight != nil {
+            guard waiters.count < Self.maximumWaiters else { return .refused }
+            let token = UUID()
+            return await withTaskCancellationHandler(operation: {
+                await withCheckedContinuation { continuation in
+                    waiters[token] = continuation
+                    notifyWaiterCountObserver()
+                }
+            }, onCancel: {
+                Task { await self.cancelWaiter(token) }
+            })
+        }
+
+        let performer = performer
+        let refresh = Task { await performer.refreshPolicy() }
+        inFlight = refresh
+        let outcome = await refresh.value
+        finishWaiters(with: outcome)
+        inFlight = nil
+        return outcome
+    }
+
+    #if DEBUG
+    package func waitUntilActiveWaiterCount(_ count: Int) async {
+        guard waiters.count != count else { return }
+        precondition(waiterCountObserver == nil)
+        await withCheckedContinuation { waiterCountObserver = (count, $0) }
+    }
+    #endif
+
+    private func cancelWaiter(_ token: UUID) {
+        guard let waiter = waiters.removeValue(forKey: token) else { return }
+        notifyWaiterCountObserver()
+        waiter.resume(returning: .refused)
+    }
+
+    private func finishWaiters(with outcome: BrewMDMDaemonPolicyRefreshOutcome) {
+        let pending = waiters.values
+        waiters = [:]
+        notifyWaiterCountObserver()
+        for waiter in pending { waiter.resume(returning: outcome) }
+    }
+
+    private func notifyWaiterCountObserver() {
+        #if DEBUG
+        guard let observer = waiterCountObserver, observer.0 == waiters.count else { return }
+        waiterCountObserver = nil
+        observer.1.resume()
+        #endif
+    }
+}
+
 @objc public protocol BrewMDMDaemonPolicyRefreshXPCProtocol {
     func refresh(
         _ request: BrewMDMDaemonPolicyRefreshXPCRequest,
@@ -158,8 +228,16 @@ public enum BrewMDMDaemonPolicyRefreshReplyValidator {
 public final class BrewMDMDaemonPolicyRefreshXPCService: NSObject,
     BrewMDMDaemonPolicyRefreshXPCProtocol, @unchecked Sendable
 {
-    private let performer: any BrewMDMDaemonPolicyRefreshPerforming
-    public init(performer: any BrewMDMDaemonPolicyRefreshPerforming) { self.performer = performer }
+    private let coalescer: BrewMDMDaemonPolicyRefreshCoalescer
+
+    public init(performer: any BrewMDMDaemonPolicyRefreshPerforming) {
+        coalescer = BrewMDMDaemonPolicyRefreshCoalescer(performer: performer)
+    }
+
+    package init(coalescer: BrewMDMDaemonPolicyRefreshCoalescer) {
+        self.coalescer = coalescer
+    }
+
     public func refresh(
         _ request: BrewMDMDaemonPolicyRefreshXPCRequest,
         reply: @escaping (BrewMDMDaemonPolicyRefreshXPCReply) -> Void
@@ -169,7 +247,7 @@ public final class BrewMDMDaemonPolicyRefreshXPCService: NSObject,
         Task {
             sink.send(BrewMDMDaemonPolicyRefreshXPCReply(
                 requestIdentifier: requestIdentifier,
-                outcome: await performer.refreshPolicy()
+                outcome: await coalescer.refreshPolicy()
             ))
         }
     }

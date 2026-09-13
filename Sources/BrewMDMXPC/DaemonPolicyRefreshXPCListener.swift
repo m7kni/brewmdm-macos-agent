@@ -2,7 +2,7 @@ import Foundation
 
 public final class BrewMDMDaemonPolicyRefreshListener: NSObject, NSXPCListenerDelegate {
     private let listener: NSXPCListener
-    private let performer: any BrewMDMDaemonPolicyRefreshPerforming
+    private let coalescer: BrewMDMDaemonPolicyRefreshCoalescer
 
     public init(
         machServiceName: BrewMDMDaemonPolicyRefreshMachServiceName,
@@ -10,7 +10,7 @@ public final class BrewMDMDaemonPolicyRefreshListener: NSObject, NSXPCListenerDe
         performer: any BrewMDMDaemonPolicyRefreshPerforming
     ) {
         listener = NSXPCListener(machServiceName: machServiceName.rawValue)
-        self.performer = performer
+        coalescer = BrewMDMDaemonPolicyRefreshCoalescer(performer: performer)
         super.init()
         listener.setConnectionCodeSigningRequirement(clientIdentity.designatedRequirement)
         listener.delegate = self
@@ -25,7 +25,7 @@ public final class BrewMDMDaemonPolicyRefreshListener: NSObject, NSXPCListenerDe
         connection.exportedInterface = NSXPCInterface(
             with: BrewMDMDaemonPolicyRefreshXPCProtocol.self
         )
-        connection.exportedObject = BrewMDMDaemonPolicyRefreshXPCService(performer: performer)
+        connection.exportedObject = BrewMDMDaemonPolicyRefreshXPCService(coalescer: coalescer)
         connection.activate()
         return true
     }

@@ -116,13 +116,15 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       let refreshError = Self.mapManagerError(error)
       switch refreshError {
       case .responseRejected:
-        await acknowledgementReporter?.recordAndDeliver(
-          effectiveRevision: envelope.envelope.effectiveRevision,
-          outcome: .refused,
-          reason: Self.refusalReason(error)
-        )
-        await recordVersionLockReceipt(
-          envelope, outcome: .refused, reason: Self.refusalReason(error))
+        if !(await isOlderDuplicateRollback(error, envelope: envelope)) {
+          await acknowledgementReporter?.recordAndDeliver(
+            effectiveRevision: envelope.envelope.effectiveRevision,
+            outcome: .refused,
+            reason: Self.refusalReason(error)
+          )
+          await recordVersionLockReceipt(
+            envelope, outcome: .refused, reason: Self.refusalReason(error))
+        }
       case .stateUnavailable, .unavailable:
         await acknowledgementReporter?.recordAndDeliver(
           effectiveRevision: envelope.envelope.effectiveRevision,
@@ -147,6 +149,23 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     await versionLockReceiptReporter?.recordAndDeliver(
       assignment: assignment, outcome: outcome, reason: reason
     )
+  }
+
+  private func isOlderDuplicateRollback(
+    _ error: any Error,
+    envelope: TolerantEffectivePolicyEnvelope
+  ) async -> Bool {
+    guard (error as? PolicyTrustManagerError) == .rollback else { return false }
+    return (try? await store.transaction { record in
+      guard case .valid(let current) = record, let lastKnownGood = current.lastKnownGood else {
+        return .noChange(false)
+      }
+      return .noChange(
+        envelope.envelope.signingKeyEpoch <= lastKnownGood.cachedPolicySigningEpoch
+          && envelope.envelope.baselineRevision <= lastKnownGood.baselineRevision
+          && envelope.envelope.effectiveRevision <= lastKnownGood.effectiveRevision
+      )
+    }) ?? false
   }
 
   private static func classifyEffectivePolicyStatus(_ statusCode: Int) throws {
