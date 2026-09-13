@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-13 15:22'
+updated_date: '2026-09-13 15:50'
 labels: []
 dependencies: []
 priority: high
@@ -33,7 +33,7 @@ This does NOT prove BMA-0074 is not a code defect. It proves the existing eviden
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Host load on both signing Macs is captured immediately before and during any BMA-0074 diagnostic run, and recorded with the result, so a non-reproduction can be told apart from a quiet host
-- [ ] #2 BMA-0074 is re-run on a signing Mac proven uncontended - no other repository job in flight and load below the core count - and the outcome is stated as reproduced or not reproduced under that stated condition
+- [x] #2 BMA-0074 is re-run on a signing Mac proven uncontended - no other repository job in flight and load below the core count - and the outcome is stated as reproduced or not reproduced under that stated condition
 - [x] #3 Whether the macOS runner pool stays shared with backlog.md-iOS is decided and recorded with its reason; if it stays shared, the mechanism preventing concurrent scheduling of an iOS simulator job and a BrewMDM signing or Swift-test job is named
 <!-- AC:END -->
 
@@ -92,10 +92,14 @@ Runner JIT credential exposure, 2026-09-08, accepted by Rob 2026-09-09 - recorde
 Wave 111 measured mbp14 read-only at 2026-09-13T12:13:44Z, 12:16:04Z and 12:17:15Z: 10 cores with one-minute loads 19.25, 11.96 and 11.48. GitHub run 34756377978 at e5fbb13e6767b134218efabea97e906a62acc3d2 still had Swift tests production job 103721329092 in progress at the third observation. The bounded three-measurement budget found no window satisfying both load below core count and no other pool job. No rerun was dispatched; AC1 and AC2 remain open. REVIEW passed with two minor evidence-presentation observations that do not change ineligibility. Resume only on a changed pool state: prove both conditions immediately before and during exactly one same-SHA rerun of run 33327104953 failed jobs, preserving run identity and outcome. Evidence: control-plane codex/wave111-lane-c-measurements.md.
 
 Wave 111 review, 2026-09-13: the three contended measurements were partly this project's own doing. Run 34756377978 was wave 111's own macos-agent tracker activation commit e5fbb13, and its Swift tests (production) job held runner mbp14-1-1789299651 from 12:10:44Z to 12:17:01Z. The lane's readings at 12:13:44Z, 12:16:04Z and 12:17:15Z all fall inside that window. macos-agent, agent-core and protocol all run jobs on macos-pool; control-plane does not. Any future attempt at AC1/AC2 measures BEFORE the wave pushes anything to those three repositories, and waits out any job its own wave started. The rerun target run 33327104953 was created 2026-08-30T18:06:17Z, so GitHub's 30-day rerun window closes 2026-09-29T18:06:17Z.
+
+Wave 112 measured the pool before any wave push to a macOS-pool repository. Main CI run 34765407854 completed first. At 2026-09-13T15:41:08Z mbp14 load was 2.75 on 10 cores, all three runner worktrees were empty, and an API sweep of all 33 m7kni repositories found no in-progress run. The one authorised failed-job rerun of run 33327104953 created attempt 3 at unchanged SHA 23db7b5, job 103747951381 on mbp14-1-1789313298; it completed success at 15:46:10Z. During the run, load rose from 3.40 to 11.34 while only the target job was evidenced. REVIEW therefore accepts AC2 under the frozen quiet-start-window contract: the historical cancellation did not reproduce under that condition, but contention is not proven causal. AC1 remains open because its text requires contemporaneous load on both signing Macs; macmini was API-only under the host fence, and the exactly-once rerun authority is spent. Evidence: control-plane codex/wave112-lane-c-evidence.md. Resume in a later authorised diagnostic with both-host load and runner inventory before and during one new run.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave 111 parked AC1 and AC2 after three read-only measurements found no uncontended window; no same-SHA rerun was authorized or dispatched.
+
+Wave 112 partially advanced BMA-0076: AC2 is proved by one successful same-SHA rerun from a measured uncontended launch window; AC1 remains parked at the macmini contemporaneous-load boundary.
 <!-- SECTION:FINAL_SUMMARY:END -->
