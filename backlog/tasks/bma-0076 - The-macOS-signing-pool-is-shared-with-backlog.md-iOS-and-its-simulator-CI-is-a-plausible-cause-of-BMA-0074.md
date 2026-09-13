@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-13 15:50'
+updated_date: '2026-09-13 17:54'
 labels: []
 dependencies: []
 priority: high
@@ -94,6 +94,14 @@ Wave 111 measured mbp14 read-only at 2026-09-13T12:13:44Z, 12:16:04Z and 12:17:1
 Wave 111 review, 2026-09-13: the three contended measurements were partly this project's own doing. Run 34756377978 was wave 111's own macos-agent tracker activation commit e5fbb13, and its Swift tests (production) job held runner mbp14-1-1789299651 from 12:10:44Z to 12:17:01Z. The lane's readings at 12:13:44Z, 12:16:04Z and 12:17:15Z all fall inside that window. macos-agent, agent-core and protocol all run jobs on macos-pool; control-plane does not. Any future attempt at AC1/AC2 measures BEFORE the wave pushes anything to those three repositories, and waits out any job its own wave started. The rerun target run 33327104953 was created 2026-08-30T18:06:17Z, so GitHub's 30-day rerun window closes 2026-09-29T18:06:17Z.
 
 Wave 112 measured the pool before any wave push to a macOS-pool repository. Main CI run 34765407854 completed first. At 2026-09-13T15:41:08Z mbp14 load was 2.75 on 10 cores, all three runner worktrees were empty, and an API sweep of all 33 m7kni repositories found no in-progress run. The one authorised failed-job rerun of run 33327104953 created attempt 3 at unchanged SHA 23db7b5, job 103747951381 on mbp14-1-1789313298; it completed success at 15:46:10Z. During the run, load rose from 3.40 to 11.34 while only the target job was evidenced. REVIEW therefore accepts AC2 under the frozen quiet-start-window contract: the historical cancellation did not reproduce under that condition, but contention is not proven causal. AC1 remains open because its text requires contemporaneous load on both signing Macs; macmini was API-only under the host fence, and the exactly-once rerun authority is spent. Evidence: control-plane codex/wave112-lane-c-evidence.md. Resume in a later authorised diagnostic with both-host load and runner inventory before and during one new run.
+
+Main wave-112 review correction (2026-09-13). Two record corrections, neither unchecks AC2.
+
+1. The mbp14 process inventory taken during the wave-112 measurement is not evidence. The goal specified 'ps -o comm=' with no -A/-ax, which lists only the calling ssh session: it returned eight zsh entries and two gitstatusd entries, and cannot contain the three Runner.Listener processes or the two long-lived Virtualization.framework guests this host permanently runs. Every future reading uses '/bin/ps -A -o comm=' and NEVER -o args= on a signing host. AC2 still stands on its other two evidences: three empty runner _work trees, and an API sweep of all 33 m7kni repositories finding no in-progress workflow at 15:41:08Z.
+
+2. BMA-0074's historical failure is a 30-minute job timeout, not a concurrency cancellation and not runner loss. Job 99303541996 (attempt 2, runner mbp14-2-1788115079) ran its 'Run Swift tests' step 18:41:55Z to 19:11:56Z, exactly the timeout-minutes: 30 bound in ci.yml at that SHA, and the runner then executed its post steps and 'Complete job' normally. Attempt 1, job 99299084019, has the same shape. Because the historical attempts were timeouts rather than external kills, the 4m02s success at the identical SHA on attempt 3 is a genuine non-reproduction, which is what AC2 asked for. It still cannot separate a code defect from contention, because neither historical attempt was load-measured.
+
+3. macmini is confirmed to serve the same macos-pool label for this repository: job 100051909049 ran on runner macmini-1-1788301553 with labels macos-pool, and attempt 2 of run 33327104953 put Packaging checks and the installer service-bootstrap check on macmini. No API route can close AC1: the repository runners endpoint returns total_count 0 because the runners are org-registered, the org endpoint needs admin:org, and neither exposes a load average.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
