@@ -3,11 +3,11 @@ id: BMA-0076
 title: >-
   The macOS signing pool is shared with backlog.md-iOS, and its simulator CI is
   a plausible cause of BMA-0074
-status: Parked
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-13 17:54'
+updated_date: '2026-09-13 21:05'
 labels: []
 dependencies: []
 priority: high
@@ -32,21 +32,23 @@ This does NOT prove BMA-0074 is not a code defect. It proves the existing eviden
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Host load on both signing Macs is captured immediately before and during any BMA-0074 diagnostic run, and recorded with the result, so a non-reproduction can be told apart from a quiet host
+- [x] #1 Host load on both signing Macs is captured immediately before and during any BMA-0074 diagnostic run, and recorded with the result, so a non-reproduction can be told apart from a quiet host
 - [x] #2 BMA-0074 is re-run on a signing Mac proven uncontended - no other repository job in flight and load below the core count - and the outcome is stated as reproduced or not reproduced under that stated condition
 - [x] #3 Whether the macOS runner pool stays shared with backlog.md-iOS is decided and recorded with its reason; if it stays shared, the mechanism preventing concurrent scheduling of an iOS simulator job and a BrewMDM signing or Swift-test job is named
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 just check
-- [ ] #2 just --fmt --check
+- [x] #1 just check
+- [x] #2 just --fmt --check
 <!-- DOD:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
 Wave 111: measure mbp14 read-only with uptime, core count, ps comm only and runner worktrees; derive macmini and pool activity only through GitHub API; rerun the existing failed Swift tests job at the same SHA only if load and runner inventory prove an uncontended window; otherwise park with timestamped measurements.
+
+Wave 113: measure the two authorised command-only host surfaces on mbp14 and macmini before, during and after one same-SHA rerun of job 103747951381; interpret completion against the two historical 30-minute timeouts.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -102,6 +104,8 @@ Main wave-112 review correction (2026-09-13). Two record corrections, neither un
 2. BMA-0074's historical failure is a 30-minute job timeout, not a concurrency cancellation and not runner loss. Job 99303541996 (attempt 2, runner mbp14-2-1788115079) ran its 'Run Swift tests' step 18:41:55Z to 19:11:56Z, exactly the timeout-minutes: 30 bound in ci.yml at that SHA, and the runner then executed its post steps and 'Complete job' normally. Attempt 1, job 99299084019, has the same shape. Because the historical attempts were timeouts rather than external kills, the 4m02s success at the identical SHA on attempt 3 is a genuine non-reproduction, which is what AC2 asked for. It still cannot separate a code defect from contention, because neither historical attempt was load-measured.
 
 3. macmini is confirmed to serve the same macos-pool label for this repository: job 100051909049 ran on runner macmini-1-1788301553 with labels macos-pool, and attempt 2 of run 33327104953 put Packaging checks and the installer service-bootstrap check on macmini. No API route can close AC1: the repository runners endpoint returns total_count 0 because the runners are org-registered, the org endpoint needs admin:org, and neither exposes a load average.
+
+Wave 113 final evidence, 2026-09-13. The one authorised rerun of run 33327104953 at unchanged SHA 23db7b543bd86565aeb0bb8564b127c98fe0f2d4 completed successfully as attempt 4, replacement job 103781058283, from 19:42:12Z to 19:46:31Z; the test step took 4m01s. Before, during and at completion, the authorised uptime and ps -A -o comm= readings were captured on both Macs. One-minute loads were mbp14 3.83, 4.81, 3.06 on 10 cores and macmini 2.20, 2.21, 1.93 on 8 cores. The two historical BMA-0074 failures were 30-minute job timeouts, so this is a genuine same-SHA non-reproduction under the measured quiet load; it does not prove contention caused them. Exact evidence: control-plane codex/wave113-lane-c-signing-pool.md, SHA-256 3f715dc3390d1a9b2cdfa2cd58439b4c304b7f170dac8e9213d80a9cc369080b. Final repository gate just check passed at main SHA 61526c13280bf529ec5ac4c43ae8802f56401e68; its first steps included just --fmt --check and git diff --check.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -110,4 +114,6 @@ Main wave-112 review correction (2026-09-13). Two record corrections, neither un
 Wave 111 parked AC1 and AC2 after three read-only measurements found no uncontended window; no same-SHA rerun was authorized or dispatched.
 
 Wave 112 partially advanced BMA-0076: AC2 is proved by one successful same-SHA rerun from a measured uncontended launch window; AC1 remains parked at the macmini contemporaneous-load boundary.
+
+Wave 113 closed AC1 with contemporaneous before, running and completion load and command-name evidence from both signing Macs around one successful same-SHA rerun. Together with the accepted earlier AC2 and AC3 evidence, all criteria are complete; just check and just --fmt --check passed.
 <!-- SECTION:FINAL_SUMMARY:END -->
