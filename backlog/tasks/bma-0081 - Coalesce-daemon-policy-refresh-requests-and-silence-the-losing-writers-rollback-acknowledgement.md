@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-09-12 19:15'
+updated_date: '2026-09-13 08:40'
 labels:
   - daemon
   - containment
@@ -31,3 +32,9 @@ Follow-ups from the independent SECURITY review of BMC-0200's daemon policy-refr
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 110 (main, 2026-09-13): Lane C, fixture-proven with SECURITY review; no release this wave. No protocol bound, no *-limits value and no new policy-refresh outcome case.
+<!-- SECTION:PLAN:END -->
