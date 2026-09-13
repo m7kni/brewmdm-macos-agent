@@ -3,11 +3,11 @@ id: BMA-0076
 title: >-
   The macOS signing pool is shared with backlog.md-iOS, and its simulator CI is
   a plausible cause of BMA-0074
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-13 12:10'
+updated_date: '2026-09-13 12:28'
 labels: []
 dependencies: []
 priority: high
@@ -88,4 +88,12 @@ No mechanism prevents concurrent scheduling of an iOS simulator job and a BrewMD
 The mitigation that remains, and it is a discipline rather than a mechanism: every BMA-0074 attempt records the 1-minute load average AND the runner inventory on both Macs before it starts, per AC1 and the 08:25Z note above. A quiet load average alone has already been shown to certify the wrong window.
 
 Runner JIT credential exposure, 2026-09-08, accepted by Rob 2026-09-09 - recorded so it is not re-raised. Wave 101 ran a read-only signing-pool inventory with ps -o args= after the org runners API returned 403 for missing admin:org scope. All three Runner.Listener processes on mbp14 run with --jitconfig, and that blob is a live registration credential carrying the runner RSA key, not an opaque handle - verified 2026-09-09 by counting the flag without printing its value. The listeners were still up on the same configs a day later, so the credential was live, and .credentials, .credentials_rsaparams and .runner exist on disk because the runner materialises the JIT blob itself. Exposure reached the Codex transcript and its tailnet-only Forgejo backup and nothing public; the durable artifact wave101-d-runner-inventory.json was redacted to [arguments masked] before it landed. Rob accepted the residual risk rather than re-registering the runners. STANDING INSTRUCTION: inventory the pool with ps -o comm= and never -o args=, and prefer gh api over a host probe. The probe also reached macmini and /opt/portie-ci, neither of which is BrewMDM and macmini is not in the operating model host fence.
+
+Wave 111 measured mbp14 read-only at 2026-09-13T12:13:44Z, 12:16:04Z and 12:17:15Z: 10 cores with one-minute loads 19.25, 11.96 and 11.48. GitHub run 34756377978 at e5fbb13e6767b134218efabea97e906a62acc3d2 still had Swift tests production job 103721329092 in progress at the third observation. The bounded three-measurement budget found no window satisfying both load below core count and no other pool job. No rerun was dispatched; AC1 and AC2 remain open. REVIEW passed with two minor evidence-presentation observations that do not change ineligibility. Resume only on a changed pool state: prove both conditions immediately before and during exactly one same-SHA rerun of run 33327104953 failed jobs, preserving run identity and outcome. Evidence: control-plane codex/wave111-lane-c-measurements.md.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave 111 parked AC1 and AC2 after three read-only measurements found no uncontended window; no same-SHA rerun was authorized or dispatched.
+<!-- SECTION:FINAL_SUMMARY:END -->
