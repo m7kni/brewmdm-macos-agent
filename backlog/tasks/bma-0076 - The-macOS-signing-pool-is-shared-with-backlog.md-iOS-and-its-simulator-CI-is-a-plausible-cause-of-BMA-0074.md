@@ -3,10 +3,11 @@ id: BMA-0076
 title: >-
   The macOS signing pool is shared with backlog.md-iOS, and its simulator CI is
   a plausible cause of BMA-0074
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-09-03 23:04'
-updated_date: '2026-09-08 23:52'
+updated_date: '2026-09-13 12:10'
 labels: []
 dependencies: []
 priority: high
@@ -41,6 +42,12 @@ This does NOT prove BMA-0074 is not a code defect. It proves the existing eviden
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Wave 111: measure mbp14 read-only with uptime, core count, ps comm only and runner worktrees; derive macmini and pool activity only through GitHub API; rerun the existing failed Swift tests job at the same SHA only if load and runner inventory prove an uncontended window; otherwise park with timestamped measurements.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
