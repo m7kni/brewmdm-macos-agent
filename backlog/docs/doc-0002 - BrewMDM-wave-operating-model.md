@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-12 12:25'
+updated_date: '2026-09-14 09:26'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `3216084`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `cc8d77f`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -430,14 +430,13 @@ protect, or by authorising the exception with its review gate.
 
 Three smaller wave 39 defects, all in the same family of "written once and inherited unexamined":
 
-- **The root was routed at `medium` for six consecutive waves when Appendix A says `high`.** Every
-  goal from wave 34 onward carried `DESIGN+INTEGRATION, standard depth → gpt-5.6-sol, medium`;
-  Appendix A's table says `high`. **The profile table is authoritative — state the role and depth and
-  let the profile resolve the route.** A hand-written route that contradicts the table silently
-  downgrades every run that inherits it.
+- **Resolve root and worker routes against the selected protocol revision.** State the role and
+  depth and let Appendix A resolve each route; do not copy a model/effort from an older goal.
+  Record explicit operator exceptions and amendments rather than silently changing an active run.
 - **Goals told the root to re-read the goal before every lane**, which contradicts the context-cost
   rules the re-imported doc-0001 now carries: re-reading once per lane leaves one copy per lane in the
-  root's context. Re-read after compaction.
+  root's context. After a context transition use the current-state record and retrieve missing or
+  changed binding sections under the canonical recovery contract.
 - **A task inherited a control-plane definition of done for environments-only work.** Do not carry an
   acceptance criterion or DoD across repository conventions.
 
@@ -510,10 +509,10 @@ the rescope did not reach far enough, and re-read the criteria before authorisin
 round. **Four of those five Highs lived in machinery the corrected contract deletes**, so opening them
 one at a time would have lost a fifth wave.
 
-**The generalisation: when several reviews block the same lane and each fix spawns new findings, the
-criterion is the suspect, not the lane and not the reviewer.** The doc already says a blocker can be
-real as stated and still be the criterion's defect; this is that, detected by the *shape* of repeated
-failure rather than by reading the blocker. Corrected 2026-08-19 with Rob's authorisation: the marker
+**When repeated repairs create new findings, reassess the design, implementation, environment and
+acceptance against evidence under the canonical attempt limits.** Repeated failure alone proves none
+of them wrong; the root cannot weaken a commissioned outcome to obtain a pass.
+Corrected 2026-08-19 with Rob's authorisation: the marker
 is now best-effort and loss must be **detectable** — records carry a monotonic `sequence` and the code
 already reserves the range as a structured loss, so a discard is attributable from the gap without the
 marker surviving.
@@ -1352,8 +1351,8 @@ carries everything that is about *this run* rather than about a work item, none 
 task: the run contract and mode, the independently verified starting state with exact heads and CI
 run ids, the lane table with routing and **file ownership**, lane dependencies, seams frozen for this
 run only, the cut order under time pressure, and the stop rules. The reason it must be a file is
-unchanged by the tracker — **the agent re-reads it after every compaction, and it cannot re-read a
-chat prompt.**
+unchanged by the tracker: the file is the binding source for targeted recovery through the current-state
+record. A context transition does not require a whole-goal reread.
 
 ## Run-end against this tracker
 
