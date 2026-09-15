@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-14 09:26'
+updated_date: '2026-09-15 12:02'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `cc8d77f`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `13b3369`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -27,6 +27,14 @@ thread pool, the append-only-registry contention case, the child lane brief, ext
 freezing, the structural failure patterns, the unattended blocker contract, the goal-file template
 and the pre-flight checklist — lives in **Agent fan-out protocol (canonical)**, alongside this doc on
 the same board. Read that first; this one assumes it.
+
+Inherit the canonical model's asynchronous ordinary CI, ready-queue scheduling, early candidate
+reviews, dependency-based release and prerequisite resolution. BrewMDM goals add only their specific
+gate commands, lockstep repin requirements, stage/device resource constraints and consequential
+synchronisation boundaries. Long-running CI does not by itself block independent authorised work.
+The root retains the standing stage and blocker-resolution authority below; isolate shared test
+databases and device sessions before overlapping lanes, and preserve required reviews and shared
+attempt limits. This does not change an active goal's commissioned authority or grant production access.
 
 **This document deliberately carries no model routing.** Roles resolve to concrete routes through the
 protocol's Appendix A (Codex) or Appendix B (Claude Code). Duplicating a route here would mean a
@@ -846,19 +854,15 @@ already been wrong:
 - **Every red CI run on `main` during the wave**, not the one the report names. One wave disclosed
   one; six commits had failed.
 
-  **A `cancelled` control-plane CI run on `main` is almost always the concurrency group, not a
-  fault — verified 2026-09-04, and it is inferable rather than mysterious.** `ci.yml` sets
-  `concurrency: group: ci-${{ github.ref }}` with `cancel-in-progress: true`, so any push to `main`
-  cancels the run still in flight for the previous one. GitHub exposes no cause and writes no failed
-  log for a concurrency cancellation, which reads exactly like an unexplained infrastructure
-  cancellation. Wave 88 reported two such cancellations as having no inferable cause; there were
-  three in the window and all three were the concurrency group, each one a push landing on top of a
-  running job.
-
-  **Do not report a cancellation as unexplained without checking the workflow's `concurrency` block
-  and whether a later commit landed while it was running**, and do not count one as a red run. A
-  cancellation whose SHA is followed by another `main` commit within the run's duration is
-  explained. A cancellation with no later commit is the one worth investigating.
+  **Verify concurrency at the affected workflow revision before classifying a cancellation.** The
+  2026-09-04 Wave 88 investigation found three control-plane cancellations while `ci.yml` used
+  `group: ci-${{ github.ref }}` with `cancel-in-progress: true`; later pushes overlapped those runs.
+  That is historical evidence, not a permanent description of the current workflow. Inspect the
+  actual group, cancellation expression and run chronology. A later push alone does not prove
+  cancellation when groups differ or cancellation is disabled. Where the API exposes no cause,
+  distinguish a concurrency-supported explanation from an independently confirmed cause and keep
+  unresolved cases explicit. Report cancelled runs separately from failures and passes; a cancelled
+  affected check still leaves an unresolved proof obligation under the canonical CI rules.
 - **Side effects counted, not recalled.** Query live state. A run reports what it *meant* to create.
 - **Blockers re-derived against source.** A blocker can be real as stated and still wrong: one wave
   correctly proved a test could not be constructed under the pinned protocol, but the acceptance
