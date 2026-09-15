@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-15 12:02'
+updated_date: '2026-09-15 15:54'
 ---
 > **Generated file — do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `13b3369`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `0ab47c0`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change anything below, edit the source in `agent-docs` and re-render.** An edit made here is
@@ -438,8 +438,9 @@ protect, or by authorising the exception with its review gate.
 
 Three smaller wave 39 defects, all in the same family of "written once and inherited unexamined":
 
-- **Resolve root and worker routes against the selected protocol revision.** State the role and
-  depth and let Appendix A resolve each route; do not copy a model/effort from an older goal.
+- **Resolve child routes against the selected protocol revision.** State each child role and
+  depth and let Appendix A resolve it; do not copy a model/effort from an older goal. The receiving
+  session remains root; omit root model declarations and self-route checks from generated artifacts.
   Record explicit operator exceptions and amendments rather than silently changing an active run.
 - **Goals told the root to re-read the goal before every lane**, which contradicts the context-cost
   rules the re-imported doc-0001 now carries: re-reading once per lane leaves one copy per lane in the
