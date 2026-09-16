@@ -4,8 +4,10 @@
 inheritance: true
 reviews:
   path_filters:
-  - '**'
-  - Package.resolved
+  # Bare patterns are an INCLUDE allowlist; only a leading '!' excludes, so the
+  # bare Package.resolved entry never skipped it and '**' was only re-admitting
+  # every other file.
+  - '!Package.resolved'
   path_instructions:
   - path: '{Package.swift,Package.resolved,Scripts/*protocol*,Scripts/*agent-core*,Scripts/check-package-policy*}'
     instructions: >-
