@@ -68,7 +68,7 @@ test "$(grep -Fxc "          just --version | grep -Fx 'just 1.58.0'" "$workflow
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          just_have="$(just --version)"')" -eq 1 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          if [ "${just_have}" != "just 1.58.0" ]; then')" -eq 1 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          actionlint_have="$(actionlint -version | head -1)"')" -eq 1 || fail
-test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          if [ "${actionlint_have}" != "v1.7.11" ]; then')" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '          if [ "${actionlint_have}" != "v1.7.12" ]; then')" -eq 1 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail

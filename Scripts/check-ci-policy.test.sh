@@ -137,7 +137,7 @@ perl -0pi -e 's/if \[ "\$\{just_have\}" != "just 1\.58\.0" \]; then/if [ "${just
 expect_failure changed-actionlint-baked-just-version "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/if \[ "\$\{actionlint_have\}" != "v1\.7\.11" \]; then/if [ "${actionlint_have}" != "v0.0.0" ]; then/' "$temporary_root/ci.yml"
+perl -0pi -e 's/if \[ "\$\{actionlint_have\}" != "v1\.7\.12" \]; then/if [ "${actionlint_have}" != "v0.0.0" ]; then/' "$temporary_root/ci.yml"
 expect_failure changed-baked-actionlint-version "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
