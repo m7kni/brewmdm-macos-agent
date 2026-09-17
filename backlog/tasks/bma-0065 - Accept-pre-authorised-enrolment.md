@@ -4,7 +4,7 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-17 22:25'
+updated_date: '2026-09-17 23:17'
 labels:
   - enrollment
   - security
@@ -82,4 +82,6 @@ Wave 78 independent SECURITY verdict — ALLOW, 2026-08-29
 The unchanged repaired packet pinned at control-plane revision 505c6048 received a fresh SECURITY ALLOW. The review confirmed keyed exact-request reservation replay, durable exact proof fingerprinting, a secret-free canonical bodyDigest projection with keyed-HMAC binding for the secret-bearing initiation, descriptor-validated unlink-while-open custody, replay-stable terminal placement-unavailable behavior, and opaque bounded refusal/fallback. AC6 is proven for the design packet only. No schema, generated binding, source implementation, release, enrolment, or residue proof exists. The task remains Parked. Resume by authorising BMP-0021 and separately scoped control-plane/endpoint implementation.
 
 Wave127 RP did not repin this repository. Protocol target 1ebd010f4dcbdf7c62d74f1de740ebe410d4d77d is immutable, but current agent-core v0.1.7 at 7cf7ecb5138724515843afd296654739086c0134 embeds old protocol 0cd98badb7c5bf46b7135a02842d155319470bca. Moving any of the 42 active direct protocol pins now would create the mismatch forbidden by docs/dependency-pinning.md. The validated core repin candidate is preserved on pushed branch wave127-rp-core at 0a15a855ca65e26d96397e2fd22cbce9a1a29388. Resume owner: publish a new immutable core release from that landed candidate under explicit release authority, then repin this product core coordinate and all direct protocol references together. No endpoint source, criterion, release or live enrolment changed.
+
+Decision M (Rob, 2026-09-18, wave128 preparation). The ordered agent-core release is authorised: land the reviewed core candidate on pushed branch wave127-rp-core at 0a15a855ca65e26d96397e2fd22cbce9a1a29388, collect its exact-head CI, publish a new immutable agent-core tag, then repin this repo core and direct protocol coordinates together in one change against protocol 1ebd010f4dcbdf7c62d74f1de740ebe410d4d77d, then rebase and regate the control-plane candidate on wave127-rp-cp at 254dc26605ca0761eaaef7135ab21bc5d59b6d05. Count pins with rg --hidden -io -F <sha> . | wc -l, never -c; --hidden and -i are both load-bearing. Expected residue after the repin is exactly the two historical prose citations in BMA-0059, which are records and are never updated. Read brewmdm-agent-core/docs/dependency-pinning.md first. Known risk for the CI leg: BMA-0074 records that Swift tests (production) hangs indefinitely in EndpointUpdateProductionRootVerifierTests and burns the full CI timeout - that is a documented signature, not a new stop, and the repin CI must be judged against it rather than parked on it.
 <!-- SECTION:NOTES:END -->
