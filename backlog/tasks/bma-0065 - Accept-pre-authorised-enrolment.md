@@ -4,7 +4,7 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-08-29 00:51'
+updated_date: '2026-09-17 22:25'
 labels:
   - enrollment
   - security
@@ -80,4 +80,6 @@ Wave 78 review correction: every earlier Wave 69, Wave 70 and Wave 78 machine-lo
 Wave 78 independent SECURITY verdict — ALLOW, 2026-08-29
 
 The unchanged repaired packet pinned at control-plane revision 505c6048 received a fresh SECURITY ALLOW. The review confirmed keyed exact-request reservation replay, durable exact proof fingerprinting, a secret-free canonical bodyDigest projection with keyed-HMAC binding for the secret-bearing initiation, descriptor-validated unlink-while-open custody, replay-stable terminal placement-unavailable behavior, and opaque bounded refusal/fallback. AC6 is proven for the design packet only. No schema, generated binding, source implementation, release, enrolment, or residue proof exists. The task remains Parked. Resume by authorising BMP-0021 and separately scoped control-plane/endpoint implementation.
+
+Wave127 RP did not repin this repository. Protocol target 1ebd010f4dcbdf7c62d74f1de740ebe410d4d77d is immutable, but current agent-core v0.1.7 at 7cf7ecb5138724515843afd296654739086c0134 embeds old protocol 0cd98badb7c5bf46b7135a02842d155319470bca. Moving any of the 42 active direct protocol pins now would create the mismatch forbidden by docs/dependency-pinning.md. The validated core repin candidate is preserved on pushed branch wave127-rp-core at 0a15a855ca65e26d96397e2fd22cbce9a1a29388. Resume owner: publish a new immutable core release from that landed candidate under explicit release authority, then repin this product core coordinate and all direct protocol references together. No endpoint source, criterion, release or live enrolment changed.
 <!-- SECTION:NOTES:END -->
