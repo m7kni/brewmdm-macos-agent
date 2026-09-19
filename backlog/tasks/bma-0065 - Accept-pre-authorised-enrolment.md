@@ -4,7 +4,7 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-19 17:47'
+updated_date: '2026-09-19 22:44'
 labels:
   - enrollment
   - security
@@ -88,4 +88,6 @@ Decision M (Rob, 2026-09-18, wave128 preparation). The ordered agent-core releas
 Wave128 ordered dependency release, 2026-09-18. Agent-core commit 17d77afbda37e143aebbd82ec46e6142d176f0aa passed CI 35323321968 and was published as immutable annotated tag v0.1.8 (tag object e28ddff3fa9012a7aa55ad13e580b4fe505d6295). macOS commit 2c426712835eac26a4de3f5c2518a38f7246b701 jointly repinned core and direct protocol coordinates and passed all eight jobs in CI 35326823023; the documented BMA-0074 production-test hang did not occur. Control-plane protocol repin 631b384930520d6f77c4a785e8b87e25fb3f0c29 is contained by green current-head CI 35339704020. This completes the prerequisite pin chain only. AC1-AC5 and the DoD remain unchecked because no live lab enrolment or endpoint residue proof was commissioned.
 
 Decision Q (Rob, 2026-09-19, wave129) commissions the endpoint claim path against frozen packet A r2 and protocol 1ebd010f, followed by joint RE/SE review, one test release and a snapshot-backed live proof only after both halves land. E2 attempt 1 returned a partial patch at SHA-256 c1e3f043bb076b76ede8300e3733b0a40589451505977a94435b18949dfa990b. Build and focused tests pass, but durable public companion provenance is absent and fixed O_NOFOLLOW paths are not descriptor-anchored through parent traversal. Do not land this partial. AC1-AC5 and the DoD remain unchecked. A repair attempt must address both named gaps before repeating the gate.
+
+Wave130 decisions U/V (Rob, 2026-09-19): the wave declares at most two test-variant release dispatches; release 1 is reserved for BMA-0065/BMC-0117 live proof and release 2 is fallback. E1b keeps control-plane migration 015; B1r uses 016. The endpoint lane consumes the frozen packet A r2 and protocol 1ebd010f seam.
 <!-- SECTION:NOTES:END -->
