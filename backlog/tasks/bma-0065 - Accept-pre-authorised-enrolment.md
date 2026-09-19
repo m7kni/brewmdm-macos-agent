@@ -4,7 +4,7 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-19 22:44'
+updated_date: '2026-09-19 22:54'
 labels:
   - enrollment
   - security
@@ -90,4 +90,6 @@ Wave128 ordered dependency release, 2026-09-18. Agent-core commit 17d77afbda37e1
 Decision Q (Rob, 2026-09-19, wave129) commissions the endpoint claim path against frozen packet A r2 and protocol 1ebd010f, followed by joint RE/SE review, one test release and a snapshot-backed live proof only after both halves land. E2 attempt 1 returned a partial patch at SHA-256 c1e3f043bb076b76ede8300e3733b0a40589451505977a94435b18949dfa990b. Build and focused tests pass, but durable public companion provenance is absent and fixed O_NOFOLLOW paths are not descriptor-anchored through parent traversal. Do not land this partial. AC1-AC5 and the DoD remain unchecked. A repair attempt must address both named gaps before repeating the gate.
 
 Wave130 decisions U/V (Rob, 2026-09-19): the wave declares at most two test-variant release dispatches; release 1 is reserved for BMA-0065/BMC-0117 live proof and release 2 is fallback. E1b keeps control-plane migration 015; B1r uses 016. The endpoint lane consumes the frozen packet A r2 and protocol 1ebd010f seam.
+
+Wave130 endpoint implementation park, 2026-09-19. Root independently confirmed the frozen-seam gap returned by E2b before implementation. Packet A r2 requires signed prepare/reconcile requests carrying instanceId, authorizationId and a root-helper-derived trusted response-signing epoch list, with responses verified against a package-authenticated key set. The frozen endpoint design permits exactly the 43 canonical ASCII capability bytes in the deployment staging file, the current configuration exposes neither required UUID, and the pinned protocol supplies codecs but no initial package-authenticated epoch/key-store ownership contract. Inventing either coordinate derivation or trust authority would amend the frozen packet, which wave130 forbids. No source changed and no implementation attempt was consumed. Resume only after a reviewed contract freezes the non-secret coordinate handoff and signed-package initial response-key/epoch custody; then re-run E2b against protocol 1ebd010f.
 <!-- SECTION:NOTES:END -->

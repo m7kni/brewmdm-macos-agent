@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-30 22:30'
-updated_date: '2026-09-19 22:44'
+updated_date: '2026-09-19 22:54'
 labels:
   - ci
 dependencies: []
@@ -120,4 +120,6 @@ Wave 89 contention park, 2026-09-04. No diagnostic test was started because both
 Decision Q (Rob, 2026-09-19, wave129) commissions a bounded reproduction and repair without raising the 30-minute timeout. M1 attempt 1 made two measured bounded runs on macmini; both named tests passed in 0.002 seconds and did not reproduce. mbp14 load exceeded its core count in both available windows, so runner specificity and the blocking call remain unresolved. No timeout or source change was justified. AC1-AC6 and both DoD items remain unchecked. Resume in an uncontended mbp14 window with load below core count, record load before and during, then reproduce and name the blocking call before any repair.
 
 Wave130 decision U (Rob, 2026-09-19): at most two test-variant release dispatches are declared. BMA-0074 uses the uncontended overnight mbp14 window, records host load at every reproduction, and never raises the 30-minute timeout.
+
+Wave130 final diagnostic disposition, 2026-09-19. Attempts 2-4 of 4 used three measured uncontended mbp14 runs. With no competing runner, Swift/Xcode, signing process or occupied runner worktree, the focused transport rollback case passed in 0.001s twice and all five split EndpointUpdateProductionRootVerifierTests passed in 0.002s total. Exact pinned source shows synchronous JSON preflight/decoding and validation followed by production-root lookup; the test-only rollback root is rejected before P-256 verification. No blocking call was evidenced, so adding a timeout would be speculative and was refused. No source changed. Resume on the first measured split-diagnostic overrun: capture the Swift process tree and stack samples before termination, with host load and runner inventory. Never raise the 30-minute CI timeout.
 <!-- SECTION:NOTES:END -->
