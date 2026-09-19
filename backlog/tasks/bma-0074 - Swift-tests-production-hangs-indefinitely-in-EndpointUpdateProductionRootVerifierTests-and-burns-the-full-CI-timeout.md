@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-30 22:30'
-updated_date: '2026-09-04 06:59'
+updated_date: '2026-09-19 17:47'
 labels:
   - ci
 dependencies: []
@@ -116,4 +116,6 @@ This does NOT prove there is no code defect. It proves the evidence gathered so 
 The next attempt must capture host load before and during the run and report it with the result. A non-reproduction on an unmeasured host is not evidence and should not be recorded as one. The standing constraint on the 30-minute timeout is unchanged - do not raise it.
 
 Wave 89 contention park, 2026-09-04. No diagnostic test was started because both signing Macs were saturated by unrelated repository workloads. mbp14 had 10 CPUs and load 292.26/356.13/221.77 with active iOS simulator/xcodebuild work plus deliberate long-lived VMs. macmini had 8 CPUs and load 114.14/158.39/126.01 with active unrelated simulator and Swift compilation. Zero temporary directories were created or destroyed. This is neither reproduction nor non-reproduction, and no code-defect conclusion or acceptance criterion is claimed. Resume only when one signing Mac has no other repository workload and 1-minute load below its core count; then use immutable mirrors, prove named-test discovery, record load before and during, and sample the first overrun without raising the timeout.
+
+Decision Q (Rob, 2026-09-19, wave129) commissions a bounded reproduction and repair without raising the 30-minute timeout. M1 attempt 1 made two measured bounded runs on macmini; both named tests passed in 0.002 seconds and did not reproduce. mbp14 load exceeded its core count in both available windows, so runner specificity and the blocking call remain unresolved. No timeout or source change was justified. AC1-AC6 and both DoD items remain unchecked. Resume in an uncontended mbp14 window with load below core count, record load before and during, then reproduce and name the blocking call before any repair.
 <!-- SECTION:NOTES:END -->
