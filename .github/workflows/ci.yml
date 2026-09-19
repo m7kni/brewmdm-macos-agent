@@ -73,7 +73,7 @@ jobs:
   linux-neutral:
     name: Linux-neutral Swift build
     runs-on: arc-arm64
-    container: swift:6.3@sha256:86f1608ea609f8c1a9ab5d927f0f752890ce4b7bd873ee1928081963e13ed0a1
+    container: swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6
     timeout-minutes: 10
     steps:
       - name: Check out repository
