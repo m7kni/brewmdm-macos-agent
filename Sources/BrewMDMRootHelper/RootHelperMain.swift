@@ -1,6 +1,8 @@
 import BrewMDMXPC
+import BrewMDMBuild
 import BrewMDMDiagnostics
 import BrewMDMLogging
+import BrewMDMProtocol
 import Darwin
 import Foundation
 
@@ -121,19 +123,48 @@ enum BrewMDMRootHelperMain {
                 BrewMDMRootHelperXPCService(service: service, peer: peer)
             }
             let account = try BrewMDMSystemRootHelperServiceAccountIdentityResolver().resolve()
+            let deviceIdentityCustody = BrewMDMSystemKeychainDeviceIdentityCustody(
+                recoveryObserver: {
+                    logger.record(BrewMDMEndpointLogRecord(
+                        component: .rootHelper,
+                        event: .deviceIdentityKeyRecovered,
+                        cause: .deviceIdentityACLRefused
+                    ))
+                }
+            )
+            let responseTrust: DarwinBrewMDMEnrollmentResponseTrustStore
+            switch BrewMDMAgentBuild.variant {
+            case .production:
+                responseTrust = DarwinBrewMDMEnrollmentResponseTrustStore(
+                    packageRoots: EnrollmentResponseSigningRootsV1.productionRoots,
+                    eligibility: "production",
+                    serviceAccountGroup: account.groupIdentifier
+                )
+            case .test:
+                responseTrust = DarwinBrewMDMEnrollmentResponseTrustStore(
+                    packageRoots: EnrollmentResponseSigningRootsV1.testOnlyRoots,
+                    eligibility: "test-only",
+                    serviceAccountGroup: account.groupIdentifier
+                )
+            }
+            let outstandingResponse = BrewMDMPreauthorisedOutstandingResponse()
             let deviceIdentityService = BrewMDMRootHelperDeviceIdentityService(
                 authorizer: BrewMDMClosedDeviceIdentityAuthorizer(
                     expectedUserIdentifier: account.userIdentifier,
                     expectedGroupIdentifier: account.groupIdentifier
                 ),
-                custody: BrewMDMSystemKeychainDeviceIdentityCustody(
-                    recoveryObserver: {
-                        logger.record(BrewMDMEndpointLogRecord(
-                            component: .rootHelper,
-                            event: .deviceIdentityKeyRecovered,
-                            cause: .deviceIdentityACLRefused
-                        ))
-                    }
+                custody: deviceIdentityCustody,
+                prepareSigner: BrewMDMPreauthorisedPrepareSigner(
+                    custody: deviceIdentityCustody,
+                    bindingStore: DarwinBrewMDMPreauthorisedPrepareBindingStore(
+                        serviceAccountGroup: account.groupIdentifier
+                    ),
+                    epochProvider: responseTrust,
+                    outstandingResponse: outstandingResponse
+                ),
+                prepareVerifier: BrewMDMPreauthorisedResponseVerifier(
+                    trust: responseTrust,
+                    outstanding: outstandingResponse
                 ),
                 logger: logger
             )

@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import Darwin
+import Dispatch
 import Foundation
 import Testing
 
@@ -18,6 +19,68 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(configuration.origin.url.absoluteString == "https://brewmdm.uk")
         #expect(configuration.proposedDeviceName == "Build Mac")
         #expect(configuration.proposedPlacement == "engineering/macos")
+        #expect(configuration.instanceId == nil)
+        #expect(configuration.authorizationId == nil)
+    }
+
+    @Test("accepts only the closed pre-authorised coordinate key set")
+    func readsPreauthorisedCoordinate() throws {
+        let fixture = try ConfigurationFixture(
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+                + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+                + #", "authorizationId":"22222222-2222-4222-8222-222222222222"}"#
+        )
+
+        let configuration = try fixture.reader().read()
+
+        #expect(configuration.instanceId == "11111111-1111-4111-8111-111111111111")
+        #expect(configuration.authorizationId == "22222222-2222-4222-8222-222222222222")
+    }
+
+    @Test(
+        "rejects partial noncanonical and open pre-authorised coordinate shapes",
+        arguments: [
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null,"instanceId":"11111111-1111-4111-8111-111111111111"}"#,
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null,"authorizationId":"22222222-2222-4222-8222-222222222222"}"#,
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+                + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+                + #", "authorizationId":"22222222-2222-4222-8222-222222222222","extra":null}"#,
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+                + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+                + #", "authorizationId":"22222222-2222-4222-8222-22222222222A"}"#,
+        ]
+    )
+    func rejectsInvalidPreauthorisedCoordinateShape(_ contents: String) throws {
+        let fixture = try ConfigurationFixture(contents)
+
+        #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+            try fixture.reader().read()
+        }
+    }
+
+    @Test("rejects BOM trailing bytes and duplicate coordinate keys")
+    func rejectsNonCanonicalJSONEnvelope() throws {
+        let valid =
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+            + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+            + #", "authorizationId":"22222222-2222-4222-8222-222222222222"}"#
+        let values = [
+            Data([0xef, 0xbb, 0xbf]) + Data(valid.utf8),
+            Data((valid + "x").utf8),
+            Data((
+                #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+                    + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+                    + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+                    + #", "authorizationId":"22222222-2222-4222-8222-222222222222"}"#
+            ).utf8),
+        ]
+
+        for value in values {
+            let fixture = try ConfigurationFixture(value)
+            #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+                try fixture.reader().read()
+            }
+        }
     }
 
     @Test("accepts an explicit null placement")
@@ -95,20 +158,187 @@ struct BrewMDMEnrollmentConfigurationTests {
             try fixture.reader().read()
         }
     }
+
+    @Test("consumes exactly 43 canonical bytes and unlinks the open record")
+    func consumesPreauthorisation() throws {
+        let material = Data((0..<DeviceAuthenticationV2Limits.credentialBytes).map(UInt8.init))
+        let fixture = try PreauthorisationFixture(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material)
+        )
+
+        let consumed = try fixture.consumer().consume()
+
+        #expect(consumed == material)
+        #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
+    }
+
+    @Test(
+        "rejects and unlinks invalid capability bytes and metadata",
+        arguments: [
+            String(repeating: "a", count: 42),
+            String(repeating: "a", count: 44),
+            String(repeating: "*", count: 43),
+        ]
+    )
+    func rejectsInvalidPreauthorisationContents(_ contents: String) throws {
+        let fixture = try PreauthorisationFixture(contents)
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try fixture.consumer().consume()
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
+    }
+
+    @Test("rejects and unlinks wrong owner group mode and link count")
+    func rejectsUnsafePreauthorisationMetadata() throws {
+        let material = Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material)
+        let fixtures = [
+            try PreauthorisationFixture(encoded),
+            try PreauthorisationFixture(encoded),
+            try PreauthorisationFixture(encoded, mode: 0o400),
+            try PreauthorisationFixture(encoded, hardLinked: true),
+        ]
+        let consumers = [
+            fixtures[0].mismatchedOwnerConsumer(),
+            fixtures[1].mismatchedGroupConsumer(),
+            fixtures[2].consumer(),
+            fixtures[3].consumer(),
+        ]
+
+        for consumer in consumers {
+            let path = consumer.testPath
+            #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+                _ = try consumer.consume()
+            }
+            #expect(!FileManager.default.fileExists(atPath: path))
+        }
+    }
+
+    @Test("rejects and unlinks wrong parent owner group and mode")
+    func rejectsUnsafePreauthorisationParentMetadata() throws {
+        let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
+        )
+        let fixtures = [
+            try PreauthorisationFixture(encoded),
+            try PreauthorisationFixture(encoded),
+            try PreauthorisationFixture(encoded),
+        ]
+        let consumers = [
+            fixtures[0].consumer(parentOwner: geteuid() == uid_t.max ? 0 : geteuid() + 1),
+            fixtures[1].consumer(parentGroup: getegid() == gid_t.max ? 0 : getegid() + 1),
+            fixtures[2].consumer(parentMode: 0o770),
+        ]
+
+        for consumer in consumers {
+            #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+                _ = try consumer.consume()
+            }
+            #expect(!FileManager.default.fileExists(atPath: consumer.testPath))
+        }
+    }
+
+    @Test("rejects and unlinks symlink and non-regular leaf records")
+    func rejectsUnsafePreauthorisationLeafTypes() throws {
+        let symlink = try PreauthorisationFixture.symlink()
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try symlink.consumer().consume()
+        }
+        #expect(!FileManager.default.fileExists(atPath: symlink.file.path))
+
+        let fifo = try PreauthorisationFixture.fifo()
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try fifo.consumer().consume()
+        }
+        #expect(!FileManager.default.fileExists(atPath: fifo.file.path))
+    }
+
+    @Test("rejects an ancestor substitution without following it")
+    func rejectsAncestorSubstitution() throws {
+        let fixture = try PreauthorisationFixture.ancestorSymlink()
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try fixture.consumer().consume()
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.targetFile.path))
+    }
+
+    @Test("freezes the corrected custody paths and modes")
+    func correctedCustodyContract() {
+        #expect(
+            DarwinBrewMDMPreauthorisationHandoff.stagingPath
+                == "/private/var/db/brewmdm-bootstrap/pre-authorisation.v1"
+        )
+        #expect(
+            DarwinBrewMDMPreauthorisationConsumer.daemonPath
+                == "/private/var/db/brewmdm/pre-authorisation.v1"
+        )
+        #expect(DarwinBrewMDMPreauthorisationCustodyContract.fileMode == 0o600)
+        #expect(DarwinBrewMDMPreauthorisationCustodyContract.stagingParentMode == 0o700)
+        #expect(DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode == 0o770)
+    }
+
+    @Test("handoff preserves staged capability when the durable target cannot be created")
+    func handoffPreservesSourceOnTargetFailure() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: true)
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            try fixture.handoff().transferIfPresent()
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+    }
+
+    @Test("handoff removes malformed staged one-shot material")
+    func handoffRemovesMalformedSource() throws {
+        let fixture = try PreauthorisationHandoffFixture(
+            targetExists: false,
+            sourceContents: String(repeating: "!", count: 43)
+        )
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            try fixture.handoff().transferIfPresent()
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.target.path))
+    }
+
+    @Test("capability reads tolerate partial descriptor delivery")
+    func capabilityReadAccumulatesPartialReads() throws {
+        var descriptors = [Int32](repeating: -1, count: 2)
+        #expect(pipe(&descriptors) == 0)
+        let reader = descriptors[0]
+        let writer = descriptors[1]
+        defer { _ = close(reader) }
+        let expected = [UInt8](repeating: 0x31, count: 43)
+        #expect(Darwin.write(writer, expected, 10) == 10)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
+            expected.withUnsafeBytes { bytes in
+                _ = Darwin.write(writer, bytes.baseAddress!.advanced(by: 10), 33)
+            }
+            _ = close(writer)
+        }
+
+        #expect(try readExactly43(from: reader) == expected)
+    }
 }
 
 private final class ConfigurationFixture {
     let directory: URL
     let file: URL
 
-    init(_ contents: String) throws {
+    convenience init(_ contents: String) throws {
+        try self.init(Data(contents.utf8))
+    }
+
+    init(_ contents: Data) throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(
             path: "brewmdm-enrollment-config-\(UUID().uuidString)",
             directoryHint: .isDirectory
         )
         file = directory.appending(path: "enrollment.v1.json")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        try Data(contents.utf8).write(to: file)
+        try contents.write(to: file)
         guard chown(file.path, geteuid(), getegid()) == 0,
               chmod(file.path, S_IRUSR | S_IWUSR) == 0
         else {
@@ -128,6 +358,199 @@ private final class ConfigurationFixture {
             expectedOwnerID: expectedOwnerID,
             expectedGroupID: getegid(),
             expectedMode: S_IRUSR | S_IWUSR
+        )
+    }
+}
+
+private final class PreauthorisationFixture {
+    let directory: URL
+    let file: URL
+    let targetFile: URL
+    private let retainedDirectories: [URL]
+
+    init(_ contents: String, mode: mode_t = 0o600, hardLinked: Bool = false) throws {
+        directory = Self.temporaryDirectory()
+        file = directory.appending(path: "pre-authorisation.v1")
+        targetFile = file
+        retainedDirectories = [directory]
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try Data(contents.utf8).write(to: file)
+        guard chown(directory.path, geteuid(), getegid()) == 0,
+              chown(file.path, geteuid(), getegid()) == 0,
+              chmod(directory.path, 0o700) == 0,
+              chmod(file.path, mode) == 0
+        else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        if hardLinked {
+            let other = directory.appending(path: "other")
+            guard link(file.path, other.path) == 0 else {
+                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+            }
+        }
+    }
+
+    private init(directory: URL, file: URL, targetFile: URL, retainedDirectories: [URL]) {
+        self.directory = directory
+        self.file = file
+        self.targetFile = targetFile
+        self.retainedDirectories = retainedDirectories
+    }
+
+    deinit {
+        for directory in retainedDirectories {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    func consumer(
+        parentOwner: uid_t = geteuid(),
+        parentGroup: gid_t = getegid(),
+        parentMode: mode_t = 0o700
+    ) -> DarwinBrewMDMPreauthorisationConsumer {
+        DarwinBrewMDMPreauthorisationConsumer(
+            testPath: file.path,
+            parentOwner: parentOwner,
+            parentGroup: parentGroup,
+            parentMode: parentMode,
+            fileOwner: geteuid(),
+            fileGroup: getegid()
+        )
+    }
+
+    func mismatchedOwnerConsumer() -> DarwinBrewMDMPreauthorisationConsumer {
+        DarwinBrewMDMPreauthorisationConsumer(
+            testPath: file.path,
+            parentOwner: geteuid(),
+            parentGroup: getegid(),
+            parentMode: 0o700,
+            fileOwner: geteuid() == uid_t.max ? 0 : geteuid() + 1,
+            fileGroup: getegid()
+        )
+    }
+
+    func mismatchedGroupConsumer() -> DarwinBrewMDMPreauthorisationConsumer {
+        DarwinBrewMDMPreauthorisationConsumer(
+            testPath: file.path,
+            parentOwner: geteuid(),
+            parentGroup: getegid(),
+            parentMode: 0o700,
+            fileOwner: geteuid(),
+            fileGroup: getegid() == gid_t.max ? 0 : getegid() + 1
+        )
+    }
+
+    static func symlink() throws -> PreauthorisationFixture {
+        let directory = temporaryDirectory()
+        let target = directory.appending(path: "target")
+        let file = directory.appending(path: "pre-authorisation.v1")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try Data(repeating: 0x31, count: 43).write(to: target)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        guard chown(directory.path, geteuid(), getegid()) == 0,
+              chmod(directory.path, 0o700) == 0 else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        return Self(directory: directory, file: file, targetFile: target, retainedDirectories: [directory])
+    }
+
+    static func fifo() throws -> PreauthorisationFixture {
+        let directory = temporaryDirectory()
+        let file = directory.appending(path: "pre-authorisation.v1")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        guard chown(directory.path, geteuid(), getegid()) == 0,
+              chmod(directory.path, 0o700) == 0,
+              mkfifo(file.path, 0o600) == 0,
+              chown(file.path, geteuid(), getegid()) == 0
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        return Self(directory: directory, file: file, targetFile: file, retainedDirectories: [directory])
+    }
+
+    static func ancestorSymlink() throws -> PreauthorisationFixture {
+        let container = temporaryDirectory()
+        let target = temporaryDirectory()
+        let file = container.appending(path: "substituted/pre-authorisation.v1")
+        let targetFile = target.appending(path: "pre-authorisation.v1")
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try Data(repeating: 0x31, count: 43).write(to: targetFile)
+        try FileManager.default.createSymbolicLink(
+            at: container.appending(path: "substituted"),
+            withDestinationURL: target
+        )
+        guard chown(container.path, geteuid(), getegid()) == 0,
+              chown(target.path, geteuid(), getegid()) == 0,
+              chown(targetFile.path, geteuid(), getegid()) == 0,
+              chmod(container.path, 0o700) == 0,
+              chmod(target.path, 0o700) == 0,
+              chmod(targetFile.path, 0o600) == 0
+        else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        return Self(
+            directory: container,
+            file: file,
+            targetFile: targetFile,
+            retainedDirectories: [container, target]
+        )
+    }
+
+    private static func temporaryDirectory() -> URL {
+        URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(
+            path: "brewmdm-preauthorisation-\(UUID().uuidString)",
+            directoryHint: .isDirectory
+        )
+    }
+}
+
+private final class PreauthorisationHandoffFixture {
+    let container: URL
+    let sourceParent: URL
+    let targetParent: URL
+    let source: URL
+    let target: URL
+
+    init(targetExists: Bool, sourceContents: String? = nil) throws {
+        container = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(
+            path: "brewmdm-preauthorisation-handoff-\(UUID().uuidString)",
+            directoryHint: .isDirectory
+        )
+        sourceParent = container.appending(path: "source", directoryHint: .isDirectory)
+        targetParent = container.appending(path: "target", directoryHint: .isDirectory)
+        source = sourceParent.appending(path: "pre-authorisation.v1")
+        target = targetParent.appending(path: "pre-authorisation.v1")
+        try FileManager.default.createDirectory(at: sourceParent, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: targetParent, withIntermediateDirectories: false)
+        let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
+        )
+        try Data((sourceContents ?? encoded).utf8).write(to: source)
+        if targetExists {
+            try Data("occupied".utf8).write(to: target)
+        }
+        guard chown(sourceParent.path, geteuid(), getegid()) == 0,
+              chown(targetParent.path, geteuid(), getegid()) == 0,
+              chown(source.path, geteuid(), getegid()) == 0,
+              chmod(sourceParent.path, 0o700) == 0,
+              chmod(targetParent.path, 0o700) == 0,
+              chmod(source.path, 0o600) == 0
+        else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: container) }
+
+    func handoff() -> DarwinBrewMDMPreauthorisationHandoff {
+        DarwinBrewMDMPreauthorisationHandoff(
+            testSourcePath: source.path,
+            testTargetPath: target.path,
+            sourceParentOwner: geteuid(),
+            sourceParentGroup: getegid(),
+            sourceParentMode: 0o700,
+            sourceOwner: geteuid(),
+            sourceGroup: getegid(),
+            targetParentOwner: geteuid(),
+            targetParentGroup: getegid(),
+            targetParentMode: 0o700,
+            targetOwner: geteuid(),
+            targetGroup: getegid()
         )
     }
 }

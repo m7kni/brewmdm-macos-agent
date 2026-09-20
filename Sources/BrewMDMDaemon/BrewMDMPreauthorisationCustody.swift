@@ -1,0 +1,376 @@
+import BrewMDMProtocol
+import Darwin
+import Foundation
+
+package enum BrewMDMPreauthorisationCustodyError: Error, Equatable, Sendable {
+    case absent
+    case unsafeRecord
+}
+
+package enum DarwinBrewMDMPreauthorisationCustodyContract {
+    package static let fileMode: mode_t = 0o600
+    package static let stagingParentMode: mode_t = 0o700
+    package static let daemonParentMode: mode_t = 0o770
+}
+
+package protocol BrewMDMPreauthorisationConsuming: Sendable {
+    func consume() throws -> Data?
+}
+
+package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationConsuming {
+    package static let daemonPath = "/private/var/db/brewmdm/pre-authorisation.v1"
+
+    package let testPath: String
+    private let parentOwner: uid_t
+    private let parentGroup: gid_t
+    private let parentMode: mode_t
+    private let fileOwner: uid_t
+    private let fileGroup: gid_t
+
+    package init() {
+        let account = getpwnam("brewmdm")?.pointee
+        testPath = Self.daemonPath
+        parentOwner = 0
+        parentGroup = account?.pw_gid ?? gid_t.max
+        parentMode = DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode
+        fileOwner = account?.pw_uid ?? uid_t.max
+        fileGroup = account?.pw_gid ?? gid_t.max
+    }
+
+    package init(
+        testPath: String,
+        parentOwner: uid_t,
+        parentGroup: gid_t,
+        parentMode: mode_t,
+        fileOwner: uid_t,
+        fileGroup: gid_t
+    ) {
+        self.testPath = testPath
+        self.parentOwner = parentOwner
+        self.parentGroup = parentGroup
+        self.parentMode = parentMode
+        self.fileOwner = fileOwner
+        self.fileGroup = fileGroup
+    }
+
+    package func consume() throws -> Data? {
+        let (parentPath, name) = splitCustodyPath(testPath)
+        let parent: Int32
+        do {
+            parent = try openCustodyDirectory(parentPath)
+        } catch BrewMDMPreauthorisationCustodyError.absent {
+            return nil
+        }
+        defer { _ = close(parent) }
+
+        let descriptor = openat(
+            parent,
+            name,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            if unlinkat(parent, name, 0) == 0 {
+                _ = fsync(parent)
+            }
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        defer {
+            if unlinkat(parent, name, 0) == 0 {
+                _ = fsync(parent)
+            }
+            _ = close(descriptor)
+        }
+
+        try validateDirectory(
+            parent,
+            owner: parentOwner,
+            group: parentGroup,
+            mode: parentMode
+        )
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == fileOwner,
+              status.st_gid == fileGroup,
+              (status.st_mode & 0o7777) == DarwinBrewMDMPreauthorisationCustodyContract.fileMode,
+              status.st_nlink == 1,
+              status.st_size == 43
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        let bytes = try readExactly43(from: descriptor)
+        guard let encoded = String(bytes: bytes, encoding: .utf8),
+              let material = try? DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                encoded,
+                expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+              )
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        return material
+    }
+}
+
+package struct DarwinBrewMDMPreauthorisationHandoff {
+    package static let stagingPath =
+        "/private/var/db/brewmdm-bootstrap/pre-authorisation.v1"
+    package static let daemonPath = DarwinBrewMDMPreauthorisationConsumer.daemonPath
+
+    private let sourcePath: String
+    private let targetPath: String
+    private let sourceParentOwner: uid_t
+    private let sourceParentGroup: gid_t
+    private let sourceParentMode: mode_t
+    private let sourceOwner: uid_t
+    private let sourceGroup: gid_t
+    private let targetParentOwner: uid_t
+    private let targetParentGroup: gid_t
+    private let targetParentMode: mode_t
+    private let targetOwner: uid_t
+    private let targetGroup: gid_t
+
+    package init() {
+        let account = getpwnam("brewmdm")?.pointee
+        sourcePath = Self.stagingPath
+        targetPath = Self.daemonPath
+        sourceParentOwner = 0
+        sourceParentGroup = 0
+        sourceParentMode = DarwinBrewMDMPreauthorisationCustodyContract.stagingParentMode
+        sourceOwner = 0
+        sourceGroup = 0
+        targetParentOwner = 0
+        targetParentGroup = account?.pw_gid ?? gid_t.max
+        targetParentMode = DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode
+        targetOwner = account?.pw_uid ?? uid_t.max
+        targetGroup = account?.pw_gid ?? gid_t.max
+    }
+
+    package init(
+        testSourcePath: String,
+        testTargetPath: String,
+        sourceParentOwner: uid_t,
+        sourceParentGroup: gid_t,
+        sourceParentMode: mode_t,
+        sourceOwner: uid_t,
+        sourceGroup: gid_t,
+        targetParentOwner: uid_t,
+        targetParentGroup: gid_t,
+        targetParentMode: mode_t,
+        targetOwner: uid_t,
+        targetGroup: gid_t
+    ) {
+        sourcePath = testSourcePath
+        targetPath = testTargetPath
+        self.sourceParentOwner = sourceParentOwner
+        self.sourceParentGroup = sourceParentGroup
+        self.sourceParentMode = sourceParentMode
+        self.sourceOwner = sourceOwner
+        self.sourceGroup = sourceGroup
+        self.targetParentOwner = targetParentOwner
+        self.targetParentGroup = targetParentGroup
+        self.targetParentMode = targetParentMode
+        self.targetOwner = targetOwner
+        self.targetGroup = targetGroup
+    }
+
+    package func transferIfPresent() throws {
+        let (sourceParentPath, sourceName) = splitCustodyPath(sourcePath)
+        let sourceParent: Int32
+        do {
+            sourceParent = try openCustodyDirectory(sourceParentPath)
+        } catch BrewMDMPreauthorisationCustodyError.absent {
+            return
+        }
+        defer { _ = close(sourceParent) }
+
+        let source = openat(
+            sourceParent,
+            sourceName,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard source >= 0 else {
+            if errno == ENOENT { return }
+            _ = unlinkat(sourceParent, sourceName, 0)
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        var unlinkSourceOnExit = true
+        defer {
+            if unlinkSourceOnExit, unlinkat(sourceParent, sourceName, 0) == 0 {
+                _ = fsync(sourceParent)
+            }
+            _ = close(source)
+        }
+
+        try validateDirectory(
+            sourceParent,
+            owner: sourceParentOwner,
+            group: sourceParentGroup,
+            mode: sourceParentMode
+        )
+        var sourceStatus = stat()
+        guard fstat(source, &sourceStatus) == 0,
+              flock(source, LOCK_EX | LOCK_NB) == 0,
+              (sourceStatus.st_mode & S_IFMT) == S_IFREG,
+              sourceStatus.st_uid == sourceOwner,
+              sourceStatus.st_gid == sourceGroup,
+              (sourceStatus.st_mode & 0o7777)
+                == DarwinBrewMDMPreauthorisationCustodyContract.fileMode,
+              sourceStatus.st_nlink == 1,
+              sourceStatus.st_size == 43
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        let bytes = try readExactly43(from: source)
+        guard let text = String(bytes: bytes, encoding: .utf8),
+              (try? DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                text,
+                expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+              )) != nil
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        unlinkSourceOnExit = false
+
+        let (targetParentPath, targetName) = splitCustodyPath(targetPath)
+        let targetParent = try openCustodyDirectory(targetParentPath)
+        defer { _ = close(targetParent) }
+        try validateDirectory(
+            targetParent,
+            owner: targetParentOwner,
+            group: targetParentGroup,
+            mode: targetParentMode
+        )
+        let target = openat(
+            targetParent,
+            targetName,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+            DarwinBrewMDMPreauthorisationCustodyContract.fileMode
+        )
+        guard target >= 0 else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        var complete = false
+        defer {
+            _ = close(target)
+            if !complete { _ = unlinkat(targetParent, targetName, 0) }
+        }
+        guard fchown(target, targetOwner, targetGroup) == 0,
+              fchmod(target, DarwinBrewMDMPreauthorisationCustodyContract.fileMode) == 0,
+              writeAll(bytes, to: target),
+              fsync(target) == 0,
+              fsync(targetParent) == 0
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        complete = true
+        guard unlinkat(sourceParent, sourceName, 0) == 0,
+              fsync(sourceParent) == 0
+        else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+    }
+}
+
+private func splitCustodyPath(_ path: String) -> (String, String) {
+    let url = URL(filePath: path)
+    return (url.deletingLastPathComponent().path, url.lastPathComponent)
+}
+
+private func openCustodyDirectory(_ path: String) throws -> Int32 {
+    guard path.first == "/", !path.contains("//") else {
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+    var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard descriptor >= 0 else {
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+    for component in path.split(separator: "/") {
+        guard component != ".", component != ".." else {
+            _ = close(descriptor)
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        let next = openat(
+            descriptor,
+            String(component),
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        let savedErrno = errno
+        _ = close(descriptor)
+        guard next >= 0 else {
+            if savedErrno == ENOENT {
+                throw BrewMDMPreauthorisationCustodyError.absent
+            }
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        descriptor = next
+    }
+    return descriptor
+}
+
+private func validateDirectory(
+    _ descriptor: Int32,
+    owner: uid_t,
+    group: gid_t,
+    mode: mode_t
+) throws {
+    var status = stat()
+    guard fstat(descriptor, &status) == 0,
+          (status.st_mode & S_IFMT) == S_IFDIR,
+          status.st_uid == owner,
+          status.st_gid == group,
+          (status.st_mode & 0o7777) == mode
+    else {
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+}
+
+package func readExactly43(from descriptor: Int32) throws -> [UInt8] {
+    var bytes = [UInt8](repeating: 0, count: 43)
+    var offset = 0
+    while offset < bytes.count {
+        let remaining = bytes.count - offset
+        let count = bytes.withUnsafeMutableBytes { pointer in
+            Darwin.read(
+                descriptor,
+                pointer.baseAddress!.advanced(by: offset),
+                remaining
+            )
+        }
+        if count > 0 {
+            offset += count
+            continue
+        }
+        if count < 0, errno == EINTR { continue }
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+    var trailing: UInt8 = 0
+    while true {
+        let count = Darwin.read(descriptor, &trailing, 1)
+        if count == 0 { break }
+        if count < 0, errno == EINTR { continue }
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+    return bytes
+}
+
+private func writeAll(_ bytes: [UInt8], to descriptor: Int32) -> Bool {
+    bytes.withUnsafeBytes { pointer in
+        var written = 0
+        while written < bytes.count {
+            let count = Darwin.write(
+                descriptor,
+                pointer.baseAddress!.advanced(by: written),
+                bytes.count - written
+            )
+            if count > 0 {
+                written += count
+                continue
+            }
+            if count < 0, errno == EINTR { continue }
+            return false
+        }
+        return true
+    }
+}

@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Foundation
 
 public final class BrewMDMRootHelperClient: BrewMDMRootHelperStatusRequesting, @unchecked Sendable {
@@ -111,6 +112,65 @@ public final class BrewMDMRootHelperDeviceIdentityClient:
                             for: requestIdentifier,
                             message: message
                         )
+                    ))
+                } catch let error as BrewMDMRootHelperDeviceIdentityClientError {
+                    resolver.resume(.failure(error))
+                } catch {
+                    resolver.resume(.failure(.connectionUnavailable))
+                }
+            }
+        }
+    }
+
+    public func prepareSign(
+        _ value: BrewMDMPreauthorisedPrepareRequest
+    ) async throws -> BrewMDMPreauthorisedPrepareSigningResult {
+        let requestIdentifier = UUID()
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
+            requestIdentifier: requestIdentifier,
+            prepareRequest: value
+        )
+        return try await perform(request: request) { proxy, resolver in
+            proxy.prepareSign(request) { reply in
+                do {
+                    resolver.resume(.success(
+                        try BrewMDMRootHelperDeviceIdentityReplyValidator
+                            .validatePrepareSignature(
+                                reply,
+                                for: requestIdentifier,
+                                request: value
+                            )
+                    ))
+                } catch let error as BrewMDMRootHelperDeviceIdentityClientError {
+                    resolver.resume(.failure(error))
+                } catch {
+                    resolver.resume(.failure(.connectionUnavailable))
+                }
+            }
+        }
+    }
+
+    public func verifyPrepareResponse(_ response: Data) async throws -> Data {
+        guard !response.isEmpty,
+              response.count <= DeviceAuthenticationV2Limits.enrollmentIngressBytes
+        else {
+            throw BrewMDMRootHelperDeviceIdentityClientError.invalidRequest
+        }
+        let requestIdentifier = UUID()
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
+            requestIdentifier: requestIdentifier,
+            prepareResponse: response
+        )
+        return try await perform(request: request) { proxy, resolver in
+            proxy.verifyPrepareResponse(request) { reply in
+                do {
+                    resolver.resume(.success(
+                        try BrewMDMRootHelperDeviceIdentityReplyValidator
+                            .validatePrepareResponse(
+                                reply,
+                                for: requestIdentifier,
+                                response: response
+                            )
                     ))
                 } catch let error as BrewMDMRootHelperDeviceIdentityClientError {
                     resolver.resume(.failure(error))

@@ -2,6 +2,12 @@ import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import Foundation
 
+public enum EnrollmentTransportCanonicalUUID {
+  public static func validate(_ value: String) -> Bool {
+    UUID(uuidString: value)?.uuidString.lowercased() == value
+  }
+}
+
 public struct EnrollmentOrigin: Equatable, Hashable, Sendable {
   public let url: URL
 
@@ -602,7 +608,7 @@ enum EnrollmentApplicationModels {
 
   private static func uuid(_ value: [String: Any], _ key: String) throws -> String {
     let field = try text(value, key, maximumBytes: 36)
-    guard let parsed = UUID(uuidString: field), parsed.uuidString.lowercased() == field else {
+    guard EnrollmentTransportCanonicalUUID.validate(field) else {
       throw EnrollmentTransportError.terminal
     }
     return field

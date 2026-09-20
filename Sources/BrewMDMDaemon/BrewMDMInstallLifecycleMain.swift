@@ -62,7 +62,9 @@ struct BrewMDMInstallLifecycleMain {
                 stageRecorder: stages
             )
             switch command {
-            case .install: try lifecycle.install()
+            case .install:
+                try lifecycle.install()
+                try DarwinBrewMDMPreauthorisationHandoff().transferIfPresent()
             case .uninstall: try lifecycle.uninstall()
             }
             let message = BrewMDMInstallLifecycleConsoleMessage.success(command: command)

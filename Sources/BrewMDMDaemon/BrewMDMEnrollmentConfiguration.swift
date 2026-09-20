@@ -7,6 +7,22 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
     package let origin: EnrollmentOrigin
     package let proposedDeviceName: String
     package let proposedPlacement: String?
+    package let instanceId: String?
+    package let authorizationId: String?
+
+    package init(
+        origin: EnrollmentOrigin,
+        proposedDeviceName: String,
+        proposedPlacement: String?,
+        instanceId: String? = nil,
+        authorizationId: String? = nil
+    ) {
+        self.origin = origin
+        self.proposedDeviceName = proposedDeviceName
+        self.proposedPlacement = proposedPlacement
+        self.instanceId = instanceId
+        self.authorizationId = authorizationId
+    }
 }
 
 package enum BrewMDMEnrollmentConfigurationError: Error, Equatable, Sendable {
@@ -83,7 +99,12 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
     private static func decode(_ data: Data) throws -> BrewMDMEnrollmentConfiguration {
         do {
             let fields = try StrictFlatConfigurationJSON.decode(data)
-            guard Set(fields.keys) == ["origin", "proposedDeviceName", "proposedPlacement"],
+            let interactiveKeys: Set<String> = [
+                "origin", "proposedDeviceName", "proposedPlacement",
+            ]
+            let preauthorisedKeys = interactiveKeys.union(["instanceId", "authorizationId"])
+            let keys = Set(fields.keys)
+            guard keys == interactiveKeys || keys == preauthorisedKeys,
                   case let .string(originText)? = fields["origin"],
                   case let .string(proposedDeviceName)? = fields["proposedDeviceName"],
                   let originURL = URL(string: originText),
@@ -112,10 +133,29 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                 throw BrewMDMEnrollmentConfigurationError.invalid
             }
 
+            let instanceId: String?
+            let authorizationId: String?
+            if keys == preauthorisedKeys {
+                guard case let .string(instance)? = fields["instanceId"],
+                      case let .string(authorization)? = fields["authorizationId"],
+                      EnrollmentTransportCanonicalUUID.validate(instance),
+                      EnrollmentTransportCanonicalUUID.validate(authorization)
+                else {
+                    throw BrewMDMEnrollmentConfigurationError.invalid
+                }
+                instanceId = instance
+                authorizationId = authorization
+            } else {
+                instanceId = nil
+                authorizationId = nil
+            }
+
             return try BrewMDMEnrollmentConfiguration(
                 origin: EnrollmentOrigin(originURL),
                 proposedDeviceName: proposedDeviceName,
-                proposedPlacement: proposedPlacement
+                proposedPlacement: proposedPlacement,
+                instanceId: instanceId,
+                authorizationId: authorizationId
             )
         } catch let error as BrewMDMEnrollmentConfigurationError {
             throw error

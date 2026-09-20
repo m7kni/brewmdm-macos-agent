@@ -1,5 +1,6 @@
 import BrewMDMXPC
 import BrewMDMLogging
+import BrewMDMProtocol
 import Foundation
 
 public protocol BrewMDMRootHelperAuthorizing: Sendable {
@@ -149,6 +150,10 @@ public struct BrewMDMClosedDeviceIdentityAuthorizer:
             return purpose == nil
         case .sign:
             return purpose != nil
+        case .prepareSign:
+            return purpose == nil
+        case .prepareVerify:
+            return purpose == nil
         }
     }
 }
@@ -156,6 +161,8 @@ public struct BrewMDMClosedDeviceIdentityAuthorizer:
 public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
     private let authorizer: any BrewMDMRootHelperDeviceIdentityAuthorizing
     private let custody: any BrewMDMRootHelperDeviceIdentityCustody
+    private let prepareSigner: BrewMDMPreauthorisedPrepareSigner?
+    private let prepareVerifier: BrewMDMPreauthorisedResponseVerifier?
     private let logger: any BrewMDMEndpointLogging
 
     public init(
@@ -164,16 +171,22 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
     ) {
         self.authorizer = authorizer
         self.custody = custody
+        prepareSigner = nil
+        prepareVerifier = nil
         logger = BrewMDMDiscardingEndpointLogger()
     }
 
     package init(
         authorizer: any BrewMDMRootHelperDeviceIdentityAuthorizing,
         custody: any BrewMDMRootHelperDeviceIdentityCustody,
+        prepareSigner: BrewMDMPreauthorisedPrepareSigner? = nil,
+        prepareVerifier: BrewMDMPreauthorisedResponseVerifier? = nil,
         logger: any BrewMDMEndpointLogging
     ) {
         self.authorizer = authorizer
         self.custody = custody
+        self.prepareSigner = prepareSigner
+        self.prepareVerifier = prepareVerifier
         self.logger = logger
     }
 
@@ -230,11 +243,67 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         recordDeviceIdentityResult(.failure(outcome))
     }
 
+    func handlePrepareSign(
+        _ request: BrewMDMPreauthorisedPrepareRequest,
+        for peer: BrewMDMTrustedPeerIdentity
+    ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
+        let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        if !authorizer.authorize(peer: peer, operation: .prepareSign, purpose: nil) {
+            result = .failure(.denied)
+        } else if let prepareSigner {
+            do {
+                result = .prepare(try prepareSigner.sign(request))
+            } catch BrewMDMPreauthorisedPrepareBindingError.invalid {
+                result = .failure(.invalidRequest)
+            } catch BrewMDMPreauthorisedPrepareBindingError.unavailable {
+                result = .failure(.custodyUnavailable)
+            } catch {
+                result = .failure(.signingFailed)
+            }
+        } else {
+            result = .failure(.custodyUnavailable)
+        }
+        recordDeviceIdentityResult(result)
+        return result
+    }
+
+    func handlePrepareVerify(
+        _ response: Data,
+        for peer: BrewMDMTrustedPeerIdentity
+    ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
+        let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        if !authorizer.authorize(peer: peer, operation: .prepareVerify, purpose: nil) {
+            result = .failure(.denied)
+        } else if let prepareVerifier {
+            do {
+                _ = try prepareVerifier.verify(response)
+                result = .verifiedPrepareResponse(response)
+            } catch BrewMDMEnrollmentResponseTrustError.invalidResponse,
+                    BrewMDMEnrollmentResponseTrustError.unknownEpoch
+            {
+                result = .failure(.invalidRequest)
+            } catch BrewMDMEnrollmentResponseTrustError.unavailable,
+                    BrewMDMEnrollmentResponseTrustError.conflict,
+                    BrewMDMEnrollmentResponseTrustError.corrupt,
+                    BrewMDMEnrollmentResponseTrustError.unsafeRecord,
+                    BrewMDMEnrollmentResponseTrustError.persistence
+            {
+                result = .failure(.custodyUnavailable)
+            } catch {
+                result = .failure(.signingFailed)
+            }
+        } else {
+            result = .failure(.custodyUnavailable)
+        }
+        recordDeviceIdentityResult(result)
+        return result
+    }
+
     private func recordDeviceIdentityResult(
         _ result: BrewMDMRootHelperDeviceIdentityServiceResult
     ) {
         switch result {
-        case .identity, .signature:
+        case .identity, .signature, .prepare, .verifiedPrepareResponse:
             logger.record(BrewMDMEndpointLogRecord(
                 component: .rootHelper,
                 event: .rootHelperRequestCompleted,
@@ -266,6 +335,8 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
 enum BrewMDMRootHelperDeviceIdentityServiceResult: Equatable, Sendable {
     case identity(BrewMDMRootHelperDeviceIdentityResult)
     case signature(BrewMDMRootHelperDeviceIdentitySigningResult)
+    case prepare(BrewMDMPreauthorisedPrepareSigningResult)
+    case verifiedPrepareResponse(Data)
     case failure(BrewMDMRootHelperDeviceIdentityOutcome)
 
     func xpcReply(requestIdentifier: UUID) -> BrewMDMRootHelperDeviceIdentityXPCReply {
@@ -284,6 +355,23 @@ enum BrewMDMRootHelperDeviceIdentityServiceResult: Equatable, Sendable {
                 custodyIdentifier: value.custodyIdentifier,
                 publicKeyX963: value.publicKeyX963,
                 signatureP1363: value.signatureP1363
+            )
+        case let .prepare(value):
+            return BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: requestIdentifier,
+                outcome: .success,
+                custodyIdentifier: value.custodyIdentifier,
+                publicKeyX963: value.publicKeyX963,
+                signatureP1363: value.signatureP1363,
+                signedFrames: value.signedFrames,
+                declaredEpochs: value.declaredEpochs,
+                prepareAttemptNonce: value.prepareAttemptNonce
+            )
+        case let .verifiedPrepareResponse(response):
+            return BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: requestIdentifier,
+                outcome: .success,
+                verifiedPrepareResponse: response
             )
         case let .failure(outcome):
             return BrewMDMRootHelperDeviceIdentityXPCReply(
@@ -364,6 +452,69 @@ public final class BrewMDMRootHelperDeviceIdentityXPCService: NSObject,
         reply(service.handleSign(
             message: message,
             purpose: purpose,
+            for: peer
+        ).xpcReply(requestIdentifier: request.requestIdentifier))
+    }
+
+    public func prepareSign(
+        _ request: BrewMDMRootHelperDeviceIdentityXPCRequest,
+        reply: @escaping (BrewMDMRootHelperDeviceIdentityXPCReply) -> Void
+    ) {
+        guard requestGate.claim() else {
+            service.recordDeviceIdentityOutcome(.denied)
+            reply(BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: request.requestIdentifier,
+                outcome: .denied
+            ))
+            return
+        }
+        guard request.operation == .prepareSign,
+              request.purpose == nil,
+              request.message == nil,
+              let prepareRequest = request.prepareRequest
+        else {
+            service.recordDeviceIdentityOutcome(.invalidRequest)
+            reply(BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: request.requestIdentifier,
+                outcome: .invalidRequest
+            ))
+            return
+        }
+        reply(service.handlePrepareSign(
+            prepareRequest,
+            for: peer
+        ).xpcReply(requestIdentifier: request.requestIdentifier))
+    }
+
+    public func verifyPrepareResponse(
+        _ request: BrewMDMRootHelperDeviceIdentityXPCRequest,
+        reply: @escaping (BrewMDMRootHelperDeviceIdentityXPCReply) -> Void
+    ) {
+        guard requestGate.claim() else {
+            service.recordDeviceIdentityOutcome(.denied)
+            reply(BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: request.requestIdentifier,
+                outcome: .denied
+            ))
+            return
+        }
+        guard request.operation == .prepareVerify,
+              request.purpose == nil,
+              request.message == nil,
+              request.prepareRequest == nil,
+              let response = request.prepareResponse,
+              !response.isEmpty,
+              response.count <= DeviceAuthenticationV2Limits.enrollmentIngressBytes
+        else {
+            service.recordDeviceIdentityOutcome(.invalidRequest)
+            reply(BrewMDMRootHelperDeviceIdentityXPCReply(
+                requestIdentifier: request.requestIdentifier,
+                outcome: .invalidRequest
+            ))
+            return
+        }
+        reply(service.handlePrepareVerify(
+            response,
             for: peer
         ).xpcReply(requestIdentifier: request.requestIdentifier))
     }
