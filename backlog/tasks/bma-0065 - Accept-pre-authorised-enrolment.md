@@ -4,7 +4,7 @@ title: Accept pre-authorised enrolment
 status: Parked
 assignee: []
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-20 09:28'
+updated_date: '2026-09-20 10:09'
 labels:
   - enrollment
   - security
@@ -94,4 +94,6 @@ Wave130 decisions U/V (Rob, 2026-09-19): the wave declares at most two test-vari
 Wave130 endpoint implementation park, 2026-09-19. Root independently confirmed the frozen-seam gap returned by E2b before implementation. Packet A r2 requires signed prepare/reconcile requests carrying instanceId, authorizationId and a root-helper-derived trusted response-signing epoch list, with responses verified against a package-authenticated key set. The frozen endpoint design permits exactly the 43 canonical ASCII capability bytes in the deployment staging file, the current configuration exposes neither required UUID, and the pinned protocol supplies codecs but no initial package-authenticated epoch/key-store ownership contract. Inventing either coordinate derivation or trust authority would amend the frozen packet, which wave130 forbids. No source changed and no implementation attempt was consumed. Resume only after a reviewed contract freezes the non-secret coordinate handoff and signed-package initial response-key/epoch custody; then re-run E2b against protocol 1ebd010f.
 
 Wave131 preparation correction (2026-09-20): the wave127 note above is STALE and its repin blocker no longer exists. It said agent-core v0.1.7 at 7cf7ecb5138724515843afd296654739086c0134 embeds old protocol 0cd98badb7c5bf46b7135a02842d155319470bca, so moving the direct protocol pins would create a forbidden mismatch. That was resolved by the agent-core v0.1.8 release. Verified live against the current manifests at macos-agent origin/main: Package.swift line 6 sets protocolRevision = 1ebd010f4dcbdf7c62d74f1de740ebe410d4d77d, Package.resolved pins protocol at the same 1ebd010f, and it pins agent-core at branch v0.1.8 revision 17d77afbda37e143aebbd82ec46e6142d176f0aa, whose own Package.swift line 6 also sets protocolRevision = 1ebd010f. The three-deep pin order protocol to agent-core to product is therefore already consistent at 1ebd010f, which is the commit carrying the merged BMP-0021 cut (81d0af0). NO REPIN IS REQUIRED for this task and none should be planned. Anything citing 0cd98bad as a live blocker is reading this stale note rather than the manifests; read Package.swift and Package.resolved.
+
+Decision Z (Rob, 2026-09-20, Wave131): a conforming BMA-0065 coordinate-handoff and initial-trust design exists inside the frozen contracts; packet A r2 is not amended. E2c-a implements the capability path and mode corrections, the two closed enrollment.v1.json key sets, structured helper prepare signing, and durable in-flight recovery now. E2c-b waits for the landed response-signing trust-root protocol types and implements the monotonic union-never-replace trust store plus fail-closed unknown-epoch refusal. Neither half alone closes AC1-AC5; those still require the server half and live enrolment.
 <!-- SECTION:NOTES:END -->
