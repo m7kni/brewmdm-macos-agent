@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 11:23'
+updated_date: '2026-09-21 16:17'
 labels:
   - enrollment
   - security
@@ -57,6 +57,8 @@ Wave 78 review correction: implementation-plan item 1 is superseded. The only au
 2. Prove generic interactive fallback, material removal, public-only companion provenance, and the frozen AC5 invariants.
 
 3. After root supplies the stage epoch, package its public key as a test-only trust pin, run the gate and CodeRabbit, and return the exact candidate.
+
+Wave134 E2e attempt 2/4 applies the preserved helper/XPC patch, extends the existing EnrollmentTransport state machine for pre-authorised initiation and exact replay, packages epoch 1 only in the test variant, and returns exact bytes for RE2e and SE2e.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -109,6 +111,8 @@ Wave131 E2c-a/E2c-b implementation, 2026-09-20: the endpoint custody/configurati
 Decision EE (Rob, 2026-09-21, wave133): take BMA-0065 through endpoint orchestration and, only after the root provides the stage epoch, a test-only packaged trust pin. Production pins remain empty; one conditional test release is permitted only when every L-C precondition holds.
 
 Wave133 E2d attempt 1/4 stopped on an ownership gap. The complete claim/proof/challenge/completion state machine and URLSession transport are package-internal under Sources/BrewMDMEnrollmentTransport/**, outside the commissioned E2d paths. A conforming pre-authorised initiation and durable exact proof/completion replay cannot reuse it without editing that tree; duplicating it in BrewMDMDaemon would invent a parallel security-critical architecture. Uncommitted partial helper/XPC reconcile patch SHA-256 882d6a391e7b9eb2db8d44b48eaa3333d2526a1003e05b4ccb466de573f4e3a3 is preserved at /private/tmp/brewmdm-wave133-e2d; focused tests passed, but no full gate, CodeRabbit, review, commit, release or host mutation followed. Resume when the owner explicitly adds Sources/BrewMDMEnrollmentTransport/** plus tests to scope or commissions a separate shared-transport lane. L-C was ineligible, so release dispatch count is zero.
+
+Decision II (Rob, 2026-09-21): the endpoint lane owns the full BrewMDMEnrollmentTransport claim, proof, challenge and completion state machine as well as daemon, helper and XPC integration. No second implementation is permitted; public API changes require packet A r2 justification and SECURITY review.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
