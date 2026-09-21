@@ -1,10 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: Parked
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-20 13:50'
+updated_date: '2026-09-21 10:41'
 labels:
   - enrollment
   - security
@@ -50,6 +51,12 @@ Wave 78 design-repair only.
 4. Only after that ALLOW, execute the paired BMP-0021 protocol cut and separately authorised control-plane and endpoint implementation; all live enrolment and residue proof remains future evidence.
 
 Wave 78 review correction: implementation-plan item 1 is superseded. The only authorised review-packet locator is https://github.com/m7kni/brewmdm-control-plane/blob/505c6048ff0da254f84c8758142fef4a8f8b0f04/docs/design/pre-authorised-enrolment-trust-boundary.md. Do not use a machine-local or checkout-relative path.
+
+1. Reuse the landed custody, prepare-signing, and response-trust code to orchestrate the frozen prepare, reconcile, and claim flow.
+
+2. Prove generic interactive fallback, material removal, public-only companion provenance, and the frozen AC5 invariants.
+
+3. After root supplies the stage epoch, package its public key as a test-only trust pin, run the gate and CodeRabbit, and return the exact candidate.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -98,4 +105,6 @@ Wave131 preparation correction (2026-09-20): the wave127 note above is STALE and
 Decision Z (Rob, 2026-09-20, Wave131): a conforming BMA-0065 coordinate-handoff and initial-trust design exists inside the frozen contracts; packet A r2 is not amended. E2c-a implements the capability path and mode corrections, the two closed enrollment.v1.json key sets, structured helper prepare signing, and durable in-flight recovery now. E2c-b waits for the landed response-signing trust-root protocol types and implements the monotonic union-never-replace trust store plus fail-closed unknown-epoch refusal. Neither half alone closes AC1-AC5; those still require the server half and live enrolment.
 
 Wave131 E2c-a/E2c-b implementation, 2026-09-20: the endpoint custody/configuration half and package-authenticated monotonic response-trust half are implemented together on repinned base c996ceda. Durable trust is union-never-replace, unknown/cross-variant/conflicting trust fails closed, helper-generated outstanding epoch arrays bind response verification, and real subprocess crashes immediately before/after the trust-record fsync restart on the complete old set with orphan temps ignored. Final lock handling creates with O_EXCL, never mutates reused inodes, and refuses wrong type/uid/gid/mode/link-count before flock; focused RootHelper 31 tests, custody/configuration 18, XPC 56, release helper build, strict changed-file lint and CodeRabbit final rerun are green. Full just check remains non-green only on four greedy-cask observer tests reproduced at immutable base c996ceda; the broad EnrollmentTransportModels lint diagnostic is likewise baseline-reproduced. BMA-0065 ACs remain unchecked: daemon/network orchestration, control-plane landing, test release and live zero-touch enrolment are unproven; the product pin lists intentionally remain empty until an authorised signing epoch is provisioned and packaged.
+
+Decision EE (Rob, 2026-09-21, wave133): take BMA-0065 through endpoint orchestration and, only after the root provides the stage epoch, a test-only packaged trust pin. Production pins remain empty; one conditional test release is permitted only when every L-C precondition holds.
 <!-- SECTION:NOTES:END -->
