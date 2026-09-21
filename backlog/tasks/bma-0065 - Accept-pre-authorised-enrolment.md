@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 18:58'
+updated_date: '2026-09-21 20:41'
 labels:
   - enrollment
   - security
@@ -117,6 +117,8 @@ Decision II (Rob, 2026-09-21): the endpoint lane owns the full BrewMDMEnrollment
 Wave134 E2e attempt 2/4 produced a preserved but unlandable prototype at /private/tmp/brewmdm-wave134-e2e, complete diff SHA-256 03af656ae4bdfaa3d848b5664ec4dc33a0aaedb06dc57e35f88facbdcea8f39b. Focused validation passed 98 selected tests plus isolated production/test root-helper builds, and production contained no stage trust root while the test build did. The repository variant-policy gate failed because root-helper variantSwiftSettings requires the root-owned Package.swift change. More importantly, Packet A r2 ordering is not met: no durable daemon continuation/terminal journal commits before action, capability removal precedes proven helper custody, helper release can precede a durable terminal commit, and fallback can occur before durable terminal/removal/fsync/release ordering. AC1-AC5 remain open; no RE2e, SE2e, commit, release or live proof ran. Resume at implementation attempt 3/4 by adding crash-tested durable continuation/terminal journalling and post-commit helper release, plus the root-owned manifest settings, then run the full gate and independent reviews.
 
 Decision PP (Rob, 2026-09-21, wave135): endpoint attempt 3/4 may add exactly swiftSettings: variantSwiftSettings to the BrewMDMRootHelper target in Package.swift. No other Package.swift line and nothing in Package.resolved changes. The substantive work remains packet A r2 durable continuation/terminal journalling, custody/removal/release ordering and real-subprocess crash tests.
+
+Wave135 E2e final disposition, implementation attempts 3-4/4: preserved candidate /private/tmp/brewmdm-wave135-e2e on base bfac49517ad53411a6930e2d1dddcbc003e9e479, final diff SHA-256 08df7fda86a96a8f44b0fc561ab2f66e444074a3ab449655bc918fc3a7402dd6; Package.resolved unchanged and Package.swift retains only the authorised RootHelper variant setting. Attempt-3 frozen diff 66a90cb6d880caf774e659a476d1f994dc6c36090651bb22fbb63d1c6aee089d received RE2e BLOCK and SE2e BLOCK: restart discarded exact replay material; helper release lacked authenticated lifecycle authority and preceded journal removal; capability unlink was not descriptor-safe; terminal-without-binding was misclassified; public journalling defaulted to no-op; actual subprocess tests did not cover cleanup/restart boundaries. CodeRabbit completed with one major reconciliation prepareMode signature mismatch and three unique minor issues. Attempt 4 changed the preserved bytes but ended before a new test/review freeze. No source landed, no release dispatched and L-C did not run. Resume requires a new authorised implementation budget, finish the exact review repairs without inventing a wire/Owner contract, then RE2e/SE2e cycle 2, CodeRabbit, exact-head CI and only then reassess L-C.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
