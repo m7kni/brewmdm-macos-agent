@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 20:41'
+updated_date: '2026-09-21 23:39'
 labels:
   - enrollment
   - security
@@ -59,6 +59,8 @@ Wave 78 review correction: implementation-plan item 1 is superseded. The only au
 3. After root supplies the stage epoch, package its public key as a test-only trust pin, run the gate and CodeRabbit, and return the exact candidate.
 
 Wave134 E2e attempt 2/4 applies the preserved helper/XPC patch, extends the existing EnrollmentTransport state machine for pre-authorised initiation and exact replay, packages epoch 1 only in the test variant, and returns exact bytes for RE2e and SE2e.
+
+Wave136: perform evidence-only exact-candidate reconciliation first. If already conforming, verify and review without a new implementation attempt. Otherwise root records the conditional 5/5 extension rationale before one bounded endpoint repair, followed by full gate, CodeRabbit, RE cycle 2 and SE cycle 2; only then reassess the single authorised test release and snapshot-backed macos26 live proof.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -119,6 +121,12 @@ Wave134 E2e attempt 2/4 produced a preserved but unlandable prototype at /privat
 Decision PP (Rob, 2026-09-21, wave135): endpoint attempt 3/4 may add exactly swiftSettings: variantSwiftSettings to the BrewMDMRootHelper target in Package.swift. No other Package.swift line and nothing in Package.resolved changes. The substantive work remains packet A r2 durable continuation/terminal journalling, custody/removal/release ordering and real-subprocess crash tests.
 
 Wave135 E2e final disposition, implementation attempts 3-4/4: preserved candidate /private/tmp/brewmdm-wave135-e2e on base bfac49517ad53411a6930e2d1dddcbc003e9e479, final diff SHA-256 08df7fda86a96a8f44b0fc561ab2f66e444074a3ab449655bc918fc3a7402dd6; Package.resolved unchanged and Package.swift retains only the authorised RootHelper variant setting. Attempt-3 frozen diff 66a90cb6d880caf774e659a476d1f994dc6c36090651bb22fbb63d1c6aee089d received RE2e BLOCK and SE2e BLOCK: restart discarded exact replay material; helper release lacked authenticated lifecycle authority and preceded journal removal; capability unlink was not descriptor-safe; terminal-without-binding was misclassified; public journalling defaulted to no-op; actual subprocess tests did not cover cleanup/restart boundaries. CodeRabbit completed with one major reconciliation prepareMode signature mismatch and three unique minor issues. Attempt 4 changed the preserved bytes but ended before a new test/review freeze. No source landed, no release dispatched and L-C did not run. Resume requires a new authorised implementation budget, finish the exact review repairs without inventing a wire/Owner contract, then RE2e/SE2e cycle 2, CodeRabbit, exact-head CI and only then reassess L-C.
+
+Wave136 decision XX, Rob 2026-09-21. Endpoint implementation remains 4/4. First audit exact retained diff SHA-256 08df7fda86a96a8f44b0fc561ab2f66e444074a3ab449655bc918fc3a7402dd6 against packet A r2 and lifecycle revision 3, including every prior RE/SE finding and durable replay/release/removal crash boundary. A fifth and final implementation attempt is available only if the audit identifies a concrete bounded construction failure and discriminating check within the frozen contracts; no sixth attempt, wire redesign or Owner-contract invention. No test release is eligible before accepted source, CodeRabbit, RE ACCEPT, SE ALLOW and exact-head CI.
+
+Wave136 E-audit artifact codex/wave136-e-audit.md SHA-256 9226e12d4b69fdbe5bb5091ac8f714c671a1a6c59032f63089e19452cf026c9a returned CORRECTION-JUSTIFIED on unchanged candidate 08df7fda86a96a8f44b0fc561ab2f66e444074a3ab449655bc918fc3a7402dd6. Root authorised the conditional fifth and final implementation attempt. Concrete construction failures: startup reads only journal phase and ignores persisted exact replay/binding payload; capability remove retains a final fstatat-to-unlinkat replacement race; subprocess coverage stops at journal replacement instead of lifecycle boundaries. E-final was limited to phase-aware exact replay/binding reconstruction, same-object conditional removal, and discriminating subprocess cases. No wire/server/Owner/trust-root/pin change and no sixth attempt.
+
+Wave136 final disposition, 2026-09-22: PARK after conditional endpoint attempt 5/5. The preserved 31-path candidate at /private/tmp/brewmdm-wave136-e has complete binary diff SHA-256 c7eec488a329b98298cd94ac1de610fdbc862447ed4b10e4f6088e9e1b5f9bfe; Package.resolved remains 0eb8892a67c016bae4398b2c0e1df628afd95fb98c2764cd5f1c677408fa13a9. The injected last-unlink-boundary discriminator proved the pathname race: remove returned success and deleted a different valid replacement while the saved original bytes remained intact. Exact replay after crash and lifecycle subprocess proof also remain open. Full just check exited 1 before release, variant and package legs. No source was accepted, committed, pushed or released; no test endpoint release was dispatched. Result artifact codex/wave136-e-final-result.md SHA-256 a6368517d14279e4071fee6d20c6656f60d45003cd3dacd04522d8425553fef4. Resume requires an established identity-conditioned Darwin removal primitive or separately authorised custody/namespace design, then fresh implementation authority; no sixth wave136 attempt is authorised.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
