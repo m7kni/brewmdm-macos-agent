@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 16:17'
+updated_date: '2026-09-21 17:44'
 labels:
   - enrollment
   - security
@@ -113,6 +113,8 @@ Decision EE (Rob, 2026-09-21, wave133): take BMA-0065 through endpoint orchestra
 Wave133 E2d attempt 1/4 stopped on an ownership gap. The complete claim/proof/challenge/completion state machine and URLSession transport are package-internal under Sources/BrewMDMEnrollmentTransport/**, outside the commissioned E2d paths. A conforming pre-authorised initiation and durable exact proof/completion replay cannot reuse it without editing that tree; duplicating it in BrewMDMDaemon would invent a parallel security-critical architecture. Uncommitted partial helper/XPC reconcile patch SHA-256 882d6a391e7b9eb2db8d44b48eaa3333d2526a1003e05b4ccb466de573f4e3a3 is preserved at /private/tmp/brewmdm-wave133-e2d; focused tests passed, but no full gate, CodeRabbit, review, commit, release or host mutation followed. Resume when the owner explicitly adds Sources/BrewMDMEnrollmentTransport/** plus tests to scope or commissions a separate shared-transport lane. L-C was ineligible, so release dispatch count is zero.
 
 Decision II (Rob, 2026-09-21): the endpoint lane owns the full BrewMDMEnrollmentTransport claim, proof, challenge and completion state machine as well as daemon, helper and XPC integration. No second implementation is permitted; public API changes require packet A r2 justification and SECURITY review.
+
+Wave134 E2e attempt 2/4 produced a preserved but unlandable prototype at /private/tmp/brewmdm-wave134-e2e, complete diff SHA-256 03af656ae4bdfaa3d848b5664ec4dc33a0aaedb06dc57e35f88facbdcea8f39b. Focused validation passed 98 selected tests plus isolated production/test root-helper builds, and production contained no stage trust root while the test build did. The repository variant-policy gate failed because root-helper variantSwiftSettings requires the root-owned Package.swift change. More importantly, Packet A r2 ordering is not met: no durable daemon continuation/terminal journal commits before action, capability removal precedes proven helper custody, helper release can precede a durable terminal commit, and fallback can occur before durable terminal/removal/fsync/release ordering. AC1-AC5 remain open; no RE2e, SE2e, commit, release or live proof ran. Resume at implementation attempt 3/4 by adding crash-tested durable continuation/terminal journalling and post-commit helper release, plus the root-owned manifest settings, then run the full gate and independent reviews.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
