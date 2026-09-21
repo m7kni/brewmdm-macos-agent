@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 10:41'
+updated_date: '2026-09-21 11:23'
 labels:
   - enrollment
   - security
@@ -107,4 +107,12 @@ Decision Z (Rob, 2026-09-20, Wave131): a conforming BMA-0065 coordinate-handoff 
 Wave131 E2c-a/E2c-b implementation, 2026-09-20: the endpoint custody/configuration half and package-authenticated monotonic response-trust half are implemented together on repinned base c996ceda. Durable trust is union-never-replace, unknown/cross-variant/conflicting trust fails closed, helper-generated outstanding epoch arrays bind response verification, and real subprocess crashes immediately before/after the trust-record fsync restart on the complete old set with orphan temps ignored. Final lock handling creates with O_EXCL, never mutates reused inodes, and refuses wrong type/uid/gid/mode/link-count before flock; focused RootHelper 31 tests, custody/configuration 18, XPC 56, release helper build, strict changed-file lint and CodeRabbit final rerun are green. Full just check remains non-green only on four greedy-cask observer tests reproduced at immutable base c996ceda; the broad EnrollmentTransportModels lint diagnostic is likewise baseline-reproduced. BMA-0065 ACs remain unchecked: daemon/network orchestration, control-plane landing, test release and live zero-touch enrolment are unproven; the product pin lists intentionally remain empty until an authorised signing epoch is provisioned and packaged.
 
 Decision EE (Rob, 2026-09-21, wave133): take BMA-0065 through endpoint orchestration and, only after the root provides the stage epoch, a test-only packaged trust pin. Production pins remain empty; one conditional test release is permitted only when every L-C precondition holds.
+
+Wave133 E2d attempt 1/4 stopped on an ownership gap. The complete claim/proof/challenge/completion state machine and URLSession transport are package-internal under Sources/BrewMDMEnrollmentTransport/**, outside the commissioned E2d paths. A conforming pre-authorised initiation and durable exact proof/completion replay cannot reuse it without editing that tree; duplicating it in BrewMDMDaemon would invent a parallel security-critical architecture. Uncommitted partial helper/XPC reconcile patch SHA-256 882d6a391e7b9eb2db8d44b48eaa3333d2526a1003e05b4ccb466de573f4e3a3 is preserved at /private/tmp/brewmdm-wave133-e2d; focused tests passed, but no full gate, CodeRabbit, review, commit, release or host mutation followed. Resume when the owner explicitly adds Sources/BrewMDMEnrollmentTransport/** plus tests to scope or commissions a separate shared-transport lane. L-C was ineligible, so release dispatch count is zero.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Wave133 endpoint orchestration remains parked on a frozen ownership gap; no candidate landed and no release was dispatched.
+<!-- SECTION:FINAL_SUMMARY:END -->
