@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 17:44'
+updated_date: '2026-09-21 18:58'
 labels:
   - enrollment
   - security
@@ -115,6 +115,8 @@ Wave133 E2d attempt 1/4 stopped on an ownership gap. The complete claim/proof/ch
 Decision II (Rob, 2026-09-21): the endpoint lane owns the full BrewMDMEnrollmentTransport claim, proof, challenge and completion state machine as well as daemon, helper and XPC integration. No second implementation is permitted; public API changes require packet A r2 justification and SECURITY review.
 
 Wave134 E2e attempt 2/4 produced a preserved but unlandable prototype at /private/tmp/brewmdm-wave134-e2e, complete diff SHA-256 03af656ae4bdfaa3d848b5664ec4dc33a0aaedb06dc57e35f88facbdcea8f39b. Focused validation passed 98 selected tests plus isolated production/test root-helper builds, and production contained no stage trust root while the test build did. The repository variant-policy gate failed because root-helper variantSwiftSettings requires the root-owned Package.swift change. More importantly, Packet A r2 ordering is not met: no durable daemon continuation/terminal journal commits before action, capability removal precedes proven helper custody, helper release can precede a durable terminal commit, and fallback can occur before durable terminal/removal/fsync/release ordering. AC1-AC5 remain open; no RE2e, SE2e, commit, release or live proof ran. Resume at implementation attempt 3/4 by adding crash-tested durable continuation/terminal journalling and post-commit helper release, plus the root-owned manifest settings, then run the full gate and independent reviews.
+
+Decision PP (Rob, 2026-09-21, wave135): endpoint attempt 3/4 may add exactly swiftSettings: variantSwiftSettings to the BrewMDMRootHelper target in Package.swift. No other Package.swift line and nothing in Package.resolved changes. The substantive work remains packet A r2 durable continuation/terminal journalling, custody/removal/release ordering and real-subprocess crash tests.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
