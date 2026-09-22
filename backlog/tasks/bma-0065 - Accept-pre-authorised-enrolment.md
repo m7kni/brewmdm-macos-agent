@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: In Progress
+status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 00:20'
+updated_date: '2026-09-22 01:51'
 labels:
   - enrollment
   - security
@@ -129,6 +129,8 @@ Wave136 E-audit artifact codex/wave136-e-audit.md SHA-256 9226e12d4b69fdbe5bb509
 Wave136 final disposition, 2026-09-22: PARK after conditional endpoint attempt 5/5. The preserved 31-path candidate at /private/tmp/brewmdm-wave136-e has complete binary diff SHA-256 c7eec488a329b98298cd94ac1de610fdbc862447ed4b10e4f6088e9e1b5f9bfe; Package.resolved remains 0eb8892a67c016bae4398b2c0e1df628afd95fb98c2764cd5f1c677408fa13a9. The injected last-unlink-boundary discriminator proved the pathname race: remove returned success and deleted a different valid replacement while the saved original bytes remained intact. Exact replay after crash and lifecycle subprocess proof also remain open. Full just check exited 1 before release, variant and package legs. No source was accepted, committed, pushed or released; no test endpoint release was dispatched. Result artifact codex/wave136-e-final-result.md SHA-256 a6368517d14279e4071fee6d20c6656f60d45003cd3dacd04522d8425553fef4. Resume requires an established identity-conditioned Darwin removal primitive or separately authorised custody/namespace design, then fresh implementation authority; no sixth wave136 attempt is authorised.
 
 Wave137 launch, Rob decisions YY-HHH, 2026-09-22: commissioned under goal revision 1, SHA-256 63062bb39548edacfc9b054ac739c3ad3f9d0f8d292505dbc18e33b0268a7f16. Relevant frozen decisions, lane route, attempt cap, test release slot and no-production boundary apply exactly as goal section 1.
+
+Wave137 source result, 2026-09-22: Astra/high attempt 1 produced a preserved 33-path candidate in /private/tmp/brewmdm-wave137-e. After two CodeRabbit passes and root repairs, final working-tree identity is SHA-256 6294eb942c17b1cb823734109860b4462834725fb35811c9dd9b83e4d7fccbd2 using the handoff hashing method. Exact replay, receipt-only binding reconstruction, 24 subprocess lifecycle cases, release/variant and final packaging gates pass; the full check remains red only on 12 containment issues reproduced identically at exact f739741. CodeRabbit pass 1 minor test-harness findings and pass 2 major premature-helper-release finding were fixed; 32 custody/lifecycle tests pass afterward. Source is not accepted or landed because mandated independent RE/SE verdicts were not obtained. R1 and L-C did not run. Resume at the frozen candidate: independent correctness ACCEPT plus SECURITY ALLOW, then exact-head CI, R1 and L-C. Same-UID final-name replacement remains the explicitly accepted ZZ residual.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
