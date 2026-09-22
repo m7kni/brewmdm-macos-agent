@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 07:56'
+updated_date: '2026-09-22 11:34'
 labels:
   - enrollment
   - security
@@ -133,6 +133,8 @@ Wave137 launch, Rob decisions YY-HHH, 2026-09-22: commissioned under goal revisi
 Wave137 source result, 2026-09-22: Astra/high attempt 1 produced a preserved 33-path candidate in /private/tmp/brewmdm-wave137-e. After two CodeRabbit passes and root repairs, final working-tree identity is SHA-256 6294eb942c17b1cb823734109860b4462834725fb35811c9dd9b83e4d7fccbd2 using the handoff hashing method. Exact replay, receipt-only binding reconstruction, 24 subprocess lifecycle cases, release/variant and final packaging gates pass; the full check remains red only on 12 containment issues reproduced identically at exact f739741. CodeRabbit pass 1 minor test-harness findings and pass 2 major premature-helper-release finding were fixed; 32 custody/lifecycle tests pass afterward. Source is not accepted or landed because mandated independent RE/SE verdicts were not obtained. R1 and L-C did not run. Resume at the frozen candidate: independent correctness ACCEPT plus SECURITY ALLOW, then exact-head CI, R1 and L-C. Same-UID final-name replacement remains the explicitly accepted ZZ residual.
 
 Wave137 accepted-source and live disposition, 2026-09-22: correctness ACCEPT and SECURITY ALLOW covered final candidate 6294eb942c17b1cb823734109860b4462834725fb35811c9dd9b83e4d7fccbd2. Source landed as 08487aa (lifecycle), 2a6e6c4 (exact fixture binding) and 747b522 (lint-preserving test relocation); CodeRabbit ended with zero findings and exact-head CI 35680700768 passed all required jobs. The accepted implementation and its exact replay, receipt-only binding reconstruction, public-only provenance, custody/residue and subprocess crash tests prove AC5 and the repository gate. R1 run 35686114886 produced notarised/stapled package SHA-256 c18573d9ae4fc8e04dd26845a2dc0022800013d29e506405363471a7ee1115c3, but live macos26 installation stopped before enrolment at command-path-shim-reconciliation: preserved /private/var/db/brewmdm was brewmdm:brewmdm 0700 while the new custody contract requires root:brewmdm 0770. Both unused one-use authorisations were revoked, the exact snapshot was restored, and receipt, profiles, v4 binding, four services, Homebrew ownership, Peekaboo socket and enrolled doctor state matched pre-state. AC1-AC4 remain unchecked because no live pre-authorised enrolment or residue proof ran. Resume only after a reviewed package-path parent-directory migration and a newly declared notarised release slot; do not mutate custody manually.
+
+Wave138 EP final disposition, 2026-09-22. Goal revision 1, SHA-256 6a68b162076eb5b91ba9a26104fea478ae53323cdf146e66de160e9ff1f7196a. X0 proved the macos27 R2 regression was the preserved service-owned 0700 parent failing transition-journal custody before any absent record open; macos27 remained User Approved MDM but doctor 4/6. Design revision 1760c7c29a996a60857f39e268a4ad49fe5038a6a14f35ba8a9266998835544b received SECURITY ALLOW. The fourth and final EP attempt produced 46-path candidate c361fe2890d12324ca607dfd403813d41ae95a2888c99f4e8df8d63d40f5e86d and passed 78 focused plus 143 regression tests and lightweight checks, but independent RE and SE both BLOCKED. SE found compensation is skipped after ownership transfer but before 0770 publication, and consumer quiescence occurs outside the lifecycle operation lock, permitting a two-installer race. RE also found the 0.3.51/0.3.55 fixtures are not provenance-bound and no present-capability legacy-parent discriminator test exists. Attempt cap 4/4 is exhausted. No endpoint code landed, no R3 package was created, and neither macos27 recovery nor macos26 L-C ran. Resume requires explicit new implementation authority covering all four findings, followed by fresh RE ACCEPT, SE ALLOW, CodeRabbit, full gate and exact-head CI before any release.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -141,4 +143,6 @@ Wave137 accepted-source and live disposition, 2026-09-22: correctness ACCEPT and
 Wave133 endpoint orchestration remains parked on a frozen ownership gap; no candidate landed and no release was dispatched.
 
 Wave137: accepted source landed and exact-head CI passed, but R1 live installation stopped before enrolment on the preserved parent-directory custody mismatch. The snapshot was restored and the task remains parked pending a reviewed package-path parent-directory migration plus a newly declared notarised release.
+
+Wave138: package-path repair parked after final attempt failed independent correctness and security review. R2 had broken macos27 working enrolment; no R3 or live recovery was attempted.
 <!-- SECTION:FINAL_SUMMARY:END -->
