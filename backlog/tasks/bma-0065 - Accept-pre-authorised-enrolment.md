@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 16:16'
+updated_date: '2026-09-22 20:54'
 labels:
   - enrollment
   - security
@@ -143,6 +143,8 @@ Wave139 QQQ (Rob, 2026-09-22): zero-touch L-C runs as a fresh install on one dis
 Wave139 TTT (Rob, 2026-09-22): every UTM package install, profile removal or enrolment change requires an immediately preceding same-wave snapshot. Add persistent fixture brewmdm-lab-fixture-27-0351 from the never-booted golden image, with random serial/MAC before first boot, exact 0.3.51 package hash verification, stage MDM and agent enrolment, and stopped persistence. Upgrade clones are single-instance, keep identity only when explicitly requested, and are destroyed at close.
 
 Wave139 UUU (Rob, 2026-09-22): if EP parks or R3 fails L-27, macos27 may be reset fresh only after a same-wave snapshot. Retire the old enrolment through BMC-0118.02 and read it back server-side. Record this as a reset, never a restore. This authority is macos27-only.
+
+Wave140 Q1: EPD revision 2 (SHA-256 eb851fe5...) landed at 95a2959e selecting in-place option B. Wave139 EP exhausted 2/2, preserved patch SHA-256 182cda05..., not landable. LC0: stage keys and R2 trust pins passed; R2 fresh-install service-home parent remained legacy 0700; control-plane InstallEnterpriseApplication lacked Configuration. EPC now compares dedicated path C against finishing B before two new EP Astra/high attempts. macos27 remains 0.3.57 doctor 4/6; no new proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
