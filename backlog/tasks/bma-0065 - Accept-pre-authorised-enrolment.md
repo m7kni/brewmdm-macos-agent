@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 20:54'
+updated_date: '2026-09-22 22:08'
 labels:
   - enrollment
   - security
@@ -145,6 +145,8 @@ Wave139 TTT (Rob, 2026-09-22): every UTM package install, profile removal or enr
 Wave139 UUU (Rob, 2026-09-22): if EP parks or R3 fails L-27, macos27 may be reset fresh only after a same-wave snapshot. Retire the old enrolment through BMC-0118.02 and read it back server-side. Record this as a reset, never a restore. This authority is macos27-only.
 
 Wave140 Q1: EPD revision 2 (SHA-256 eb851fe5...) landed at 95a2959e selecting in-place option B. Wave139 EP exhausted 2/2, preserved patch SHA-256 182cda05..., not landable. LC0: stage keys and R2 trust pins passed; R2 fresh-install service-home parent remained legacy 0700; control-plane InstallEnterpriseApplication lacked Configuration. EPC now compares dedicated path C against finishing B before two new EP Astra/high attempts. macos27 remains 0.3.57 doctor 4/6; no new proof.
+
+Wave140 G-EP discriminator at macos-agent bbbd8ede classified wave139's 12 greedy-cask failures as /private/tmp path-environmental: 82 filtered tests and full just check pass in a repository-path worktree, seven opt-in skips separate. EPC selected dedicated custody Option C over unfinished shared-home B. Revision 1 design SHA-256 79eb6f8f00bfc0926891f492023283845900239422229bb4ac2baf758f127c01 received independent SE BLOCK for interrupted staged handoff and reboot after 0770 publication before journal completion. Root prepared design revision 2 at /Users/rob/repos/brewmdm/.wave140-epc/codex/wave140-epc-design.md, SHA-256 f36d0cd3907e97348d653376273a3d96eb9eef4f26b907f7f0bb5b939a9eb3e2, specifying journal-bound temporary/atomic handoff and publication-ready recovery; fresh independent SE has not yet returned. No EP implementation attempt, release R3, L-27 or L-C. Do not admit EP until SE ALLOW on exact revised design.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
