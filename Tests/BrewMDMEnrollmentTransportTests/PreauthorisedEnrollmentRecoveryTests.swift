@@ -8,6 +8,40 @@ import Testing
 
 @testable import BrewMDMEnrollmentTransport
 
+func reservedLiveMessage(proposedDeviceName: String) throws -> Data {
+  var response = try #require(
+    PreauthorisedEnrollmentProtocolV2.decodeTransport(
+      vectorMessage("prepare-created-reserved-live")
+    ) as [String: Any]?
+  )
+  var continuation = try #require(response["continuation"] as? [String: Any])
+  var created = try #require(continuation["claimCreated"] as? [String: Any])
+  let publicKey = try #require(response["publicKey"] as? String)
+  let projection: [String: Any] = [
+    "authorizationUseId": try #require(created["authorizationUseId"]),
+    "claimId": try #require(created["claimId"]),
+    "challengeId": try #require(created["challengeId"]),
+    "deviceId": try #require(created["deviceId"]),
+    "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue,
+    "keyId": try #require(created["keyId"]),
+    "proposedDeviceName": proposedDeviceName,
+    "publicKey": publicKey,
+  ]
+  var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
+  projected.append(0)
+  projected.append(try JSONSerialization.data(
+    withJSONObject: projection,
+    options: [.sortedKeys, .withoutEscapingSlashes]
+  ))
+  created["bodyDigest"] = digest(projected)
+  continuation["claimCreated"] = created
+  response["continuation"] = continuation
+  return try JSONSerialization.data(
+    withJSONObject: response,
+    options: [.sortedKeys, .withoutEscapingSlashes]
+  )
+}
+
 @Suite("durable preauthorised recovery")
 struct PreauthorisedEnrollmentRecoveryTests {
   @Test("a bound-active first response initiates its single reserved claim", arguments: [200, 201])
