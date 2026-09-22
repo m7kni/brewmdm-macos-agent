@@ -651,8 +651,8 @@ struct PreauthorisedDeviceEnrollmentClientTests {
     guard BrewMDMAgentBuild.variant == .test else { return }
     let authorizer = VectorPreauthorisedAuthorizer()
     let transport = VectorPreauthorisedTransport([
-      .init(statusCode: 201, retryAfter: nil, body: try vectorMessage(
-        "prepare-created-reserved-live"
+      .init(statusCode: 201, retryAfter: nil, body: try reservedLiveMessage(
+        proposedDeviceName: "Lab Mac mini"
       ))
     ])
     let client = PreauthorisedDeviceEnrollmentClient(
@@ -824,6 +824,40 @@ func vectorMessage(_ identifier: String) throws -> Data {
   let message = try #require(vector["message"] as? [String: Any])
   return try JSONSerialization.data(
     withJSONObject: message,
+    options: [.sortedKeys, .withoutEscapingSlashes]
+  )
+}
+
+private func reservedLiveMessage(proposedDeviceName: String) throws -> Data {
+  var response = try #require(
+    PreauthorisedEnrollmentProtocolV2.decodeTransport(
+      vectorMessage("prepare-created-reserved-live")
+    ) as [String: Any]?
+  )
+  var continuation = try #require(response["continuation"] as? [String: Any])
+  var created = try #require(continuation["claimCreated"] as? [String: Any])
+  let publicKey = try #require(response["publicKey"] as? String)
+  let projection: [String: Any] = [
+    "authorizationUseId": try #require(created["authorizationUseId"]),
+    "claimId": try #require(created["claimId"]),
+    "challengeId": try #require(created["challengeId"]),
+    "deviceId": try #require(created["deviceId"]),
+    "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue,
+    "keyId": try #require(created["keyId"]),
+    "proposedDeviceName": proposedDeviceName,
+    "publicKey": publicKey,
+  ]
+  var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
+  projected.append(0)
+  projected.append(try JSONSerialization.data(
+    withJSONObject: projection,
+    options: [.sortedKeys, .withoutEscapingSlashes]
+  ))
+  created["bodyDigest"] = digest(projected)
+  continuation["claimCreated"] = created
+  response["continuation"] = continuation
+  return try JSONSerialization.data(
+    withJSONObject: response,
     options: [.sortedKeys, .withoutEscapingSlashes]
   )
 }
