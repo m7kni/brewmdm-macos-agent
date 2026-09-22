@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 01:51'
+updated_date: '2026-09-22 07:56'
 labels:
   - enrollment
   - security
@@ -31,13 +31,13 @@ Endpoint half of the control-plane task 'Pre-authorised enrolment for zero-touch
 - [ ] #2 Refused authorisations fall back to the interactive flow with a clear generic user-visible explanation and no refusal cause disclosure.
 - [ ] #3 Authorisation material is gone from the endpoint after use and absent from product logs, diagnostics, command lines, environment, preferences, receipts and durable retry state, verified across relevant restart and failure paths.
 - [ ] #4 The companion app states that the device enrolled under an organisational authorisation using public approval provenance only, never authorisation material or a secret-derived value.
-- [ ] #5 The implemented claim path preserves the frozen reservation-replay result, durable exact proof-request fingerprint, secret-safe bodyDigest projection, descriptor-safe deployment-tool to installer to daemon handoff, and replay-stable terminal placement-unavailable disposition.
+- [x] #5 The implemented claim path preserves the frozen reservation-replay result, durable exact proof-request fingerprint, secret-safe bodyDigest projection, descriptor-safe deployment-tool to installer to daemon handoff, and replay-stable terminal placement-unavailable disposition.
 - [x] #6 A fresh independent adversarial SECURITY ALLOW validates the exact repaired packet before any protocol cut, source implementation, release or deployment.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
+- [x] #1 Scripts/check.sh (needs BREWMDM_PROTOCOL_ROOT; both callers resolve it through Scripts/resolve-protocol-root.sh)
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -131,10 +131,14 @@ Wave136 final disposition, 2026-09-22: PARK after conditional endpoint attempt 5
 Wave137 launch, Rob decisions YY-HHH, 2026-09-22: commissioned under goal revision 1, SHA-256 63062bb39548edacfc9b054ac739c3ad3f9d0f8d292505dbc18e33b0268a7f16. Relevant frozen decisions, lane route, attempt cap, test release slot and no-production boundary apply exactly as goal section 1.
 
 Wave137 source result, 2026-09-22: Astra/high attempt 1 produced a preserved 33-path candidate in /private/tmp/brewmdm-wave137-e. After two CodeRabbit passes and root repairs, final working-tree identity is SHA-256 6294eb942c17b1cb823734109860b4462834725fb35811c9dd9b83e4d7fccbd2 using the handoff hashing method. Exact replay, receipt-only binding reconstruction, 24 subprocess lifecycle cases, release/variant and final packaging gates pass; the full check remains red only on 12 containment issues reproduced identically at exact f739741. CodeRabbit pass 1 minor test-harness findings and pass 2 major premature-helper-release finding were fixed; 32 custody/lifecycle tests pass afterward. Source is not accepted or landed because mandated independent RE/SE verdicts were not obtained. R1 and L-C did not run. Resume at the frozen candidate: independent correctness ACCEPT plus SECURITY ALLOW, then exact-head CI, R1 and L-C. Same-UID final-name replacement remains the explicitly accepted ZZ residual.
+
+Wave137 accepted-source and live disposition, 2026-09-22: correctness ACCEPT and SECURITY ALLOW covered final candidate 6294eb942c17b1cb823734109860b4462834725fb35811c9dd9b83e4d7fccbd2. Source landed as 08487aa (lifecycle), 2a6e6c4 (exact fixture binding) and 747b522 (lint-preserving test relocation); CodeRabbit ended with zero findings and exact-head CI 35680700768 passed all required jobs. The accepted implementation and its exact replay, receipt-only binding reconstruction, public-only provenance, custody/residue and subprocess crash tests prove AC5 and the repository gate. R1 run 35686114886 produced notarised/stapled package SHA-256 c18573d9ae4fc8e04dd26845a2dc0022800013d29e506405363471a7ee1115c3, but live macos26 installation stopped before enrolment at command-path-shim-reconciliation: preserved /private/var/db/brewmdm was brewmdm:brewmdm 0700 while the new custody contract requires root:brewmdm 0770. Both unused one-use authorisations were revoked, the exact snapshot was restored, and receipt, profiles, v4 binding, four services, Homebrew ownership, Peekaboo socket and enrolled doctor state matched pre-state. AC1-AC4 remain unchecked because no live pre-authorised enrolment or residue proof ran. Resume only after a reviewed package-path parent-directory migration and a newly declared notarised release slot; do not mutate custody manually.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Wave133 endpoint orchestration remains parked on a frozen ownership gap; no candidate landed and no release was dispatched.
+
+Wave137: accepted source landed and exact-head CI passed, but R1 live installation stopped before enrolment on the preserved parent-directory custody mismatch. The snapshot was restored and the task remains parked pending a reviewed package-path parent-directory migration plus a newly declared notarised release.
 <!-- SECTION:FINAL_SUMMARY:END -->
