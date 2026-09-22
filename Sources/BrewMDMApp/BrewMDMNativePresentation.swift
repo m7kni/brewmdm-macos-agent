@@ -131,6 +131,11 @@ enum BrewMDMNativePresentation {
         symbol: "person.badge.clock",
         word: "Approve"
       )
+    case .starting where snapshot?.enrollmentApprovalSource == .organisationalAuthorisation:
+      return BrewMDMMenuBarPresentation(
+        symbol: "building.2.crop.circle",
+        word: "Enrolling"
+      )
     case .starting:
       return BrewMDMMenuBarPresentation(symbol: "hourglass", word: nil)
     case .failedClosed, .unavailable:
@@ -147,6 +152,13 @@ enum BrewMDMNativePresentation {
     surface: BrewMDMStatusSurface
   ) -> BrewMDMStatusHeroPresentation {
     switch status {
+    case .starting where snapshot?.enrollmentApprovalSource == .organisationalAuthorisation:
+      return BrewMDMStatusHeroPresentation(
+        symbol: "building.2.crop.circle",
+        title: "Organisational enrollment",
+        detail: "This Mac is enrolling under an organisational authorisation.",
+        tone: .neutral
+      )
     case .starting:
       return BrewMDMStatusHeroPresentation(
         symbol: "hourglass",
@@ -169,21 +181,24 @@ enum BrewMDMNativePresentation {
       return BrewMDMStatusHeroPresentation(
         symbol: "checkmark.shield.trianglebadge.exclamationmark",
         title: "This Mac needs attention",
-        detail: "It is enrolled, but it is not in line with policy.",
+        detail: enrollmentProvenancePrefix(snapshot)
+          + "It is enrolled, but it is not in line with policy.",
         tone: .warning
       )
     case .enrolled where snapshot?.compliance == .notEvaluated:
       return BrewMDMStatusHeroPresentation(
         symbol: "checkmark.shield",
         title: "This Mac is enrolled",
-        detail: "Policy has not been evaluated on this Mac yet.",
+        detail: enrollmentProvenancePrefix(snapshot)
+          + "Policy has not been evaluated on this Mac yet.",
         tone: .accent
       )
     case .enrolled:
       return BrewMDMStatusHeroPresentation(
         symbol: "checkmark.shield",
         title: "This Mac is enrolled",
-        detail: "Compliant with every policy that applies to it.",
+        detail: enrollmentProvenancePrefix(snapshot)
+          + "Compliant with every policy that applies to it.",
         tone: .accent
       )
     case .notConverging(let reason):
@@ -205,6 +220,14 @@ enum BrewMDMNativePresentation {
         tone: .neutral
       )
     }
+  }
+
+  private static func enrollmentProvenancePrefix(
+    _ snapshot: BrewMDMDaemonStatusSnapshot?
+  ) -> String {
+    snapshot?.enrollmentApprovalSource == .organisationalAuthorisation
+      ? "Enrolled under an organisational authorisation. "
+      : ""
   }
 
   static func sidebarStatus(
@@ -278,6 +301,7 @@ enum BrewMDMNativePresentation {
       "daemonIdentity: \(BrewMDMExecutableContract.daemonBundleIdentifier)",
       "refreshIntervalSeconds: \(CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds)",
       "buildVariant: \(snapshot?.buildVariant.rawValue ?? "not-supplied")",
+      "enrollmentApprovalSource: \(snapshot?.enrollmentApprovalSource?.rawValue ?? "not-supplied")",
       "packageIdentifier: \(snapshot?.buildVariant.installerPackageIdentifier ?? "not-supplied")",
       "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
       "homebrewPrefix: unavailable",

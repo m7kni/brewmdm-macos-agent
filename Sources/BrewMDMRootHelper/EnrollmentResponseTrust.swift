@@ -514,13 +514,16 @@ package final class BrewMDMPreauthorisedOutstandingResponse:
 package struct BrewMDMPreauthorisedResponseVerifier: Sendable {
     private let trust: any BrewMDMEnrollmentResponseTrustProviding
     private let outstanding: BrewMDMPreauthorisedOutstandingResponse?
+    private let bindingStore: (any BrewMDMPreauthorisedPrepareBindingStoring)?
 
     package init(
         trust: any BrewMDMEnrollmentResponseTrustProviding,
-        outstanding: BrewMDMPreauthorisedOutstandingResponse? = nil
+        outstanding: BrewMDMPreauthorisedOutstandingResponse? = nil,
+        bindingStore: (any BrewMDMPreauthorisedPrepareBindingStoring)? = nil
     ) {
         self.trust = trust
         self.outstanding = outstanding
+        self.bindingStore = bindingStore
     }
 
     package func verify(_ response: Data) throws -> [String: Any] {
@@ -534,7 +537,31 @@ package struct BrewMDMPreauthorisedResponseVerifier: Sendable {
         else {
             throw BrewMDMEnrollmentResponseTrustError.invalidResponse
         }
-        return try verify(value, expectation: expectation)
+        let verified = try verify(value, expectation: expectation)
+        if ["revoked", "terminal-without-binding"].contains(
+            verified["disposition"] as? String
+        ) {
+            guard let bindingStore else {
+                throw BrewMDMEnrollmentResponseTrustError.unavailable
+            }
+            do {
+                try bindingStore.recordVerifiedZeroUseTerminal(response)
+            } catch {
+                throw BrewMDMEnrollmentResponseTrustError.persistence
+            }
+        }
+        return verified
+    }
+
+    package func releaseAfterDurableTerminal() throws {
+        guard let bindingStore else {
+            throw BrewMDMEnrollmentResponseTrustError.unavailable
+        }
+        do {
+            try bindingStore.releaseAfterVerifiedTerminal()
+        } catch {
+            throw BrewMDMEnrollmentResponseTrustError.persistence
+        }
     }
 
     package func verify(

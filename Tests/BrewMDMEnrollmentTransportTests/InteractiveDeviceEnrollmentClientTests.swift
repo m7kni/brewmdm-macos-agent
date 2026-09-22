@@ -548,7 +548,7 @@ struct InteractiveDeviceEnrollmentClientTests {
   }
 }
 
-private actor EnrollmentTestTransport: EnrollmentHTTPTransport {
+actor EnrollmentTestTransport: EnrollmentHTTPTransport {
   // This transport double omits production HTTPS origin, redirect, header,
   // byte-limit, and dispatch-state enforcement. Tests using it assert only
   // client protocol behavior and never claim those omitted rules.
@@ -616,7 +616,7 @@ private actor EnrollmentTestTransport: EnrollmentHTTPTransport {
   func requestCounts() -> [Int] { counts }
 }
 
-private final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
+final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
   // This signing double omits production root-helper IPC and System Keychain
   // custody. It preserves the real signing-purpose and P-256 signature rules.
   let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
@@ -629,10 +629,10 @@ private final class EnrollmentTestSigningKey: DeviceIdentitySigningKey, @uncheck
   }
 }
 
-private let testInstanceId = "123e4567-e89b-42d3-a456-426614174000"
-private let testClaimId = "123e4567-e89b-42d3-a456-426614174001"
-private let testDeviceId = "123e4567-e89b-42d3-a456-426614174002"
-private let testKeyId = "123e4567-e89b-42d3-a456-426614174003"
+let testInstanceId = "123e4567-e89b-42d3-a456-426614174000"
+let testClaimId = "123e4567-e89b-42d3-a456-426614174001"
+let testDeviceId = "123e4567-e89b-42d3-a456-426614174002"
+let testKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let preapprovalChallengeId = "123e4567-e89b-42d3-a456-426614174004"
 private let completionChallengeId = "123e4567-e89b-42d3-a456-426614174005"
 private let sessionId = "123e4567-e89b-42d3-a456-426614174006"
@@ -642,6 +642,191 @@ private let preapprovalChallenge = DeviceAuthenticationProtocolV2.encodeCanonica
 private let completionChallenge = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
   Data(64..<96)
 )
+
+@Suite("Pre-authorised device enrollment client")
+struct PreauthorisedDeviceEnrollmentClientTests {
+
+  @Test("a reserved continuation enters the existing proof and completion state machine")
+  func reservedContinuationReusesExistingStateMachine() async throws {
+    guard BrewMDMAgentBuild.variant == .test else { return }
+    let authorizer = VectorPreauthorisedAuthorizer()
+    let transport = VectorPreauthorisedTransport([
+      .init(statusCode: 201, retryAfter: nil, body: try vectorMessage(
+        "prepare-created-reserved-live"
+      ))
+    ])
+    let client = PreauthorisedDeviceEnrollmentClient(
+      signingKey: EnrollmentTestSigningKey(),
+      authorizer: authorizer,
+      transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 },
+      idempotencyKey: { "enrollment-operation-0001" },
+      transitionRecorder: TestPreauthorisedTransitionRecorder()
+    )
+
+    let pending = try await client.begin(
+      instanceId: "00112233-4455-6677-8899-aabbccddeeff",
+      authorizationId: "11223344-5566-7788-99aa-bbccddeeff00",
+      proposedDeviceName: "Lab Mac mini",
+      proposedPlacement: nil,
+      capability: Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+    )
+
+    #expect(pending.description == "PreauthorisedPendingEnrollmentCapability(<redacted>)")
+    #expect(await authorizer.modes() == [.first])
+    #expect(await transport.reconcileFlags() == [false])
+  }
+
+  @Test("terminal consumption reconciles and exposes only generic repair state")
+  func terminalConsumptionReconciles() async throws {
+    let authorizer = VectorPreauthorisedAuthorizer()
+    let transport = VectorPreauthorisedTransport([
+      .init(statusCode: 201, retryAfter: nil, body: try vectorMessage(
+        "prepare-created-terminal-consumed"
+      )),
+      .init(statusCode: 200, retryAfter: nil, body: try vectorMessage(
+        "reconciliation-terminal-consumed-repair"
+      )),
+    ])
+    let client = PreauthorisedDeviceEnrollmentClient(
+      signingKey: EnrollmentTestSigningKey(),
+      authorizer: authorizer,
+      transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 },
+      idempotencyKey: { "enrollment-operation-0001" },
+      transitionRecorder: TestPreauthorisedTransitionRecorder()
+    )
+
+    await #expect(throws: PreauthorisedEnrollmentError.repairRequired) {
+      _ = try await client.begin(
+        instanceId: "00112233-4455-6677-8899-aabbccddeeff",
+        authorizationId: "11223344-5566-7788-99aa-bbccddeeff00",
+        proposedDeviceName: "Lab Mac mini",
+        proposedPlacement: nil,
+        capability: Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+      )
+    }
+    #expect(await authorizer.modes() == [.first, .reconcile])
+    #expect(await transport.reconcileFlags() == [false, true])
+  }
+
+  @Test("an unsigned public refusal cannot grant interactive fallback authority")
+  func publicRefusalDoesNotGrantFallback() async throws {
+    let authorizer = VectorPreauthorisedAuthorizer()
+    let transport = VectorPreauthorisedTransport([
+      .init(statusCode: 403, retryAfter: nil, body: try vectorMessage("claim-refused"))
+    ])
+    let client = PreauthorisedDeviceEnrollmentClient(
+      signingKey: EnrollmentTestSigningKey(),
+      authorizer: authorizer,
+      transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 },
+      idempotencyKey: { "enrollment-operation-0001" },
+      transitionRecorder: TestPreauthorisedTransitionRecorder()
+    )
+
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      _ = try await client.begin(
+        instanceId: "00112233-4455-6677-8899-aabbccddeeff",
+        authorizationId: "11223344-5566-7788-99aa-bbccddeeff00",
+        proposedDeviceName: "Lab Mac mini",
+        proposedPlacement: nil,
+        capability: Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+      )
+    }
+  }
+}
+
+private struct TestPreauthorisedTransitionRecorder:
+  PreauthorisedEnrollmentTransitionRecording
+{
+  func commit(_: PreauthorisedEnrollmentTransitionRecord) throws {}
+}
+
+actor VectorPreauthorisedAuthorizer: PreauthorisedEnrollmentRequestAuthorizing {
+  private var recordedModes = [PreauthorisedEnrollmentRequestMode]()
+
+  func authorizeRequest(
+    mode: PreauthorisedEnrollmentRequestMode,
+    instanceId _: String,
+    authorizationId _: String,
+    proposedDeviceName _: String,
+    capability _: Data?
+  ) async throws -> Data {
+    recordedModes.append(mode)
+    let identifier = switch mode {
+    case .first: "prepare-initiation-first"
+    case .recover: "prepare-initiation-recover"
+    case .reconcile: "reconciliation-request"
+    }
+    return try vectorMessage(identifier)
+  }
+
+  func verifyResponse(_ response: Data) async throws -> Data { response }
+  func modes() -> [PreauthorisedEnrollmentRequestMode] { recordedModes }
+}
+
+private actor VectorPreauthorisedTransport: EnrollmentHTTPTransport {
+  private var responses: [EnrollmentHTTPResponse]
+  private var flags = [Bool]()
+
+  init(_ responses: [EnrollmentHTTPResponse]) { self.responses = responses }
+
+  func preparePreauthorisedEnrollment(
+    body _: Data,
+    reconcile: Bool
+  ) async throws -> EnrollmentHTTPResponse {
+    flags.append(reconcile)
+    guard !responses.isEmpty else { throw EnrollmentHTTPTransportError.invalidResponse }
+    return responses.removeFirst()
+  }
+
+  func createClaim(body _: Data) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+  func provePreapproval(
+    body _: Data,
+    claimID _: String,
+    claimSecret _: DeviceClaimSecret
+  ) async throws -> EnrollmentHTTPResponse { throw EnrollmentHTTPTransportError.invalidRequest }
+  func claimChallenge(
+    body _: Data,
+    claimID _: String,
+    claimSecret _: DeviceClaimSecret
+  ) async throws -> EnrollmentHTTPResponse { throw EnrollmentHTTPTransportError.invalidRequest }
+  func completeEnrollment(
+    body _: Data,
+    claimID _: String,
+    claimSecret _: DeviceClaimSecret,
+    idempotencyKey _: String
+  ) async throws -> EnrollmentHTTPResponse { throw EnrollmentHTTPTransportError.invalidRequest }
+
+  func reconcileFlags() -> [Bool] { flags }
+}
+
+func vectorMessage(_ identifier: String) throws -> Data {
+  let source = URL(fileURLWithPath: #filePath)
+  let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
+    .map { URL(fileURLWithPath: $0) }
+    ?? source.deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: ".build/checkouts/protocol")
+  let url = protocolRoot.appending(path: "typescript/vectors/preauthorised-enrolment-v2.json")
+  let root = try #require(
+    try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+  )
+  let cases = try #require(root["cases"] as? [[String: Any]])
+  let vector = try #require(cases.first { $0["id"] as? String == identifier })
+  let message = try #require(vector["message"] as? [String: Any])
+  return try JSONSerialization.data(
+    withJSONObject: message,
+    options: [.sortedKeys, .withoutEscapingSlashes]
+  )
+}
 
 private func makePending(
   transport: EnrollmentTestTransport,
@@ -689,7 +874,7 @@ private func expectBeginFailure(
   }
 }
 
-private let unexpectedClaimAction: EnrollmentTestTransport.ClaimAction = { _, _, _ in
+let unexpectedClaimAction: EnrollmentTestTransport.ClaimAction = { _, _, _ in
   Issue.record("unexpected claim action")
   return EnrollmentHTTPResponse(statusCode: 500, retryAfter: nil, body: Data())
 }
@@ -723,7 +908,7 @@ private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Da
     ], options: [.sortedKeys])
 }
 
-private func challengeResponse(
+func challengeResponse(
   bodyDigest: String,
   platform: String = "macos",
   homebrewPrefix: String = "/opt/homebrew"
@@ -825,7 +1010,7 @@ private let canonicalMacOSProposal = Data(
   #"{"homebrewPrefix":"/opt/homebrew","platform":"macos"}"#.utf8
 )
 
-private struct TopologyOmittingPlatformPrefixValidator:
+struct TopologyOmittingPlatformPrefixValidator:
   EnrollmentPlatformPrefixValidationProviding
 {
   // This boundary double omits the production descriptor-relative no-follow
@@ -897,6 +1082,6 @@ private func assertProof(
     ))
 }
 
-private func digest(_ data: Data) -> String {
+func digest(_ data: Data) -> String {
   DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
 }

@@ -186,12 +186,13 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
         #expect(await outcome.installations == 0)
     }
 
-    @Test("device identity exposes exactly the four closed operations")
+    @Test("device identity exposes exactly the five closed operations")
     func operationsAreClosed() {
         #expect(BrewMDMRootHelperDeviceIdentityOperation.identity.rawValue == "identity")
         #expect(BrewMDMRootHelperDeviceIdentityOperation.sign.rawValue == "sign")
         #expect(BrewMDMRootHelperDeviceIdentityOperation.prepareSign.rawValue == "prepare-sign")
         #expect(BrewMDMRootHelperDeviceIdentityOperation.prepareVerify.rawValue == "prepare-verify")
+        #expect(BrewMDMRootHelperDeviceIdentityOperation.prepareRelease.rawValue == "prepare-release")
         #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "status") == nil)
         #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "shell") == nil)
         #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "run") == nil)
@@ -220,6 +221,33 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
         )
         let decoded = try #require(unarchived)
         #expect(decoded.prepareRequest == coordinate)
+    }
+
+    @Test("structured reconciliation requests cannot carry capability material")
+    func reconciliationRequestIsCapabilityFree() throws {
+        let request = try BrewMDMPreauthorisedPrepareRequest(
+            mode: .reconcile,
+            instanceId: "11111111-1111-4111-8111-111111111111",
+            authorizationId: "22222222-2222-4222-8222-222222222222",
+            endpointUpdateVariant: "test",
+            proposedDeviceName: "Build Mac",
+            requestNonce: Data(repeating: 0x31, count: 32),
+            capability: nil
+        )
+
+        #expect(request.mode == .reconcile)
+        #expect(request.capability == nil)
+        #expect(throws: BrewMDMRootHelperDeviceIdentityClientError.invalidRequest) {
+            _ = try BrewMDMPreauthorisedPrepareRequest(
+                mode: .reconcile,
+                instanceId: request.instanceId,
+                authorizationId: request.authorizationId,
+                endpointUpdateVariant: request.endpointUpdateVariant,
+                proposedDeviceName: request.proposedDeviceName,
+                requestNonce: request.requestNonce,
+                capability: Data(repeating: 0x41, count: 32)
+            )
+        }
     }
 
     @Test("prepare verification carries only the bounded response and correlation")
@@ -258,6 +286,40 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
                 response: response
             ) == response
         )
+    }
+
+    @Test("terminal release carries no daemon-controlled authority material")
+    func prepareReleaseRoundTrips() throws {
+        let identifier = UUID()
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
+            releasePrepareBindingAfterTerminal: identifier
+        )
+        #expect(request.operation == .prepareRelease)
+        #expect(request.purpose == nil)
+        #expect(request.message == nil)
+        #expect(request.prepareRequest == nil)
+        #expect(request.prepareResponse == nil)
+
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: request,
+            requiringSecureCoding: true
+        )
+        let unarchived = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMRootHelperDeviceIdentityXPCRequest.self,
+            from: archived
+        )
+        let decoded = try #require(unarchived)
+        #expect(decoded.operation == .prepareRelease)
+        let reply = BrewMDMRootHelperDeviceIdentityXPCReply(
+            requestIdentifier: identifier,
+            outcome: .success
+        )
+        #expect(throws: Never.self) {
+            try BrewMDMRootHelperDeviceIdentityReplyValidator.validatePrepareRelease(
+                reply,
+                for: identifier
+            )
+        }
     }
 
     @Test("prepare reply validation binds frame 14 to the helper-declared epoch array")

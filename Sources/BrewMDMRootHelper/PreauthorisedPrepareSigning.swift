@@ -91,6 +91,8 @@ package protocol BrewMDMPreauthorisedPrepareBindingStoring: Sendable {
         publicKeyX963: Data,
         sign: (Data) throws -> Data
     ) throws -> BrewMDMStoredPreauthorisedPrepareBinding
+    func recordVerifiedZeroUseTerminal(_ response: Data) throws
+    func releaseAfterVerifiedTerminal() throws
 }
 
 package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
@@ -141,11 +143,13 @@ package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
             throw BrewMDMPreauthorisedPrepareBindingError.conflict
         }
 
+        let reconcile = request.mode == .reconcile
         var value: [String: Any] = [
-            "messageType": "preauthorized-prepare-initiation",
+            "messageType": reconcile
+                ? "preauthorized-reconciliation-request"
+                : "preauthorized-prepare-initiation",
             "protocolVersion": 2,
             "serializerVersion": 1,
-            "prepareMode": request.mode.rawValue,
             "instanceId": request.instanceId,
             "authorizationId": request.authorizationId,
             "keyFingerprint": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(fingerprint),
@@ -166,6 +170,9 @@ package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
                 try Self.normalizedSignature(stored.signatureP1363)
             ),
         ]
+        if !reconcile {
+            value["prepareMode"] = request.mode.rawValue
+        }
         if let capability = request.capability {
             value["preAuthorization"] =
                 DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(capability)
@@ -219,6 +226,7 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
 {
     private static let productionDirectory = "/private/var/db/brewmdm"
     private static let bindingName = "preauthorised-prepare-binding.v1"
+    private static let zeroUseTerminalName = "preauthorised-zero-use-terminal.v1"
     private static let lockName = ".preauthorised-prepare-binding.v1.lock"
     private static let magic = Data([0x42, 0x4d, 0x50, 0x42])
     private static let version: UInt8 = 1
@@ -231,6 +239,7 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
     private let directoryMode: mode_t
     private let fileOwner: uid_t
     private let fileGroup: gid_t
+    private let cleanupPaths: [String]
 
     package init(serviceAccountGroup: gid_t) {
         directory = Self.productionDirectory
@@ -239,6 +248,10 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
         directoryMode = 0o770
         fileOwner = 0
         fileGroup = 0
+        cleanupPaths = [
+            "/private/var/db/brewmdm/pre-authorisation.v1",
+            "/private/var/db/brewmdm/enrolment-transition.v1",
+        ]
     }
 
     package init(
@@ -255,6 +268,10 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
         self.directoryMode = directoryMode
         self.fileOwner = fileOwner
         self.fileGroup = fileGroup
+        cleanupPaths = [
+            "\(testDirectory)/pre-authorisation.v1",
+            "\(testDirectory)/enrolment-transition.v1",
+        ]
     }
 
     package func loadOrCreate(
@@ -274,6 +291,7 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
                 guard request.mode == .first else {
                     throw BrewMDMPreauthorisedPrepareBindingError.absent
                 }
+                try removeZeroUseTerminalIfPresent()
                 let binding = try BrewMDMPreauthorisedPrepareBinding(
                     instanceId: request.instanceId,
                     authorizationId: request.authorizationId,
@@ -298,6 +316,126 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
                 return stored
             }
         }
+    }
+
+    package func recordVerifiedZeroUseTerminal(_ response: Data) throws {
+        let value = try PreauthorisedEnrollmentProtocolV2.decodeTransport(response)
+        guard ["revoked", "terminal-without-binding"].contains(
+            value["disposition"] as? String
+        ) else {
+            throw BrewMDMPreauthorisedPrepareBindingError.conflict
+        }
+        try withExclusiveLock {
+            if let existing = try readRawIfPresent(named: Self.zeroUseTerminalName) {
+                guard existing == response else {
+                    throw BrewMDMPreauthorisedPrepareBindingError.conflict
+                }
+                return
+            }
+            try persistRaw(response, named: Self.zeroUseTerminalName)
+        }
+    }
+
+    package func releaseAfterVerifiedTerminal() throws {
+        try withExclusiveLock {
+            guard let terminal = try readRawIfPresent(named: Self.zeroUseTerminalName),
+                  let value = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(terminal),
+                  ["revoked", "terminal-without-binding"].contains(
+                    value["disposition"] as? String
+                  ),
+                  cleanupPaths.allSatisfy(Self.pathIsAbsent)
+            else {
+                throw BrewMDMPreauthorisedPrepareBindingError.conflict
+            }
+            try withDirectory { parent in
+                guard unlinkat(parent, Self.bindingName, 0) == 0 || errno == ENOENT,
+                      fsync(parent) == 0
+                else {
+                    throw BrewMDMPreauthorisedPrepareBindingError.persistence
+                }
+            }
+        }
+    }
+
+    private func removeZeroUseTerminalIfPresent() throws {
+        try withDirectory { parent in
+            guard unlinkat(parent, Self.zeroUseTerminalName, 0) == 0 || errno == ENOENT,
+                  fsync(parent) == 0
+            else {
+                throw BrewMDMPreauthorisedPrepareBindingError.persistence
+            }
+        }
+    }
+
+    private func readRawIfPresent(named name: String) throws -> Data? {
+        try withDirectory { parent in
+            let descriptor = openat(
+                parent,
+                name,
+                O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            )
+            guard descriptor >= 0 else {
+                if errno == ENOENT { return nil }
+                throw BrewMDMPreauthorisedPrepareBindingError.unsafeRecord
+            }
+            defer { _ = close(descriptor) }
+            var status = stat()
+            guard fstat(descriptor, &status) == 0,
+                  (status.st_mode & S_IFMT) == S_IFREG,
+                  status.st_uid == fileOwner,
+                  status.st_gid == fileGroup,
+                  (status.st_mode & 0o7777) == 0o600,
+                  status.st_nlink == 1,
+                  status.st_size > 0,
+                  status.st_size <= DeviceAuthenticationV2Limits.enrollmentIngressBytes
+            else {
+                throw BrewMDMPreauthorisedPrepareBindingError.unsafeRecord
+            }
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = Darwin.read(descriptor, &buffer, buffer.count)
+                if count == 0 { return data }
+                if count < 0, errno == EINTR { continue }
+                guard count > 0,
+                      data.count <= DeviceAuthenticationV2Limits.enrollmentIngressBytes - count
+                else { throw BrewMDMPreauthorisedPrepareBindingError.corrupt }
+                data.append(buffer, count: count)
+            }
+        }
+    }
+
+    private func persistRaw(_ data: Data, named name: String) throws {
+        try withDirectory { parent in
+            let temporaryName = ".\(name).tmp.\(UUID().uuidString)"
+            let descriptor = openat(
+                parent,
+                temporaryName,
+                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                0o600
+            )
+            guard descriptor >= 0 else {
+                throw BrewMDMPreauthorisedPrepareBindingError.persistence
+            }
+            var renamed = false
+            defer {
+                _ = close(descriptor)
+                if !renamed { _ = unlinkat(parent, temporaryName, 0) }
+            }
+            guard fchown(descriptor, fileOwner, fileGroup) == 0,
+                  fchmod(descriptor, 0o600) == 0,
+                  writeAll(data, to: descriptor),
+                  fsync(descriptor) == 0,
+                  renameat(parent, temporaryName, parent, name) == 0,
+                  fsync(parent) == 0
+            else { throw BrewMDMPreauthorisedPrepareBindingError.persistence }
+            renamed = true
+        }
+    }
+
+    private static func pathIsAbsent(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) != 0 && errno == ENOENT
     }
 
     private func read(

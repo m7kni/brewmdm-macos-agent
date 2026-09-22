@@ -306,7 +306,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMRootHelper",
-            dependencies: [agentCoreBuildDependency, "BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"]
+            dependencies: [agentCoreBuildDependency, "BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"],
+            swiftSettings: variantSwiftSettings
         ),
         .executableTarget(name: "BrewMDMCLI", dependencies: [agentCoreBuildDependency, "BrewMDMXPC"]),
         // This target is intentionally incomplete and must not be treated as acceptance evidence.

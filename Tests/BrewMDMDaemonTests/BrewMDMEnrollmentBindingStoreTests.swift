@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import BrewMDMEnrollmentTransport
 import CryptoKit
 import Darwin
 import Foundation
@@ -26,6 +27,21 @@ struct BrewMDMEnrollmentBindingStoreTests {
         #expect(!persisted.isEmpty)
         #expect(!String(decoding: persisted, as: UTF8.self).contains("claim-secret"))
         #expect(!String(decoding: persisted, as: UTF8.self).contains("bearer-token"))
+    }
+
+    @Test("public organisational approval provenance survives binding restart")
+    func organisationalApprovalProvenancePersists() throws {
+        let fixture = try BindingStoreFixture()
+        let binding = try fixture.binding(
+            approvalProvenance: .organisationalAuthorisation
+        )
+
+        try fixture.persist(binding)
+
+        #expect(try fixture.read().approvalProvenance == .organisationalAuthorisation)
+        let bytes = try Data(contentsOf: fixture.bindingURL)
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("preAuthorization"))
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("claimSecret"))
     }
 
     @Test("an exact replay and any platform-prefix rebinding both fail closed")
@@ -302,7 +318,8 @@ private final class BindingStoreFixture {
         ),
         platform: String = "macos",
         homebrewPrefix: String = "/opt/homebrew",
-        expectedPolicyKeyEpoch: UInt64? = 1
+        expectedPolicyKeyEpoch: UInt64? = 1,
+        approvalProvenance: EnrollmentApprovalProvenance = .interactive
     ) throws -> BrewMDMEnrollmentBinding {
         try BrewMDMEnrollmentBinding(
             origin: origin,
@@ -313,7 +330,8 @@ private final class BindingStoreFixture {
             deviceAuthorityVersion: 1,
             expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
             platform: platform,
-            homebrewPrefix: homebrewPrefix
+            homebrewPrefix: homebrewPrefix,
+            approvalProvenance: approvalProvenance
         )
     }
 }

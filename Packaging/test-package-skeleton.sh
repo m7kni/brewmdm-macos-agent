@@ -265,6 +265,35 @@ if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/
     exit 1
 fi
 
+enrollment_response_stage_root='BMb3NFDW8w9t9K9GROxOwcHNmSHx3JiZAkjMS-rFEePWSlxQzQO2XNZjBTeci2kWasXeeanlPUfVZUiVvZOz6Ao'
+assert_no_enrollment_test_root() {
+    if /usr/bin/grep -aF "$enrollment_response_stage_root" "$1" >/dev/null; then
+        echo 'production root helper carries the test-only enrollment-response root' >&2
+        return 1
+    else
+        scan_status=$?
+        if [ "$scan_status" -ne 1 ]; then
+            echo "production root helper trust-root scan failed (exit $scan_status)" >&2
+            return 1
+        fi
+    fi
+}
+
+# Both a real opposite-variant artifact and a read error must fail closed.
+if assert_no_enrollment_test_root "$test_release_artifacts/brewmdm-root-helper" \
+    >"$temporary_root/test-root-negative.log" 2>&1; then
+    echo 'production trust-root guard accepted the test helper' >&2
+    exit 1
+fi
+if assert_no_enrollment_test_root "$temporary_root/missing-root-helper" \
+    >"$temporary_root/test-root-read-error.log" 2>&1; then
+    echo 'production trust-root guard accepted a scan failure' >&2
+    exit 1
+fi
+assert_no_enrollment_test_root "$release_artifacts/brewmdm-root-helper"
+/usr/bin/grep -aF "$enrollment_response_stage_root" \
+    "$test_release_artifacts/brewmdm-root-helper" >/dev/null
+
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \
     --scratch-path "$test_build_root" \

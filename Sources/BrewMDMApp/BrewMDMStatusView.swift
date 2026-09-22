@@ -1065,7 +1065,9 @@ struct BrewMDMMainView: View {
     case .awaitingApproval:
       "Approval is required to finish enrollment."
     case .enrolled:
-      "This Mac is enrolled."
+      viewModel.snapshot?.enrollmentApprovalSource == .organisationalAuthorisation
+        ? "This Mac is enrolled under an organisational authorisation."
+        : "This Mac is enrolled."
     case .notConverging(let reason):
       BrewMDMNativePresentation.hero(
         status: .notConverging(reason),

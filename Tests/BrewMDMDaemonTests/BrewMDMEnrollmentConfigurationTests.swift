@@ -1,8 +1,10 @@
 import BrewMDMProtocol
+import BrewMDMEnrollmentTransport
 import Darwin
 import Dispatch
 import Foundation
 import Testing
+import XCTest
 
 @testable import BrewMDMDaemon
 
@@ -159,21 +161,57 @@ struct BrewMDMEnrollmentConfigurationTests {
         }
     }
 
-    @Test("consumes exactly 43 canonical bytes and unlinks the open record")
+    @Test("retains valid capability until helper custody has been proven")
     func consumesPreauthorisation() throws {
         let material = Data((0..<DeviceAuthenticationV2Limits.credentialBytes).map(UInt8.init))
         let fixture = try PreauthorisationFixture(
             DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material)
         )
 
-        let consumed = try fixture.consumer().consume()
+        let consumer = fixture.consumer()
+        let consumed = try consumer.consume()
 
         #expect(consumed == material)
+        #expect(FileManager.default.fileExists(atPath: fixture.file.path))
+        try consumer.remove(material)
         #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
     }
 
+    @Test("pins the accepted trusted same-UID capability unlink residual")
+    func preservesCapabilityReplacementAtUnlinkBoundary() throws {
+        let material = Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let fixture = try PreauthorisationFixture(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material)
+        )
+        let original = fixture.directory.appending(path: "retained-original")
+        let replacementBytes = Data(DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x32, count: DeviceAuthenticationV2Limits.credentialBytes)
+        ).utf8)
+        let capabilityFile = fixture.file
+        let consumer = DarwinBrewMDMPreauthorisationConsumer(
+            testPath: capabilityFile.path,
+            parentOwner: geteuid(),
+            parentGroup: getegid(),
+            parentMode: 0o700,
+            fileOwner: geteuid(),
+            fileGroup: getegid(),
+            beforeCapabilityUnlink: {
+                try FileManager.default.moveItem(at: capabilityFile, to: original)
+                try replacementBytes.write(to: capabilityFile)
+                guard chmod(capabilityFile.path, 0o600) == 0 else {
+                    throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+                }
+            }
+        )
+        try consumer.remove(material)
+        #expect(!FileManager.default.fileExists(atPath: capabilityFile.path))
+        #expect(try Data(contentsOf: original) == Data(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material).utf8
+        ))
+    }
+
     @Test(
-        "rejects and unlinks invalid capability bytes and metadata",
+        "rejects and preserves invalid capability bytes and metadata",
         arguments: [
             String(repeating: "a", count: 42),
             String(repeating: "a", count: 44),
@@ -186,10 +224,10 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
             _ = try fixture.consumer().consume()
         }
-        #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
+        #expect(try Data(contentsOf: fixture.file) == Data(contents.utf8))
     }
 
-    @Test("rejects and unlinks wrong owner group mode and link count")
+    @Test("rejects and preserves wrong owner group mode and link count")
     func rejectsUnsafePreauthorisationMetadata() throws {
         let material = Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
         let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material)
@@ -211,11 +249,14 @@ struct BrewMDMEnrollmentConfigurationTests {
             #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
                 _ = try consumer.consume()
             }
-            #expect(!FileManager.default.fileExists(atPath: path))
+            #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+                try consumer.remove(material)
+            }
+            #expect(try Data(contentsOf: URL(filePath: path)) == Data(encoded.utf8))
         }
     }
 
-    @Test("rejects and unlinks wrong parent owner group and mode")
+    @Test("rejects and preserves wrong parent owner group and mode")
     func rejectsUnsafePreauthorisationParentMetadata() throws {
         let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
             Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
@@ -235,23 +276,27 @@ struct BrewMDMEnrollmentConfigurationTests {
             #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
                 _ = try consumer.consume()
             }
-            #expect(!FileManager.default.fileExists(atPath: consumer.testPath))
+            #expect(try Data(contentsOf: URL(filePath: consumer.testPath)) == Data(encoded.utf8))
         }
     }
 
-    @Test("rejects and unlinks symlink and non-regular leaf records")
+    @Test("rejects and preserves symlink and non-regular leaf records")
     func rejectsUnsafePreauthorisationLeafTypes() throws {
         let symlink = try PreauthorisationFixture.symlink()
         #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
             _ = try symlink.consumer().consume()
         }
-        #expect(!FileManager.default.fileExists(atPath: symlink.file.path))
+        var linkStatus = stat()
+        #expect(lstat(symlink.file.path, &linkStatus) == 0)
+        #expect(linkStatus.st_mode & S_IFMT == S_IFLNK)
 
         let fifo = try PreauthorisationFixture.fifo()
         #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
             _ = try fifo.consumer().consume()
         }
-        #expect(!FileManager.default.fileExists(atPath: fifo.file.path))
+        var fifoStatus = stat()
+        #expect(lstat(fifo.file.path, &fifoStatus) == 0)
+        #expect(fifoStatus.st_mode & S_IFMT == S_IFIFO)
     }
 
     @Test("rejects an ancestor substitution without following it")
@@ -320,6 +365,109 @@ struct BrewMDMEnrollmentConfigurationTests {
         }
 
         #expect(try readExactly43(from: reader) == expected)
+    }
+
+    @Test("real subprocess crashes preserve one complete transition at every durability boundary")
+    func transitionJournalCrashBoundaries() throws {
+        for point in BrewMDMPreauthorisedTransitionJournalFaultPoint.allCases {
+            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+                .appending(path: "brewmdm-transition-crash-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            #expect(chown(directory.path, geteuid(), getegid()) == 0)
+            #expect(chmod(directory.path, 0o700) == 0)
+            let journal = transitionJournal(directory: directory)
+            do {
+                try journal.commit(try PreauthorisedEnrollmentTransitionRecord(
+                    phase: .approved,
+                    canonicalPayload: Data(#"{"generation":"old"}"#.utf8)
+                ))
+            } catch { throw error }
+
+            #expect(try TransitionJournalCrashHelper.run(directory: directory, point: point) == 91)
+            let value: PreauthorisedEnrollmentTransitionRecord?
+            do { value = try journal.read() } catch {
+                Issue.record("read after \(point.rawValue) failed: \(error)")
+                throw error
+            }
+            let recovered = try #require(value)
+            let expected: PreauthorisedEnrollmentTransitionPhase =
+                point == .afterRenameBeforeDirectoryFsync ? .enrolled : .approved
+            #expect(recovered.phase == expected)
+        }
+    }
+
+    private func transitionJournal(
+        directory: URL
+    ) -> DarwinBrewMDMPreauthorisedTransitionJournal {
+        DarwinBrewMDMPreauthorisedTransitionJournal(
+            testPath: directory.appending(path: "enrolment-transition.v1").path,
+            parentOwner: geteuid(),
+            parentGroup: getegid(),
+            parentMode: 0o700,
+            fileOwner: geteuid(),
+            fileGroup: getegid()
+        )
+    }
+}
+
+private enum TransitionJournalCrashHelper {
+    static let directoryVariable = "BREWMDM_TRANSITION_CRASH_DIRECTORY"
+    static let pointVariable = "BREWMDM_TRANSITION_CRASH_POINT"
+
+    static func run(
+        directory: URL,
+        point: BrewMDMPreauthorisedTransitionJournalFaultPoint
+    ) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/xcrun")
+        process.arguments = [
+            "xctest",
+            "-XCTest",
+            "BrewMDMDaemonTests.TransitionJournalCrashHelperTests/testCrashAtBoundary",
+            Bundle(for: TransitionJournalCrashHelperTests.self).bundlePath,
+        ]
+        var environment = ProcessInfo.processInfo.environment
+        environment[directoryVariable] = directory.path
+        environment[pointVariable] = point.rawValue
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let deadline = Date().addingTimeInterval(20)
+        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        if process.isRunning { process.terminate() }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+}
+
+final class TransitionJournalCrashHelperTests: XCTestCase {
+    func testCrashAtBoundary() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let directory = environment[TransitionJournalCrashHelper.directoryVariable],
+              let rawPoint = environment[TransitionJournalCrashHelper.pointVariable],
+              let point = BrewMDMPreauthorisedTransitionJournalFaultPoint(rawValue: rawPoint)
+        else { throw XCTSkip("isolated transition-journal crash helper only") }
+        let journal = DarwinBrewMDMPreauthorisedTransitionJournal(
+            testPath: URL(filePath: directory).appending(path: "enrolment-transition.v1").path,
+            parentOwner: geteuid(),
+            parentGroup: getegid(),
+            parentMode: 0o700,
+            fileOwner: geteuid(),
+            fileGroup: getegid(),
+            calls: DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls(
+                shouldInterrupt: { observed in
+                    if observed == point { _exit(91) }
+                    return false
+                }
+            )
+        )
+        try journal.commit(try PreauthorisedEnrollmentTransitionRecord(
+            phase: .enrolled,
+            canonicalPayload: Data(#"{"generation":"new"}"#.utf8)
+        ))
+        XCTFail("fault boundary returned instead of terminating the helper")
     }
 }
 

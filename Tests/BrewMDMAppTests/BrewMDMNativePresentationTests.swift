@@ -371,6 +371,22 @@ struct BrewMDMNativePresentationTests {
           tone: .warning
         )
     )
+
+    let organisational = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil,
+      compliance: .compliant,
+      activeOperation: nil,
+      recentOperation: nil,
+      enrollmentApprovalSource: .organisationalAuthorisation
+    )
+    #expect(
+      BrewMDMNativePresentation.hero(
+        status: .enrolled,
+        snapshot: organisational,
+        surface: .window
+      ).detail
+        == "Enrolled under an organisational authorisation. Compliant with every policy that applies to it."
+    )
   }
 
   @Test("keeps the exact enrollment approval sequence and closeable-window guidance")

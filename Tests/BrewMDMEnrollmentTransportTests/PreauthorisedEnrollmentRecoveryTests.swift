@@ -1,0 +1,162 @@
+import BrewMDMDeviceIdentity
+import BrewMDMBuild
+import BrewMDMProtocol
+import CryptoKit
+import Foundation
+import Synchronization
+import Testing
+
+@testable import BrewMDMEnrollmentTransport
+
+@Suite("durable preauthorised recovery")
+struct PreauthorisedEnrollmentRecoveryTests {
+  @Test("a bound-active first response initiates its single reserved claim", arguments: [200, 201])
+  func boundActiveInitiatesClaim(_ status: Int) async throws {
+    let transport = BoundActiveTransport(status: status)
+    let client = PreauthorisedDeviceEnrollmentClient(
+      signingKey: EnrollmentTestSigningKey(), authorizer: VectorPreauthorisedAuthorizer(),
+      transport: transport, platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 }, idempotencyKey: { "bound-active-operation" },
+      transitionRecorder: CapturedTransitionRecorder()
+    )
+    let pending = try await client.begin(
+      instanceId: "00112233-4455-6677-8899-aabbccddeeff",
+      authorizationId: "11223344-5566-7788-99aa-bbccddeeff00",
+      proposedDeviceName: "Lab Mac mini", proposedPlacement: nil,
+      capability: Data(repeating: 7, count: 32)
+    )
+    #expect(pending.description == "PreauthorisedPendingEnrollmentCapability(<redacted>)")
+    #expect(await transport.claimCount() == 1)
+  }
+
+  @Test("restart replays durable completion without preparing another claim")
+  func restartReplaysDurableCompletion() async throws {
+    let signingKey = EnrollmentTestSigningKey()
+    let records = CapturedTransitionRecorder()
+    let attempts = Mutex([(Data, String)]())
+    let transport = EnrollmentTestTransport(
+      createClaim: { _ in throw EnrollmentHTTPTransportError.invalidRequest },
+      provePreapproval: unexpectedClaimAction,
+      claimChallenge: { body, _, _ in
+        EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil,
+          body: try challengeResponse(bodyDigest: digest(body)))
+      },
+      completeEnrollment: { body, _, _, key in
+        attempts.valuesAppend(body, key)
+        throw EnrollmentHTTPTransportError.cancelledPostDispatch
+      }
+    )
+    let claim = EnrollmentTrustedClaim(
+      claimId: testClaimId, instanceId: testInstanceId,
+      claimSecret: try DeviceClaimSecret(bytes: Data(0..<32)),
+      deviceId: testDeviceId, keyId: testKeyId,
+      publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+        try await signingKey.publicKeyX963()),
+      deviceName: "Build Mac", placement: "engineering/macos", expiresAt: 1_785_751_800,
+      preapprovalEnvelope: nil, approvalProvenance: .organisationalAuthorisation,
+      authorizationId: "11223344-5566-7788-99aa-bbccddeeff00"
+    )
+    let state = EnrollmentCapabilityState(
+      claim: claim, proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
+      transport: transport, platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_751_200 }, idempotencyKey: { "original-operation-0001" },
+      preapproved: true, transitionRecorder: records
+    )
+    await #expect(throws: EnrollmentTransportError.retryable(.completion)) {
+      _ = try await state.complete()
+    }
+    let record = try #require(records.latest())
+    #expect(record.phase == .completionMayHaveDispatched)
+    let client = PreauthorisedDeviceEnrollmentClient(
+      signingKey: signingKey, authorizer: VectorPreauthorisedAuthorizer(),
+      transport: transport, platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_751_200 }, idempotencyKey: { "MUST-NOT-REGENERATE" },
+      transitionRecorder: records
+    )
+    let pending = try await client.begin(
+      instanceId: testInstanceId, authorizationId: "11223344-5566-7788-99aa-bbccddeeff00",
+      proposedDeviceName: "Build Mac", proposedPlacement: "engineering/macos",
+      capability: nil, resuming: record
+    )
+    await #expect(throws: EnrollmentTransportError.retryable(.completion)) {
+      _ = try await pending.complete()
+    }
+    let captured = attempts.withLock { $0 }
+    #expect(captured.count == 2)
+    #expect(captured.first?.0 == captured.last?.0)
+    #expect(captured.first?.1 == captured.last?.1)
+
+    let object = try #require(JSONSerialization.jsonObject(with: record.canonicalPayload) as? [String: Any])
+    for mutation in ["authorizationId", "expiresAt", "requestBody", "unexpected", "phase"] {
+      var changed = object
+      switch mutation {
+      case "authorizationId": changed[mutation] = testClaimId
+      case "expiresAt": changed[mutation] = 1
+      case "requestBody": changed[mutation] = Data("{}".utf8).base64EncodedString()
+      case "unexpected": changed[mutation] = true
+      default: break
+      }
+      let corrupted = try PreauthorisedEnrollmentTransitionRecord(
+        phase: mutation == "phase" ? .approved : record.phase,
+        canonicalPayload: JSONSerialization.data(withJSONObject: changed, options: [.sortedKeys, .withoutEscapingSlashes])
+      )
+      await #expect(throws: EnrollmentTransportError.terminal) {
+        _ = try await client.begin(
+          instanceId: testInstanceId, authorizationId: "11223344-5566-7788-99aa-bbccddeeff00",
+          proposedDeviceName: "Build Mac", proposedPlacement: "engineering/macos",
+          capability: nil, resuming: corrupted
+        )
+      }
+    }
+    #expect(attempts.withLock { $0.count } == 2)
+  }
+
+}
+
+private actor BoundActiveTransport: EnrollmentHTTPTransport {
+  let status: Int
+  private var count = 0
+  init(status: Int) { self.status = status }
+  func claimCount() -> Int { count }
+  func preparePreauthorisedEnrollment(body _: Data, reconcile _: Bool) async throws -> EnrollmentHTTPResponse {
+    EnrollmentHTTPResponse(statusCode: 201, retryAfter: nil,
+      body: try vectorMessage("prepare-created-bound-active"))
+  }
+  func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
+    let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+    #expect(request["preAuthorization"] as? String == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 7, count: 32)))
+    #expect(request["endpointUpdateVariant"] as? String == BrewMDMAgentBuild.variant.rawValue)
+    var created = try PreauthorisedEnrollmentProtocolV2.decodeTransport(vectorMessage("claim-created"))
+    var projection = [String: Any]()
+    for key in ["authorizationUseId", "claimId", "challengeId", "deviceId", "keyId"] { projection[key] = created[key] }
+    for key in ["endpointUpdateVariant", "proposedDeviceName", "publicKey"] { projection[key] = request[key] }
+    var bytes = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
+    bytes.append(0)
+    bytes.append(try JSONSerialization.data(withJSONObject: projection, options: [.sortedKeys, .withoutEscapingSlashes]))
+    created["bodyDigest"] = digest(bytes)
+    count += 1
+    return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil,
+      body: try JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
+  }
+  func provePreapproval(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+  func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+  func completeEnrollment(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+}
+
+private final class CapturedTransitionRecorder: PreauthorisedEnrollmentTransitionRecording, Sendable {
+  private let record = Mutex<PreauthorisedEnrollmentTransitionRecord?>(nil)
+  func commit(_ value: PreauthorisedEnrollmentTransitionRecord) throws {
+    record.withLock { $0 = value }
+  }
+  func latest() -> PreauthorisedEnrollmentTransitionRecord? { record.withLock { $0 } }
+}
+
+private extension Mutex where Value == [(Data, String)] {
+  func valuesAppend(_ body: Data, _ key: String) { withLock { $0.append((body, key)) } }
+}

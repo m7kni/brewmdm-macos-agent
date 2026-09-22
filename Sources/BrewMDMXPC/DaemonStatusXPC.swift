@@ -10,6 +10,12 @@ public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
   case failedClosed = "failed-closed"
 }
 
+/// Public, non-secret provenance suitable for companion presentation.
+public enum BrewMDMEnrollmentApprovalSource: String, Equatable, Sendable {
+  case interactive
+  case organisationalAuthorisation = "organisational-authorisation"
+}
+
 public enum BrewMDMDaemonBlockingReason: String, Equatable, Sendable {
   case policyTrustUnavailable = "policy-trust-unavailable"
   case policyAuthorityChanged = "policy-authority-changed"
@@ -183,8 +189,12 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let installedVersions: [BrewMDMDaemonInstalledVersion]
   public let administratorContact: BrewMDMDaemonAdministratorContact?
   public let endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
+  public let enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
 
-  public init(state: BrewMDMDaemonStatusState) {
+  public init(
+    state: BrewMDMDaemonStatusState,
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
+  ) {
     precondition(state != .awaitingApproval && state != .enrolledNotConverging)
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -202,6 +212,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions = []
     administratorContact = nil
     endpointLogStream = .statusUnavailable
+    self.enrollmentApprovalSource = enrollmentApprovalSource
   }
 
   public static func enrolled(
@@ -213,7 +224,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable,
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
   ) throws -> Self {
     try status(
       state: .enrolled,
@@ -225,7 +237,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       operationHistory: operationHistory,
       installedVersions: installedVersions,
       administratorContact: administratorContact,
-      endpointLogStream: endpointLogStream
+      endpointLogStream: endpointLogStream,
+      enrollmentApprovalSource: enrollmentApprovalSource
     )
   }
 
@@ -255,7 +268,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory: [BrewMDMDaemonOperationSummary] = [],
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable,
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
   ) throws -> Self {
     guard state != .awaitingApproval,
       (state == .enrolledNotConverging) == (blockingReason != nil),
@@ -286,7 +300,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       operationHistory: operationHistory,
       installedVersions: installedVersions,
       administratorContact: administratorContact,
-      endpointLogStream: endpointLogStream
+      endpointLogStream: endpointLogStream,
+      enrollmentApprovalSource: enrollmentApprovalSource
     )
   }
 
@@ -353,6 +368,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions = []
     administratorContact = nil
     self.endpointLogStream = endpointLogStream
+    enrollmentApprovalSource = nil
   }
 
   private init(
@@ -366,7 +382,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     operationHistory: [BrewMDMDaemonOperationSummary],
     installedVersions: [BrewMDMDaemonInstalledVersion],
     administratorContact: BrewMDMDaemonAdministratorContact?,
-    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
+    endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus,
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
   ) {
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -384,6 +401,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     self.installedVersions = installedVersions
     self.administratorContact = administratorContact
     self.endpointLogStream = endpointLogStream
+    self.enrollmentApprovalSource = enrollmentApprovalSource
   }
 }
 
@@ -796,6 +814,14 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     ) as String?
     let blockingReason = rawBlockingReason.flatMap(BrewMDMDaemonBlockingReason.init(rawValue:))
     guard rawBlockingReason == nil || blockingReason != nil else { return nil }
+    let rawEnrollmentApprovalSource = coder.decodeObject(
+      of: NSString.self,
+      forKey: "enrollmentApprovalSource"
+    ) as String?
+    let enrollmentApprovalSource = rawEnrollmentApprovalSource.flatMap(
+      BrewMDMEnrollmentApprovalSource.init(rawValue:)
+    )
+    guard rawEnrollmentApprovalSource == nil || enrollmentApprovalSource != nil else { return nil }
     let decoded: BrewMDMDaemonStatusSnapshot
     if state == .awaitingApproval {
       guard
@@ -815,7 +841,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         activeOperation == nil,
         recentOperation == nil,
         operationHistory.isEmpty,
-        administratorContact == nil
+        administratorContact == nil,
+        enrollmentApprovalSource == nil
       else {
         return nil
       }
@@ -847,7 +874,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           operationHistory: operationHistory,
           installedVersions: installedVersions,
           administratorContact: administratorContact,
-          endpointLogStream: endpointLogStream
+          endpointLogStream: endpointLogStream,
+          enrollmentApprovalSource: enrollmentApprovalSource
         )
       else {
         return nil
@@ -865,6 +893,10 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     coder.encode(snapshot.blockingReason?.rawValue as NSString?, forKey: "blockingReason")
     coder.encode(snapshot.compliance.rawValue as NSString, forKey: "compliance")
     coder.encode(snapshot.complianceOutcome?.rawValue as NSString?, forKey: "complianceOutcome")
+    coder.encode(
+      snapshot.enrollmentApprovalSource?.rawValue as NSString?,
+      forKey: "enrollmentApprovalSource"
+    )
     coder.encode(snapshot.lastCheckInAt.map(NSNumber.init(value:)), forKey: "lastCheckInAt")
     Self.encodeOperation(snapshot.activeOperation, coder: coder, prefix: "activeOperation")
     Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")

@@ -90,6 +90,32 @@ struct DaemonStatusXPCTests {
         }
     }
 
+    @Test("organisational approval provenance round-trips without authority material")
+    func organisationalApprovalProvenanceRoundTrips() throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: nil,
+            compliance: .notEvaluated,
+            activeOperation: nil,
+            recentOperation: nil,
+            enrollmentApprovalSource: .organisationalAuthorisation
+        )
+        let data = try NSKeyedArchiver.archivedData(
+            withRootObject: BrewMDMDaemonStatusXPCReply(
+                requestIdentifier: UUID(),
+                snapshot: snapshot
+            ),
+            requiringSecureCoding: true
+        )
+        let decoded = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonStatusXPCReply.self,
+            from: data
+        )
+
+        #expect(decoded?.snapshot.enrollmentApprovalSource == .organisationalAuthorisation)
+        #expect(decoded?.snapshot.hasNoAuthorityMaterial == true)
+        #expect(!String(decoding: data, as: UTF8.self).contains("preAuthorization"))
+    }
+
     @Test("awaiting approval round-trips the supplied endpoint-log status")
     func awaitingApprovalEndpointLogStatusRoundTrips() throws {
         let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(

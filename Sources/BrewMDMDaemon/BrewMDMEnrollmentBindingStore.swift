@@ -16,6 +16,7 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
     package let expectedPolicyKeyEpoch: UInt64?
     package let platform: String
     package let homebrewPrefix: String
+    package let approvalProvenance: EnrollmentApprovalProvenance
 
     // The enrollment receipt fixes lower bounds, not perpetual equality. The
     // verified lifecycle and policy-trust state machines may advance their
@@ -30,7 +31,8 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
         deviceAuthorityVersion: UInt64,
         expectedPolicyKeyEpoch: UInt64?,
         platform: String,
-        homebrewPrefix: String
+        homebrewPrefix: String,
+        approvalProvenance: EnrollmentApprovalProvenance = .interactive
     ) throws {
         let platformPrefixIsValid = (try? EnrollmentPlatformPrefixBinding(
             platform: platform,
@@ -62,6 +64,7 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
         self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
         self.platform = platform
         self.homebrewPrefix = homebrewPrefix
+        self.approvalProvenance = approvalProvenance
     }
 
     package func validatedPlatformPrefix() throws -> EnrollmentPlatformPrefixBinding {
@@ -421,6 +424,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         let platformPrefix = try binding.validatedPlatformPrefix()
         try append(platformPrefix.platform, to: &body)
         try append(platformPrefix.homebrewPrefix, to: &body)
+        try append(Data([binding.approvalProvenance == .interactive ? 0 : 1]), to: &body)
         return body
     }
 
@@ -477,6 +481,17 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         ) else {
             throw BrewMDMEnrollmentBindingError.corrupt
         }
+        let approvalProvenance: EnrollmentApprovalProvenance
+        if index == body.count {
+            // Pre-provenance v4 records are ordinary interactive enrollments.
+            approvalProvenance = .interactive
+        } else {
+            switch try takeField(from: body, index: &index) {
+            case Data([0]): approvalProvenance = .interactive
+            case Data([1]): approvalProvenance = .organisationalAuthorisation
+            default: throw BrewMDMEnrollmentBindingError.corrupt
+            }
+        }
         guard index == body.count else { throw BrewMDMEnrollmentBindingError.corrupt }
         do {
             return try BrewMDMEnrollmentBinding(
@@ -488,7 +503,8 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 deviceAuthorityVersion: deviceAuthorityVersion,
                 expectedPolicyKeyEpoch: expectedPolicyKeyEpoch,
                 platform: platform,
-                homebrewPrefix: homebrewPrefix
+                homebrewPrefix: homebrewPrefix,
+                approvalProvenance: approvalProvenance
             )
         } catch {
             throw BrewMDMEnrollmentBindingError.corrupt

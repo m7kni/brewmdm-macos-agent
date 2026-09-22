@@ -259,11 +259,13 @@ public enum BrewMDMRootHelperDeviceIdentityOperation: String, Codable, Equatable
     case sign
     case prepareSign = "prepare-sign"
     case prepareVerify = "prepare-verify"
+    case prepareRelease = "prepare-release"
 }
 
 public enum BrewMDMPreauthorisedPrepareMode: String, Codable, Equatable, Sendable {
     case first
     case recover
+    case reconcile
 }
 
 public struct BrewMDMPreauthorisedPrepareRequest: Equatable, Sendable {
@@ -294,7 +296,7 @@ public struct BrewMDMPreauthorisedPrepareRequest: Equatable, Sendable {
               }),
               requestNonce.count == DeviceAuthenticationV2Limits.credentialBytes,
               (mode == .first && capability?.count == DeviceAuthenticationV2Limits.credentialBytes)
-                || (mode == .recover && capability == nil)
+                || (mode != .first && capability == nil)
         else {
             throw BrewMDMRootHelperDeviceIdentityClientError.invalidRequest
         }
@@ -404,6 +406,7 @@ public protocol BrewMDMRootHelperDeviceIdentityRequesting: Sendable {
         _ request: BrewMDMPreauthorisedPrepareRequest
     ) async throws -> BrewMDMPreauthorisedPrepareSigningResult
     func verifyPrepareResponse(_ response: Data) async throws -> Data
+    func releasePrepareBindingAfterTerminal() async throws
 }
 
 @objc public protocol BrewMDMRootHelperDeviceIdentityXPCProtocol {
@@ -423,6 +426,11 @@ public protocol BrewMDMRootHelperDeviceIdentityRequesting: Sendable {
     )
 
     func verifyPrepareResponse(
+        _ request: BrewMDMRootHelperDeviceIdentityXPCRequest,
+        reply: @escaping (BrewMDMRootHelperDeviceIdentityXPCReply) -> Void
+    )
+
+    func releasePrepareBindingAfterTerminal(
         _ request: BrewMDMRootHelperDeviceIdentityXPCRequest,
         reply: @escaping (BrewMDMRootHelperDeviceIdentityXPCReply) -> Void
     )
@@ -481,6 +489,15 @@ public final class BrewMDMRootHelperDeviceIdentityXPCRequest: NSObject, NSSecure
         message = nil
         prepareRequest = nil
         self.prepareResponse = prepareResponse
+    }
+
+    public init(releasePrepareBindingAfterTerminal requestIdentifier: UUID) {
+        self.requestIdentifier = requestIdentifier
+        operation = .prepareRelease
+        purpose = nil
+        message = nil
+        prepareRequest = nil
+        prepareResponse = nil
     }
 
     public required init?(coder: NSCoder) {
@@ -567,6 +584,15 @@ public final class BrewMDMRootHelperDeviceIdentityXPCRequest: NSObject, NSSecure
             message = nil
             prepareRequest = nil
             prepareResponse = response
+        case .prepareRelease:
+            guard !coder.containsValue(forKey: "purpose"),
+                  !coder.containsValue(forKey: "message"),
+                  !coder.containsValue(forKey: "prepare.response")
+            else { return nil }
+            purpose = nil
+            message = nil
+            prepareRequest = nil
+            prepareResponse = nil
         }
     }
 
@@ -763,7 +789,9 @@ public enum BrewMDMRootHelperDeviceIdentityReplyValidator {
               parsed["authorizationId"] as? String == request.authorizationId,
               parsed["endpointUpdateVariant"] as? String == request.endpointUpdateVariant,
               parsed["proposedDeviceName"] as? String == request.proposedDeviceName,
-              parsed["prepareMode"] as? String == request.mode.rawValue,
+              (request.mode == .reconcile
+                ? parsed["prepareMode"] == nil
+                : parsed["prepareMode"] as? String == request.mode.rawValue),
               parsed["requestNonce"] as? String
                 == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(request.requestNonce),
               parsed["prepareAttemptNonce"] as? String
@@ -809,6 +837,21 @@ public enum BrewMDMRootHelperDeviceIdentityReplyValidator {
             throw BrewMDMRootHelperDeviceIdentityClientError.invalidReply
         }
         return response
+    }
+
+    public static func validatePrepareRelease(
+        _ reply: BrewMDMRootHelperDeviceIdentityXPCReply,
+        for requestIdentifier: UUID
+    ) throws {
+        try validateCorrelationAndOutcome(reply, for: requestIdentifier)
+        guard reply.custodyIdentifier == nil,
+              reply.publicKeyX963 == nil,
+              reply.signatureP1363 == nil,
+              reply.signedFrames == nil,
+              reply.declaredEpochs == nil,
+              reply.prepareAttemptNonce == nil,
+              reply.verifiedPrepareResponse == nil
+        else { throw BrewMDMRootHelperDeviceIdentityClientError.invalidReply }
     }
 
     private static func validateCorrelationAndOutcome(

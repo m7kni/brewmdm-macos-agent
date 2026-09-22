@@ -363,6 +363,34 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("an existing binding retains preauthorised helper custody")
+    func existingBindingDoesNotReleasePreauthorisedHelper() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let preauthorised = BrewMDMEnrollmentConfiguration(
+            origin: try EnrollmentOrigin(URL(string: "https://brewmdm.uk")!),
+            proposedDeviceName: "Build Mac",
+            proposedPlacement: "engineering/macos",
+            instanceId: instanceID,
+            authorizationId: "22222222-2222-4222-8222-222222222222"
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(preauthorised),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x55)),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.beginCount == 0)
+        #expect(starter.releaseCount == 0)
+        #expect(await custodian.hasActiveSession())
+    }
+
     @Test("established session remains leased until policy bootstrap releases it")
     func reportingAcquisitionLeasesEstablishedSessionUntilRelease() async throws {
         let signingKey = SigningKeyFixture()
@@ -1388,9 +1416,11 @@ private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchec
     private let lock = NSLock()
     private var capabilities: [any BrewMDMPendingEnrollment]
     private var count = 0
+    private var releases = 0
 
     init(_ capabilities: [any BrewMDMPendingEnrollment]) { self.capabilities = capabilities }
     var beginCount: Int { lock.withLock { count } }
+    var releaseCount: Int { lock.withLock { releases } }
 
     func begin(
         configuration: BrewMDMEnrollmentConfiguration,
@@ -1401,6 +1431,10 @@ private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchec
             guard !capabilities.isEmpty else { throw EnrollmentTransportError.terminal }
             return capabilities.removeFirst()
         }
+    }
+
+    func releasePreauthorisedBindingAfterTerminal() async throws {
+        lock.withLock { releases += 1 }
     }
 }
 
@@ -1448,6 +1482,9 @@ private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @uncheck
 
     var preapprovalCount: Int { lock.withLock { preapprovals } }
     var completionCount: Int { lock.withLock { completionAttempts } }
+
+    func approvalPresentation() -> EnrollmentPresentation? { presentation }
+    func approvalProvenance() -> EnrollmentApprovalProvenance { .interactive }
 
     func provePreapproval() async throws {
         try lock.withLock {

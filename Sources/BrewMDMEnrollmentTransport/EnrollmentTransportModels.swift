@@ -1,5 +1,7 @@
+import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 
 public enum EnrollmentTransportCanonicalUUID {
@@ -89,6 +91,7 @@ public struct EnrollmentResult: Equatable, Sendable {
   public let platformPrefix: EnrollmentPlatformPrefixBinding
   public let credentialState: EnrollmentCredentialState
   public let sessionCredential: DeviceSessionCredential?
+  public let approvalProvenance: EnrollmentApprovalProvenance
 
   public init(
     receipt: EnrollmentReceipt,
@@ -96,6 +99,7 @@ public struct EnrollmentResult: Equatable, Sendable {
   ) {
     self.receipt = receipt
     self.platformPrefix = platformPrefix
+    approvalProvenance = .interactive
     credentialState = .notReissued
     sessionCredential = nil
   }
@@ -107,6 +111,7 @@ public struct EnrollmentResult: Equatable, Sendable {
   ) {
     self.receipt = receipt
     self.platformPrefix = platformPrefix
+    approvalProvenance = .interactive
     credentialState = .issued
     self.sessionCredential = sessionCredential
   }
@@ -115,18 +120,26 @@ public struct EnrollmentResult: Equatable, Sendable {
     receipt: EnrollmentReceipt,
     platformPrefix: EnrollmentPlatformPrefixBinding,
     credentialState: EnrollmentCredentialState,
-    sessionCredential: DeviceSessionCredential?
+    sessionCredential: DeviceSessionCredential?,
+    approvalProvenance: EnrollmentApprovalProvenance = .interactive
   ) {
     self.receipt = receipt
     self.platformPrefix = platformPrefix
     self.credentialState = credentialState
     self.sessionCredential = sessionCredential
+    self.approvalProvenance = approvalProvenance
   }
 
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.receipt == rhs.receipt && lhs.platformPrefix == rhs.platformPrefix
       && lhs.credentialState == rhs.credentialState
+      && lhs.approvalProvenance == rhs.approvalProvenance
   }
+}
+
+public enum EnrollmentApprovalProvenance: Equatable, Sendable {
+  case interactive
+  case organisationalAuthorisation
 }
 
 public enum EnrollmentRetryState: Equatable, Sendable, CustomStringConvertible,
@@ -235,6 +248,7 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
   let placement: String?
   let deviceAuthorityVersion: UInt64
   let expectedPolicyKeyEpoch: UInt64?
+  let approvalProvenance: EnrollmentApprovalProvenance
 
   init(
     instanceId: String,
@@ -244,7 +258,8 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
     deviceName: String,
     placement: String?,
     deviceAuthorityVersion: UInt64,
-    expectedPolicyKeyEpoch: UInt64?
+    expectedPolicyKeyEpoch: UInt64?,
+    approvalProvenance: EnrollmentApprovalProvenance = .interactive
   ) {
     self.instanceId = instanceId
     self.claimId = claimId
@@ -254,6 +269,7 @@ struct ExpectedEnrollmentReceipt: Equatable, Sendable {
     self.placement = placement
     self.deviceAuthorityVersion = deviceAuthorityVersion
     self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
+    self.approvalProvenance = approvalProvenance
   }
 }
 
@@ -379,6 +395,83 @@ enum EnrollmentApplicationModels {
     }
   }
 
+  static func decodePreauthorisedCreatedClaim(
+    _ value: [String: Any],
+    expectedPublicKey: String,
+    expectedDeviceName: String,
+    expectedPlacement: String?
+  ) throws -> EnrollmentTrustedClaim {
+    do {
+      guard value["messageType"] as? String == "preauthorized-claim-created" else {
+        throw EnrollmentTransportError.terminal
+      }
+      let instanceId = try uuid(value, "instanceId")
+      let claimId = try uuid(value, "claimId")
+      let authorizationUseId = try uuid(value, "authorizationUseId")
+      let challengeId = try uuid(value, "challengeId")
+      let deviceId = try uuid(value, "deviceId")
+      let keyId = try uuid(value, "keyId")
+      let bodyDigest = try text(
+        value, "bodyDigest",
+        maximumBytes: DeviceAuthenticationV2Limits.registeredRouteUtf8Bytes
+      )
+      let projection = try JSONSerialization.data(withJSONObject: [
+        "authorizationUseId": authorizationUseId,
+        "claimId": claimId,
+        "challengeId": challengeId,
+        "deviceId": deviceId,
+        "endpointUpdateVariant": BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue,
+        "keyId": keyId,
+        "proposedDeviceName": expectedDeviceName,
+        "publicKey": expectedPublicKey,
+      ], options: [.sortedKeys, .withoutEscapingSlashes])
+      var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
+      projected.append(0)
+      projected.append(projection)
+      guard bodyDigest == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+        Data(SHA256.hash(data: projected))
+      ) else {
+        throw EnrollmentTransportError.terminal
+      }
+      let claimSecret = try DeviceClaimSecret(bytes:
+        DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+          try text(value, "claimSecret", maximumBytes: 64),
+          expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+        ))
+      let envelope = DeviceAuthenticationSignedEnvelopeV2(
+        instanceId: instanceId,
+        proofKind: .enrollmentKeyPossession,
+        challenge: try text(value, "challenge", maximumBytes: 64),
+        challengeId: challengeId,
+        deviceId: deviceId,
+        keyId: keyId,
+        method: try text(value, "method", maximumBytes: 8),
+        registeredRoute: try text(value, "registeredRoute", maximumBytes: 128),
+        issuedAt: try integer(value, "issuedAt"),
+        expiresAt: try integer(value, "challengeExpiresAt"),
+        bodyDigest: bodyDigest
+      )
+      _ = try DeviceAuthenticationProtocolV2.buildSignedBytes(envelope)
+      return EnrollmentTrustedClaim(
+        claimId: claimId,
+        instanceId: instanceId,
+        claimSecret: claimSecret,
+        deviceId: deviceId,
+        keyId: keyId,
+        publicKey: expectedPublicKey,
+        deviceName: expectedDeviceName,
+        placement: expectedPlacement,
+        expiresAt: try integer(value, "expiresAt"),
+        preapprovalEnvelope: envelope,
+        approvalProvenance: .organisationalAuthorisation
+      )
+    } catch let error as EnrollmentTransportError {
+      throw error
+    } catch {
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
   static func decodeCompletion(
     _ data: Data,
     expected: ExpectedEnrollmentReceipt,
@@ -474,7 +567,8 @@ enum EnrollmentApplicationModels {
         enrolledAt: enrolledAt.text
       ), platformPrefix: platformPrefix,
         credentialState: state == "issued" ? .issued : .notReissued,
-        sessionCredential: sessionCredential)
+        sessionCredential: sessionCredential,
+        approvalProvenance: expected.approvalProvenance)
     } catch let error as EnrollmentTransportError {
       throw error
     } catch {

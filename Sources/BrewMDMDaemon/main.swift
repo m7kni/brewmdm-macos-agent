@@ -239,10 +239,15 @@ endpointLogger.record(.init(
   enrollmentOrigin: .managedConfiguration,
   keyProvider: .rootHelper
 ))
+let preauthorisedTransitionJournal = DarwinBrewMDMPreauthorisedTransitionJournal()
 let custodian = BrewMDMEnrollmentCustodian(
   configurationReader: configurationReader,
   keyProvider: deviceIdentityKeyProvider,
-  enrollmentStarter: ProductionBrewMDMEnrollmentStarter(),
+  enrollmentStarter: ProductionBrewMDMEnrollmentStarter(
+    transitionRecorder: preauthorisedTransitionJournal
+  ),
+  preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(),
+  transitionJournal: preauthorisedTransitionJournal,
   bindingStore: bindingStore,
   sessionMinter: ProductionBrewMDMDeviceSessionMinter(),
   statusUpdater: statusStore,

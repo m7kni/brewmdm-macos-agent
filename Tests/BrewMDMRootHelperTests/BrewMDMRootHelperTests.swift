@@ -11,6 +11,32 @@ import BrewMDMProtocol
 
 @Suite("root helper authority boundary")
 struct BrewMDMRootHelperTests {
+    @Test("only the test package carries the stage enrollment-response root")
+    func packagedEnrollmentResponseRootsAreVariantIsolated() throws {
+        #expect(BrewMDMPackagedEnrollmentResponseSigningRoots.production.isEmpty)
+        let source = try String(contentsOf: URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "Sources/BrewMDMRootHelper/PackagedEnrollmentResponseSigningRoots.swift"),
+            encoding: .utf8)
+        #expect(source.contains("#if " + "BREWMDM_BUILD_" + "VARIANT_TEST"))
+        #expect(source.contains("epoch: 1"))
+        #expect(source.contains("eligibility: \"test-only\""))
+        let encoded =
+            "BMb3NFDW8w9t9K9GROxOwcHNmSHx3JiZAkjMS-rFEePWSlxQzQO2XNZjBTeci2kWasXeeanlPUfVZUiVvZOz6Ao"
+        #expect(source.contains(encoded))
+        let publicKey = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+            encoded,
+            expectedByteCount: DeviceAuthenticationV2Limits.publicKeyBytes
+        )
+        #expect(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                Data(SHA256.hash(data: publicKey))
+            ) == "I6Vj8FPXbE8g2O2gOblhJ_v7yz5b6GDgbuorQly_No8"
+        )
+    }
+
     @Test("helper launch requires root, its fixed signing identifier, and a Team ID")
     func launchConfigurationFailsClosed() throws {
         let signed = SigningInfoFixture(.init(teamIdentifier: "ABCDE12345", bundleIdentifier: BrewMDMExecutableContract.rootHelperBundleIdentifier))
@@ -620,6 +646,42 @@ struct BrewMDMPreauthorisedPrepareSigningTests {
         #expect(parsed["preAuthorization"] == nil)
     }
 
+    @Test("reconciliation reuses the durable binding and emits the dedicated signed route")
+    func reconciliationUsesExistingBinding() throws {
+        let fixture = try PrepareBindingDirectoryFixture()
+        let custody = DeviceIdentitySigningCustodyFixture()
+        let signer = BrewMDMPreauthorisedPrepareSigner(
+            custody: custody,
+            bindingStore: fixture.store(),
+            epochProvider: StaticPrepareEpochProvider([7, 3])
+        )
+        let first = try signer.sign(prepareRequest(requestNonceByte: 0x21))
+        let reconcile = try signer.sign(BrewMDMPreauthorisedPrepareRequest(
+            mode: .reconcile,
+            instanceId: "11111111-1111-4111-8111-111111111111",
+            authorizationId: "22222222-2222-4222-8222-222222222222",
+            endpointUpdateVariant: "test",
+            proposedDeviceName: "Build Mac",
+            requestNonce: Data(repeating: 0x23, count: 32),
+            capability: nil
+        ))
+        let parsed = try PreauthorisedEnrollmentProtocolV2.parseRequestSignedBytes(
+            reconcile.signedFrames
+        )
+
+        #expect(reconcile.prepareAttemptNonce == first.prepareAttemptNonce)
+        #expect(parsed["messageType"] as? String == "preauthorized-reconciliation-request")
+        #expect(parsed["prepareMode"] == nil)
+        #expect(parsed["preAuthorization"] == nil)
+        let publicKey = try P256.Signing.PublicKey(
+            x963Representation: reconcile.publicKeyX963
+        )
+        let signature = try P256.Signing.ECDSASignature(
+            rawRepresentation: reconcile.signatureP1363
+        )
+        #expect(publicKey.isValidSignature(signature, for: reconcile.signedFrames))
+    }
+
     @Test("recover cannot create a binding and a changed coordinate cannot replace one")
     func recoveryRequiresExactExistingBinding() throws {
         let fixture = try PrepareBindingDirectoryFixture()
@@ -913,6 +975,47 @@ struct BrewMDMEnrollmentResponseTrustTests {
         }
     }
 
+    @Test("verified terminal response retains helper custody until durable terminal release")
+    func verifiedTerminalResponseAwaitsDurableRelease() throws {
+        let trustFixture = try EnrollmentResponseTrustDirectoryFixture()
+        let serverKey = P256.Signing.PrivateKey()
+        let trust = trustFixture.store(roots: [root(epoch: 7, key: serverKey)])
+        let bindingFixture = try PrepareBindingDirectoryFixture()
+        let bindingStore = bindingFixture.store()
+        let custody = DeviceIdentitySigningCustodyFixture()
+        let outstanding = BrewMDMPreauthorisedOutstandingResponse()
+        let request = try prepareRequest(nonce: 0x41)
+        let signed = try BrewMDMPreauthorisedPrepareSigner(
+            custody: custody,
+            bindingStore: bindingStore,
+            epochProvider: trust,
+            outstandingResponse: outstanding
+        ).sign(request)
+        #expect(FileManager.default.fileExists(atPath: bindingFixture.binding.path))
+        let expectation = try BrewMDMPreauthorisedResponseExpectation(
+            request: request,
+            publicKeyX963: signed.publicKeyX963,
+            prepareAttemptNonce: signed.prepareAttemptNonce,
+            declaredEpochs: signed.declaredEpochs
+        )
+        let verifier = BrewMDMPreauthorisedResponseVerifier(
+            trust: trust,
+            outstanding: outstanding,
+            bindingStore: bindingStore
+        )
+
+        _ = try verifier.verify(response(
+            epoch: 7,
+            serverKey: serverKey,
+            expectation: expectation,
+            disposition: "revoked"
+        ))
+
+        #expect(FileManager.default.fileExists(atPath: bindingFixture.binding.path))
+        try verifier.releaseAfterDurableTerminal()
+        #expect(!FileManager.default.fileExists(atPath: bindingFixture.binding.path))
+    }
+
     private func root(
         epoch: UInt64,
         eligibility: String = "production",
@@ -962,7 +1065,8 @@ struct BrewMDMEnrollmentResponseTrustTests {
     private func response(
         epoch: UInt64,
         serverKey: P256.Signing.PrivateKey,
-        expectation: BrewMDMPreauthorisedResponseExpectation
+        expectation: BrewMDMPreauthorisedResponseExpectation,
+        disposition: String = "terminal-consumed"
     ) throws -> Data {
         let publicKey = expectation.publicKeyX963
         var value: [String: Any] = [
@@ -985,7 +1089,7 @@ struct BrewMDMEnrollmentResponseTrustTests {
             "publicKey": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKey),
             "requestMode": expectation.mode.rawValue,
             "prepareOutcome": "binding-committed",
-            "disposition": "terminal-consumed",
+            "disposition": disposition,
             "signingKeyEpoch": NSNumber(value: epoch),
             "serverSignature": try normalizedSignature(
                 serverKey,

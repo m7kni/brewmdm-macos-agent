@@ -181,6 +181,28 @@ public final class BrewMDMRootHelperDeviceIdentityClient:
         }
     }
 
+    public func releasePrepareBindingAfterTerminal() async throws {
+        let requestIdentifier = UUID()
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
+            releasePrepareBindingAfterTerminal: requestIdentifier
+        )
+        return try await perform(request: request) { proxy, resolver in
+            proxy.releasePrepareBindingAfterTerminal(request) { reply in
+                do {
+                    try BrewMDMRootHelperDeviceIdentityReplyValidator.validatePrepareRelease(
+                        reply,
+                        for: requestIdentifier
+                    )
+                    resolver.resume(.success(()))
+                } catch let error as BrewMDMRootHelperDeviceIdentityClientError {
+                    resolver.resume(.failure(error))
+                } catch {
+                    resolver.resume(.failure(.connectionUnavailable))
+                }
+            }
+        }
+    }
+
     private func perform<Value: Sendable>(
         request _: BrewMDMRootHelperDeviceIdentityXPCRequest,
         invoke: @escaping @Sendable (

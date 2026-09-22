@@ -9,6 +9,9 @@ import BrewMDMXPC
 import CryptoKit
 import Foundation
 
+// The custodian deliberately keeps its single authority state machine in one source file.
+// swiftlint:disable file_length
+
 package protocol BrewMDMDaemonStatusUpdating: Sendable {
     func update(_ snapshot: BrewMDMDaemonStatusSnapshot)
 }
@@ -67,7 +70,9 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                     operationHistory: self.snapshot.operationHistory,
                     installedVersions: self.snapshot.installedVersions,
                     administratorContact: self.snapshot.administratorContact,
-                    endpointLogStream: self.snapshot.endpointLogStream
+                    endpointLogStream: self.snapshot.endpointLogStream,
+                    enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                        ?? self.snapshot.enrollmentApprovalSource
                   )
             else {
                 self.snapshot = snapshot
@@ -90,7 +95,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                endpointLogStream: snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
             )
         }
     }
@@ -111,7 +117,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                endpointLogStream: snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
             )
         }
     }
@@ -132,7 +139,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                endpointLogStream: snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
             )
         }
     }
@@ -150,7 +158,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 operationHistory: snapshot.operationHistory,
                 installedVersions: versions,
                 administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream
+                endpointLogStream: snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
             )
         }
     }
@@ -172,7 +181,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 administratorContact: contact.map {
                     BrewMDMDaemonAdministratorContact(email: $0.email)
                 },
-                endpointLogStream: snapshot.endpointLogStream
+                endpointLogStream: snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
             )
         }
     }
@@ -269,7 +279,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
             operationHistory: snapshot.operationHistory,
             installedVersions: snapshot.installedVersions,
             administratorContact: snapshot.administratorContact,
-            endpointLogStream: endpointLogStream
+            endpointLogStream: endpointLogStream,
+            enrollmentApprovalSource: snapshot.enrollmentApprovalSource
         )
     }
 
@@ -290,7 +301,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 operationHistory: operations.history.filter(\.state.isTerminal),
                 installedVersions: stored.installedVersions,
                 administratorContact: stored.administratorContact,
-                endpointLogStream: stored.endpointLogStream
+                endpointLogStream: stored.endpointLogStream,
+                enrollmentApprovalSource: stored.enrollmentApprovalSource
               )
         else {
             return stored
@@ -433,7 +445,14 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
               let targetKind = HomebrewPackageKindV1(rawValue: entry.targetKind),
               let state = BrewMDMDaemonOperationState(rawValue: entry.state)
         else { return nil }
-        return try? BrewMDMDaemonOperationSummary(presentationID: entry.presentationID, operation: operation, targetKind: targetKind, targetIdentity: entry.targetIdentity, state: state, finishedAt: entry.finishedAt)
+        return try? BrewMDMDaemonOperationSummary(
+            presentationID: entry.presentationID,
+            operation: operation,
+            targetKind: targetKind,
+            targetIdentity: entry.targetIdentity,
+            state: state,
+            finishedAt: entry.finishedAt
+        )
     }
 
     private static func operationState(
@@ -462,6 +481,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let configurationReader: any BrewMDMEnrollmentConfigurationReading
     private let keyProvider: any DeviceIdentityKeyProvider
     private let enrollmentStarter: any BrewMDMEnrollmentStarting
+    private let preauthorisationConsumer: any BrewMDMPreauthorisationConsuming
+    private let transitionJournal: DarwinBrewMDMPreauthorisedTransitionJournal?
     private let bindingStore: any BrewMDMEnrollmentBindingStoring
     private let sessionMinter: any BrewMDMDeviceSessionMinting
     private let statusUpdater: any BrewMDMDaemonStatusUpdating
@@ -479,6 +500,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
+    private let lifecycleBoundary: @Sendable (String) throws -> Void
+
     /// When the cached session was last handed to a consumer, which is also the
     /// last time the server's idle timer for it was touched -- a consumer that
     /// takes the credential is about to make a request with it.
@@ -492,6 +515,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         configurationReader: any BrewMDMEnrollmentConfigurationReading,
         keyProvider: any DeviceIdentityKeyProvider,
         enrollmentStarter: any BrewMDMEnrollmentStarting,
+        preauthorisationConsumer: any BrewMDMPreauthorisationConsuming =
+            BrewMDMAbsentPreauthorisationConsumer(),
+        transitionJournal: DarwinBrewMDMPreauthorisedTransitionJournal? = nil,
         bindingStore: any BrewMDMEnrollmentBindingStoring,
         sessionMinter: any BrewMDMDeviceSessionMinting,
         statusUpdater: any BrewMDMDaemonStatusUpdating,
@@ -499,6 +525,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
         },
+        lifecycleBoundary: @escaping @Sendable (String) throws -> Void = { _ in },
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970.rounded(.down))
         }
@@ -506,12 +533,15 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.configurationReader = configurationReader
         self.keyProvider = keyProvider
         self.enrollmentStarter = enrollmentStarter
+        self.preauthorisationConsumer = preauthorisationConsumer
+        self.transitionJournal = transitionJournal
         self.bindingStore = bindingStore
         self.sessionMinter = sessionMinter
         self.statusUpdater = statusUpdater
         self.logger = logger
         self.sleep = sleep
         self.now = now
+        self.lifecycleBoundary = lifecycleBoundary
     }
 
     package func establishSession() async throws {
@@ -534,7 +564,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 throw BrewMDMEnrollmentCustodyError.keyUnavailable
             }
             let fingerprint = try await Self.fingerprint(signingKey)
-
+            let preAuthorization = try preauthorisationConsumer.consume()
+            let durableTransition = try transitionJournal?.read()
+            var resumeWithInteractiveFallback = false
             do {
                 let binding = try bindingStore.read(
                     verifyingWith: try await signingKey.publicKeyX963()
@@ -545,25 +577,58 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 else {
                     throw BrewMDMEnrollmentCustodyError.bindingConflict
                 }
+                if durableTransition?.phase == .enrolled {
+                    if let preAuthorization {
+                        try preauthorisationConsumer.remove(preAuthorization)
+                    }
+                    try transitionJournal?.removeAfterTerminal()
+                }
                 activeSession = try await mintSession(
                     binding: binding,
                     signingKey: signingKey
                 )
                 runState = .established
-                statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+                statusUpdater.update(BrewMDMDaemonStatusSnapshot(
+                    state: .enrolled,
+                    enrollmentApprovalSource: Self.statusApprovalSource(
+                        binding.approvalProvenance
+                    )
+                ))
                 logger.record(.init(component: .daemon, event: .sessionEstablished))
                 return
             } catch BrewMDMEnrollmentBindingError.absent {
                 // The daemon owns a new memory-only interactive claim below.
+                if durableTransition == nil,
+                   preAuthorization == nil,
+                   configuration.instanceId != nil,
+                   configuration.authorizationId != nil
+                {
+                    do {
+                        try await enrollmentStarter.releasePreauthorisedBindingAfterTerminal()
+                        resumeWithInteractiveFallback = true
+                    } catch BrewMDMRootHelperDeviceIdentityClientError.custodyUnavailable {
+                        // No authenticated zero-use cleanup acknowledgement exists.
+                        // Recovery below must keep the helper coordinate blocking.
+                    }
+                }
             }
 
-            try await enroll(
+            let approvalProvenance = try await enroll(
                 configuration: configuration,
                 signingKey: signingKey,
-                fingerprint: fingerprint
+                fingerprint: fingerprint,
+                preAuthorization: durableTransition == nil
+                    || durableTransition?.phase == .bindingMayHaveDispatched
+                    ? preAuthorization
+                    : nil,
+                retainedPreAuthorization: preAuthorization,
+                startInteractive: resumeWithInteractiveFallback
             )
             runState = .established
-            statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+            statusUpdater.update(BrewMDMDaemonStatusSnapshot(
+                state: .enrolled,
+                enrollmentApprovalSource: Self.statusApprovalSource(approvalProvenance)
+            ))
             logger.record(.init(component: .daemon, event: .sessionEstablished))
         } catch is CancellationError {
             runState = .idle
@@ -764,22 +829,61 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
+    // The loop keeps one pending capability alive across every bounded retry.
+    // swiftlint:disable:next function_body_length
     private func enroll(
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey,
-        fingerprint: Data
-    ) async throws {
+        fingerprint: Data,
+        preAuthorization initialPreAuthorization: Data?,
+        retainedPreAuthorization: Data?,
+        startInteractive: Bool = false
+    ) async throws -> EnrollmentApprovalProvenance {
         var hasPresentedLocator = false
+        var preAuthorization = initialPreAuthorization
+        var useInteractiveFallback = startInteractive
         while true {
             try Task.checkCancellation()
-            let pending: any BrewMDMPendingEnrollment
+            var pending: any BrewMDMPendingEnrollment
             do {
-                pending = try await enrollmentStarter.begin(
+                if useInteractiveFallback {
+                    pending = try await enrollmentStarter.beginInteractive(
+                        configuration: configuration,
+                        signingKey: signingKey
+                    )
+                    useInteractiveFallback = false
+                } else {
+                    pending = try await enrollmentStarter.begin(
+                        configuration: configuration,
+                        signingKey: signingKey,
+                        preAuthorization: preAuthorization,
+                        resuming: try transitionJournal?.read()
+                    )
+                }
+                if let retainedPreAuthorization {
+                    try preauthorisationConsumer.remove(retainedPreAuthorization)
+                }
+                preAuthorization = nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch PreauthorisedEnrollmentError.refused {
+                try lifecycleBoundary("terminal-durable")
+                if let retainedPreAuthorization {
+                    try lifecycleBoundary("before-capability-removal")
+                    try preauthorisationConsumer.remove(retainedPreAuthorization)
+                    try lifecycleBoundary("after-capability-removal")
+                }
+                try lifecycleBoundary("before-journal-removal")
+                try transitionJournal?.removeAfterTerminal()
+                try lifecycleBoundary("after-journal-removal")
+                try lifecycleBoundary("before-helper-release")
+                try await enrollmentStarter.releasePreauthorisedBindingAfterTerminal()
+                try lifecycleBoundary("after-helper-release")
+                pending = try await enrollmentStarter.beginInteractive(
                     configuration: configuration,
                     signingKey: signingKey
                 )
-            } catch is CancellationError {
-                throw CancellationError()
+                preAuthorization = nil
             } catch {
                 logger.record(.init(
                     component: .daemon,
@@ -790,14 +894,21 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 continue
             }
 
-            statusUpdater.update(try BrewMDMDaemonStatusSnapshot.awaitingApproval(
-                verificationURI: pending.presentation.verificationURI.absoluteString,
-                locatorCode: pending.presentation.locatorCode,
-                expiresAt: pending.presentation.expiresAt,
-                locatorRotated: hasPresentedLocator
-            ))
-            logger.record(.init(component: .daemon, event: .enrollmentChallengePresented))
-            hasPresentedLocator = true
+            if let presentation = pending.approvalPresentation() {
+                statusUpdater.update(try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+                    verificationURI: presentation.verificationURI.absoluteString,
+                    locatorCode: presentation.locatorCode,
+                    expiresAt: presentation.expiresAt,
+                    locatorRotated: hasPresentedLocator
+                ))
+                logger.record(.init(component: .daemon, event: .enrollmentChallengePresented))
+                hasPresentedLocator = true
+            } else {
+                statusUpdater.update(BrewMDMDaemonStatusSnapshot(
+                    state: .starting,
+                    enrollmentApprovalSource: .organisationalAuthorisation
+                ))
+            }
 
             guard try await provePreapproval(pending) else {
                 try await pollDelay()
@@ -856,9 +967,15 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
                     expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
                     platform: result.platformPrefix.platform,
-                    homebrewPrefix: result.platformPrefix.homebrewPrefix
+                    homebrewPrefix: result.platformPrefix.homebrewPrefix,
+                    approvalProvenance: result.approvalProvenance
                 )
+                try lifecycleBoundary("before-binding")
                 try await persistBinding(binding, signingKey: signingKey)
+                try lifecycleBoundary("after-binding")
+                if result.approvalProvenance == .organisationalAuthorisation {
+                    try transitionJournal?.removeAfterTerminal()
+                }
                 if let session = result.sessionCredential {
                     activeSession = session
                 } else {
@@ -868,8 +985,17 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                         signingKey: signingKey
                     )
                 }
-                return
+                return result.approvalProvenance
             }
+        }
+    }
+
+    private static func statusApprovalSource(
+        _ provenance: EnrollmentApprovalProvenance
+    ) -> BrewMDMEnrollmentApprovalSource {
+        switch provenance {
+        case .interactive: .interactive
+        case .organisationalAuthorisation: .organisationalAuthorisation
         }
     }
 

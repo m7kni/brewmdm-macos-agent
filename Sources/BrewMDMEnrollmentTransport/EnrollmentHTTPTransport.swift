@@ -2,6 +2,11 @@ import BrewMDMDeviceIdentity
 import Foundation
 
 protocol EnrollmentHTTPTransport: Sendable {
+  func preparePreauthorisedEnrollment(
+    body: Data,
+    reconcile: Bool
+  ) async throws -> EnrollmentHTTPResponse
+
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse
 
   func provePreapproval(
@@ -24,16 +29,19 @@ protocol EnrollmentHTTPTransport: Sendable {
   ) async throws -> EnrollmentHTTPResponse
 }
 
+extension EnrollmentHTTPTransport {
+  func preparePreauthorisedEnrollment(
+    body _: Data,
+    reconcile _: Bool
+  ) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+}
+
 struct EnrollmentHTTPResponse: Equatable, Sendable {
   let statusCode: Int
   let retryAfter: String?
   let body: Data
-
-  init(statusCode: Int, retryAfter: String?, body: Data) {
-    self.statusCode = statusCode
-    self.retryAfter = retryAfter
-    self.body = body
-  }
 }
 
 enum EnrollmentHTTPTransportError: Error, Equatable, Sendable,
