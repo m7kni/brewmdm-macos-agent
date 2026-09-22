@@ -1,11 +1,11 @@
 ---
 id: BMA-0065
 title: Accept pre-authorised enrolment
-status: Parked
+status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-21 23:39'
+updated_date: '2026-09-22 00:20'
 labels:
   - enrollment
   - security
@@ -127,6 +127,8 @@ Wave136 decision XX, Rob 2026-09-21. Endpoint implementation remains 4/4. First 
 Wave136 E-audit artifact codex/wave136-e-audit.md SHA-256 9226e12d4b69fdbe5bb5091ac8f714c671a1a6c59032f63089e19452cf026c9a returned CORRECTION-JUSTIFIED on unchanged candidate 08df7fda86a96a8f44b0fc561ab2f66e444074a3ab449655bc918fc3a7402dd6. Root authorised the conditional fifth and final implementation attempt. Concrete construction failures: startup reads only journal phase and ignores persisted exact replay/binding payload; capability remove retains a final fstatat-to-unlinkat replacement race; subprocess coverage stops at journal replacement instead of lifecycle boundaries. E-final was limited to phase-aware exact replay/binding reconstruction, same-object conditional removal, and discriminating subprocess cases. No wire/server/Owner/trust-root/pin change and no sixth attempt.
 
 Wave136 final disposition, 2026-09-22: PARK after conditional endpoint attempt 5/5. The preserved 31-path candidate at /private/tmp/brewmdm-wave136-e has complete binary diff SHA-256 c7eec488a329b98298cd94ac1de610fdbc862447ed4b10e4f6088e9e1b5f9bfe; Package.resolved remains 0eb8892a67c016bae4398b2c0e1df628afd95fb98c2764cd5f1c677408fa13a9. The injected last-unlink-boundary discriminator proved the pathname race: remove returned success and deleted a different valid replacement while the saved original bytes remained intact. Exact replay after crash and lifecycle subprocess proof also remain open. Full just check exited 1 before release, variant and package legs. No source was accepted, committed, pushed or released; no test endpoint release was dispatched. Result artifact codex/wave136-e-final-result.md SHA-256 a6368517d14279e4071fee6d20c6656f60d45003cd3dacd04522d8425553fef4. Resume requires an established identity-conditioned Darwin removal primitive or separately authorised custody/namespace design, then fresh implementation authority; no sixth wave136 attempt is authorised.
+
+Wave137 launch, Rob decisions YY-HHH, 2026-09-22: commissioned under goal revision 1, SHA-256 63062bb39548edacfc9b054ac739c3ad3f9d0f8d292505dbc18e33b0268a7f16. Relevant frozen decisions, lane route, attempt cap, test release slot and no-production boundary apply exactly as goal section 1.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

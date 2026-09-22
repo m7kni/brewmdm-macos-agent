@@ -1,10 +1,11 @@
 ---
 id: BMA-0083
 title: Raise the supported macOS floor to 27 across agent-core and the macOS agent
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-09-21 16:15'
-updated_date: '2026-09-21 16:15'
+updated_date: '2026-09-22 00:20'
 labels:
   - platform
 dependencies: []
@@ -37,4 +38,6 @@ macOS 27 is the BrewMDM product floor. The shared Swift core and macOS agent sti
 
 <!-- SECTION:NOTES:BEGIN -->
 Decision MM (Rob, 2026-09-21): macOS 27 is the product floor. This pin-chain task is not commissioned for implementation in wave134.
+
+Wave137 launch, Rob decisions YY-HHH, 2026-09-22: commissioned under goal revision 1, SHA-256 63062bb39548edacfc9b054ac739c3ad3f9d0f8d292505dbc18e33b0268a7f16. Relevant frozen decisions, lane route, attempt cap, test release slot and no-production boundary apply exactly as goal section 1.
 <!-- SECTION:NOTES:END -->
