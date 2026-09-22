@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 11:34'
+updated_date: '2026-09-22 16:16'
 labels:
   - enrollment
   - security
@@ -135,6 +135,14 @@ Wave137 source result, 2026-09-22: Astra/high attempt 1 produced a preserved 33-
 Wave137 accepted-source and live disposition, 2026-09-22: correctness ACCEPT and SECURITY ALLOW covered final candidate 6294eb942c17b1cb823734109860b4462834725fb35811c9dd9b83e4d7fccbd2. Source landed as 08487aa (lifecycle), 2a6e6c4 (exact fixture binding) and 747b522 (lint-preserving test relocation); CodeRabbit ended with zero findings and exact-head CI 35680700768 passed all required jobs. The accepted implementation and its exact replay, receipt-only binding reconstruction, public-only provenance, custody/residue and subprocess crash tests prove AC5 and the repository gate. R1 run 35686114886 produced notarised/stapled package SHA-256 c18573d9ae4fc8e04dd26845a2dc0022800013d29e506405363471a7ee1115c3, but live macos26 installation stopped before enrolment at command-path-shim-reconciliation: preserved /private/var/db/brewmdm was brewmdm:brewmdm 0700 while the new custody contract requires root:brewmdm 0770. Both unused one-use authorisations were revoked, the exact snapshot was restored, and receipt, profiles, v4 binding, four services, Homebrew ownership, Peekaboo socket and enrolled doctor state matched pre-state. AC1-AC4 remain unchecked because no live pre-authorised enrolment or residue proof ran. Resume only after a reviewed package-path parent-directory migration and a newly declared notarised release slot; do not mutate custody manually.
 
 Wave138 EP final disposition, 2026-09-22. Goal revision 1, SHA-256 6a68b162076eb5b91ba9a26104fea478ae53323cdf146e66de160e9ff1f7196a. X0 proved the macos27 R2 regression was the preserved service-owned 0700 parent failing transition-journal custody before any absent record open; macos27 remained User Approved MDM but doctor 4/6. Design revision 1760c7c29a996a60857f39e268a4ad49fe5038a6a14f35ba8a9266998835544b received SECURITY ALLOW. The fourth and final EP attempt produced 46-path candidate c361fe2890d12324ca607dfd403813d41ae95a2888c99f4e8df8d63d40f5e86d and passed 78 focused plus 143 regression tests and lightweight checks, but independent RE and SE both BLOCKED. SE found compensation is skipped after ownership transfer but before 0770 publication, and consumer quiescence occurs outside the lifecycle operation lock, permitting a two-installer race. RE also found the 0.3.51/0.3.55 fixtures are not provenance-bound and no present-capability legacy-parent discriminator test exists. Attempt cap 4/4 is exhausted. No endpoint code landed, no R3 package was created, and neither macos27 recovery nor macos26 L-C ran. Resume requires explicit new implementation authority covering all four findings, followed by fresh RE ACCEPT, SE ALLOW, CodeRabbit, full gate and exact-head CI before any release.
+
+Wave139 PPP (Rob, 2026-09-22): settle the endpoint custody design fork before implementation. EPD chooses between Option A, where an enrolled endpoint with no capability never enters pre-authorisation custody, and Option B, the repaired in-place migration. Independent SECURITY ALLOW is required before EP. EP receives two new Astra/high attempts; prior 4/4 history remains consumed.
+
+Wave139 QQQ (Rob, 2026-09-22): zero-touch L-C runs as a fresh install on one disposable macOS 27 Tart VM. Use R3 if EP lands, otherwise notarised R2 0.3.57-wave137.4e92d73-test after LC0. Prove valid zero-touch placement plus exhausted, expired and revoked refusals and generic interactive fallback, then retire server-side and destroy the clone.
+
+Wave139 TTT (Rob, 2026-09-22): every UTM package install, profile removal or enrolment change requires an immediately preceding same-wave snapshot. Add persistent fixture brewmdm-lab-fixture-27-0351 from the never-booted golden image, with random serial/MAC before first boot, exact 0.3.51 package hash verification, stage MDM and agent enrolment, and stopped persistence. Upgrade clones are single-instance, keep identity only when explicitly requested, and are destroyed at close.
+
+Wave139 UUU (Rob, 2026-09-22): if EP parks or R3 fails L-27, macos27 may be reset fresh only after a same-wave snapshot. Retire the old enrolment through BMC-0118.02 and read it back server-side. Record this as a reset, never a restore. This authority is macos27-only.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
