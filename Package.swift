@@ -27,7 +27,7 @@ let endpointUpdateDependencies: [Target.Dependency] = [
 let package = Package(
     name: "BrewMDMMacOSAgent",
     platforms: [
-        .macOS("26.0"),
+        .macOS("27.0"),
     ],
     products: [
         .library(name: "BrewMDMInventoryCollector", targets: ["BrewMDMInventoryCollector"]),
@@ -56,7 +56,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "v0.1.9"
+            revision: "v0.1.10"
         ),
     ] as [Package.Dependency],
     targets: [

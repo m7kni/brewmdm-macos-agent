@@ -29,6 +29,12 @@ fi
 
 revision='6155a6dd3406dcb3832d2cc98d22af4968bdf074'
 url='https://github.com/brewmdm/protocol.git'
+core_revision='eef5ace62a0368fc5972451cffca79aa38cd6c63'
+core_tag='v0.1.10'
+core_url='https://github.com/m7kni/brewmdm-agent-core.git'
+
+count=$(grep -Fxc '        .macOS("27.0"),' "$manifest" || true)
+test "$count" -eq 1 || fail "expected exactly one '.macOS(\"27.0\")' platform floor in $manifest, found $count"
 
 count=$(grep -Fxc "let protocolRevision = \"$revision\"" "$manifest" || true)
 test "$count" -eq 1 || fail "expected exactly one line 'let protocolRevision = \"$revision\"' in $manifest, found $count"
@@ -52,6 +58,12 @@ test "$count" -eq 23 || fail "expected exactly 23 occurrences of '.product(name:
 count=$(grep -Fc '.package(' "$manifest" || true)
 test "$count" -eq 2 || fail "expected exactly two '.package(' declarations in $manifest, found $count"
 
+count=$(grep -Fxc "            url: \"$core_url\"," "$manifest" || true)
+test "$count" -eq 1 || fail "expected exactly one agent-core package URL in $manifest, found $count"
+
+count=$(grep -Fxc "            revision: \"$core_tag\"" "$manifest" || true)
+test "$count" -eq 1 || fail "expected exactly one agent-core tag $core_tag in $manifest, found $count"
+
 if grep -Eq 'branch:|from:|exact:|\.upToNext|\.range' "$manifest"; then
   fail "found a mutable version selector (branch:/from:/exact:/.upToNext.../.range...) in $manifest; the protocol dependency must be pinned by revision: only"
 fi
@@ -63,12 +75,18 @@ plutil_value() {
 pin_count=$(plutil_value pins)
 protocol_count=0
 protocol_index=
+core_count=0
+core_index=
 index=0
 while test "$index" -lt "$pin_count"; do
   identity=$(plutil_value "pins.$index.identity")
   if test "$identity" = 'protocol'; then
     protocol_count=$((protocol_count + 1))
     protocol_index=$index
+  fi
+  if test "$identity" = 'brewmdm-agent-core'; then
+    core_count=$((core_count + 1))
+    core_index=$index
   fi
   index=$((index + 1))
 done
@@ -86,5 +104,23 @@ test "$value" = "$revision" || fail "expected protocol pin revision == '$revisio
 value=$(/usr/bin/plutil -extract "pins.$protocol_index.state" json -o - "$resolved" 2>/dev/null || true)
 expected="{\"revision\":\"$revision\"}"
 test "$value" = "$expected" || fail "expected protocol pin state to be exactly $expected in $resolved (no other keys, e.g. a stale branch/version alongside the revision), found '$value'"
+
+test "$core_count" -eq 1 || fail "expected exactly 1 agent-core pin in $resolved, found $core_count among $pin_count total pins"
+
+value=$(plutil_value "pins.$core_index.kind")
+test "$value" = 'remoteSourceControl' || fail "expected agent-core pin kind == 'remoteSourceControl' in $resolved, found '$value'"
+
+value=$(plutil_value "pins.$core_index.location")
+test "$value" = "$core_url" || fail "expected agent-core pin location == '$core_url' in $resolved, found '$value'"
+
+value=$(plutil_value "pins.$core_index.state.branch")
+test "$value" = "$core_tag" || fail "expected agent-core pin branch == '$core_tag' in $resolved, found '$value'"
+
+value=$(plutil_value "pins.$core_index.state.revision")
+test "$value" = "$core_revision" || fail "expected agent-core pin revision == '$core_revision' in $resolved, found '$value'"
+
+value=$(/usr/bin/plutil -extract "pins.$core_index.state" json -o - "$resolved" 2>/dev/null || true)
+expected="{\"revision\":\"$core_revision\",\"branch\":\"$core_tag\"}"
+test "$value" = "$expected" || fail "expected agent-core pin state to be exactly $expected in $resolved, found '$value'"
 
 echo 'immutable protocol dependency policy passed'

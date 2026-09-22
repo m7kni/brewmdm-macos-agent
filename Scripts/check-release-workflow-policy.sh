@@ -15,7 +15,7 @@ test -f "$packager" || fail
 test -f "$preinstall" || fail
 
 protocol_revision='6155a6dd3406dcb3832d2cc98d22af4968bdf074'
-core_revision='a41b9ad1180015044a45dc872ff5716a0e31cec4'
+core_revision='eef5ace62a0368fc5972451cffca79aa38cd6c63'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
@@ -32,6 +32,18 @@ trigger_count=$(
 )
 test "$trigger_count" -eq 1 || fail
 test "$(grep -Fxc '  workflow_dispatch:' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      - name: Assert macOS 27 floor' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 1 || fail
+
+test "$(grep -Fxc 'macos_version=$(/usr/bin/sw_vers -productVersion)' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc 'macos_major=${macos_version%%.*}' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc 'case "$macos_major" in' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc '    27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc "        /usr/bin/logger -s -t \"__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.installer\" 'preinstall: BrewMDM requires macOS 27 or later.'" "$preinstall")" -eq 1 || fail
+test "$(grep -Fxc '        exit 65' "$preinstall")" -ge 2 || fail
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail

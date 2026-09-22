@@ -33,11 +33,12 @@ contract. It excludes:
 
 ```sh
 identifier_prefix=app.brewmdm # production; use uk.brewmdm for test
-ssh macos26 "/usr/bin/log show --predicate 'subsystem == \"$identifier_prefix\"' --last 24h --style compact --info"
+ssh macos27 "/usr/bin/log show --predicate 'subsystem == \"$identifier_prefix\"' --last 24h --style compact --info"
 ```
 
 **Pass `--info`, or you will not see half of what is there.** `log show` displays
-only default, error and fault by default. Measured on `macos26` over the same 24
+only default, error and fault by default. The counts below are retained historical
+macOS 26 evidence, not a current support instruction. Over the same 24
 hours: 81 records without the flag, 148 with it. Every `info`-level event the
 agent emits — `daemon-started`, `session-established`, `policy-converged`, and
 `endpoint-update-trust-lineage`, which is the first thing worth reading — is in
@@ -55,8 +56,9 @@ zsh:log:1: too many arguments
 That error was read as "the endpoint persists nothing", and it produced a
 standing belief that only `log stream` could see BrewMDM records — which added a
 340-second live capture, timed to straddle a 300-second poll, to every round of
-a diagnosis. The records were there the whole time. Verified 2026-08-10 on
-`macos26`, over the same 24 hours:
+a diagnosis. The records were there the whole time. Historical verification on
+2026-08-10 used macOS 26; current diagnosis uses the supported macOS 27-or-later
+host:
 
 ```
 $ log config --status --subsystem "$identifier_prefix"

@@ -125,7 +125,7 @@ check_grammar minimum_macos_version "$BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERS
 check_grammar maximum_macos_version "$BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION"
 
 # macOS never ships a semver prerelease, and the agent reports its version as a
-# plain `26.6`. A prerelease bound here is always a mistake, and an upper bound
+# plain `27.0`. A prerelease bound here is always a mistake, and an upper bound
 # carrying one would silently exclude the release it names.
 for macos_bound in \
     "minimum_macos_version=$BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION" \
@@ -141,6 +141,10 @@ if [ "$(semver_compare \
     "$BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION")" = 1 ]
 then
     fail "minimum_macos_version=\"$BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION\" is above maximum_macos_version=\"$BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION\"."
+fi
+
+if [ "$(semver_compare "$BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION" "27.0")" = -1 ]; then
+    fail "minimum_macos_version=\"$BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION\" requires macOS 27 or later."
 fi
 
 # The floor is the direction that breaks. `X.Y.Z-0` is the lowest prerelease of

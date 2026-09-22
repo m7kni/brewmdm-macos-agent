@@ -62,9 +62,9 @@ for what happened — both report something other than what they appear to.
 
 ## Supported development matrix
 
-The official runtime target is Apple Silicon (`arm64`) on macOS 26 and 27.
-GitHub CI exercises macOS 26. Native macOS 26 and 27 machines provide the
-release-independent host evidence required by the implementation issue.
+The official runtime target is Apple Silicon (`arm64`) on macOS 27 or later.
+GitHub CI and the restricted package workflow assert a macOS 27 floor before they
+build or test the product.
 
 Native Homebrew at `/opt/homebrew/bin/brew` is the only production executable
 authority. Workbrew may be observed in isolated compatibility checks, but is
@@ -74,7 +74,7 @@ not currently an officially supported or selectable runtime.
 
 Requirements:
 
-- macOS 26 or 27 on Apple Silicon;
+- macOS 27 or later on Apple Silicon;
 - Swift 6.1 or newer;
 - `just` 1.58.0 (`brew install just`);
 - Git.

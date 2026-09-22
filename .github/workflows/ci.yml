@@ -96,9 +96,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: a41b9ad1180015044a45dc872ff5716a0e31cec4
+          ref: eef5ace62a0368fc5972451cffca79aa38cd6c63
           fetch-depth: 0
-          path: .private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4
+          path: .private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -112,17 +112,17 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-6155a6dd3406dcb3832d2cc98d22af4968bdf074"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4" rev-parse HEAD)" = \
-            'a41b9ad1180015044a45dc872ff5716a0e31cec4'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63" rev-parse HEAD)" = \
+            'eef5ace62a0368fc5972451cffca79aa38cd6c63'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63"
 
       - name: Build Linux-neutral Swift sources
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4"
+          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63"
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-6155a6dd3406dcb3832d2cc98d22af4968bdf074"
@@ -132,7 +132,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4"
+          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63"
           source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
           original_path="$RUNNER_TEMP/SourceJSONPreflight.swift"
           cp "$source_path" "$original_path"
@@ -176,6 +176,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Assert macOS 27 floor
+        shell: bash
+        run: |
+          macos_version=$(/usr/bin/sw_vers -productVersion)
+          macos_major=${macos_version%%.*}
+          case "$macos_major" in
+            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;
+            *) echo '::error::macOS 27 or later is required for BrewMDM installer checks.'; exit 1 ;;
+          esac
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -225,6 +235,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Assert macOS 27 floor
+        shell: bash
+        run: |
+          macos_version=$(/usr/bin/sw_vers -productVersion)
+          macos_major=${macos_version%%.*}
+          case "$macos_major" in
+            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;
+            *) echo '::error::macOS 27 or later is required for BrewMDM packaging checks.'; exit 1 ;;
+          esac
+
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
@@ -249,9 +269,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: a41b9ad1180015044a45dc872ff5716a0e31cec4
+          ref: eef5ace62a0368fc5972451cffca79aa38cd6c63
           fetch-depth: 0
-          path: .private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4
+          path: .private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -263,11 +283,11 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-6155a6dd3406dcb3832d2cc98d22af4968bdf074"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4" rev-parse HEAD)" = \
-            'a41b9ad1180015044a45dc872ff5716a0e31cec4'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63" rev-parse HEAD)" = \
+            'eef5ace62a0368fc5972451cffca79aa38cd6c63'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63"
 
       # This uses the same two revision-named mirrors as the release gate. Keep
       # the packaging gate invocation bare: it must resolve both checkouts and
@@ -292,6 +312,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Assert macOS 27 floor
+        shell: bash
+        run: |
+          macos_version=$(/usr/bin/sw_vers -productVersion)
+          macos_major=${macos_version%%.*}
+          case "$macos_major" in
+            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;
+            *) echo '::error::macOS 27 or later is required for BrewMDM Swift tests.'; exit 1 ;;
+          esac
+
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
@@ -316,9 +346,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: a41b9ad1180015044a45dc872ff5716a0e31cec4
+          ref: eef5ace62a0368fc5972451cffca79aa38cd6c63
           fetch-depth: 0
-          path: .private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4
+          path: .private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63
           ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -330,11 +360,11 @@ jobs:
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-6155a6dd3406dcb3832d2cc98d22af4968bdf074"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4" rev-parse HEAD)" = \
-            'a41b9ad1180015044a45dc872ff5716a0e31cec4'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63" rev-parse HEAD)" = \
+            'eef5ace62a0368fc5972451cffca79aa38cd6c63'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-a41b9ad1180015044a45dc872ff5716a0e31cec4"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-eef5ace62a0368fc5972451cffca79aa38cd6c63"
 
       - name: Resolve stable SwiftPM scratch path
         id: swiftpm-scratch

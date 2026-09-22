@@ -11,7 +11,7 @@ workflow=$1
 test -f "$workflow" || fail
 
 revision='6155a6dd3406dcb3832d2cc98d22af4968bdf074'
-core_revision='a41b9ad1180015044a45dc872ff5716a0e31cec4'
+core_revision='eef5ace62a0368fc5972451cffca79aa38cd6c63'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
 reclaim_disk_step='        run: just reclaim-disk'
@@ -39,6 +39,11 @@ test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '      - name: Assert macOS 27 floor' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 4 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail

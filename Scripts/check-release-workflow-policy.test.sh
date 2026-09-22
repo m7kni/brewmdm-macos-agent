@@ -45,6 +45,10 @@ expect_failure() {
 "$checker" "$workflow" "$packager" "$preinstall"
 
 cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/workflow.yml"
+expect_failure macos-26-floor-check "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/workflow_dispatch:/workflow_dispatch:\n  push:/' "$temporary_root/workflow.yml"
 expect_failure added-push-trigger "$temporary_root/workflow.yml" "$packager"
 
@@ -69,7 +73,7 @@ expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packag
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/a41b9ad1180015044a45dc872ff5716a0e31cec4/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
+    's/eef5ace62a0368fc5972451cffca79aa38cd6c63/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-core-revision "$temporary_root/workflow.yml" "$packager"
 
@@ -355,6 +359,11 @@ cp "$preinstall" "$temporary_root/preinstall"
 perl -0pi -e 's#/usr/sbin/pkgutil --pkg-info#/usr/bin/false --pkg-info#' \
     "$temporary_root/preinstall"
 expect_failure disabled-cross-variant-receipt-guard "$workflow" "$packager" "$temporary_root/preinstall"
+
+cp "$preinstall" "$temporary_root/preinstall"
+perl -0pi -e 's/27\|28\|29\|\[3-9\]/26|28|29|[3-9]/' \
+    "$temporary_root/preinstall"
+expect_failure macos-26-installer-floor "$workflow" "$packager" "$temporary_root/preinstall"
 
 cp "$packager" "$temporary_root/build-package.sh"
 printf '\nxcrun notarytool store-credentials legacy\n' >> "$temporary_root/build-package.sh"

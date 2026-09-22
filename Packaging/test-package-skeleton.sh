@@ -387,6 +387,7 @@ preinstall_test_script="$temporary_root/preinstall"
 homebrew_prefix="$temporary_root/homebrew"
 receipt_database="$temporary_root/package-receipts"
 pkgutil_fake="$temporary_root/pkgutil"
+sw_vers_fake="$temporary_root/sw_vers"
 installer_state_root="$temporary_root/installer-state"
 installed_app="$temporary_root/installed/BrewMDM.app"
 installed_daemon="$temporary_root/installed/BrewMDMDaemon.app"
@@ -402,6 +403,8 @@ installed_containment="$temporary_root/installed/BrewMDMContainment.app"
     "    *) exit 64 ;;" \
     "esac" > "$1"' ignored "$pkgutil_fake"
 /bin/chmod 755 "$pkgutil_fake"
+/bin/sh -c 'printf "%s\n" "#!/bin/sh" "printf '\''%s\\n'\'' 27.0" > "$1"' ignored "$sw_vers_fake"
+/bin/chmod 755 "$sw_vers_fake"
 
 prepare_preinstall_test_script() {
     incoming_variant=${1:-production}
@@ -414,6 +417,7 @@ prepare_preinstall_test_script() {
         -e "s/__BREWMDM_BUILD_VARIANT__/$incoming_variant/g" \
         -e "s/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__/$incoming_identifier_prefix/g" \
         -e "s#/usr/sbin/pkgutil#$pkgutil_fake#g" \
+        -e "s#/usr/bin/sw_vers#$sw_vers_fake#g" \
         -e "s#/private/var/db/brewmdm-installer#$installer_state_root#g" \
         -e "s#/Applications/BrewMDM.app#$installed_app#g" \
         -e "s#/Library/Application Support/BrewMDM/BrewMDMDaemon.app#$installed_daemon#g" \
@@ -637,6 +641,7 @@ check_extracted_app_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$bundle/Contents/Info.plist")" = APPL
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
     test "$(/usr/libexec/PlistBuddy -c 'Print :BrewMDMBuildVariant' "$bundle/Contents/Info.plist")" = production
+    test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$bundle/Contents/Info.plist")" = 27.0
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$bundle/Contents/Info.plist")" = true
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     check_extracted_executable /Applications/BrewMDM.app/Contents/MacOS/BrewMDM app.brewmdm.app

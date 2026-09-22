@@ -17,7 +17,7 @@
     <key>BrewMDMBuildVariant</key>
     <string>__BREWMDM_BUILD_VARIANT__</string>
     <key>LSMinimumSystemVersion</key>
-    <string>26.0</string>
+    <string>27.0</string>
     <key>LSUIElement</key>
     <true/>
 </dict>

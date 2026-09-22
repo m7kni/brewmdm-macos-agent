@@ -23,7 +23,7 @@ func nonArm64ExecutionIsRejected() {
     }
 }
 
-@Test(arguments: [25, 28])
+@Test(arguments: [25, 26])
 func unverifiedOperatingSystemIsRejected(_ majorVersion: Int) {
     #expect(throws: MacOSHomebrewProcessError.unsupportedPlatform) {
         try MacOSHostSupport.validate(
@@ -34,7 +34,7 @@ func unverifiedOperatingSystemIsRejected(_ majorVersion: Int) {
     }
 }
 
-@Test(arguments: [26, 27])
+@Test(arguments: [27, 28, 99])
 func supportedOperatingSystemIsAccepted(_ majorVersion: Int) throws {
     try MacOSHostSupport.validate(
         effectiveUserID: 501,

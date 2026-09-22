@@ -77,7 +77,7 @@ Shipping `0.3.17-wave8.<sha>` to a fleet running `0.3.15-wave7.83b8174`:
 version=0.3.17-wave8.<sha>
 minimum_agent_version=0.3.15      # effective 0.3.15-0
 maximum_agent_version=0.3.17      # admits 0.3.17-wave8.<sha>
-minimum_macos_version=26.0
+minimum_macos_version=27.0
 maximum_macos_version=27.9
 ```
 

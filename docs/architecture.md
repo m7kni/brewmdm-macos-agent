@@ -173,9 +173,9 @@ support a claim of complete Homebrew containment.
 
 ## Platform support
 
-The official matrix is Apple Silicon (`arm64`) macOS 26 and 27. The package
-minimum is macOS 26. Unsupported architecture, root execution and an OS major
-outside 26-27 fail before Homebrew launches.
+The official matrix is Apple Silicon (`arm64`) macOS 27 and later. The package
+minimum is macOS 27. Unsupported architecture, root execution and an OS major
+below 27 fail before Homebrew launches.
 
 Wave 1 supplies fixed launchd definitions, a dedicated non-root `brewmdm`
 service account, root-only installer provenance, and descriptor-relative
@@ -194,7 +194,7 @@ installer, notarises with direct key material, staples, assesses, and emits
 digest/provenance sidecars. Those scripts are structural evidence only until
 the external gate produces and independently verifies the artifact;
 installation, live launchd execution, service-account, Homebrew-migration,
-root-helper, and macOS 26/27 host acceptance remain separately unverified.
+root-helper, and macOS 27-or-later host acceptance remain separately unverified.
 
 ## Explicitly absent
 

@@ -10,7 +10,7 @@ run() {
     BREWMDM_VERSION_INPUT=$1 \
     BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION_INPUT=$2 \
     BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION_INPUT=$3 \
-    BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION=${4:-26.0} \
+    BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION=${4:-27.0} \
     BREWMDM_ENDPOINT_UPDATE_MAXIMUM_MACOS_VERSION=${5:-27.9} \
         "$normalizer" >"$temporary_root/stdout" 2>"$temporary_root/stderr"
 }
@@ -87,6 +87,8 @@ expect_rejection inverted-window 'is above maximum_agent_version' \
     0.3.17-wave8.e764f85 0.3.18-0 0.3.16
 expect_rejection inverted-macos-window 'is above maximum_macos_version' \
     0.3.17-wave8.e764f85 0.3.15 0.3.17 27.0 26.0
+expect_rejection macos-floor-below-27 'requires macOS 27 or later' \
+    0.3.17-wave8.e764f85 0.3.15 0.3.17 26.0 27.9
 
 # Forms the agent's comparator cannot parse, or parses differently from how they
 # read. Each one silently makes the window match nothing.
@@ -108,7 +110,7 @@ expect_rejection oversized-numeric-component 'ten or more digits' \
 # macOS bounds are plain versions; a prerelease there is always a mistake and an
 # upper bound carrying one would exclude the release it names.
 expect_rejection prerelease-macos-ceiling 'macOS versions are never prereleases' \
-    0.3.17-wave8.e764f85 0.3.15 0.3.17 26.0 27.9-0
+    0.3.17-wave8.e764f85 0.3.15 0.3.17 27.0 27.9-0
 
 # Ordering rules the agent relies on, asserted through the accept/reject
 # boundary rather than by reaching into the comparison directly.

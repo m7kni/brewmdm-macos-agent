@@ -76,6 +76,7 @@ policy-macos:
 [group('check')]
 installer-check:
     Scripts/test-brew-command-path-shim.sh
+    Installer/test-preinstall.sh
     Installer/test-service-bootstrap.sh
 
 # prove the uninstaller runs against a bare POSIX tool set

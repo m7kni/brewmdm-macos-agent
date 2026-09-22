@@ -6,7 +6,7 @@ boundaries, and durable failure behavior that are part of the current macOS
 product.
 
 The package is macOS-only: the supported source boundary is Apple Silicon
-macOS 26 and 27. Platform proposals and repository-only working material are
+macOS 27 and later. Platform proposals and repository-only working material are
 kept out of this published child site.
 
 ## Start here

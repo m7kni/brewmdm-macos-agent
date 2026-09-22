@@ -96,7 +96,7 @@ enum MacOSHostSupport {
     ) throws {
         guard effectiveUserID != 0,
               architecture == "arm64",
-              (26...27).contains(operatingSystemMajor)
+              operatingSystemMajor >= 27
         else {
             throw MacOSHomebrewProcessError.unsupportedPlatform
         }

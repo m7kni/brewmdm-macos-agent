@@ -391,7 +391,7 @@ private func generate() throws {
     // floor before the build; this is the last gate before the window enters
     // the signed bytes, after which it cannot be corrected without notarising
     // another package. The macOS floor is deliberately exempt: macOS versions
-    // are never prereleases, so a plain `26.0` there means what it says.
+    // are never prereleases, so a plain `27.0` there means what it says.
     guard minimumAgentVersion.contains("-") else {
         throw ManifestGenerationError.rejected(
             """

@@ -310,7 +310,7 @@ The daemon's bounded classifier requires all of the following from one coherent 
 Query failure, partial results, ambiguous records, duplicate identity, rename during classification,
 or SecureToken uncertainty is ineligible, never eligible by default. The adapter uses only a fixed
 API or fixed executable without a shell, bounds output and time, and is frozen only after recording
-actual macOS 26 and 27 result shapes. Authentication-authority data and account database output are
+actual macOS 27-or-later result shapes. Authentication-authority data and account database output are
 not logged. SecureToken is only a human-account heuristic; it is not authorization, key custody, or
 a reason to use Secure Enclave.
 
@@ -524,7 +524,7 @@ reviewed; this design grants none of those capabilities.
 | BMA-0061.01 | L | Freeze the cross-repository policy, status, provenance, refusal, and generated resource-bound contracts; implement control-plane ownership; repin both consumers | None; blocks all source work below |
 | BMA-0061.02 | L | Add the two isolated intent-specific root-helper privileged-action endpoints and the only initial action; implement classifier, deny-first generation, fixed group lifecycle, root audit/replay/rate state, revocation, and uninstall teardown | BMA-0061.01 |
 | BMA-0061.03 | L | Add the peer-authenticated bounded user broker and exact PATH-launcher routing into the existing containment coordinator, without unsupported-operation fallthrough | BMA-0061.02 and BMA-0046 |
-| BMA-0061.04 | M | Prove grant, supported mutation, refusal, stale-shell revocation, DDM coexistence/defer, administrator posture, rate/blast bounds, reboot, and uninstall on installed macOS 26 and 27 | All source slices and an exact signed test package |
+| BMA-0061.04 | M | Prove grant, supported mutation, refusal, stale-shell revocation, DDM coexistence/defer, administrator posture, rate/blast bounds, reboot, and uninstall on installed macOS 27 or later | All source slices and an exact signed test package |
 
 Every source slice uses red-first tests for its authorization and failure paths. Any change after a
 SECURITY verdict invalidates that verdict. Feature activation waits for installed-host evidence; a

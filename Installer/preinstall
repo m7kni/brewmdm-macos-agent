@@ -10,6 +10,16 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
     exit 77
 fi
 
+macos_version=$(/usr/bin/sw_vers -productVersion)
+macos_major=${macos_version%%.*}
+case "$macos_major" in
+    27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;
+    *)
+        /usr/bin/logger -s -t "__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.installer" 'preinstall: BrewMDM requires macOS 27 or later.'
+        exit 65
+        ;;
+esac
+
 build_variant="__BREWMDM_BUILD_VARIANT__"
 identifier_prefix="__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__"
 case "$build_variant" in
