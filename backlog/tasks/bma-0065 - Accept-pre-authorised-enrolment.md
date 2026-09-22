@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 22:08'
+updated_date: '2026-09-22 22:27'
 labels:
   - enrollment
   - security
@@ -147,6 +147,8 @@ Wave139 UUU (Rob, 2026-09-22): if EP parks or R3 fails L-27, macos27 may be rese
 Wave140 Q1: EPD revision 2 (SHA-256 eb851fe5...) landed at 95a2959e selecting in-place option B. Wave139 EP exhausted 2/2, preserved patch SHA-256 182cda05..., not landable. LC0: stage keys and R2 trust pins passed; R2 fresh-install service-home parent remained legacy 0700; control-plane InstallEnterpriseApplication lacked Configuration. EPC now compares dedicated path C against finishing B before two new EP Astra/high attempts. macos27 remains 0.3.57 doctor 4/6; no new proof.
 
 Wave140 G-EP discriminator at macos-agent bbbd8ede classified wave139's 12 greedy-cask failures as /private/tmp path-environmental: 82 filtered tests and full just check pass in a repository-path worktree, seven opt-in skips separate. EPC selected dedicated custody Option C over unfinished shared-home B. Revision 1 design SHA-256 79eb6f8f00bfc0926891f492023283845900239422229bb4ac2baf758f127c01 received independent SE BLOCK for interrupted staged handoff and reboot after 0770 publication before journal completion. Root prepared design revision 2 at /Users/rob/repos/brewmdm/.wave140-epc/codex/wave140-epc-design.md, SHA-256 f36d0cd3907e97348d653376273a3d96eb9eef4f26b907f7f0bb5b939a9eb3e2, specifying journal-bound temporary/atomic handoff and publication-ready recovery; fresh independent SE has not yet returned. No EP implementation attempt, release R3, L-27 or L-C. Do not admit EP until SE ALLOW on exact revised design.
+
+Wave140 EPC revision 2: dedicated-path Option C design at /Users/rob/repos/brewmdm/.wave140-epc/codex/wave140-epc-design.md has exact SHA-256 8974e8ad94ead99ced5c6a132ef9b434d2769438b8cde0cf552b4b83f22d38cb and independent SECURITY ALLOW on unchanged bytes (session 01a0cb1b-e53e-7b80-8184-3923d1e4d9ce). It resolves interrupted handoff with journal-bound temporary/atomic publication and commits publication-ready before chmod, permitting legitimate consumer mutation across reboot. This admits EP implementation under wave140 Q1, but proves no source change, package, release or live endpoint result. Two EP Astra/high attempts remain; prior wave138 4/4 and wave139 2/2 stay consumed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
