@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-23 00:54'
+updated_date: '2026-09-23 11:00'
 labels:
   - enrollment
   - security
@@ -151,6 +151,8 @@ Wave140 G-EP discriminator at macos-agent bbbd8ede classified wave139's 12 greed
 Wave140 EPC revision 2: dedicated-path Option C design at /Users/rob/repos/brewmdm/.wave140-epc/codex/wave140-epc-design.md has exact SHA-256 8974e8ad94ead99ced5c6a132ef9b434d2769438b8cde0cf552b4b83f22d38cb and independent SECURITY ALLOW on unchanged bytes (session 01a0cb1b-e53e-7b80-8184-3923d1e4d9ce). It resolves interrupted handoff with journal-bound temporary/atomic publication and commits publication-ready before chmod, permitting legitimate consumer mutation across reboot. This admits EP implementation under wave140 Q1, but proves no source change, package, release or live endpoint result. Two EP Astra/high attempts remain; prior wave138 4/4 and wave139 2/2 stay consumed.
 
 Wave140 EP attempts 1/2 and 2/2: EPC Option C revision 2 received SECURITY ALLOW, but implementation candidate at /Users/rob/repos/brewmdm/.wave140-ep1, base 1bb47b5, patch SHA-256 95d330baff94b61b76cdfd1db56a4e0140f0e1a4adeaa3e88625273a8692c45d, is not landable. Attempt 1 has intended RED then 53/125 targeted GREEN tests and full just check exit 0, but distinct-UID/GID proof, complete crash/fault/terminal matrices and uninstall serialization remain open. Attempt 2 made no source change: a scratch Darwin probe showed mkdirx_np inherits the parent GID rather than setting the requested GID, leaving a creation-to-fchown crash state excluded by EPC recovery. A revised inherited-GID recovery admissibility or atomic staging design plus fresh SECURITY ALLOW is required before any further EP attempt. No EP source commit, CI, R3, stage deployment or live endpoint proof occurred. Return packets: /private/tmp/brewmdm-wave140-ep1-return.md and /private/tmp/brewmdm-wave140-ep2-return.md. Prior ZZ 4/4 and wave139 PPP 2/2 remain consumed; wave140 2/2 consumed.
+
+Wave141 launch D141-2: implement frozen EP custody relocation Option C from codex/wave141-prep/ep-design-r4.2.md SHA-256 1e7624c277a3b0e5cef0e6735e0474b3abc0b08e7b1882660c25a718ac0f98be. Preparation SECURITY ALLOW-WITH-CONDITIONS C1-C6, LD-X1..X3, V1-V5; root openx_np probe remains a pre-landing gate. D141-3 grants 2 new Astra/high attempts after 8/8 consumed. R3 is declared for live proof.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
