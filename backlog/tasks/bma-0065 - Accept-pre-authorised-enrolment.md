@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-22 22:27'
+updated_date: '2026-09-23 00:54'
 labels:
   - enrollment
   - security
@@ -149,6 +149,8 @@ Wave140 Q1: EPD revision 2 (SHA-256 eb851fe5...) landed at 95a2959e selecting in
 Wave140 G-EP discriminator at macos-agent bbbd8ede classified wave139's 12 greedy-cask failures as /private/tmp path-environmental: 82 filtered tests and full just check pass in a repository-path worktree, seven opt-in skips separate. EPC selected dedicated custody Option C over unfinished shared-home B. Revision 1 design SHA-256 79eb6f8f00bfc0926891f492023283845900239422229bb4ac2baf758f127c01 received independent SE BLOCK for interrupted staged handoff and reboot after 0770 publication before journal completion. Root prepared design revision 2 at /Users/rob/repos/brewmdm/.wave140-epc/codex/wave140-epc-design.md, SHA-256 f36d0cd3907e97348d653376273a3d96eb9eef4f26b907f7f0bb5b939a9eb3e2, specifying journal-bound temporary/atomic handoff and publication-ready recovery; fresh independent SE has not yet returned. No EP implementation attempt, release R3, L-27 or L-C. Do not admit EP until SE ALLOW on exact revised design.
 
 Wave140 EPC revision 2: dedicated-path Option C design at /Users/rob/repos/brewmdm/.wave140-epc/codex/wave140-epc-design.md has exact SHA-256 8974e8ad94ead99ced5c6a132ef9b434d2769438b8cde0cf552b4b83f22d38cb and independent SECURITY ALLOW on unchanged bytes (session 01a0cb1b-e53e-7b80-8184-3923d1e4d9ce). It resolves interrupted handoff with journal-bound temporary/atomic publication and commits publication-ready before chmod, permitting legitimate consumer mutation across reboot. This admits EP implementation under wave140 Q1, but proves no source change, package, release or live endpoint result. Two EP Astra/high attempts remain; prior wave138 4/4 and wave139 2/2 stay consumed.
+
+Wave140 EP attempts 1/2 and 2/2: EPC Option C revision 2 received SECURITY ALLOW, but implementation candidate at /Users/rob/repos/brewmdm/.wave140-ep1, base 1bb47b5, patch SHA-256 95d330baff94b61b76cdfd1db56a4e0140f0e1a4adeaa3e88625273a8692c45d, is not landable. Attempt 1 has intended RED then 53/125 targeted GREEN tests and full just check exit 0, but distinct-UID/GID proof, complete crash/fault/terminal matrices and uninstall serialization remain open. Attempt 2 made no source change: a scratch Darwin probe showed mkdirx_np inherits the parent GID rather than setting the requested GID, leaving a creation-to-fchown crash state excluded by EPC recovery. A revised inherited-GID recovery admissibility or atomic staging design plus fresh SECURITY ALLOW is required before any further EP attempt. No EP source commit, CI, R3, stage deployment or live endpoint proof occurred. Return packets: /private/tmp/brewmdm-wave140-ep1-return.md and /private/tmp/brewmdm-wave140-ep2-return.md. Prior ZZ 4/4 and wave139 PPP 2/2 remain consumed; wave140 2/2 consumed.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
