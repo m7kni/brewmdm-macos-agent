@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-23 11:00'
+updated_date: '2026-09-23 17:19'
 labels:
   - enrollment
   - security
@@ -153,6 +153,8 @@ Wave140 EPC revision 2: dedicated-path Option C design at /Users/rob/repos/brewm
 Wave140 EP attempts 1/2 and 2/2: EPC Option C revision 2 received SECURITY ALLOW, but implementation candidate at /Users/rob/repos/brewmdm/.wave140-ep1, base 1bb47b5, patch SHA-256 95d330baff94b61b76cdfd1db56a4e0140f0e1a4adeaa3e88625273a8692c45d, is not landable. Attempt 1 has intended RED then 53/125 targeted GREEN tests and full just check exit 0, but distinct-UID/GID proof, complete crash/fault/terminal matrices and uninstall serialization remain open. Attempt 2 made no source change: a scratch Darwin probe showed mkdirx_np inherits the parent GID rather than setting the requested GID, leaving a creation-to-fchown crash state excluded by EPC recovery. A revised inherited-GID recovery admissibility or atomic staging design plus fresh SECURITY ALLOW is required before any further EP attempt. No EP source commit, CI, R3, stage deployment or live endpoint proof occurred. Return packets: /private/tmp/brewmdm-wave140-ep1-return.md and /private/tmp/brewmdm-wave140-ep2-return.md. Prior ZZ 4/4 and wave139 PPP 2/2 remain consumed; wave140 2/2 consumed.
 
 Wave141 launch D141-2: implement frozen EP custody relocation Option C from codex/wave141-prep/ep-design-r4.2.md SHA-256 1e7624c277a3b0e5cef0e6735e0474b3abc0b08e7b1882660c25a718ac0f98be. Preparation SECURITY ALLOW-WITH-CONDITIONS C1-C6, LD-X1..X3, V1-V5; root openx_np probe remains a pre-landing gate. D141-3 grants 2 new Astra/high attempts after 8/8 consumed. R3 is declared for live proof.
+
+Wave141 EP r4.2 attempt 1/2 (cross-wave history 8/8 consumed before this grant) stopped on a frozen packet defect. Packet MR-14 applies a single-link precondition to directories; valid directory link counts would send system ancestors to quarantine. The Astra/high lane captured SE-1 and ancestor RED evidence, preserved partial candidate diff 0bd15b452d4685b2bc843966d1288644e366cdabeb6ae8bca64991e98d375cdd in /Users/rob/repos/brewmdm/.wave141-ep and return /private/tmp/brewmdm-wave141-ep-return.md. No GREEN, full gate, R3 release, commit, or macos27 L-27 proof. Resume only after an amended MR-14 recovery contract with independent SECURITY approval; do not spend the remaining EP attempt on the defective packet.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
