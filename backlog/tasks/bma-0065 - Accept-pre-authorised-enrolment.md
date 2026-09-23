@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-23 17:19'
+updated_date: '2026-09-23 19:06'
 labels:
   - enrollment
   - security
@@ -155,6 +155,8 @@ Wave140 EP attempts 1/2 and 2/2: EPC Option C revision 2 received SECURITY ALLOW
 Wave141 launch D141-2: implement frozen EP custody relocation Option C from codex/wave141-prep/ep-design-r4.2.md SHA-256 1e7624c277a3b0e5cef0e6735e0474b3abc0b08e7b1882660c25a718ac0f98be. Preparation SECURITY ALLOW-WITH-CONDITIONS C1-C6, LD-X1..X3, V1-V5; root openx_np probe remains a pre-landing gate. D141-3 grants 2 new Astra/high attempts after 8/8 consumed. R3 is declared for live proof.
 
 Wave141 EP r4.2 attempt 1/2 (cross-wave history 8/8 consumed before this grant) stopped on a frozen packet defect. Packet MR-14 applies a single-link precondition to directories; valid directory link counts would send system ancestors to quarantine. The Astra/high lane captured SE-1 and ancestor RED evidence, preserved partial candidate diff 0bd15b452d4685b2bc843966d1288644e366cdabeb6ae8bca64991e98d375cdd in /Users/rob/repos/brewmdm/.wave141-ep and return /private/tmp/brewmdm-wave141-ep-return.md. No GREEN, full gate, R3 release, commit, or macos27 L-27 proof. Resume only after an amended MR-14 recovery contract with independent SECURITY approval; do not spend the remaining EP attempt on the defective packet.
+
+Wave142 EP final attempt: r4.2 base plus r4.3 codex/wave142-prep/ep-design-r4.3.md SHA-256 61cbe4410a4b18a79961c253c16fc159be37cdad90ec92e12947cec9470df869, preparation SECURITY ALLOW-WITH-CONDITIONS with all conditions folded in. EP-PROBE E5 accepts the prior root-owned 0600 one-link/no-ACL probe. Astra/high attempt 2/2 this grant, 9 earlier attempts consumed across ZZ/PPP/wave140/wave141. Preserve wave141 partial candidate, test RED then GREEN, full gate, RE/SE/CodeRabbit, exact-head CI before R3.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
