@@ -50,7 +50,7 @@ test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    
 test "$(printf '%s\n' "$policy_recipe" | grep -Fxc '    Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    container: swift:6.3@sha256:86f1608ea609f8c1a9ab5d927f0f752890ce4b7bd873ee1928081963e13ed0a1')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    container: swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fc 'LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh')" -eq 3 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          printf '\''\nimport Darwin\n'\'' >> "$source_path"')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          restore_source')" -eq 1 || fail
