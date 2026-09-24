@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-24 00:37'
+updated_date: '2026-09-24 07:10'
 labels:
   - enrollment
   - security
@@ -161,6 +161,8 @@ Wave142 EP final attempt: r4.2 base plus r4.3 codex/wave142-prep/ep-design-r4.3.
 Wave142 EP attempt 10/10 stopped on a frozen-packet defect before valid RED/GREEN. Package.swift explicitly lists BrewMDMDaemon sources at lines 166-189 but omits r4.2 section 12's required BrewMDMPreHandoffStaging.swift and BrewMDMPreHandoffStagingFactory.swift; r4.2 freezes Package.swift and r4.3 does not amend that seam. SwiftPM reports both unhandled and the focused compile cannot find BrewMDMStagedCapabilityOutcome. Candidate /Users/rob/repos/brewmdm/.wave142-ep remains uncommitted with tracked patch SHA-256 388579a839f548a7ff91ad69cdf50550f1c0b1aca6c7914470b6bd4b480bfd58 plus the recorded nine-file untracked manifest. No source landing, CI, R3 or live proof. Resume requires a reviewed narrow manifest-wiring packet amendment and explicit disposition of the exhausted attempt budget; do not move declarations to evade the frozen source seam.
 
 Loop143 D143-2: EP r4.4 frozen packet codex/loop143-prep/ep-design-r4.4.md, SHA-256 f58625ee6c509be42cd95cd59c0da96e055bb1399444c0f854f48287c0c861c4. Rob granted two Astra/high implementation attempts: 12 total, 10 consumed, two remain. E6 Package.swift manifest acceptance precedes other EP work.
+
+Loop143 EP r4.4 consumed Rob-granted attempts 11 and 12 of 12. Preserved partial candidate /Users/rob/repos/brewmdm/.loop143-ep: tracked patch SHA-256 a128f5d7f6025e2a85116d7804e944692f5b10f05250ac53fd4651103e356673, full patch including nine untracked SHA-256 380946aeee9163edcae4c49cf07515a1dcc58c9d1723d18dce004eeb99ea2251. E6 manifest/Swift compile passed; focused lifecycle, foreign-lock and S-1 cases have valid RED/GREEN; final lint 233/234. Full just check exited 1 on two stale lock assertions; after correction focused tests pass, but no new full gate. Republish crash, lock and uninstall variants, MR7 H15, hook combinations and root-only proof remain incomplete. No source commit, CI, R3, L-27 or APN-dependent live proof. Resume requires explicit new attempt authority and remaining packet acceptance, not a relaunch of this root.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
@@ -171,4 +173,6 @@ Wave133 endpoint orchestration remains parked on a frozen ownership gap; no cand
 Wave137: accepted source landed and exact-head CI passed, but R1 live installation stopped before enrolment on the preserved parent-directory custody mismatch. The snapshot was restored and the task remains parked pending a reviewed package-path parent-directory migration plus a newly declared notarised release.
 
 Wave138: package-path repair parked after final attempt failed independent correctness and security review. R2 had broken macos27 working enrolment; no R3 or live recovery was attempted.
+
+Loop143: EP remains a preserved partial candidate at exhausted 12/12 attempts. Focused behavior improved, but the full gate and packet coverage did not pass; no release or live acceptance was dispatched.
 <!-- SECTION:FINAL_SUMMARY:END -->
