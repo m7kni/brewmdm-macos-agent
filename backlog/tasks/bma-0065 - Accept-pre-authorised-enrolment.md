@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-23 22:50'
+updated_date: '2026-09-24 00:37'
 labels:
   - enrollment
   - security
@@ -159,6 +159,8 @@ Wave141 EP r4.2 attempt 1/2 (cross-wave history 8/8 consumed before this grant) 
 Wave142 EP final attempt: r4.2 base plus r4.3 codex/wave142-prep/ep-design-r4.3.md SHA-256 61cbe4410a4b18a79961c253c16fc159be37cdad90ec92e12947cec9470df869, preparation SECURITY ALLOW-WITH-CONDITIONS with all conditions folded in. EP-PROBE E5 accepts the prior root-owned 0600 one-link/no-ACL probe. Astra/high attempt 2/2 this grant, 9 earlier attempts consumed across ZZ/PPP/wave140/wave141. Preserve wave141 partial candidate, test RED then GREEN, full gate, RE/SE/CodeRabbit, exact-head CI before R3.
 
 Wave142 EP attempt 10/10 stopped on a frozen-packet defect before valid RED/GREEN. Package.swift explicitly lists BrewMDMDaemon sources at lines 166-189 but omits r4.2 section 12's required BrewMDMPreHandoffStaging.swift and BrewMDMPreHandoffStagingFactory.swift; r4.2 freezes Package.swift and r4.3 does not amend that seam. SwiftPM reports both unhandled and the focused compile cannot find BrewMDMStagedCapabilityOutcome. Candidate /Users/rob/repos/brewmdm/.wave142-ep remains uncommitted with tracked patch SHA-256 388579a839f548a7ff91ad69cdf50550f1c0b1aca6c7914470b6bd4b480bfd58 plus the recorded nine-file untracked manifest. No source landing, CI, R3 or live proof. Resume requires a reviewed narrow manifest-wiring packet amendment and explicit disposition of the exhausted attempt budget; do not move declarations to evade the frozen source seam.
+
+Loop143 D143-2: EP r4.4 frozen packet codex/loop143-prep/ep-design-r4.4.md, SHA-256 f58625ee6c509be42cd95cd59c0da96e055bb1399444c0f854f48287c0c861c4. Rob granted two Astra/high implementation attempts: 12 total, 10 consumed, two remain. E6 Package.swift manifest acceptance precedes other EP work.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
