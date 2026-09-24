@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-24 07:10'
+updated_date: '2026-09-24 13:26'
 labels:
   - enrollment
   - security
@@ -163,6 +163,8 @@ Wave142 EP attempt 10/10 stopped on a frozen-packet defect before valid RED/GREE
 Loop143 D143-2: EP r4.4 frozen packet codex/loop143-prep/ep-design-r4.4.md, SHA-256 f58625ee6c509be42cd95cd59c0da96e055bb1399444c0f854f48287c0c861c4. Rob granted two Astra/high implementation attempts: 12 total, 10 consumed, two remain. E6 Package.swift manifest acceptance precedes other EP work.
 
 Loop143 EP r4.4 consumed Rob-granted attempts 11 and 12 of 12. Preserved partial candidate /Users/rob/repos/brewmdm/.loop143-ep: tracked patch SHA-256 a128f5d7f6025e2a85116d7804e944692f5b10f05250ac53fd4651103e356673, full patch including nine untracked SHA-256 380946aeee9163edcae4c49cf07515a1dcc58c9d1723d18dce004eeb99ea2251. E6 manifest/Swift compile passed; focused lifecycle, foreign-lock and S-1 cases have valid RED/GREEN; final lint 233/234. Full just check exited 1 on two stale lock assertions; after correction focused tests pass, but no new full gate. Republish crash, lock and uninstall variants, MR7 H15, hook combinations and root-only proof remain incomplete. No source commit, CI, R3, L-27 or APN-dependent live proof. Resume requires explicit new attempt authority and remaining packet acceptance, not a relaunch of this root.
+
+Loop144 D144-1: no EP implementation grant. BMA-0065 remains Parked at 12/12 consumed; R3 and L-27 remain parked pending an explicit new grant.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
