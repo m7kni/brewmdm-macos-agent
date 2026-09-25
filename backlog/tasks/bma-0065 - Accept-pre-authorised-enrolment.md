@@ -5,7 +5,7 @@ status: Parked
 assignee:
   - '@codex'
 created_date: '2026-08-24 18:49'
-updated_date: '2026-09-24 13:26'
+updated_date: '2026-09-25 01:38'
 labels:
   - enrollment
   - security
@@ -165,6 +165,8 @@ Loop143 D143-2: EP r4.4 frozen packet codex/loop143-prep/ep-design-r4.4.md, SHA-
 Loop143 EP r4.4 consumed Rob-granted attempts 11 and 12 of 12. Preserved partial candidate /Users/rob/repos/brewmdm/.loop143-ep: tracked patch SHA-256 a128f5d7f6025e2a85116d7804e944692f5b10f05250ac53fd4651103e356673, full patch including nine untracked SHA-256 380946aeee9163edcae4c49cf07515a1dcc58c9d1723d18dce004eeb99ea2251. E6 manifest/Swift compile passed; focused lifecycle, foreign-lock and S-1 cases have valid RED/GREEN; final lint 233/234. Full just check exited 1 on two stale lock assertions; after correction focused tests pass, but no new full gate. Republish crash, lock and uninstall variants, MR7 H15, hook combinations and root-only proof remain incomplete. No source commit, CI, R3, L-27 or APN-dependent live proof. Resume requires explicit new attempt authority and remaining packet acceptance, not a relaunch of this root.
 
 Loop144 D144-1: no EP implementation grant. BMA-0065 remains Parked at 12/12 consumed; R3 and L-27 remain parked pending an explicit new grant.
+
+Loop145 D145-2 (Rob, 2026-09-25): whole-candidate inventory first, then exactly two review-repair attempts scoped to that closed list. EP runs from a transferred clean worktree; test release ceiling one, with snapshot-backed R3 and L-27 only after source landing and exact-head CI.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
