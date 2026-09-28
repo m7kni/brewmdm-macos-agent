@@ -16,3 +16,6 @@ codex/
 .claude/*
 !.claude/settings.json
 !.claude/hooks/
+
+# loop-pi (pi-subagents writes .pi/subagents/)
+.pi/
