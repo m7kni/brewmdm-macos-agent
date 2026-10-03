@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-10-03 13:35'
+updated_date: '2026-10-03 22:16'
 ---
 > **Generated file - do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `357df4c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `5eed25f`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change this document, edit the source in `agent-docs`, commit and push it, then run
@@ -24,8 +24,8 @@ This document carries what is true of **BrewMDM** and nothing that is true of ca
 The campaign model itself - run contract and run modes, the routing contract, authority and the
 thread pool, the append-only-registry contention case, the child lane brief, external-contract
 freezing, the structural failure patterns, the unattended blocker contract, the goal-file template
-and the pre-flight checklist - lives in **Agent fan-out protocol (canonical)**, alongside this doc on
-the same board. Read that first; this one assumes it.
+and the pre-flight checklist - lives in the loop contract, `~/repos/agent-docs/sources/loop/contract.md`,
+with `planner.md` and one `harness-<h>.md` per harness. Read that first; this one assumes it.
 
 Inherit the canonical model's asynchronous ordinary CI, ready-queue scheduling, early candidate
 reviews, dependency-based release and prerequisite resolution. BrewMDM goals add only their specific
@@ -35,8 +35,8 @@ The root retains the standing stage and blocker-resolution authority below; isol
 databases and device sessions before overlapping lanes, and preserve required reviews and shared
 attempt limits. This does not change an active goal's commissioned authority or grant production access.
 
-**This document deliberately carries no model routing.** Roles resolve to concrete routes through the
-protocol's Appendix A (Codex) or Appendix B (Claude Code). Duplicating a route here would mean a
+**This document deliberately carries no model routing.** Roles resolve to concrete routes through
+`harness-codex.md` or `harness-claude.md`. Duplicating a route here would mean a
 Claude Code lane could read a Codex model name or `fork_turns` out of a BrewMDM doc, which is exactly
 the failure the split exists to prevent.
 
@@ -381,8 +381,8 @@ bare name could be reused, and the tailnet IPv4 set back to `100.69.4.26` throug
 because Traefik, `app.brewmdm.uk` and the reconcile unit all bake it in. **That recreate path in
 `environments/proxmox/README.md` is the reviewed recovery procedure a future root was waiting for.**
 
-Two consequences for goal files. **Every goal carries the fan-out protocol's §1 run contract with
-an explicit `External-write authority` line naming this grant**, because wave 92's goal had no
+Two consequences for goal files. **Every goal's `## Authority` section carries
+an explicit external-write line naming this grant**, because wave 92's goal had no
 contract block at all and its done-when needed a host write its rules forbade, which is exactly the
 intersection check the protocol's pre-flight names. And **a stop on stage state is not a park**: the
 root exhausts this authority first, and only a stop that lands on the still-never list above is a
@@ -431,7 +431,7 @@ protect, or by authorising the exception with its review gate.
 Three smaller wave 39 defects, all in the same family of "written once and inherited unexamined":
 
 - **Resolve child routes against the selected protocol revision.** State each child role and
-  depth and let Appendix A resolve it; do not copy a model/effort from an older goal. The receiving
+  depth and let `harness-codex.md` resolve it; do not copy a model/effort from an older goal. The receiving
   session remains root; omit root model declarations and self-route checks from generated artifacts.
   Record explicit operator exceptions and amendments rather than silently changing an active run.
 - **Goals told the root to re-read the goal before every lane**, which contradicts the context-cost
@@ -1313,7 +1313,7 @@ rather than from a binding that points at dropped rows.
 
 ## What adopting the tracker changed, and what it did not
 
-The fan-out protocol doc is harness-generic and predates this board, so it describes a goal file that
+The loop contract is harness-generic and predates this board, so it describes a goal file that
 enumerates the work. Three things changed when this project moved onto Backlog.md, and **only** these
 three:
 
