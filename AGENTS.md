@@ -2,8 +2,8 @@
 
 Swift package: daemon, containment executor, root helper, companion, installer and packaging.
 
-The campaign model, standing constraints and wave procedures are the two board documents:
-`backlog doc list --plain`.
+The loop protocol is `~/repos/agent-docs/sources/loop/contract.md` (with the `harness-<h>.md` for your
+harness). The BrewMDM wave operating model is a board document: `backlog doc list --plain`.
 
 ## Pinning the protocol — this repo holds the pins, and counting them wrong half-lands the repin
 
