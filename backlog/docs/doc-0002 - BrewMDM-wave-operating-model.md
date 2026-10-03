@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-09-26 16:05'
+updated_date: '2026-10-03 13:35'
 ---
 > **Generated file - do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `397abdc`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `357df4c`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change this document, edit the source in `agent-docs`, commit and push it, then run
@@ -184,6 +184,7 @@ safety.
     **only** on its internal network, so `ProxyJump mbp14` is the *only* route to them - the ssh
     config says so at the `macos26`/`macos27` blocks. A fence that reads as forbidding it makes the
     lab guests unreachable.
+  - **`macmini` is the physical M1 ADE lab host, not a CI runner - Rob, 2026-09-30.** Rob erased it, registered it in Apple Business and assigned it to BrewMDM stage for BMC-0133 (prove ADE enrolment through repeated erase-and-enrol cycles). Its operating system and host identity are disposable during that work, so it cannot be treated as a stable runner, signing host or standing SSH target. The existing host allowlist is unchanged: any access to or mutation of `macmini` requires explicit task-local authority naming that alias and the permitted ADE operations. Its ADE role does not extend stage authority to runner configuration, Apple account administration, signing material or other Macs.
   - **`oli` is authorised for BME-0011 ONLY - Rob, 2026-08-30.** The environments runbook needs a
     genuinely new environment stood up from a clean checkout, and no in-fence host can provide one,
     so `oli` (the Proxmox host) is named in the fence for that task and nothing else. Build the
@@ -343,15 +344,7 @@ A lane that tries these burns hours or builds something thrown away.
   full stage authority" below. Before that it read "Deploys, host mutation and runner configuration",
   and the deploy half was corrected on 2026-08-14. Production hosts, production deploys and runner
   configuration remain his. Do not restore either old wording.
-  - **Inventory the signing pool with `ps -o comm=`, never `ps -o args=`.** The self-hosted
-    `Runner.Listener` processes run with `--jitconfig`, and that argument is a live registration
-    credential carrying the runner's own RSA key, not an opaque handle - so an `args` probe prints
-    working credentials into the transcript, where no later artifact redaction can reach them.
-    `gh api` is the route to prefer, but note `orgs/m7kni/actions/runners` needs `admin:org` and 403s
-    on the ordinary token; that 403 is not a reason to fall back to a wider host probe. **The signing
-    pool also spans `macmini`, which is NOT in the host fence above**, and the same hosts carry other
-    projects' runners under `/opt/portie-ci`. A release preflight that genuinely needs the pool's
-    state asks Rob rather than widening the fence itself.
+  - **Inventory the signing pool with `ps -o comm=`, never `ps -o args=`.** The self-hosted `Runner.Listener` processes run with `--jitconfig`, and that argument is a live registration credential carrying the runner's own RSA key, not an opaque handle - so an `args` probe prints working credentials into the transcript, where no later artifact redaction can reach them. Prefer read-only `gh api`; `orgs/m7kni/actions/runners` requires suitable org administration permission, and a 403 is not a reason to fall back to a wider host probe. **CORRECTED 2026-09-30: the signing pool is `mbp14-1` and `mbp14-2` only.** Rob removed `macmini-1` from GitHub after erasing the M1 for ADE lab use. `macmini` is not a signing fallback and is not added to the host fence by its former runner role. The same mbp14 host also carries the dedicated `mbp14-portie` runner under `/opt/portie-ci`; a release preflight does not authorise runner configuration changes.
 
 **The root of a wave may mutate the stage hosts and the stage database without asking, for any
 valid reason, and records every exercise of that authority in the report.** That covers, on
@@ -1212,7 +1205,7 @@ rather than from a binding that points at dropped rows.
   browser proof. Before commissioning console lanes, establish the Owner browser session once and
   route every browser proof through that one session (serialise them), or sign in inside the lane
   and prove it with a 200 on an owner GET before starting.
-- **A signing slot's GitHub runner stays ONLINE without the tailnet, so it keeps taking release jobs it cannot finish.** Wave 72 burned both authorised Release A dispatches this way: macmini's Tailscale network extension had died (exit -9) while its runner registration stayed online, so each dispatch passed the full repository gate and then failed at `curl (7)` to `openbao.saga-turtle.ts.net:443`. OpenBao was up and unsealed throughout - **a curl 7 from a release job is a runner-side tailnet failure until proven otherwise; check `tailscale status` on the runner named in the job log before blaming OpenBao.** Three slots carry `brewmdm-signing` (mbp14-1, mbp14-2, macmini-1) and macmini signs legitimately (BMA-0008, proven 2026-08-23), so never "fix" this by removing its label. Repair is `tailscale up` preserving existing prefs - **never `--reset`**, which discards `--accept-routes` and the exit-node settings.
+- **A signing slot's GitHub runner stays ONLINE without the tailnet, so it keeps taking release jobs it cannot finish.** Wave 72 burned both authorised Release A dispatches this way: macmini's Tailscale network extension had died (exit -9) while its runner registration stayed online, so each dispatch passed the full repository gate and then failed at `curl (7)` to `openbao.saga-turtle.ts.net:443`. OpenBao was up and unsealed throughout - **a curl 7 from a release job is a runner-side tailnet failure until proven otherwise; check `tailscale status` on the runner named in the job log before blaming OpenBao, within the run's host authority.** At the time, three slots carried `brewmdm-signing` (`mbp14-1`, `mbp14-2`, `macmini-1`), and macmini signing was legitimate and proven on 2026-08-23. **Present-state correction, 2026-09-30:** Rob erased macmini for the ADE lab and removed its GitHub registration; signing now uses `mbp14-1` and `mbp14-2` only. Do not restore macmini's runner or signing label to repair capacity. For an authorised tailnet repair on a current signing host, preserve existing preferences with `tailscale up` - **never `--reset`**, which discards `--accept-routes` and exit-node settings.
 - **A schema-bearing deploy invalidates the established Owner browser session.** Wave 72 established the development-credential session correctly, then the standing-authorised rebuild regenerated the credential and signed the tab out, parking every console lane a second wave running. Order the run so schema work happens BEFORE the session is established, or budget an explicit re-establishment after it.
 - **An SSO browser session cannot perform ANY fresh-gated mutation - by design, not a bug (wave 71,
   re-derived from source).** Every mutation behind `auth.RequireFreshSessionCapability` with a
@@ -1298,16 +1291,8 @@ rather than from a binding that points at dropped rows.
 - **GitHub-hosted runners are not used in this org at all.** The self-hosted runners are org-scoped,
   and the signing keychain each release creates lives in `$RUNNER_TEMP`, so the cleanup step is
   load-bearing rather than hygiene - the hosts persist between jobs.
-- **"THE self-hosted runner runs as a dedicated service account, so a signing keychain never touches a
-  login keychain" WAS WRONG - corrected 2026-08-19.** That sentence stood here in the singular and was
-  only ever true of **mbp14**. The macOS pool is answered by three physical machines: `mbp14` (2 JIT
-  slots), `macmini` (1) and `gfmbp` (4 slots from one Tart VM). Only mbp14 carries the signing
-  prerequisites - the dedicated service account and the Apple G2 intermediate in that host's System
-  keychain - so on any other member `find-identity` finds the imported certificate and `codesign`
-  still cannot use it. Two releases failed exactly that way on 2026-08-19.
-  - The scheduling control is the **label**, and it must name a host: `macos-pool` is every macOS
-    runner, and `macos-mbp14` is a pool label that also answers for macmini despite its name.
-    `release-package.yml` is pinned to `macos-host-mbp14`, which only the mbp14 slots carry.
+- **"THE self-hosted runner runs as a dedicated service account, so a signing keychain never touches a login keychain" WAS WRONG - corrected 2026-08-19.** That singular statement was only true of mbp14. The pool then included mbp14, macmini and gfmbp Tart VM runners; only mbp14 had the signing prerequisites described by that incident, including the dedicated service account and Apple G2 intermediate in its System keychain. On another member, `find-identity` could find the imported certificate while `codesign` still could not use it. Two releases failed that way on 2026-08-19. macmini later became a legitimate signing host, as proven on 2026-08-23; the August failure record is not a present-day host inventory.
+  - **Present-state correction, 2026-09-30:** the shared `macos-pool` allocation is four slots - `mbp14-1`, `mbp14-2`, `mbp14-3` and `gfmbpvm1-1` - plus the separate dedicated `mbp14-portie` runner. Actual registered and online capacity must be observed at preflight; the allocation is not proof that all four slots are available. `release-package.yml` targets `brewmdm-signing`, carried by `mbp14-1` and `mbp14-2` only. `macos-mbp14` retains its historical group/pool name but no longer includes macmini. Rob erased macmini for repeated ADE testing and removed its GitHub registration; it is neither shared capacity nor a signing fallback.
   - **GitHub's OIDC claims carry no runner identity**, so OpenBao cannot tell one self-hosted host
     from another and never could. What it CAN bind is the workflow: the `brewmdm-macos-agent` and
     `brewmdm-macos-agent-production` roles on the `gha/` JWT mount now bind
