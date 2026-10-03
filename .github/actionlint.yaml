@@ -3,13 +3,13 @@
 # label to a workflow without adding it here turns CI red on the next commit,
 # whatever that commit changes -- which is how it was found.
 #
-#   macos-pool      - every self-hosted macOS runner: mbp14 (3 slots), macmini
-#                     (1) and the four gfmbp Tart VM slots. General macOS jobs.
-#   macos-mbp14     - the runner GROUP name. Also attached as a label by the
-#                     mbp14 and macmini slots, and answered by both despite the
-#                     name. Declared even though no workflow targets it today.
-#   brewmdm-signing - release signing only, carried by mbp14 slots 1-2 and
-#                     macmini-1 and deliberately NOT by the gfmbp VM slots.
+#   macos-pool      - four shared macOS slots: mbp14-1/2/3 and gfmbpvm1-1.
+#                     General macOS jobs; excludes dedicated mbp14-portie.
+#   macos-mbp14     - the historical runner GROUP name, also attached as a
+#                     label by mbp14 slots. Declared even though no workflow
+#                     targets it today.
+#   brewmdm-signing - release signing only, carried by mbp14 slots 1-2;
+#                     deliberately NOT by mbp14-3 or the gfmbp VM slot.
 #                     `macos-pool` scheduled release signing onto a VM with no
 #                     signing identity twice on 2026-08-18 (BMA-0039); this
 #                     label is the fence.
