@@ -3,10 +3,10 @@ id: doc-0002
 title: BrewMDM wave operating model
 type: guide
 created_date: '2026-08-14 15:33'
-updated_date: '2026-10-03 22:16'
+updated_date: '2026-10-03 22:58'
 ---
 > **Generated file - do not edit this copy.** Rendered from `sources/brewmdm-wave-operating-model.md` in
-> `m7kni/agent-docs` at commit `5eed25f`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
+> `m7kni/agent-docs` at commit `80da8f2`. This copy is authoritative for `brewmdm/brewmdm-macos-agent`, so an agent
 > with only this checkout has the whole document.
 >
 > **To change this document, edit the source in `agent-docs`, commit and push it, then run
@@ -21,11 +21,12 @@ updated_date: '2026-10-03 22:16'
 > to look authoritative.
 This document carries what is true of **BrewMDM** and nothing that is true of campaigns in general.
 
-The campaign model itself - run contract and run modes, the routing contract, authority and the
-thread pool, the append-only-registry contention case, the child lane brief, external-contract
-freezing, the structural failure patterns, the unattended blocker contract, the goal-file template
-and the pre-flight checklist - lives in the loop contract, `~/repos/agent-docs/sources/loop/contract.md`,
-with `planner.md` and one `harness-<h>.md` per harness. Read that first; this one assumes it.
+The campaign model itself - admission, dispatch and the lane brief, returns and acceptance, gates
+and CI, risk tiers and landing, parks and authority, waiting and close-out - lives in the loop
+contract, `~/repos/agent-docs/sources/loop/contract.md`, with one `harness-<h>.md` per harness.
+Preparation - selection and packing, front-loading authority and decisions, the goal format and the
+`loop-lint` rules - lives in `~/repos/agent-docs/sources/loop/planner.md`. Read those first; this one
+assumes them.
 
 Inherit the canonical model's asynchronous ordinary CI, ready-queue scheduling, early candidate
 reviews, dependency-based release and prerequisite resolution. BrewMDM goals add only their specific
@@ -384,7 +385,8 @@ because Traefik, `app.brewmdm.uk` and the reconcile unit all bake it in. **That 
 Two consequences for goal files. **Every goal's `## Authority` section carries
 an explicit external-write line naming this grant**, because wave 92's goal had no
 contract block at all and its done-when needed a host write its rules forbade, which is exactly the
-intersection check the protocol's pre-flight names. And **a stop on stage state is not a park**: the
+intersection of success criteria and write authority the planner checks when it front-loads
+authority. And **a stop on stage state is not a park**: the
 root exhausts this authority first, and only a stop that lands on the still-never list above is a
 real boundary.
 
@@ -418,7 +420,7 @@ headline. Its goal forbade protocol cuts - correct for the headline - while tier
 BMC-0009.01, **whose first acceptance criterion is "a security-reviewed protocol revision … with both
 consumers repinned"**. Both mirror tasks parked without starting a line of work.
 
-So the rule is now stronger, and it is in the canonical fan-out document as a pre-flight check:
+So the rule is now stronger, and the planner applies it when it front-loads authority and decisions:
 
 > **Check every prohibition against every lane you are commissioning, not just the headline. Read the
 > acceptance criteria of every task you commission before writing the constraints.** The requirement
