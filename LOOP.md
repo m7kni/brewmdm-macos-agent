@@ -4,7 +4,6 @@ gate: just check
 ci-required: Installer service-bootstrap check, Installer uninstall check, Packaging checks, Policy checks, Swift tests (production), Swift tests (test), Workflow lint
 release-on-push: no
 deploy-on-push: no
-receiver: https://loopwatch.m7kni.com
 grafana-stack: none
 
 Gate notes: `just check` is the complete gate (install `just` 1.58.0 with `brew install just`). Its
@@ -18,7 +17,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - OpenBao roles `brewmdm-macos-agent` (path `brewmdm/macos-agent`) and `brewmdm-macos-agent-production`
   (path `brewmdm/macos-agent-production`) hold the Apple signing identity, provisioning profile, notary
   key and the endpoint-update release key. The production key is read only by a production build. A
-  loop never reads, mints or copies any of it; releases are dispatched by Rob.
+  loop never reads, mints or copies any of it; releases are dispatched by Rob. Reference credentials
+  by path only, and mask by key name, never by matching inside a value.
 
 ## Traps
 
@@ -48,9 +48,34 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   comparator is in `Sources/BrewMDMUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
   concluding a type is absent.
+- Host fence, an allowlist of ssh aliases: `macos26`, `macos27`, the staging host and `mbp14` (signing
+  Mac, runner host and the only route to the lab VMs, by `ProxyJump`). `macmini` is the disposable
+  ADE lab host: touch it only with task-local authority naming it.
+- Never remove a configuration profile or MDM enrolment on a lab guest in an unattended run:
+  re-enrolment raises a SecurityAgent prompt that only a human keystroke clears.
+- Restart the daemon (`sudo launchctl kickstart -k system/uk.brewmdm.daemon`) before measuring
+  runtime behaviour, then measure again: inventory is change-triggered, so an empty table soon after
+  an assignment means "not yet". A socket file proves no listener; `sudo lsof -U` does.
+- Before stopping on a failure signature, grep the boards for it: a Done task may document it as
+  benign (an uninstaller exit 70 often is). Probe the operation the work needs, with the credential
+  it will use, and read the body: a token endpoint returning 200 proves no registry access.
+- A local gate pass is not CI-green. A pre-checkout `429` or a `404` from a degraded GitHub API is
+  not a verdict on the commit.
+- A production signed release is Rob's every time. A dispatch that dies before the release gate
+  spends no `rollback_floor`. Take a package digest from the build's own `.sha256` sidecar, never
+  the upload log, and append every dispatched floor to the ledger in `docs/endpoint-update-release.md`.
+- Never name a rival product in code, docs, tasks or UI prose; a vendor BrewMDM integrates with may
+  be named. The one pre-existing external-manager exception is not extended.
 
 ## Mutexes
 
 - **SwiftPM builds are a resource mutex, one at a time.** Concurrent lanes run focused tests; one owner
   runs `just check` against the integrated tree.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
+  The signing pool (`mbp14-1`, `mbp14-2`) takes one release at a time.
+- One GUI session at a time per lab guest (peekaboo).
+
+## Lane brief
+
+Write source and run focused tests only. Building, signing, notarising, deploying and any lab-host
+action stay with the root.
