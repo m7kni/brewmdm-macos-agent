@@ -1,0 +1,38 @@
+---
+id: BMA-0087
+title: Repin agent-core and macOS product to the short account-driven token policy
+status: In Progress
+assignee:
+  - '@codex'
+created_date: '2026-10-18 18:43'
+labels: []
+dependencies: []
+priority: medium
+type: chore
+ordinal: 94000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Complete the immutable protocol to agent-core to macOS dependency order for the account-driven short bearer prerequisite of BMC-0230 (account-driven enrolment). No account-driven runtime activation, signing change, Apple operation or lab UI action. The older agent pins also cross the commissioned device-facts future-skew contract; distinguish actual readers from compile-only qualification.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Core full gate and exact CI pass for the exact new protocol coordinate; published immutable core embeds that coordinate.
+- [ ] #2 macOS direct protocol pin equals embedded core protocol, all actual pin sites and policies agree, canonical resolved identities remain intact.
+- [ ] #3 macOS full gate and exact CI pass, with explicit account-driven and future-skew reader dispositions and no runtime enforcement claim from compilation alone.
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 just check
+- [ ] #2 just --fmt --check
+<!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Count exact existing pins; qualify the two-file core repin and immutable patch release; repin macOS direct protocol and core coordinates together with policy fixtures and full gate/exact CI; preserve canonical package identities. No release-package signing dispatch.
+<!-- SECTION:PLAN:END -->
