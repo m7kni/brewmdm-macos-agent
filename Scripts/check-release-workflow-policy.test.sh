@@ -67,13 +67,13 @@ expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/6155a6dd3406dcb3832d2cc98d22af4968bdf074/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+    's/c9b7197eae7b3e1a0170df5dd274e1e2744b3537/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/eef5ace62a0368fc5972451cffca79aa38cd6c63/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
+    's/27685ea96b26947cc11752c01056e553cf29299a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-core-revision "$temporary_root/workflow.yml" "$packager"
 
