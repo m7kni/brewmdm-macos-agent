@@ -3,10 +3,11 @@ id: BMA-0088
 title: >-
   Observe the approved dual Homebrew prefix topology without execution or
   authority
-status: In Progress
+status: Parked
 assignee:
   - '@loop188'
 created_date: '2026-10-19 07:05'
+updated_date: '2026-10-19 16:07'
 labels: []
 dependencies: []
 priority: medium
@@ -38,3 +39,9 @@ The lifecycle/prefix-drift programme has an owner-selected fixed P-I installatio
 <!-- SECTION:PLAN:BEGIN -->
 Implement one isolated InventoryCollector probe and real temporary-filesystem tests against the owner-selected P-I predicate, preserving non-root no-follow descriptor custody. Return uncommitted candidate for independent guarded review, CodeRabbit and root full-gate integration; no wire/pin/production caller or lab work.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Rob authorised loop188 closeout on 2026-10-19 after safe drain. All source lanes/watchers terminal and wakes cancelled; preserve unlanded candidates. No new acceptance/AC/TaskDone from component reviews. Resume under a new explicit scope from /Users/rob/repos/brewmdm/brewmdm-control-plane/codex/loop188/LANES.md and final closeout; do not restart old pending operations or reset convergence history. Nonroot topology probe892dfe97 and source reviews preserved, unwired. Complete macOS gate held Q188-1; lifecycle stale_after/equality/future presentation choice Q188-2 unanswered. No guessed duration, production wire/caller/F change or privilege extension.
+<!-- SECTION:NOTES:END -->
