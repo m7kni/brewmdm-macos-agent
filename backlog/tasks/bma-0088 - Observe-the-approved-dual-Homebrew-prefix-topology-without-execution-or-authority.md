@@ -7,7 +7,7 @@ status: Parked
 assignee:
   - '@loop188'
 created_date: '2026-10-19 07:05'
-updated_date: '2026-10-19 16:07'
+updated_date: '2026-10-19 20:38'
 labels: []
 dependencies: []
 priority: medium
@@ -44,4 +44,6 @@ Implement one isolated InventoryCollector probe and real temporary-filesystem te
 
 <!-- SECTION:NOTES:BEGIN -->
 Rob authorised loop188 closeout on 2026-10-19 after safe drain. All source lanes/watchers terminal and wakes cancelled; preserve unlanded candidates. No new acceptance/AC/TaskDone from component reviews. Resume under a new explicit scope from /Users/rob/repos/brewmdm/brewmdm-control-plane/codex/loop188/LANES.md and final closeout; do not restart old pending operations or reset convergence history. Nonroot topology probe892dfe97 and source reviews preserved, unwired. Complete macOS gate held Q188-1; lifecycle stale_after/equality/future presentation choice Q188-2 unanswered. No guessed duration, production wire/caller/F change or privilege extension.
+
+Loop189 closeout: original892dfe97 recovered; initialfullgate lint239vsunchangedbase234. Bounded5lint repair263edc61 reaches234, sourcepeerPASS but actualcompiler disproved default-rethrows claim: source20 call lacks try, no tests executed. Authentic upstreamswiftcrypto4.5.2 tag fetched only into ownclone and pinneddependency resolution nowworks. Repaired2files still CRquota-blocked/no complete, fullgateNOTRUN. Preserve both candidates and allassertions. Resume narrow nonthrowing-overload/callback repair with realcompiler/filesystemGREEN, actualdeltaCR, fullmacOSgate. No wire/caller/F/privilege/signing change, sourcepush orTaskDone. Terminal receipt /Users/rob/repos/brewmdm/brewmdm-control-plane/codex/loop189/PREFIX/closeout-receipt.json .
 <!-- SECTION:NOTES:END -->
