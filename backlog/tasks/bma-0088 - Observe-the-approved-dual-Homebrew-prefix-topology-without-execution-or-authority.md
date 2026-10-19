@@ -3,11 +3,11 @@ id: BMA-0088
 title: >-
   Observe the approved dual Homebrew prefix topology without execution or
   authority
-status: Parked
+status: In Progress
 assignee:
-  - '@loop188'
+  - '@loop190'
 created_date: '2026-10-19 07:05'
-updated_date: '2026-10-19 20:38'
+updated_date: '2026-10-19 23:45'
 labels: []
 dependencies: []
 priority: medium
@@ -38,6 +38,8 @@ The lifecycle/prefix-drift programme has an owner-selected fixed P-I installatio
 
 <!-- SECTION:PLAN:BEGIN -->
 Implement one isolated InventoryCollector probe and real temporary-filesystem tests against the owner-selected P-I predicate, preserving non-root no-follow descriptor custody. Return uncommitted candidate for independent guarded review, CodeRabbit and root full-gate integration; no wire/pin/production caller or lab work.
+
+Loop190: exact retained probe recovery, bounded nonthrowing-overload compiler RED/GREEN, seven real-filesystem checks and final guarded review/CodeRabbit. Root composes with pure consumer pin, runs named sibling full gate, then publishes. Primitive stays unwired; no helper/signing/privilege change.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
