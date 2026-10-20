@@ -1,11 +1,11 @@
 ---
 id: BMA-0089
 title: Repin the shared core before the version-ceiling product protocol cut
-status: In Progress
+status: Done
 assignee:
   - '@loop192'
 created_date: '2026-10-20 00:04'
-updated_date: '2026-10-20 20:28'
+updated_date: '2026-10-20 20:38'
 labels: []
 dependencies: []
 references:
@@ -26,14 +26,14 @@ Loop190 full macOS gate at de20c2b exposed an unsatisfiable SwiftPM graph: produ
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A validated immutable core release embeds the selected protocol794fe759 and preserves ordinary package/build-policy checks and both build variants.
-- [ ] #2 The macOS product selects that exact core coordinate and matching direct protocol at every manifest, lock, CI, release and policy site, with canonical SwiftPM identities and a resolvable graph.
-- [ ] #3 Root-authorised complete core and product gates and exact-SHA hosted CI pass before dependent source is accepted; no publication is attempted without the named gate/release grant.
+- [x] #2 The macOS product selects that exact core coordinate and matching direct protocol at every manifest, lock, CI, release and policy site, with canonical SwiftPM identities and a resolvable graph.
+- [x] #3 Root-authorised complete core and product gates and exact-SHA hosted CI pass before dependent source is accepted; no publication is attempted without the named gate/release grant.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 just check
-- [ ] #2 just --fmt --check
+- [x] #1 just check
+- [x] #2 just --fmt --check
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -51,3 +51,9 @@ Loop191 core8dfb729 full Scripts/check.sh both variants passed, guarded REVIEW2 
 
 Loop192 exact retained12file patch bda9970d unchanged after full native gate71d76f9b EXIT0. Fresh guarded REVIEW1 PASS; dependency/literal wiring CodeRabbit skipped. Source ab7d9d6 plus preserved board history composed clean d3f398da, final full gate0edfd504 EXIT0 including all Swift suites/both variants/package skeleton/release metadata/signers; exact unchanged d3f398da pushed. Canonical identities remain protocol and brewmdm-agent-core. Exact-SHA hosted CI watcher45e62a56 active; no AC3/Done yet. This validates graph794fe759/corev0.1.12 only, not facts-v2 or ceiling execution. No manual release/publication contract guessed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered source ab7d9d6 in pushed composed d3f398da, matching direct protocol794fe759 and immutable core8dfb729/v0.1.12 at all twelve manifest/lock/CI/release/policy sites. Canonical identities preserved; escaped stale-core-tag fixture repaired without weakening checker. Full retained and exact clean composed gates passed both variants/package skeleton; exact product CI39492230628 all8 jobs successful; prior core CI39390709310 all5 successful. Fresh guarded review PASS; CodeRabbit skipped pure dependency/literal wiring. This qualifies compilation/graph only, not facts-v2 or ceiling enforcement. Existing test skips remain skips.
+<!-- SECTION:FINAL_SUMMARY:END -->
