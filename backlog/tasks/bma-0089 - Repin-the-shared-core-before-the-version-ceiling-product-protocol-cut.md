@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@loop191'
 created_date: '2026-10-20 00:04'
-updated_date: '2026-10-20 07:40'
+updated_date: '2026-10-20 08:23'
 labels: []
 dependencies: []
 references:
@@ -25,7 +25,7 @@ Loop190 full macOS gate at de20c2b exposed an unsatisfiable SwiftPM graph: produ
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A validated immutable core release embeds the selected protocol794fe759 and preserves ordinary package/build-policy checks and both build variants.
+- [x] #1 A validated immutable core release embeds the selected protocol794fe759 and preserves ordinary package/build-policy checks and both build variants.
 - [ ] #2 The macOS product selects that exact core coordinate and matching direct protocol at every manifest, lock, CI, release and policy site, with canonical SwiftPM identities and a resolvable graph.
 - [ ] #3 Root-authorised complete core and product gates and exact-SHA hosted CI pass before dependent source is accepted; no publication is attempted without the named gate/release grant.
 <!-- AC:END -->
@@ -46,4 +46,6 @@ Loop191 Q190-3: root now authorised complete core/product gates and immutable re
 
 <!-- SECTION:NOTES:BEGIN -->
 Loop190drain: Q3shared-corefullgate/source+immutable-release authority UNGRANTED, selectedcore27685ea9 embedsoldc9b vsdirect794. No newcore/localpath/release/graphbypass. IndependentBMA0088probeff0d85a source/fullgate/CIall8DoneONLY, nomatchingprotocolgraph/productconsumeracceptance. Resumeexplicitcoreauthority thenvalidatedimmutablecore->matchingproductpin+rootgate. Finalcloseout /Users/rob/repos/brewmdm/brewmdm-control-plane/codex/closeout-2026-10-19-loop190.md.
+
+Loop191 core8dfb729 full Scripts/check.sh both variants passed, guarded REVIEW2 PASS, hostedCI5/5green, immutable v0.1.12 tagged/pushed. Product504e4601 literal graph prepared; full mac gate not started after log-redirection wrapper form was denied, Q191-4 explicit bare invocation awaiting owner. No product compilation/enforcement acceptance.
 <!-- SECTION:NOTES:END -->
