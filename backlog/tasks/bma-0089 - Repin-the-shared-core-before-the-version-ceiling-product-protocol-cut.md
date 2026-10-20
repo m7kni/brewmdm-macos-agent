@@ -5,6 +5,7 @@ status: Parked
 assignee:
   - '@loop190'
 created_date: '2026-10-20 00:04'
+updated_date: '2026-10-20 06:28'
 labels: []
 dependencies: []
 references:
@@ -34,3 +35,9 @@ Loop190 full macOS gate at de20c2b exposed an unsatisfiable SwiftPM graph: produ
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Loop190drain: Q3shared-corefullgate/source+immutable-release authority UNGRANTED, selectedcore27685ea9 embedsoldc9b vsdirect794. No newcore/localpath/release/graphbypass. IndependentBMA0088probeff0d85a source/fullgate/CIall8DoneONLY, nomatchingprotocolgraph/productconsumeracceptance. Resumeexplicitcoreauthority thenvalidatedimmutablecore->matchingproductpin+rootgate. Finalcloseout /Users/rob/repos/brewmdm/brewmdm-control-plane/codex/closeout-2026-10-19-loop190.md.
+<!-- SECTION:NOTES:END -->
