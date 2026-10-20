@@ -10,8 +10,8 @@ test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-revision='c9b7197eae7b3e1a0170df5dd274e1e2744b3537'
-core_revision='27685ea96b26947cc11752c01056e553cf29299a'
+revision='794fe759eb07a2cc95514a7c29c696aec84e4652'
+core_revision='8dfb72909b570339c4cc52fc0c628ef2eeac0432'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
 reclaim_disk_step='        run: just reclaim-disk'
