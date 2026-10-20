@@ -1,11 +1,11 @@
 ---
 id: BMA-0089
 title: Repin the shared core before the version-ceiling product protocol cut
-status: Parked
+status: In Progress
 assignee:
-  - '@loop190'
+  - '@loop191'
 created_date: '2026-10-20 00:04'
-updated_date: '2026-10-20 06:28'
+updated_date: '2026-10-20 07:40'
 labels: []
 dependencies: []
 references:
@@ -35,6 +35,12 @@ Loop190 full macOS gate at de20c2b exposed an unsatisfiable SwiftPM graph: produ
 - [ ] #1 just check
 - [ ] #2 just --fmt --check
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Loop191 Q190-3: root now authorised complete core/product gates and immutable releases. Decouple from blocked facts-v2 Node gate: core v0.1.12 embeds already-published794fe759, then product direct794 plus exact matching core SHA/tag at all live pin sites. Preserve canonical identities, existing URL and variants; no consumer-enforcement claim. Later facts-v2 may take another authorised lockstep.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
