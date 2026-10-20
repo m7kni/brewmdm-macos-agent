@@ -3,9 +3,9 @@ id: BMA-0089
 title: Repin the shared core before the version-ceiling product protocol cut
 status: In Progress
 assignee:
-  - '@loop191'
+  - '@loop192'
 created_date: '2026-10-20 00:04'
-updated_date: '2026-10-20 08:23'
+updated_date: '2026-10-20 20:28'
 labels: []
 dependencies: []
 references:
@@ -48,4 +48,6 @@ Loop191 Q190-3: root now authorised complete core/product gates and immutable re
 Loop190drain: Q3shared-corefullgate/source+immutable-release authority UNGRANTED, selectedcore27685ea9 embedsoldc9b vsdirect794. No newcore/localpath/release/graphbypass. IndependentBMA0088probeff0d85a source/fullgate/CIall8DoneONLY, nomatchingprotocolgraph/productconsumeracceptance. Resumeexplicitcoreauthority thenvalidatedimmutablecore->matchingproductpin+rootgate. Finalcloseout /Users/rob/repos/brewmdm/brewmdm-control-plane/codex/closeout-2026-10-19-loop190.md.
 
 Loop191 core8dfb729 full Scripts/check.sh both variants passed, guarded REVIEW2 PASS, hostedCI5/5green, immutable v0.1.12 tagged/pushed. Product504e4601 literal graph prepared; full mac gate not started after log-redirection wrapper form was denied, Q191-4 explicit bare invocation awaiting owner. No product compilation/enforcement acceptance.
+
+Loop192 exact retained12file patch bda9970d unchanged after full native gate71d76f9b EXIT0. Fresh guarded REVIEW1 PASS; dependency/literal wiring CodeRabbit skipped. Source ab7d9d6 plus preserved board history composed clean d3f398da, final full gate0edfd504 EXIT0 including all Swift suites/both variants/package skeleton/release metadata/signers; exact unchanged d3f398da pushed. Canonical identities remain protocol and brewmdm-agent-core. Exact-SHA hosted CI watcher45e62a56 active; no AC3/Done yet. This validates graph794fe759/corev0.1.12 only, not facts-v2 or ceiling execution. No manual release/publication contract guessed.
 <!-- SECTION:NOTES:END -->
