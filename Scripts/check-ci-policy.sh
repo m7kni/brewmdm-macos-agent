@@ -37,8 +37,9 @@ test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '    types: [opened, edited, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
 # The tracker jobs: the acceptance-evidence and zizmor reusables pinned by release SHA, the
 # pull-request-only jobs guarded by their event, and one ci-success sentinel needing every job.
-test "$(grep -Fxc '    uses: rknightion/.github/.github/workflows/ac-evidence.yml@8f00b7fb896191e598f12ed565395697c539add1 # v1.26.9' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '    uses: rknightion/.github/.github/workflows/zizmor.yml@e5b9f15bc8ccafdbad75e623bbd0dbb27127f049 # v1.28.0' "$workflow")" -eq 1 || fail
+# Renovate bumps these two pins, so only the hash-pin form is asserted, never a revision.
+test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/ac-evidence\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
+test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/zizmor\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "    if: github.event_name == 'pull_request'" "$workflow")" -eq 2 || fail
 test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
 test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail

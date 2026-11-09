@@ -1,0 +1,394 @@
+{
+ "held": {},
+ "issues": {
+  "BMA-0001": {
+   "number": 112,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/112"
+  },
+  "BMA-0002": {
+   "number": 86,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/86"
+  },
+  "BMA-0003": {
+   "number": 87,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/87"
+  },
+  "BMA-0003.01": {
+   "number": 113,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/113"
+  },
+  "BMA-0003.02": {
+   "number": 114,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/114"
+  },
+  "BMA-0004": {
+   "number": 88,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/88"
+  },
+  "BMA-0005": {
+   "number": 115,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/115"
+  },
+  "BMA-0006": {
+   "number": 89,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/89"
+  },
+  "BMA-0007": {
+   "number": 90,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/90"
+  },
+  "BMA-0008": {
+   "number": 116,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/116"
+  },
+  "BMA-0009": {
+   "number": 91,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/91"
+  },
+  "BMA-0010": {
+   "number": 117,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/117"
+  },
+  "BMA-0011": {
+   "number": 118,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/118"
+  },
+  "BMA-0012": {
+   "number": 119,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/119"
+  },
+  "BMA-0013": {
+   "number": 120,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/120"
+  },
+  "BMA-0014": {
+   "number": 121,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/121"
+  },
+  "BMA-0015": {
+   "number": 122,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/122"
+  },
+  "BMA-0016": {
+   "number": 123,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/123"
+  },
+  "BMA-0017": {
+   "number": 124,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/124"
+  },
+  "BMA-0018": {
+   "number": 125,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/125"
+  },
+  "BMA-0019": {
+   "number": 126,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/126"
+  },
+  "BMA-0020": {
+   "number": 127,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/127"
+  },
+  "BMA-0021": {
+   "number": 128,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/128"
+  },
+  "BMA-0022": {
+   "number": 129,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/129"
+  },
+  "BMA-0023": {
+   "number": 130,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/130"
+  },
+  "BMA-0024": {
+   "number": 131,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/131"
+  },
+  "BMA-0025": {
+   "number": 92,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/92"
+  },
+  "BMA-0026": {
+   "number": 132,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/132"
+  },
+  "BMA-0027": {
+   "number": 133,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/133"
+  },
+  "BMA-0028": {
+   "number": 134,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/134"
+  },
+  "BMA-0029": {
+   "number": 93,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/93"
+  },
+  "BMA-0030": {
+   "number": 135,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/135"
+  },
+  "BMA-0031": {
+   "number": 136,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/136"
+  },
+  "BMA-0032": {
+   "number": 137,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/137"
+  },
+  "BMA-0033": {
+   "number": 138,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/138"
+  },
+  "BMA-0034": {
+   "number": 139,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/139"
+  },
+  "BMA-0035": {
+   "number": 140,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/140"
+  },
+  "BMA-0036": {
+   "number": 141,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/141"
+  },
+  "BMA-0037": {
+   "number": 142,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/142"
+  },
+  "BMA-0038": {
+   "number": 94,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/94"
+  },
+  "BMA-0039": {
+   "number": 143,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/143"
+  },
+  "BMA-0040": {
+   "number": 144,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/144"
+  },
+  "BMA-0041": {
+   "number": 145,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/145"
+  },
+  "BMA-0042": {
+   "number": 146,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/146"
+  },
+  "BMA-0043": {
+   "number": 147,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/147"
+  },
+  "BMA-0044": {
+   "number": 148,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/148"
+  },
+  "BMA-0045": {
+   "number": 149,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/149"
+  },
+  "BMA-0046": {
+   "number": 95,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/95"
+  },
+  "BMA-0046.01": {
+   "number": 150,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/150"
+  },
+  "BMA-0047": {
+   "number": 151,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/151"
+  },
+  "BMA-0048": {
+   "number": 152,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/152"
+  },
+  "BMA-0049": {
+   "number": 153,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/153"
+  },
+  "BMA-0050": {
+   "number": 154,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/154"
+  },
+  "BMA-0051": {
+   "number": 155,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/155"
+  },
+  "BMA-0052": {
+   "number": 96,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/96"
+  },
+  "BMA-0053": {
+   "number": 156,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/156"
+  },
+  "BMA-0054": {
+   "number": 157,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/157"
+  },
+  "BMA-0055": {
+   "number": 158,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/158"
+  },
+  "BMA-0056": {
+   "number": 159,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/159"
+  },
+  "BMA-0057": {
+   "number": 160,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/160"
+  },
+  "BMA-0058": {
+   "number": 97,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/97"
+  },
+  "BMA-0059": {
+   "number": 98,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/98"
+  },
+  "BMA-0060": {
+   "number": 161,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/161"
+  },
+  "BMA-0061": {
+   "number": 99,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/99"
+  },
+  "BMA-0061.01": {
+   "number": 100,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/100"
+  },
+  "BMA-0061.02": {
+   "number": 101,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/101"
+  },
+  "BMA-0061.03": {
+   "number": 102,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/102"
+  },
+  "BMA-0061.04": {
+   "number": 103,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/103"
+  },
+  "BMA-0062": {
+   "number": 162,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/162"
+  },
+  "BMA-0063": {
+   "number": 104,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/104"
+  },
+  "BMA-0064": {
+   "number": 105,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/105"
+  },
+  "BMA-0065": {
+   "number": 106,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/106"
+  },
+  "BMA-0066": {
+   "number": 107,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/107"
+  },
+  "BMA-0067": {
+   "number": 163,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/163"
+  },
+  "BMA-0068": {
+   "number": 164,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/164"
+  },
+  "BMA-0069": {
+   "number": 165,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/165"
+  },
+  "BMA-0070": {
+   "number": 166,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/166"
+  },
+  "BMA-0071": {
+   "number": 167,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/167"
+  },
+  "BMA-0072": {
+   "number": 168,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/168"
+  },
+  "BMA-0073": {
+   "number": 169,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/169"
+  },
+  "BMA-0074": {
+   "number": 108,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/108"
+  },
+  "BMA-0075": {
+   "number": 170,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/170"
+  },
+  "BMA-0076": {
+   "number": 171,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/171"
+  },
+  "BMA-0077": {
+   "number": 172,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/172"
+  },
+  "BMA-0078": {
+   "number": 173,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/173"
+  },
+  "BMA-0079": {
+   "number": 174,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/174"
+  },
+  "BMA-0080": {
+   "number": 175,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/175"
+  },
+  "BMA-0081": {
+   "number": 176,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/176"
+  },
+  "BMA-0082": {
+   "number": 177,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/177"
+  },
+  "BMA-0083": {
+   "number": 178,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/178"
+  },
+  "BMA-0084": {
+   "number": 109,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/109"
+  },
+  "BMA-0085": {
+   "number": 110,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/110"
+  },
+  "BMA-0086": {
+   "number": 111,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/111"
+  },
+  "BMA-0087": {
+   "number": 179,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/179"
+  },
+  "BMA-0088": {
+   "number": 180,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/180"
+  },
+  "BMA-0089": {
+   "number": 181,
+   "url": "https://github.com/m7kni/brewmdm-macos-agent/issues/181"
+  }
+ },
+ "prefix": "BMA",
+ "repo": "m7kni/brewmdm-macos-agent",
+ "schema": 1,
+ "source_sha": "51e5584710cd591f9711df53073449fef1d208e7",
+ "synthetic": []
+}
