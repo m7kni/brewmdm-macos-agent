@@ -169,7 +169,7 @@ perl -0pi -e 's/trust_namespace=trusted-main/trust_namespace=shared/' "$temporar
 expect_failure shared-untrusted-swiftpm-scratch "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/--scratch-path "\$\{\{ steps\.swiftpm-scratch\.outputs\.path \}\}" //' "$temporary_root/ci.yml"
+perl -0pi -e 's/--scratch-path "\$SWIFTPM_SCRATCH_PATH" //' "$temporary_root/ci.yml"
 expect_failure missing-swiftpm-scratch-path "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -211,5 +211,46 @@ expect_failure plain-checkout-regression "$repo_root/.github/workflows/ci.yml" "
 cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
 perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$test_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$test_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
 expect_failure plain-identity-regression "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
+
+# The tracker jobs: each assertion the checker makes about them has a mutation here.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/, zizmor, ac-evidence, backlog-freeze\]/, zizmor, ac-evidence]/' "$temporary_root/ci.yml"
+expect_failure dropped-ci-success-need "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/, ac-evidence, backlog-freeze\]/, backlog-freeze]/' "$temporary_root/ci.yml"
+expect_failure dropped-ac-evidence-need "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ac-evidence\.yml\@8f00b7fb896191e598f12ed565395697c539add1/ac-evidence.yml\@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+expect_failure changed-ac-evidence-pin "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/zizmor\.yml\@e5b9f15bc8ccafdbad75e623bbd0dbb27127f049 # v1\.28\.0/zizmor.yml\@main/' "$temporary_root/ci.yml"
+expect_failure floating-zizmor-pin "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^  ac-evidence:\n    if: github\.event_name == \x27pull_request\x27\n/  ac-evidence:\n/m' "$temporary_root/ci.yml"
+expect_failure ac-evidence-runs-off-pull-request "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^  backlog-freeze:\n    if: github\.event_name == \x27pull_request\x27\n/  backlog-freeze:\n/m' "$temporary_root/ci.yml"
+expect_failure backlog-freeze-runs-off-pull-request "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/      enforce: true/      enforce: false/' "$temporary_root/ci.yml"
+expect_failure advisory-zizmor "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/    types: \[opened, edited, reopened, synchronize, ready_for_review\]\n//' "$temporary_root/ci.yml"
+expect_failure dropped-edited-trigger "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(      pull-requests: read\n    steps:)/      pull-requests: write\n    steps:/' "$temporary_root/ci.yml"
+expect_failure extra-write-permission "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )arc-arm64/${1}ubuntu-latest/m' "$temporary_root/ci.yml"
+expect_failure moved-sentinel-off-ephemeral-runner "$temporary_root/ci.yml"
 
 echo 'private dependency CI policy tests passed'

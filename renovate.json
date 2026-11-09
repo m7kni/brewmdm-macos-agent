@@ -1,5 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "prFooter": "Task: none, dependency update",
   "packageRules": [
     {
       "description": "The protocol revision moves only through the three-repository lockstep cut.",

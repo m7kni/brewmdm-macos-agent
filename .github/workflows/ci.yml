@@ -8,6 +8,7 @@ on:
       - 'backlog/**'
       - 'docs/**'
   pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +19,104 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The acceptance-evidence check reads the pull request body live, so `edited` is a trigger. The
+  # reusable fails on any event but pull_request. Check run: `ac-evidence / Acceptance evidence`.
+  ac-evidence:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@8f00b7fb896191e598f12ed565395697c539add1 # v1.26.9
+    with:
+      enforce-all-prs: true
+      runs-on: arc-arm64
+      harden: false
+
+  # The Backlog.md board is frozen history since the move to GitHub issues. A pull request may
+  # delete files under backlog/ (or move them out of it), never add or change one there. Reads
+  # the file list from the API, so no pull request code is checked out.
+  backlog-freeze:
+    if: github.event_name == 'pull_request'
+    runs-on: arc-arm64
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Refuse additions and changes under backlog/
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          touched=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" \
+            --jq '.[] | select(.filename | startswith("backlog/")) | select(.status != "removed") | "\(.status) \(.filename)"')
+          if [ -n "$touched" ]; then
+            echo "backlog/ is frozen: work is tracked in GitHub issues. Only deletions may touch it."
+            printf '%s\n' "$touched"
+            exit 1
+          fi
+          echo "No additions or changes under backlog/."
+
+  # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
+  zizmor:
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: rknightion/.github/.github/workflows/zizmor.yml@e5b9f15bc8ccafdbad75e623bbd0dbb27127f049 # v1.28.0
+    with:
+      enforce: true
+
+  ci-success:
+    # One stable check name for the ruleset to require. A job skipped by `if:` reports success, so
+    # on a pull request the evidence and freeze checks must have actually run and passed; on a
+    # push or a manual dispatch they are legitimately skipped.
+    if: always()
+    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test, zizmor, ac-evidence, backlog-freeze]
+    runs-on: arc-arm64
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any required job did not pass
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        env:
+          RESULTS: ${{ join(needs.*.result, ', ') }}
+        run: |
+          echo "A required job failed or was cancelled: ${RESULTS}"
+          exit 1
+      - name: Fail if a core job did not succeed
+        env:
+          ACTIONLINT: ${{ needs.actionlint.result }}
+          POLICY: ${{ needs.policy.result }}
+          LINUX_NEUTRAL: ${{ needs.linux-neutral.result }}
+          INSTALLER: ${{ needs.installer.result }}
+          INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}
+          PACKAGING: ${{ needs.packaging.result }}
+          SWIFT_TEST: ${{ needs.swift-test.result }}
+          ZIZMOR: ${{ needs.zizmor.result }}
+        run: |
+          for result in "$ACTIONLINT" "$POLICY" "$LINUX_NEUTRAL" "$INSTALLER" "$INSTALLER_UNINSTALL" "$PACKAGING" "$SWIFT_TEST" "$ZIZMOR"; do
+            if [ "$result" != "success" ]; then
+              echo "actionlint: ${ACTIONLINT}, policy: ${POLICY}, linux-neutral: ${LINUX_NEUTRAL}, installer: ${INSTALLER}, installer-uninstall: ${INSTALLER_UNINSTALL}, packaging: ${PACKAGING}, swift-test: ${SWIFT_TEST}, zizmor: ${ZIZMOR}; every one must succeed"
+              exit 1
+            fi
+          done
+      - name: Fail if the pull request checks did not pass
+        if: github.event_name == 'pull_request'
+        env:
+          AC_EVIDENCE: ${{ needs.ac-evidence.result }}
+          BACKLOG_FREEZE: ${{ needs.backlog-freeze.result }}
+        run: |
+          if [ "$AC_EVIDENCE" != "success" ] || [ "$BACKLOG_FREEZE" != "success" ]; then
+            echo "ac-evidence: ${AC_EVIDENCE}, backlog-freeze: ${BACKLOG_FREEZE}; both must pass on a pull request"
+            exit 1
+          fi
+      - name: All required jobs passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ', ') }}
+        run: echo "All required jobs passed (${RESULTS})"
+
   actionlint:
     name: Workflow lint
     runs-on: arc-arm64
@@ -417,4 +516,5 @@ jobs:
       - name: Run Swift tests
         env:
           BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe
-        run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache
+          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
+        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache

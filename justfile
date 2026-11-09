@@ -156,3 +156,18 @@ xpc-evidence identity:
 [group('dev')]
 pin-count revision:
     { rg --hidden -io -F '{{ revision }}' . -g '!backlog/**' -g '!docs/history/**' || true; } | wc -l
+
+# GitHub issues and the m7kni Project; maintainers only (needs the tracker tools and credentials)
+[group('tracker')]
+[positional-arguments]
+tracker *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TRACKER_REPO=m7kni/brewmdm-macos-agent TRACKER_PROJECT_OWNER=m7kni TRACKER_PROJECT=2
+    export TRACKER_ISSUE_IDENTITY=app TRACKER_PROJECT_IDENTITY=user
+    exec tracker-with-token "$@"
+
+# print the issue a legacy board id (BMA-0001) became
+[group('tracker')]
+issue id:
+    TRACKER_REPO=m7kni/brewmdm-macos-agent tracker legacy {{ quote(id) }}

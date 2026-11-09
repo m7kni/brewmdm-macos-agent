@@ -31,9 +31,26 @@ just_recipe_section() {
 policy_recipe=$(just_recipe_section policy)
 packaging_recipe=$(just_recipe_section packaging-check)
 
-test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
+test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 4 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    types: [opened, edited, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
+# The tracker jobs: the acceptance-evidence and zizmor reusables pinned by release SHA, the
+# pull-request-only jobs guarded by their event, and one ci-success sentinel needing every job.
+test "$(grep -Fxc '    uses: rknightion/.github/.github/workflows/ac-evidence.yml@8f00b7fb896191e598f12ed565395697c539add1 # v1.26.9' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    uses: rknightion/.github/.github/workflows/zizmor.yml@e5b9f15bc8ccafdbad75e623bbd0dbb27127f049 # v1.28.0' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "    if: github.event_name == 'pull_request'" "$workflow")" -eq 2 || fail
+test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
+test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
+test "$(grep -Fxc '      enforce-all-prs: true' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      enforce: true' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '      security-events: write' "$workflow")" -eq 1 || fail
+test "$(sed -n '/^  zizmor:/,/^  ci-success:/p' "$workflow" | grep -Fxc '      security-events: write')" -eq 1 || fail
+test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test, zizmor, ac-evidence, backlog-freeze]' "$workflow")" -eq 1 || fail
+test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
+test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
@@ -44,7 +61,7 @@ test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' 
 test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 4 || fail
+test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 6 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
 test "$(printf '%s\n' "$policy_recipe" | grep -Fxc '    Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
@@ -60,7 +77,7 @@ test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 16 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 18 || fail
 test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 3 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
@@ -119,7 +136,8 @@ test "$(grep -Fxc '            scratch_path_disk_size_kib=0' "$workflow")" -eq 1
 test "$(grep -Fxc "$swiftpm_scratch_log" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          mkdir -p "$scratch_path"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          printf '\''path=%s\n'\'' "$scratch_path" >> "$GITHUB_OUTPUT"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '        run: just test "" --scratch-path "${{ steps.swiftpm-scratch.outputs.path }}" --disable-dependency-cache' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
 test "$(grep -Fxc '        run: just lint-workflows' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "    {{ require('actionlint') }} .github/workflows/*.yml" "$justfile")" -eq 1 || fail
@@ -206,6 +224,6 @@ assert_reclaim_before swift-test '$' '      - name: Check out private protocol d
 if grep -F 'actionlint/releases/download/' "$workflow" >/dev/null; then fail; fi
 if grep -F 'RUNNER_TEMP/actionlint' "$workflow" >/dev/null; then fail; fi
 if grep -F 'go install ' "$workflow" >/dev/null; then fail; fi
-if grep -Eq 'macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)' "$workflow"; then fail; fi
+if grep -Eq 'macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)' "$workflow"; then fail; fi
 
 echo 'private dependency CI policy passed'
