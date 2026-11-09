@@ -2,7 +2,7 @@
 
 Swift package: daemon, containment executor, root helper, companion, installer and packaging.
 
-Loops: the protocol lives in `~/repos/agent-docs/sources/loop/` (this board's "Loop protocol pointer" doc points there); this repository's loop facts are in `LOOP.md`.
+This repository's loop facts are in `LOOP.md`.
 
 **Never name a competing product** in code, comments, commits, docs, tests, fixtures, tasks or UI prose. The full constraint list is in `brewmdm-control-plane/AGENTS.md`.
 
@@ -60,6 +60,25 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
   fields your code reads never represents a third party's real response, and byte equality of two
   fixtures is not decoder agreement. Count with `-o`/`-io`, never `-c`.
 
+## Tracking work
+
+Work is tracked in this repository's GitHub issues. An issue's body is its contract: the outcome and
+an `Acceptance criteria` list of `- [ ] ACn` lines.
+
+- A pull request body says, on a line of its own, `Closes #N` with the `Acceptance evidence` table
+  from `.github/pull_request_template.md` (one row per AC of each closed issue), `Refs #N` when it
+  only relates to an issue, or `Task: none, <reason>` when there is no issue. The `ac-evidence` job
+  in `ci.yml` checks every pull request, and `ci-success` covers it.
+- A pull request that changes `.github/workflows/` or `.github/actions/` carries no closing keyword:
+  `Task: none, <reason>`, optionally beside `Refs #N`.
+- Contributors never need the project board or the tracker tooling.
+- Board ids from before the move (`BMA-0001`) stay valid wherever code, commits or docs cite them.
+  `just issue <ID>` prints the issue each one became; `.github/tracker/id-map.json` is the map.
+- `#1` to `#68` in commit messages are the GitHub issues archived on 2026-08-14 in
+  `docs/history/issues/`, not live issues. The imported board starts at `#86`.
+- Never delete an issue. The Renovate Dependency Dashboard stays open and is never queued or edited.
+- Issue bodies and comments carry no credentials, tokens or inventory contents.
+
 ## Deeper references
 
 `AGENT-NOTES.md`. Read its section before:
@@ -73,27 +92,4 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
   diagnosing a release/signing job failure: "Lab Macs, releases and
   verification";
 - resetting an endpoint with a package built before `06d00f4`, or a reinstall that silently does nothing: "Old package uninstaller".
-
-<!-- BACKLOG.MD GUIDELINES START -->
-<!-- backlog.md-instructions-version: 1.50.1 -->
-<CRITICAL_INSTRUCTION>
-
-## Backlog.md Workflow
-
-This project uses Backlog.md for task and project management.
-
-**For every user request in this project, run `backlog instructions overview` before answering or taking action.**
-
-Use the overview to decide whether to search, read, create, or update Backlog tasks.
-
-Before task lifecycle actions, read the matching detailed guide:
-- `backlog instructions task-creation` before creating or splitting tasks
-- `backlog instructions task-execution` before planning, changing status or assignee, adding a plan or implementation notes, or implementing task work
-- `backlog instructions task-finalization` before checking acceptance criteria, writing final summaries, or moving tasks to terminal statuses
-
-Use `backlog <command> --help` before running unfamiliar commands. Help shows options, fields, and examples.
-
-Do not edit Backlog task, draft, document, decision, or milestone markdown files directly. Use the `backlog` CLI so metadata, relationships, and history stay consistent.
-
-</CRITICAL_INSTRUCTION>
-<!-- BACKLOG.MD GUIDELINES END -->
+- tracker administration, the `ci-success` composition or the Project: `docs/maintainers.md`.
