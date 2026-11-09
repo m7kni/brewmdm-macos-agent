@@ -92,3 +92,4 @@ an `Acceptance criteria` list of `- [ ] ACn` lines.
   diagnosing a release/signing job failure: "Lab Macs, releases and
   verification";
 - resetting an endpoint with a package built before `06d00f4`, or a reinstall that silently does nothing: "Old package uninstaller".
+- tracker administration, the `ci-success` composition or the Project: `docs/maintainers.md`.

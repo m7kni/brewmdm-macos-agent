@@ -19,6 +19,7 @@ keywords = [
 # the source repository for project work, but are not part of the curated site.
 exclude = [
     "history/**",
+    "maintainers.md",
     "superpowers/**",
     "linux-device-security-and-custody-cell-specification.md",
     "custom-attribute-script-execution-design.md",

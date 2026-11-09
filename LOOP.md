@@ -1,16 +1,28 @@
 # Loop: brewmdm-macos-agent
 tier: guarded
 gate: just check
-ci-required: Installer service-bootstrap check, Installer uninstall check, Packaging checks, Policy checks, Swift tests (production), Swift tests (test), Workflow lint
+ci-required: ci-success
 release-on-push: no
 deploy-on-push: no
 grafana-stack: none
+tracker: github
+landing: pr
+
+Maintainers: the tracker working model is `~/repos/agent-docs/docs/github-tracker.md`.
 
 Gate notes: `just check` is the complete gate (install `just` 1.58.0 with `brew install just`). Its
 packaging recipe resolves the protocol and agent-core checkouts through `Scripts/resolve-*-root.sh`;
 never "fix" a gate script by adding `BREWMDM_PROTOCOL_ROOT` or `BREWMDM_AGENT_CORE_ROOT` to a workflow
 step. The package release is a manual `workflow_dispatch` (`release-package.yml`), never a push. The
 repo holds identity, signing, Keychain custody and privilege-boundary code, so every task is guarded.
+
+## Queue
+
+- `just tracker queue`: open issues of `m7kni/brewmdm-macos-agent` at Status `Ready` on m7kni
+  Project 2. `backlog/` is frozen.
+- A charter selects by labels and Project fields, never a list of legacy ids; a row names `#N`;
+  `just issue BMA-0074` resolves a legacy id. Only the root writes, through `just tracker`.
+- Never queue the Renovate Dependency Dashboard (#70) or a `needs-triage` issue.
 
 ## Credentials
 
@@ -22,6 +34,7 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 ## Traps
 
+- **`#1` to `#68` are archived issues** (`docs/history/issues/`); the board starts at `#86`.
 - **This repo holds the protocol pins, and counting them wrong half-lands a repin.** Count with
   `rg --hidden -i -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l`: `--hidden` is required
   because `.github/workflows/*.yml` holds most pins, and `-i` costs nothing. Acceptance for a repin is
