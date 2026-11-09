@@ -40,9 +40,10 @@ test "$(grep -Fxc '    types: [opened, edited, reopened, synchronize, ready_for_
 # Renovate bumps these two pins, so only the hash-pin form is asserted, never a revision.
 test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/ac-evidence\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
 test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/zizmor\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "    if: github.event_name == 'pull_request'" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "    if: github.event_name == 'pull_request'" "$workflow")" -eq 3 || fail
 test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
 test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
+test "$(sed -n '/^  zizmor:/,/^  ci-success:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
 test "$(grep -Fxc '      enforce-all-prs: true' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      enforce: true' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      security-events: write' "$workflow")" -eq 1 || fail
