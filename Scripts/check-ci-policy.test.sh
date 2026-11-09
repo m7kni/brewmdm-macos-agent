@@ -238,6 +238,10 @@ perl -0pi -e 's/^  backlog-freeze:\n    if: github\.event_name == \x27pull_reque
 expect_failure backlog-freeze-runs-off-pull-request "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^  zizmor:\n    if: github\.event_name == \x27pull_request\x27\n/  zizmor:\n/m' "$temporary_root/ci.yml"
+expect_failure zizmor-runs-off-pull-request "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/      enforce: true/      enforce: false/' "$temporary_root/ci.yml"
 expect_failure advisory-zizmor "$temporary_root/ci.yml"
 

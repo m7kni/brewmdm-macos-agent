@@ -59,8 +59,10 @@ jobs:
           fi
           echo "No additions or changes under backlog/."
 
-  # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
+  # zizmor fails a pull request on any finding (enforce). Pull request only: a push run uploads
+  # SARIF, which needs Code Security on this private repository, and it is not enabled.
   zizmor:
+    if: github.event_name == 'pull_request'
     permissions:
       contents: read
       security-events: write
@@ -94,11 +96,10 @@ jobs:
           INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}
           PACKAGING: ${{ needs.packaging.result }}
           SWIFT_TEST: ${{ needs.swift-test.result }}
-          ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          for result in "$ACTIONLINT" "$POLICY" "$LINUX_NEUTRAL" "$INSTALLER" "$INSTALLER_UNINSTALL" "$PACKAGING" "$SWIFT_TEST" "$ZIZMOR"; do
+          for result in "$ACTIONLINT" "$POLICY" "$LINUX_NEUTRAL" "$INSTALLER" "$INSTALLER_UNINSTALL" "$PACKAGING" "$SWIFT_TEST"; do
             if [ "$result" != "success" ]; then
-              echo "actionlint: ${ACTIONLINT}, policy: ${POLICY}, linux-neutral: ${LINUX_NEUTRAL}, installer: ${INSTALLER}, installer-uninstall: ${INSTALLER_UNINSTALL}, packaging: ${PACKAGING}, swift-test: ${SWIFT_TEST}, zizmor: ${ZIZMOR}; every one must succeed"
+              echo "actionlint: ${ACTIONLINT}, policy: ${POLICY}, linux-neutral: ${LINUX_NEUTRAL}, installer: ${INSTALLER}, installer-uninstall: ${INSTALLER_UNINSTALL}, packaging: ${PACKAGING}, swift-test: ${SWIFT_TEST}; every one must succeed"
               exit 1
             fi
           done
@@ -107,9 +108,10 @@ jobs:
         env:
           AC_EVIDENCE: ${{ needs.ac-evidence.result }}
           BACKLOG_FREEZE: ${{ needs.backlog-freeze.result }}
+          ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          if [ "$AC_EVIDENCE" != "success" ] || [ "$BACKLOG_FREEZE" != "success" ]; then
-            echo "ac-evidence: ${AC_EVIDENCE}, backlog-freeze: ${BACKLOG_FREEZE}; both must pass on a pull request"
+          if [ "$AC_EVIDENCE" != "success" ] || [ "$BACKLOG_FREEZE" != "success" ] || [ "$ZIZMOR" != "success" ]; then
+            echo "ac-evidence: ${AC_EVIDENCE}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
             exit 1
           fi
       - name: All required jobs passed
