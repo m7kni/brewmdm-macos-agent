@@ -162,3 +162,22 @@ an `Acceptance criteria` list of `- [ ] ACn` lines.
   verification";
 - resetting an endpoint with a package built before `06d00f4`, or a reinstall that silently does nothing: "Old package uninstaller".
 - tracker administration, the `ci-success` composition or the Project: `docs/maintainers.md`.
+
+## Cursor Cloud specific instructions
+
+The Linux workspace supports documentation, workflow lint, policy checks and shell installer
+fixtures. Setup installs the CI-pinned `just` in the user cache for these checks.
+
+```bash
+bash .cursor/cloud-just.sh fmt-check lint-workflows uninstall-check </dev/null &&
+    bash Installer/test-service-bootstrap.sh </dev/null
+```
+
+The service bootstrap fixture needs Bash on Ubuntu and uses stubs for macOS commands. Run
+`bash .cursor/cloud-just.sh policy </dev/null` with at least 5 GiB free for its disk reclamation fixture.
+
+Run the full `just check </dev/null` on Apple Silicon with macOS 27 or later, the Swift/Xcode
+toolchain and the authorized protocol and agent-core checkouts. Hosted `ci-success` also checks
+the Linux-neutral Swift targets with pinned private dependencies and its own Swift toolchain.
+Native launchd, Keychain, signed XPC, enrollment and device behavior require authorized Apple
+hardware. Release signing and notarization use the protected release workflow.
