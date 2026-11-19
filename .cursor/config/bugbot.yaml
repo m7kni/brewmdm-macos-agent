@@ -1,0 +1,19 @@
+version: 1
+triggers:
+  drafts: false
+  frequency: everyPush
+review:
+  effort: smart
+  smartPrompt: >-
+    Use high effort for changes to Sources/BrewMDMDeviceIdentity/,
+    Sources/BrewMDMXPC/, Sources/BrewMDMRootHelper/, Sources/BrewMDMEndpointApply/,
+    Sources/BrewMDMEndpointUpdate/, Sources/BrewMDMPolicy/, Installer/, Launchd/,
+    Packaging/, Package.swift, or release policy that affect device identity,
+    privilege, enrollment, trust, update admission, signing or immutable pins.
+    Use low effort for documentation, backlog or tracker-only changes that
+    preserve executable policy. Use default effort otherwise.
+  incremental: true
+prSummary:
+  mode: comment
+autofix:
+  mode: disabled
