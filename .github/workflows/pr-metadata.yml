@@ -1,0 +1,94 @@
+name: PR metadata
+
+# Pull request metadata checks, kept apart from the heavy CI workflow so that a
+# pull request body edit reruns only these jobs. The required-check sentinel is
+# pr-metadata-success. The workflow name must differ from the heavy workflow's
+# because the hub reusables key their own cancellation groups on github.workflow.
+run-name: PR ${{ github.event.pull_request.number }} metadata
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+# Distinct from the hub reusables' own groups.
+concurrency:
+  group: pr-meta-caller-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Every pull request closes issues with an evidence row per acceptance
+  # criterion, or says "Task: none, <reason>" (private repository, no outside
+  # contributors). Renovate's prFooter supplies that line on dependency PRs.
+  # The job id stays ac-evidence: the tracker reads the check run named
+  # "ac-evidence / Acceptance evidence".
+  ac-evidence:
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@4c666344d276c46c07ba94bc45dd30deee22929d # v1.30.11
+    with:
+      enforce-all-prs: true
+      runs-on: arc-arm64
+      harden: false
+
+  # The Backlog.md board is frozen history since the move to GitHub issues.
+  # A pull request may delete files under backlog/ (or move them out of it),
+  # never add or change one there. Reads the file list from the API, so no pull
+  # request code is checked out.
+  backlog-freeze:
+    runs-on: arc-arm64
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Refuse additions and changes under backlog/
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          touched=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" \
+            --jq '.[] | select(.filename | startswith("backlog/")) | select(.status != "removed") | "\(.status) \(.filename)"')
+          if [ -n "$touched" ]; then
+            echo "backlog/ is frozen: work is tracked in GitHub issues. Only deletions may touch it."
+            printf '%s\n' "$touched"
+            exit 1
+          fi
+          echo "No additions or changes under backlog/."
+
+  # zizmor fails a pull request on any finding (enforce). It runs on pull
+  # requests only: a push run uploads SARIF, which needs Code Security.
+  zizmor:
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: rknightion/.github/.github/workflows/zizmor.yml@4c666344d276c46c07ba94bc45dd30deee22929d # v1.30.11
+    with:
+      enforce: true
+
+  # The metadata check a ruleset can require. Every job must succeed; a skipped
+  # or cancelled dependency fails it.
+  pr-metadata-success:
+    name: pr-metadata-success
+    needs: [ac-evidence, backlog-freeze, zizmor]
+    if: always()
+    runs-on: arc-arm64
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        env:
+          EVIDENCE: ${{ needs.ac-evidence.result }}
+          FREEZE: ${{ needs.backlog-freeze.result }}
+          ZIZMOR: ${{ needs.zizmor.result }}
+        run: |
+          if [ "$EVIDENCE" != "success" ] || [ "$FREEZE" != "success" ] || [ "$ZIZMOR" != "success" ]; then
+            echo "evidence=$EVIDENCE freeze=$FREEZE zizmor=$ZIZMOR (all must succeed)"
+            exit 1
+          fi
