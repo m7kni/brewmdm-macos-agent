@@ -5,11 +5,16 @@ triggers:
 review:
   effort: smart
   smartPrompt: >-
-    Use high effort for changes to Sources/BrewMDMDeviceIdentity/,
-    Sources/BrewMDMXPC/, Sources/BrewMDMRootHelper/, Sources/BrewMDMEndpointApply/,
-    Sources/BrewMDMEndpointUpdate/, Sources/BrewMDMPolicy/, Installer/, Launchd/,
-    Packaging/, Package.swift, or release policy that affect device identity,
-    privilege, enrollment, trust, update admission, signing or immutable pins.
+    Use high effort for changes that affect device identity, privilege,
+    enrollment, credential custody, trust, update admission, signing or
+    immutable pins. Check Sources/BrewMDMDeviceIdentity/, Sources/BrewMDMDaemon/,
+    Sources/BrewMDMApp/, Sources/BrewMDMXPC/, Sources/BrewMDMRootHelper/,
+    Sources/BrewMDMContainmentExecutor/, Sources/BrewMDMServiceLifecycle/,
+    Sources/BrewMDMEnrollmentTransport/, Sources/BrewMDMReportingTransport/,
+    Sources/BrewMDMDiagnostics/, Sources/BrewMDMLogging/,
+    Sources/BrewMDMEndpointApply/, Sources/BrewMDMEndpointUpdate/,
+    Sources/BrewMDMPolicy/, Installer/, Launchd/, Packaging/, Package.swift,
+    Package.resolved, and .github/workflows/release-package.yml in particular.
     Use low effort for documentation, backlog or tracker-only changes that
     preserve executable policy. Use default effort otherwise.
   incremental: true
