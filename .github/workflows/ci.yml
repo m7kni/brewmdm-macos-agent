@@ -397,6 +397,24 @@ jobs:
         shell: bash
         run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe" just packaging-check
 
+      - name: Verify the compiled production variant for the native proof
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'proof/macos-agent-215-split-native'
+        shell: bash
+        env:
+          BREWMDM_BUILD_VARIANT: production
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD -- . ':!Package.resolved'
+          printf 'Native proof checkout %s\n' "$GITHUB_SHA"
+          just setup </dev/null
+          just variant-check
+          git diff --quiet HEAD -- . ':!Package.resolved'
+
   swift-test:
     name: Swift tests (${{ matrix.variant }})
     runs-on: macos-pool
