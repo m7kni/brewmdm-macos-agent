@@ -98,6 +98,9 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
 
 - `just check` is the complete gate (`brew install just`). SwiftPM builds are a mutex: one at a
   time; concurrent lanes run focused tests and one owner runs the gate.
+- `just setup` installs `.githooks/pre-push`, which runs `just check-fast` (justfile format, actionlint,
+  the portable policy suites and the uninstaller check; no Swift build) before every push. It does
+  not replace the gate.
 - Protocol and agent-core checkouts are resolved by `Scripts/resolve-protocol-root.sh` and
   `Packaging/test-package-skeleton.sh`; the env vars are overrides, never requirements. **Never fix a gate script by setting
   `BREWMDM_PROTOCOL_ROOT` or `BREWMDM_AGENT_CORE_ROOT` in a workflow step**; fix the script.

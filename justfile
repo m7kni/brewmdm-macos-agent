@@ -9,8 +9,9 @@ swiftlint_baseline := "234"
 default:
     @just --list
 
-# resolve SwiftPM dependencies and name any dev tool the gate needs
+# install the pre-push hook, resolve SwiftPM dependencies and name any dev tool the gate needs
 setup:
+    @if git rev-parse --git-dir >/dev/null 2>&1; then git config core.hooksPath .githooks; fi
     swift package resolve
     @command -v swiftlint >/dev/null || echo 'missing swiftlint: brew install swiftlint' >&2
     @command -v actionlint >/dev/null || echo 'missing actionlint: brew install actionlint' >&2
@@ -135,6 +136,10 @@ packaging-check:
 # THE GATE: everything a pull request must pass on macOS
 [group('check')]
 check: fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check
+
+# the fast pre-push tier: the portable legs of the gate, with no Swift build and no macOS tool
+[group('check')]
+check-fast: fmt-check lint-workflows policy uninstall-check
 
 # compile the Linux-neutral target set (needs a Linux Swift toolchain)
 [group('build')]
