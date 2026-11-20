@@ -222,11 +222,11 @@ perl -0pi -e 's/, ac-evidence, backlog-freeze\]/, backlog-freeze]/' "$temporary_
 expect_failure dropped-ac-evidence-need "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/ac-evidence\.yml\@8f00b7fb896191e598f12ed565395697c539add1 # v1\.26\.9/ac-evidence.yml\@main/' "$temporary_root/ci.yml"
+perl -0pi -e 's/ac-evidence\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/ac-evidence.yml\@main/' "$temporary_root/ci.yml"
 expect_failure floating-ac-evidence-pin "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/zizmor\.yml\@e5b9f15bc8ccafdbad75e623bbd0dbb27127f049 # v1\.28\.0/zizmor.yml\@main/' "$temporary_root/ci.yml"
+perl -0pi -e 's/zizmor\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/zizmor.yml\@main/' "$temporary_root/ci.yml"
 expect_failure floating-zizmor-pin "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"

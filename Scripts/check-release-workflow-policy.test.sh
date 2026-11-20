@@ -179,7 +179,7 @@ expect_failure unbounded-actionlint-download "$temporary_root/workflow.yml" "$pa
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's#bao-secret\@06d6727487515cd6628e01696af6f886f1421e04#bao-secret\@main#' \
+    's#bao-secret\@[0-9a-f]{40}#bao-secret\@main#' \
     "$temporary_root/workflow.yml"
 expect_failure mutable-bao-action "$temporary_root/workflow.yml" "$packager"
 
@@ -326,7 +326,7 @@ expect_failure production-key-read-unconditionally "$temporary_root/workflow.yml
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/actions\/upload-artifact\@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a/actions\/upload-artifact\@main/' \
+    's/actions\/upload-artifact\@[0-9a-f]{40}/actions\/upload-artifact\@main/' \
     "$temporary_root/workflow.yml"
 expect_failure mutable-action "$temporary_root/workflow.yml" "$packager"
 
