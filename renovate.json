@@ -18,6 +18,16 @@
       ],
       "depNameTemplate": "rknightion/.github",
       "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "The same script asserts the exact actions/upload-artifact pin of the release workflow. Bump it in the same PR as the workflow.",
+      "managerFilePatterns": ["/^Scripts/check-release-workflow-policy\\.sh$/"],
+      "matchStrings": [
+        "actions/upload-artifact@(?<currentDigest>[0-9a-f]{40})' # (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "actions/upload-artifact",
+      "datasourceTemplate": "github-tags"
     }
   ]
 }
