@@ -15,7 +15,7 @@ expect_failure() {
   workflow=$2
   package_skeleton=${3:-}
   justfile=${4:-}
-  if cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" && \
+  if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow"; } && \
       { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; } && \
       { test -z "$justfile" || cmp -s "$repo_root/justfile" "$justfile"; }; then
     echo "policy mutation made no change: $name" >&2
@@ -47,6 +47,7 @@ expect_failure() {
 }
 
 "$checker" "$repo_root/.github/workflows/ci.yml"
+"$checker" "$repo_root/.github/workflows/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/ci.yml"
@@ -212,45 +213,100 @@ cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package
 perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$test_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$test_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
 expect_failure plain-identity-regression "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 
-# The tracker jobs: each assertion the checker makes about them has a mutation here.
+# ci-success covers the heavy jobs only: a dropped need must fail the checker.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/, zizmor, ac-evidence, backlog-freeze\]/, zizmor, ac-evidence]/' "$temporary_root/ci.yml"
+perl -0pi -e 's/, packaging, swift-test\]/, packaging]/' "$temporary_root/ci.yml"
 expect_failure dropped-ci-success-need "$temporary_root/ci.yml"
 
+# The metadata jobs run in pr-metadata.yml under pr-metadata-success: each assertion the checker
+# makes about them has a mutation against a copy of that file.
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, zizmor\]/needs: [ac-evidence, backlog-freeze]/' "$temporary_root/pr-metadata.yml"
+expect_failure dropped-zizmor-need "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, zizmor\]/needs: [backlog-freeze, zizmor]/' "$temporary_root/pr-metadata.yml"
+expect_failure dropped-ac-evidence-need "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, zizmor\]/needs: [ac-evidence, zizmor]/' "$temporary_root/pr-metadata.yml"
+expect_failure dropped-backlog-freeze-need "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/ac-evidence\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/ac-evidence.yml\@main/' "$temporary_root/pr-metadata.yml"
+expect_failure floating-ac-evidence-pin "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/zizmor\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/zizmor.yml\@main/' "$temporary_root/pr-metadata.yml"
+expect_failure floating-zizmor-pin "$temporary_root/pr-metadata.yml"
+
+# pr-metadata.yml has no per-job event guard: pull_request is its only trigger and no job is
+# conditional. A job gated off, or a second trigger, lets the sentinel pass without the check.
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^  ac-evidence:\n/  ac-evidence:\n    if: github.event_name == \x27push\x27\n/m' "$temporary_root/pr-metadata.yml"
+expect_failure ac-evidence-runs-off-pull-request "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^  backlog-freeze:\n/  backlog-freeze:\n    if: github.event_name == \x27push\x27\n/m' "$temporary_root/pr-metadata.yml"
+expect_failure backlog-freeze-runs-off-pull-request "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^  zizmor:\n/  zizmor:\n    if: github.event_name == \x27push\x27\n/m' "$temporary_root/pr-metadata.yml"
+expect_failure zizmor-runs-off-pull-request "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^  pull_request:\n/  push:\n    branches: [main]\n  pull_request:\n/m' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-extra-trigger "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/      enforce: true/      enforce: false/' "$temporary_root/pr-metadata.yml"
+expect_failure advisory-zizmor "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/      enforce-all-prs: true\n//' "$temporary_root/pr-metadata.yml"
+expect_failure ac-evidence-not-enforced-on-all-prs "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(      pull-requests: read\n    steps:)/      pull-requests: write\n    steps:/' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-extra-write-permission "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^(  pr-metadata-success:\n(?:.*\n)*?    runs-on: )arc-arm64/${1}ubuntu-latest/m' "$temporary_root/pr-metadata.yml"
+expect_failure moved-metadata-sentinel-off-ephemeral-runner "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/ \|\| \[ "\$ZIZMOR" != "success" \]//' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-sentinel-ignores-zizmor-result "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^  pull_request:/  pull_request_target:/m' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-privileged-pull-request-trigger "$temporary_root/pr-metadata.yml"
+
+# The inverse of the old trigger assertion: ci.yml must not list `edited`, pr-metadata.yml must.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/, ac-evidence, backlog-freeze\]/, backlog-freeze]/' "$temporary_root/ci.yml"
-expect_failure dropped-ac-evidence-need "$temporary_root/ci.yml"
+perl -0pi -e 's/types: \[opened, reopened, synchronize, ready_for_review\]/types: [opened, edited, reopened, synchronize, ready_for_review]/' "$temporary_root/ci.yml"
+expect_failure ci-lists-edited-trigger "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/types: \[opened, edited, reopened, synchronize, ready_for_review\]/types: [opened, reopened, synchronize, ready_for_review]/' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-dropped-edited-trigger "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/ac-evidence\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/ac-evidence.yml\@main/' "$temporary_root/ci.yml"
-expect_failure floating-ac-evidence-pin "$temporary_root/ci.yml"
+perl -0pi -e 's/    types: \[opened, reopened, synchronize, ready_for_review\]\n//' "$temporary_root/ci.yml"
+expect_failure dropped-ci-types-filter "$temporary_root/ci.yml"
+
+# The metadata jobs must not creep back into the heavy workflow.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  ci-success:)/  zizmor:\n    uses: rknightion\/.github\/.github\/workflows\/zizmor.yml\@main\n\n$1/m' "$temporary_root/ci.yml"
+expect_failure metadata-job-back-in-ci "$temporary_root/ci.yml"
+
+# A close merge must not cancel the run of the main commit before it.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^  group: .*\n  cancel-in-progress: .*\n/  group: ci-\x24{{ github.ref }}\n  cancel-in-progress: true\n/m' "$temporary_root/ci.yml"
+expect_failure main-runs-cancel-each-other "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/zizmor\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/zizmor.yml\@main/' "$temporary_root/ci.yml"
-expect_failure floating-zizmor-pin "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^  ac-evidence:\n    if: github\.event_name == \x27pull_request\x27\n/  ac-evidence:\n/m' "$temporary_root/ci.yml"
-expect_failure ac-evidence-runs-off-pull-request "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^  backlog-freeze:\n    if: github\.event_name == \x27pull_request\x27\n/  backlog-freeze:\n/m' "$temporary_root/ci.yml"
-expect_failure backlog-freeze-runs-off-pull-request "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^  zizmor:\n    if: github\.event_name == \x27pull_request\x27\n/  zizmor:\n/m' "$temporary_root/ci.yml"
-expect_failure zizmor-runs-off-pull-request "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/      enforce: true/      enforce: false/' "$temporary_root/ci.yml"
-expect_failure advisory-zizmor "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/    types: \[opened, edited, reopened, synchronize, ready_for_review\]\n//' "$temporary_root/ci.yml"
-expect_failure dropped-edited-trigger "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/(      pull-requests: read\n    steps:)/      pull-requests: write\n    steps:/' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  actionlint:\n)/$1    permissions:\n      pull-requests: write\n/m' "$temporary_root/ci.yml"
 expect_failure extra-write-permission "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
