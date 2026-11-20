@@ -29,7 +29,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: rknightion/.github/.github/workflows/ac-evidence.yml@4c666344d276c46c07ba94bc45dd30deee22929d # v1.30.11
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@059d5fde03fb8aab67785ccd156662eca25fb81d # v1.30.13
     with:
       enforce-all-prs: true
       runs-on: arc-arm64
@@ -68,7 +68,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@4c666344d276c46c07ba94bc45dd30deee22929d # v1.30.11
+    uses: rknightion/.github/.github/workflows/zizmor.yml@059d5fde03fb8aab67785ccd156662eca25fb81d # v1.30.13
     with:
       enforce: true
 
