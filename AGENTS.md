@@ -140,7 +140,8 @@ an `Acceptance criteria` list of `- [ ] ACn` lines.
 - A pull request body says, on a line of its own, `Closes #N` with the `Acceptance evidence` table
   from `.github/pull_request_template.md` (one row per AC of each closed issue), `Refs #N` when it
   only relates to an issue, or `Task: none, <reason>` when there is no issue. The `ac-evidence` job
-  in `ci.yml` checks every pull request, and `ci-success` covers it.
+  in `.github/workflows/pr-metadata.yml` checks every pull request, and `pr-metadata-success`
+  covers it.
 - A pull request that changes `.github/workflows/` or `.github/actions/` carries no closing keyword:
   `Task: none, <reason>`, optionally beside `Refs #N`.
 - Contributors never need the project board or the tracker tooling.

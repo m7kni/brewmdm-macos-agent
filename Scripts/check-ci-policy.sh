@@ -10,6 +10,55 @@ test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
 test -f "$workflow" || fail
 
+# The checker is run once per workflow file and picks its assertions by the file's first line.
+# ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
+# their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
+forbidden_pattern='macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
+
+case "$(sed -n 1p "$workflow")" in
+  'name: PR metadata')
+    test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 5 || fail
+    test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
+    # Pull request is the only trigger, and it lists `edited`: this workflow exists to rerun on a
+    # title or body edit. The jobs below carry no event guard, so a second trigger would run them
+    # on events the acceptance-evidence reusable refuses.
+    test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    types: [opened, edited, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
+    test "$(sed -n '/^on:/,/^permissions:/p' "$workflow" | grep -Ec '^  [A-Za-z_]+:')" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]+(if|branches|paths|paths-ignore):' "$workflow")" -eq 1 || fail
+    # The acceptance-evidence and zizmor reusables are pinned by release SHA. Renovate bumps both
+    # pins, so only the hash-pin form is asserted, never a revision.
+    test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/ac-evidence\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
+    test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/zizmor\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'uses:' "$workflow")" -eq 2 || fail
+    # No job runs conditionally: the only job-level `if:` is the sentinel's `if: always()`.
+    test "$(grep -Ec '^    if:' "$workflow")" -eq 1 || fail
+    test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Ec '^    if:')" -eq 0 || fail
+    test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Ec '^    if:')" -eq 0 || fail
+    test "$(sed -n '/^  zizmor:/,/^  pr-metadata-success:/p' "$workflow" | grep -Ec '^    if:')" -eq 0 || fail
+    test "$(grep -Fxc '      enforce-all-prs: true' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '      enforce: true' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '      security-events: write' "$workflow")" -eq 1 || fail
+    test "$(sed -n '/^  zizmor:/,/^  pr-metadata-success:/p' "$workflow" | grep -Fxc '      security-events: write')" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    needs: [ac-evidence, backlog-freeze, zizmor]' "$workflow")" -eq 1 || fail
+    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
+    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    permissions: {}')" -eq 1 || fail
+    test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 2 || fail
+    test "$(grep -Fxc '          EVIDENCE: ${{ needs.ac-evidence.result }}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          FREEZE: ${{ needs.backlog-freeze.result }}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          ZIZMOR: ${{ needs.zizmor.result }}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          if [ "$EVIDENCE" != "success" ] || [ "$FREEZE" != "success" ] || [ "$ZIZMOR" != "success" ]; then' "$workflow")" -eq 1 || fail
+    if grep -Eq "$forbidden_pattern" "$workflow"; then fail; fi
+    echo 'private dependency CI policy passed'
+    exit 0
+    ;;
+  'name: CI') ;;
+  *) fail ;;
+esac
+
 revision='7e3224ba0713e32e55981de3d0d8649557a0efbe'
 core_revision='441b1aa7af1a2f5bb3c7a65226aa214c523c62d8'
 swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
@@ -31,28 +80,27 @@ just_recipe_section() {
 policy_recipe=$(just_recipe_section policy)
 packaging_recipe=$(just_recipe_section packaging-check)
 
-test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 4 || fail
+test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '    types: [opened, edited, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
-# The tracker jobs: the acceptance-evidence and zizmor reusables pinned by release SHA, the
-# pull-request-only jobs guarded by their event, and one ci-success sentinel needing every job.
-# Renovate bumps these two pins, so only the hash-pin form is asserted, never a revision.
-test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/ac-evidence\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
-test "$(grep -Ecx '    uses: rknightion/\.github/\.github/workflows/zizmor\.yml@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "    if: github.event_name == 'pull_request'" "$workflow")" -eq 3 || fail
-test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
-test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
-test "$(sed -n '/^  zizmor:/,/^  ci-success:/p' "$workflow" | grep -Fxc "    if: github.event_name == 'pull_request'")" -eq 1 || fail
-test "$(grep -Fxc '      enforce-all-prs: true' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '      enforce: true' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '      security-events: write' "$workflow")" -eq 1 || fail
-test "$(sed -n '/^  zizmor:/,/^  ci-success:/p' "$workflow" | grep -Fxc '      security-events: write')" -eq 1 || fail
-test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test, zizmor, ac-evidence, backlog-freeze]' "$workflow")" -eq 1 || fail
+# No `edited`: the checks that read the live pull request run in pr-metadata.yml under their own
+# required sentinel, so a title or body edit must not restart this workflow.
+test "$(grep -Fxc '    types: [opened, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
+test "$(grep -Ec '^[[:space:]]+types:' "$workflow")" -eq 1 || fail
+# A close merge to main must not cancel the run of the commit before it; a pull request's older
+# run is superseded by its newer one.
+test "$(grep -Fxc '  group: ci-${{ github.event_name }}-${{ github.event_name == '\''pull_request'\'' && github.event.pull_request.number || github.run_id }}' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '  cancel-in-progress: ${{ github.event_name == '\''pull_request'\'' }}' "$workflow")" -eq 1 || fail
+# The metadata jobs live in pr-metadata.yml now (asserted when the checker runs on that file). Their
+# reusables, their job ids and their results must not reappear here.
+test "$(grep -Ec '^  (ac-evidence|backlog-freeze|zizmor|pr-metadata-success):' "$workflow")" -eq 0 || fail
+test "$(grep -Fc 'rknightion/.github' "$workflow")" -eq 0 || fail
+test "$(grep -Ec 'needs\.(ac-evidence|backlog-freeze|zizmor)' "$workflow")" -eq 0 || fail
+test "$(grep -Fc 'enforce' "$workflow")" -eq 0 || fail
+test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
+test "$(grep -Fxc '    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]' "$workflow")" -eq 1 || fail
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
-test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
@@ -63,7 +111,7 @@ test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' 
 test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 6 || fail
+test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 5 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
 test "$(printf '%s\n' "$policy_recipe" | grep -Fxc '    Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
@@ -79,7 +127,7 @@ test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 18 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 16 || fail
 test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 3 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
@@ -226,6 +274,6 @@ assert_reclaim_before swift-test '$' '      - name: Check out private protocol d
 if grep -F 'actionlint/releases/download/' "$workflow" >/dev/null; then fail; fi
 if grep -F 'RUNNER_TEMP/actionlint' "$workflow" >/dev/null; then fail; fi
 if grep -F 'go install ' "$workflow" >/dev/null; then fail; fi
-if grep -Eq 'macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)' "$workflow"; then fail; fi
+if grep -Eq "$forbidden_pattern" "$workflow"; then fail; fi
 
 echo 'private dependency CI policy passed'

@@ -7,76 +7,28 @@ on:
     paths-ignore:
       - 'backlog/**'
       - 'docs/**'
+  # No `edited`: the checks that read the live pull request run in pr-metadata.yml under their
+  # own required sentinel, so a title or body edit no longer restarts this workflow.
   pull_request:
-    types: [opened, edited, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer revision of a pull request supersedes that pull request's older run. Every other run (a
+# push to main, a manual dispatch) gets a group of its own, so none is cancelled by a close
+# merge: a finished run per main commit is the evidence the commit passed.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The acceptance-evidence check reads the pull request body live, so `edited` is a trigger. The
-  # reusable fails on any event but pull_request. Check run: `ac-evidence / Acceptance evidence`.
-  ac-evidence:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: rknightion/.github/.github/workflows/ac-evidence.yml@059d5fde03fb8aab67785ccd156662eca25fb81d # v1.30.13
-    with:
-      enforce-all-prs: true
-      runs-on: arc-arm64
-      harden: false
-
-  # The Backlog.md board is frozen history since the move to GitHub issues. A pull request may
-  # delete files under backlog/ (or move them out of it), never add or change one there. Reads
-  # the file list from the API, so no pull request code is checked out.
-  backlog-freeze:
-    if: github.event_name == 'pull_request'
-    runs-on: arc-arm64
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Refuse additions and changes under backlog/
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          touched=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" \
-            --jq '.[] | select(.filename | startswith("backlog/")) | select(.status != "removed") | "\(.status) \(.filename)"')
-          if [ -n "$touched" ]; then
-            echo "backlog/ is frozen: work is tracked in GitHub issues. Only deletions may touch it."
-            printf '%s\n' "$touched"
-            exit 1
-          fi
-          echo "No additions or changes under backlog/."
-
-  # zizmor fails a pull request on any finding (enforce). Pull request only: a push run uploads
-  # SARIF, which needs Code Security on this private repository, and it is not enabled.
-  zizmor:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      security-events: write
-      actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@059d5fde03fb8aab67785ccd156662eca25fb81d # v1.30.13
-    with:
-      enforce: true
-
   ci-success:
-    # One stable check name for the ruleset to require. A job skipped by `if:` reports success, so
-    # on a pull request the evidence and freeze checks must have actually run and passed; on a
-    # push or a manual dispatch they are legitimately skipped.
+    # One stable check name for the ruleset to require, alongside pr-metadata-success from
+    # pr-metadata.yml, which owns the pull request metadata checks.
     if: always()
-    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test, zizmor, ac-evidence, backlog-freeze]
+    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]
     runs-on: arc-arm64
     timeout-minutes: 5
     steps:
@@ -103,17 +55,6 @@ jobs:
               exit 1
             fi
           done
-      - name: Fail if the pull request checks did not pass
-        if: github.event_name == 'pull_request'
-        env:
-          AC_EVIDENCE: ${{ needs.ac-evidence.result }}
-          BACKLOG_FREEZE: ${{ needs.backlog-freeze.result }}
-          ZIZMOR: ${{ needs.zizmor.result }}
-        run: |
-          if [ "$AC_EVIDENCE" != "success" ] || [ "$BACKLOG_FREEZE" != "success" ] || [ "$ZIZMOR" != "success" ]; then
-            echo "ac-evidence: ${AC_EVIDENCE}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
-            exit 1
-          fi
       - name: All required jobs passed
         env:
           RESULTS: ${{ join(needs.*.result, ', ') }}

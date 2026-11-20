@@ -7,11 +7,12 @@ the queue.
 - `just tracker --help` lists the tracker commands and `just issue BMA-0001` prints the issue a
   legacy board id became. Only the root, or the interactive main thread, writes issues and the
   Project, always through `just tracker`.
-- `ci-success` is the one required check. It covers the seven Swift and policy jobs, `zizmor`,
-  `ac-evidence` and `backlog-freeze`. Four of those jobs run on the `macos-pool` runners and one
-  release job on `brewmdm-signing`, so nothing merges while the pool is offline.
-- A pull request body edit re-runs the whole workflow, the macOS jobs included, because the
-  evidence check reads the body live. Edit a body once it is final.
+- The ruleset requires two checks. `ci-success` covers the seven Swift and policy jobs of `ci.yml`;
+  four of those jobs run on the `macos-pool` runners and one release job on `brewmdm-signing`, so
+  nothing merges while the pool is offline. `pr-metadata-success` covers `ac-evidence`,
+  `backlog-freeze` and `zizmor`, which live in `.github/workflows/pr-metadata.yml`.
+- A pull request title or body edit re-runs only `pr-metadata.yml`, because the evidence check
+  reads the body live. `ci.yml` does not listen for `edited`.
 - Each dispatch of `release-package.yml` is appended by hand to the ledger in
   `docs/endpoint-update-release.md`; that append is now a pull request like any other change.
 - The Renovate Dependency Dashboard (#70) stays open. Never queue, tick, close or edit it.
