@@ -62,7 +62,7 @@ perl -0pi -e 's/^  linux-neutral:\n.*?(?=^  installer:)//ms' "$temporary_root/ci
 expect_failure missing-linux-neutral-job "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-linux-neutral-swift-image-digest "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"

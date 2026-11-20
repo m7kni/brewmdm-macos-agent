@@ -28,6 +28,15 @@
       ],
       "depNameTemplate": "actions/upload-artifact",
       "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "Scripts/check-ci-policy.sh asserts the exact Swift container pin of the linux-neutral job. Bump it in the same PR as ci.yml, or the digest update fails the policy check.",
+      "managerFilePatterns": ["/^Scripts/check-ci-policy\\.sh$/"],
+      "matchStrings": [
+        "container: (?<depName>public\\.ecr\\.aws/docker/library/swift):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ]
 }
