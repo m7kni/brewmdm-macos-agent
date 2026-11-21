@@ -263,15 +263,15 @@ perl -0pi -e 's/      enforce: true/      enforce: false/' "$temporary_root/pr-m
 expect_failure advisory-zizmor "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(      enforce: true\n      runs-on: )ci-fleet-x64/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(      enforce: true\n      runs-on: )ci-fleet-x64-small/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
 expect_failure zizmor-off-the-fleet "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(      enforce: true\n      runs-on: ci-fleet-x64\n      harden: )false/$1true/' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(      enforce: true\n      runs-on: ci-fleet-x64-small\n      harden: )false/$1true/' "$temporary_root/pr-metadata.yml"
 expect_failure zizmor-hardened-on-self-hosted "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(  ac-evidence:\n(?:.*\n)*?      runs-on: )ci-fleet-x64/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(  ac-evidence:\n(?:.*\n)*?      runs-on: )ci-fleet-x64-small/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
 expect_failure ac-evidence-off-the-fleet "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
@@ -283,7 +283,7 @@ perl -0pi -e 's/(      pull-requests: read\n    steps:)/      pull-requests: wri
 expect_failure metadata-extra-write-permission "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/^(  pr-metadata-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}ubuntu-latest/m' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^(  pr-metadata-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-small/${1}ubuntu-latest/m' "$temporary_root/pr-metadata.yml"
 expect_failure moved-metadata-sentinel-off-ephemeral-runner "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
