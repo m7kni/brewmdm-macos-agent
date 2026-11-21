@@ -43,14 +43,14 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '    needs: [ac-evidence, backlog-freeze, zizmor]' "$workflow")" -eq 1 || fail
     test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
-    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
+    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
     test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    permissions: {}')" -eq 1 || fail
-    test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
-    test "$(grep -Fxc '    runs-on: ci-fleet-x64' "$workflow")" -eq 2 || fail
-    # Every metadata job runs on the runner fleet (m7kni/ci-fleet), the two reusables through their
+    test "$(sed -n '/^  backlog-freeze:/,/^  zizmor:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: ci-fleet-x64-small' "$workflow")" -eq 2 || fail
+    # Every metadata job runs on the runner fleet's small pool (m7kni/ci-fleet), the two reusables through their
     # runs-on input. A self-hosted runner has no Harden Runner agent, so both set harden to false.
-    test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc '      runs-on: ci-fleet-x64')" -eq 1 || fail
-    test "$(sed -n '/^  zizmor:/,/^  pr-metadata-success:/p' "$workflow" | grep -Fxc '      runs-on: ci-fleet-x64')" -eq 1 || fail
+    test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc '      runs-on: ci-fleet-x64-small')" -eq 1 || fail
+    test "$(sed -n '/^  zizmor:/,/^  pr-metadata-success:/p' "$workflow" | grep -Fxc '      runs-on: ci-fleet-x64-small')" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 4 || fail
     test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc '      harden: false')" -eq 1 || fail
     test "$(sed -n '/^  zizmor:/,/^  pr-metadata-success:/p' "$workflow" | grep -Fxc '      harden: false')" -eq 1 || fail

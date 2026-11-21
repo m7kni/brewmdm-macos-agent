@@ -32,7 +32,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/ac-evidence.yml@059d5fde03fb8aab67785ccd156662eca25fb81d # v1.30.13
     with:
       enforce-all-prs: true
-      runs-on: ci-fleet-x64
+      runs-on: ci-fleet-x64-small
       harden: false
 
   # The Backlog.md board is frozen history since the move to GitHub issues.
@@ -40,7 +40,7 @@ jobs:
   # never add or change one there. Reads the file list from the API, so no pull
   # request code is checked out.
   backlog-freeze:
-    runs-on: ci-fleet-x64
+    runs-on: ci-fleet-x64-small
     timeout-minutes: 5
     permissions:
       contents: read
@@ -71,7 +71,7 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@059d5fde03fb8aab67785ccd156662eca25fb81d # v1.30.13
     with:
       enforce: true
-      runs-on: ci-fleet-x64
+      runs-on: ci-fleet-x64-small
       harden: false
 
   # The metadata check a ruleset can require. Every job must succeed; a skipped
@@ -80,7 +80,7 @@ jobs:
     name: pr-metadata-success
     needs: [ac-evidence, backlog-freeze, zizmor]
     if: always()
-    runs-on: ci-fleet-x64
+    runs-on: ci-fleet-x64-small
     timeout-minutes: 5
     permissions: {}
     steps:
