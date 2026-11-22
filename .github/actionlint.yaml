@@ -13,13 +13,13 @@
 #                     `macos-pool` scheduled release signing onto a VM with no
 #                     signing identity twice on 2026-08-18 (BMA-0039); this
 #                     label is the fence.
-#   arc-arm64       - Actions Runner Controller pool on EKS, group eks-robknight
 self-hosted-runner:
   labels:
     - macos-pool
     - macos-mbp14
     - brewmdm-signing
-    - arc-arm64
+    # The fleet's arm64 pool (m7kni/ci-fleet), an Ubuntu VM on mbp14: linux-neutral runs here.
+    - ci-fleet-arm64
     # The Zoomies runner fleet (x86_64, runner group zoomies-private); see m7kni/ci-fleet.
     - ci-fleet-x64
     # The fleet's small pool (0.5 CPU, no Docker), for metadata checks and ci-success sentinels.
