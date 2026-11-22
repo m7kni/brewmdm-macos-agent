@@ -107,7 +107,7 @@ test "$(grep -Fc 'enforce' "$workflow")" -eq 0 || fail
 test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
 test "$(grep -Fxc '    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]' "$workflow")" -eq 1 || fail
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
-test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
 test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
@@ -118,18 +118,27 @@ test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' 
 test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '    runs-on: arc-arm64' "$workflow")" -eq 5 || fail
-test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(grep -Fc 'arc-arm64' "$workflow")" -eq 0 || fail
+test "$(grep -Fxc '    runs-on: ci-fleet-x64-small' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '    runs-on: ci-fleet-x64' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '    runs-on: ci-fleet-arm64' "$workflow")" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
 test "$(printf '%s\n' "$policy_recipe" | grep -Fxc '    Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    container: public.ecr.aws/docker/library/swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6')" -eq 1 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fc 'LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh')" -eq 3 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          printf '\''\nimport Darwin\n'\'' >> "$source_path"')" -eq 1 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          restore_source')" -eq 1 || fail
+# The fleet shares the host's Docker daemon, so linux-neutral streams the workspace into the
+# pinned Swift image instead of running as a container: job.
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-arm64')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^    container:')" -eq 0 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          tar -cf - . | docker run --rm -i "$SWIFT_IMAGE" bash -c '\''')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^            (if )?Scripts/build-linux-neutral\.sh')" -eq 3 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            printf '\''"'\''"'\''\nimport Darwin\n'\''"'\''"'\'' >> "$source_path"')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            restore_source')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-pool')" -eq 1 || fail
-test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: arc-arm64')" -eq 1 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 20')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
@@ -162,10 +171,16 @@ test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 6 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 13 || fail
 test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 4 || fail
-test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 4 || fail
-test "$(grep -Fxc "            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \\" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \\" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 2 || fail
+# linux-neutral sets the same mirrors inside the Swift image, where the workspace is /src.
+linux_neutral_section=$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow")
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/brewmdm/protocol.git" \')" -eq 2 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/protocol-$revision\"")" -eq 2 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/m7kni/brewmdm-agent-core.git" \')" -eq 1 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-agent-core')" -eq 1 || fail

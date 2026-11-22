@@ -29,7 +29,7 @@ jobs:
     # pr-metadata.yml, which owns the pull request metadata checks.
     if: always()
     needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]
-    runs-on: arc-arm64
+    runs-on: ci-fleet-x64-small
     timeout-minutes: 5
     steps:
       - name: Fail if any required job did not pass
@@ -62,7 +62,7 @@ jobs:
 
   actionlint:
     name: Workflow lint
-    runs-on: arc-arm64
+    runs-on: ci-fleet-x64-small
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -76,12 +76,12 @@ jobs:
           set -euo pipefail
           just_have="$(just --version)"
           if [ "${just_have}" != "just 1.58.0" ]; then
-            echo "::error::runner image carries ${just_have}; expected just 1.58.0. Update m7kni/ci-tools runner-image/Dockerfile (JUST_VERSION) or this assertion together."
+            echo "::error::runner image carries ${just_have}; expected just 1.58.0. Update m7kni/ci-fleet image/Dockerfile (JUST_VERSION) or this assertion together."
             exit 1
           fi
           actionlint_have="$(actionlint -version | head -1)"
           if [ "${actionlint_have}" != "v1.7.12" ]; then
-            echo "::error::runner image carries actionlint ${actionlint_have}; expected v1.7.12. Update m7kni/ci-tools runner-image/Dockerfile (ACTIONLINT_VERSION) or this assertion together."
+            echo "::error::runner image carries actionlint ${actionlint_have}; expected v1.7.12. Update m7kni/ci-fleet image/Dockerfile (ACTIONLINT_VERSION) or this assertion together."
             exit 1
           fi
           echo "${just_have}; actionlint ${actionlint_have}"
@@ -92,7 +92,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: arc-arm64
+    runs-on: ci-fleet-x64
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -114,9 +114,14 @@ jobs:
 
   linux-neutral:
     name: Linux-neutral Swift build
-    runs-on: arc-arm64
-    container: public.ecr.aws/docker/library/swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6
+    # The fleet's arm64 pool (m7kni/ci-fleet), as on ARC before it. The fleet's runners share the
+    # host's Docker daemon, so this is not a `container:` job (the daemon would mount the runner's
+    # paths from the host): the workspace streams into the pinned Swift image over stdin and the
+    # build runs there.
+    runs-on: ci-fleet-arm64
     timeout-minutes: 10
+    env:
+      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,51 +150,52 @@ jobs:
           ssh-strict: true
           persist-credentials: false
 
-      - name: Configure immutable dependency mirrors
+      - name: Verify the dependency pins
         shell: bash
         run: |
           set -euo pipefail
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe" rev-parse HEAD)" = \
             '7e3224ba0713e32e55981de3d0d8649557a0efbe'
-          swift package config set-mirror \
-            --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe"
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-441b1aa7af1a2f5bb3c7a65226aa214c523c62d8" rev-parse HEAD)" = \
             '441b1aa7af1a2f5bb3c7a65226aa214c523c62d8'
-          swift package config set-mirror \
-            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-441b1aa7af1a2f5bb3c7a65226aa214c523c62d8"
 
-      - name: Build Linux-neutral Swift sources
+      # Configures the immutable dependency mirrors, builds the Linux-neutral sources, proves a
+      # Darwin import is rejected, restores the source and builds again, all in the pinned image.
+      - name: Build Linux-neutral Swift sources and prove a Darwin import is rejected
         shell: bash
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-441b1aa7af1a2f5bb3c7a65226aa214c523c62d8"
-          swift package config set-mirror \
-            --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe"
-          LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh
-
-      - name: Prove a Darwin import is rejected and restore the source
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE/.private-dependencies/agent-core-441b1aa7af1a2f5bb3c7a65226aa214c523c62d8"
-          source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
-          original_path="$RUNNER_TEMP/SourceJSONPreflight.swift"
-          cp "$source_path" "$original_path"
-          restore_source() {
-            mv "$original_path" "$source_path"
-          }
-          trap restore_source EXIT
-          printf '\nimport Darwin\n' >> "$source_path"
-          if LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh; then
-            echo 'Darwin import unexpectedly compiled in the Linux-neutral source set' >&2
-            exit 1
-          fi
-          restore_source
-          trap - EXIT
-          LINUX_NEUTRAL_SWIFTPM_SCRATCH="$RUNNER_TEMP/linux-neutral-swiftpm" Scripts/build-linux-neutral.sh
+          tar -cf - . | docker run --rm -i "$SWIFT_IMAGE" bash -c '
+            set -euo pipefail
+            mkdir -p /src && tar -xf - -C /src && cd /src
+            swift --version
+            swift package config set-mirror \
+              --original "https://github.com/brewmdm/protocol.git" \
+              --mirror "file:///src/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe"
+            swift package config set-mirror \
+              --original "https://github.com/m7kni/brewmdm-agent-core.git" \
+              --mirror "file:///src/.private-dependencies/agent-core-441b1aa7af1a2f5bb3c7a65226aa214c523c62d8"
+            cd /src/.private-dependencies/agent-core-441b1aa7af1a2f5bb3c7a65226aa214c523c62d8
+            swift package config set-mirror \
+              --original "https://github.com/brewmdm/protocol.git" \
+              --mirror "file:///src/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe"
+            export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm
+            Scripts/build-linux-neutral.sh
+            source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
+            original_path=/tmp/SourceJSONPreflight.swift
+            cp "$source_path" "$original_path"
+            restore_source() {
+              mv "$original_path" "$source_path"
+            }
+            trap restore_source EXIT
+            printf '"'"'\nimport Darwin\n'"'"' >> "$source_path"
+            if Scripts/build-linux-neutral.sh; then
+              echo "Darwin import unexpectedly compiled in the Linux-neutral source set" >&2
+              exit 1
+            fi
+            restore_source
+            trap - EXIT
+            Scripts/build-linux-neutral.sh'
 
   # DO NOT merge this job into `packaging` to reclaim a pool slot. Proposed twice and
   # rejected on 2026-08-18 (BMA-0035, closed). `packaging` carries the private dependency
@@ -205,8 +211,8 @@ jobs:
   # so `changed-secret-authority` stopped failing as designed. Describe tokens, do not
   # quote them.
   #
-  # Moving it to arc-arm64 instead does NOT work, and that was measured rather than
-  # assumed: Installer/test-service-bootstrap.sh passes on Linux (it substitutes fake
+  # Moving it to a Linux runner instead does NOT work, and that was measured (on the ARC
+  # arm64 pool) rather than assumed: Installer/test-service-bootstrap.sh passes on Linux (it substitutes fake
   # launchctl/id/stat), but Scripts/check-package-policy.sh calls /usr/bin/plutil to
   # read Package.resolved, which is macOS-only. Splitting the pair saves no slot.
   installer:
@@ -250,7 +256,7 @@ jobs:
 
   installer-uninstall:
     name: Installer uninstall check
-    runs-on: arc-arm64
+    runs-on: ci-fleet-x64
     timeout-minutes: 5
     steps:
       - name: Check out repository

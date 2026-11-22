@@ -322,7 +322,19 @@ perl -0pi -e 's/^(  actionlint:\n)/$1    permissions:\n      pull-requests: writ
 expect_failure extra-write-permission "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )arc-arm64/${1}ubuntu-latest/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-small/${1}ubuntu-latest/m' "$temporary_root/ci.yml"
 expect_failure moved-sentinel-off-ephemeral-runner "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-arm64/${1}arc-arm64/m' "$temporary_root/ci.yml"
+expect_failure linux-neutral-back-on-arc "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-arm64\n)/${1}    container: public.ecr.aws\/docker\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
+expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}arc-arm64/m' "$temporary_root/ci.yml"
+expect_failure installer-uninstall-back-on-arc "$temporary_root/ci.yml"
 
 echo 'private dependency CI policy tests passed'
