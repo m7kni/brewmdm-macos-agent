@@ -192,6 +192,29 @@ expect_rejection new-shape-same-core-as-old-refused 'does not sort above' \
 expect_window new-shape-next-core-accepted 0.3.15-0 0.3.20 \
     0.3.20-wave.1.bbbbbbb 0.3.15 0.3.20
 
+# Releases whose version carries a `stage` or `root` label are in the ledger
+# too, and the agent refuses anything not above the newest of them. The scan must
+# read every concrete shape, not only the wave ones.
+ledger_under_test="$temporary_root/ledger-stage-root.md"
+cat >"$ledger_under_test" <<'LEDGER'
+| 2026-09-10 | `0.3.55-wave.1.aaaaaaa-test` | 400 | wave shape |
+| 2026-09-11 | `0.3.60-stage.645e7a7-test` | 400 | stage shape |
+| 2026-09-12 | `0.3.58-root.43fb4be` | 400 | root shape |
+LEDGER
+expect_rejection below-stage-release-refused 'does not sort above' \
+    0.3.59-wave.1.bbbbbbb 0.3.15 0.3.60
+# At one core, the text identifier `wave` sorts above `stage`, as the agent compares.
+expect_window same-core-wave-above-stage-accepted 0.3.15-0 0.3.60 \
+    0.3.60-wave.1.bbbbbbb 0.3.15 0.3.60
+expect_window above-stage-release-accepted 0.3.15-0 0.3.61 \
+    0.3.61-wave.1.bbbbbbb 0.3.15 0.3.61
+ledger_under_test="$temporary_root/ledger-root-only.md"
+cat >"$ledger_under_test" <<'LEDGER'
+| 2026-09-12 | `0.3.58-root.43fb4be` | 400 | root shape |
+LEDGER
+expect_rejection below-root-release-refused 'does not sort above' \
+    0.3.57-wave.9.bbbbbbb 0.3.15 0.3.58
+
 ledger_under_test="$temporary_root/missing-ledger.md"
 expect_rejection missing-ledger 'release ledger' \
     0.3.20-wave.1.bbbbbbb 0.3.15 0.3.20

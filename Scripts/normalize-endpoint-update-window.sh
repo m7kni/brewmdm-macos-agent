@@ -133,11 +133,13 @@ fi
 # A release must sort above every one already in the ledger, compared without the
 # commit so a repeated wave is refused rather than ordered by hex text. The first
 # release in the new shape therefore also raises Z: `wave.N` sorts below the old
-# `waveM` at the same X.Y.Z.
+# `waveM` at the same X.Y.Z. Every concrete shape the ledger records counts, the
+# `stage.<sha>` and `root.<sha>` labels as well as the wave ones, because an
+# endpoint can be running any of them and the agent refuses a non-forward update.
 release_ledger=${BREWMDM_RELEASE_LEDGER:-$(dirname -- "$0")/../docs/endpoint-update-release.md}
 [ -r "$release_ledger" ] || fail "release ledger \"$release_ledger\" is not readable, so the version cannot be checked against earlier releases."
 ledger_versions=$(/usr/bin/grep -Eo \
-    '`[0-9]+\.[0-9]+\.[0-9]+-wave\.?[0-9]+\.[0-9a-f]+(-(test|production))?`' \
+    '`[0-9]+\.[0-9]+\.[0-9]+-[a-z]+(\.?[0-9]+)?\.[0-9a-f]{7,12}(-(test|production))?`' \
     "$release_ledger" | tr -d '`' | /usr/bin/sed -E 's/-(test|production)$//; s/\.[0-9a-f]+$//' || true)
 latest_released=
 for ledger_version in $ledger_versions; do
