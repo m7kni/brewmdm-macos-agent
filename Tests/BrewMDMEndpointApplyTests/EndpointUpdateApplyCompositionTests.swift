@@ -1249,11 +1249,13 @@ struct EndpointUpdateApplyCompositionTests {
             retryPending: true
         )
 
-        func run(spawnStatus: Int32) throws -> (
-            EndpointUpdateApplyRunOutcome,
-            EndpointUpdateApplyFailureDrop?,
-            InMemoryEndpointUpdateApplyFailureStore
-        ) {
+        struct Run {
+            let outcome: EndpointUpdateApplyRunOutcome
+            let seenAtSpawn: EndpointUpdateApplyFailureDrop?
+            let store: InMemoryEndpointUpdateApplyFailureStore
+        }
+
+        func run(spawnStatus: Int32) throws -> Run {
             let boundaries = ApplyBoundaryRecorder()
             let store = InMemoryEndpointUpdateApplyFailureStore()
             let seenAtSpawn = SpawnTimeFailureObservation()
@@ -1281,21 +1283,21 @@ struct EndpointUpdateApplyCompositionTests {
                 failureStore: store,
                 now: fixture.manifest.issuedAt
             ).runOnce()
-            return (outcome, seenAtSpawn.value, store)
+            return Run(outcome: outcome, seenAtSpawn: seenAtSpawn.value, store: store)
         }
 
         // A clean first run: the hold is already in place while the installer
         // runs, and is gone once it completes.
-        let (installed, seenWhileInstalling, cleanStore) = try run(spawnStatus: 0)
-        #expect(installed == .installed)
-        #expect(seenWhileInstalling == hold)
-        #expect(try cleanStore.read() == nil)
+        let installed = try run(spawnStatus: 0)
+        #expect(installed.outcome == .installed)
+        #expect(installed.seenAtSpawn == hold)
+        #expect(try installed.store.read() == nil)
 
         // A failed first run leaves the hold for the retry.
-        let (failed, seenWhileFailing, failedStore) = try run(spawnStatus: 1)
-        #expect(failed == .retryableFailure)
-        #expect(seenWhileFailing == hold)
-        #expect(try failedStore.read() == hold)
+        let failed = try run(spawnStatus: 1)
+        #expect(failed.outcome == .retryableFailure)
+        #expect(failed.seenAtSpawn == hold)
+        #expect(try failed.store.read() == hold)
     }
 }
 
