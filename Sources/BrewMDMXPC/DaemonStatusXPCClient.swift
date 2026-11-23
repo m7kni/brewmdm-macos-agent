@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import Foundation
 
 public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
+  BrewMDMDaemonDiagnosticsLogRequesting,
   BrewMDMDaemonSelfInstallRequesting,
   BrewMDMDaemonCatalogueRequesting,
   @unchecked Sendable
@@ -49,6 +50,51 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
           resolver.resume(
             .success(
               try BrewMDMDaemonStatusReplyValidator.validate(
+                reply.reply,
+                for: requestIdentifier
+              )
+            ))
+        } catch let error as BrewMDMDaemonStatusClientError {
+          resolver.resume(.failure(error))
+        } catch {
+          resolver.resume(.failure(.invalidReply))
+        }
+      }
+    }
+  }
+
+  public func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
+    let requestIdentifier = UUID()
+    let request = BrewMDMDaemonStatusXPCRequest(
+      requestIdentifier: requestIdentifier,
+      includeDiagnosticsLog: true
+    )
+    let connection = catalogueConnection()
+    return try await withCheckedThrowingContinuation { continuation in
+      let resolver = BrewMDMDaemonStatusContinuationResolver(
+        continuation,
+        connection: connection
+      )
+      connection.interruptionHandler = {
+        resolver.resume(.failure(.connectionUnavailable))
+      }
+      connection.invalidationHandler = {
+        resolver.resume(.failure(.connectionUnavailable))
+      }
+      connection.activate()
+      guard
+        let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
+          resolver.resume(.failure(.connectionUnavailable))
+        }) as? BrewMDMDaemonStatusXPCProtocol
+      else {
+        resolver.resume(.failure(.connectionUnavailable))
+        return
+      }
+      proxy.status(request) { reply in
+        do {
+          resolver.resume(
+            .success(
+              try BrewMDMDaemonDiagnosticsLogReplyValidator.validate(
                 reply.reply,
                 for: requestIdentifier
               )

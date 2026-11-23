@@ -791,7 +791,7 @@ struct BrewMDMMainView: View {
       let isSnapshotStale = viewModel.isSnapshotStale
       Task {
         let succeeded = await Task.detached {
-          let artifact = BrewMDMAppDiagnosticsBundle.current(
+          let artifact = await BrewMDMAppDiagnosticsBundle.current(
             status: status,
             snapshot: snapshot,
             connection: connection,

@@ -8,18 +8,6 @@ enum BrewMDMAppDiagnosticsLevel: String, Equatable, Sendable {
   case error
   case info
   case debug
-
-  fileprivate var rank: Int {
-    switch self {
-    case .error: 0
-    case .info: 1
-    case .debug: 2
-    }
-  }
-
-  fileprivate static func highest(_ values: [Self]) -> Self {
-    values.max { $0.rank < $1.rank } ?? .info
-  }
 }
 
 struct BrewMDMDiagnosticsBundleVersions: Equatable, Sendable {
@@ -127,12 +115,12 @@ enum BrewMDMAppDiagnosticsBundle {
     now: @Sendable () -> UInt64 = {
       UInt64(max(0, Date().timeIntervalSince1970.rounded(.down)))
     },
-    logs: @Sendable () -> (level: BrewMDMAppDiagnosticsLevel, text: String) =
-      BrewMDMAppDiagnosticsLogCollector.collect,
+    logs: @Sendable () async -> (level: BrewMDMAppDiagnosticsLevel, text: String) =
+      BrewMDMAppDiagnosticsLogCollector.collectFromDaemon,
     policyRevisionID: @Sendable () -> String? = BrewMDMAppPolicyRevisionReader.current,
     versions: BrewMDMDiagnosticsBundleVersions = .current()
-  ) -> String {
-    let capture = logs()
+  ) async -> String {
+    let capture = await logs()
     return make(BrewMDMAppDiagnosticsBundleInput(
       status: status,
       snapshot: snapshot,
@@ -146,58 +134,10 @@ enum BrewMDMAppDiagnosticsBundle {
     ))
   }
 
+  /// Keeps only the closed log vocabulary emitted by the agent logger. The daemon already redacts the
+  /// excerpt it sends; the bundle applies the same rule again before anything reaches the artifact.
   static func sanitizedLogText(_ value: String) -> String {
-    let lines = value.split(whereSeparator: \.isNewline).compactMap { line -> String? in
-      guard let eventStart = line.range(of: "event=") else { return nil }
-      var fields: [String] = []
-      for token in line[eventStart.lowerBound...].split(whereSeparator: { $0 == " " || $0 == "\t" }) {
-        let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { continue }
-        let key = String(parts[0])
-        let value = String(parts[1])
-        guard allowedLogKeys.contains(key), validLogValue(key: key, value: value) else { continue }
-        fields.append("\(key)=\(value)")
-      }
-      guard fields.first?.hasPrefix("event=") == true else { return nil }
-      return fields.joined(separator: " ")
-    }
-    return lines.joined(separator: "\n")
-  }
-
-  private static let allowedLogKeys: Set<String> = [
-    "event", "stage", "cause", "disposition", "digest", "lineage",
-    "protocol-revision", "enrollment-origin", "key-provider", "policy-trust-roots",
-    "gatekeeper", "metadata-reader", "package-identifier", "developer-team-identifier",
-    "agent-version", "macos-version",
-  ]
-
-  private static let allowedEvents: Set<String> = [
-    "daemon-started", "enrollment-attempt", "enrollment-challenge-presented", "session-established",
-    "session-retry-scheduled", "enrollment-refused", "policy-reconciliation-attempt", "policy-converged",
-    "policy-reconciliation-refused", "convergence-blocked", "inventory-collection-triggered",
-    "inventory-collection-failed", "inventory-published", "inventory-publication-failed",
-    "dependency-edges-publication-failed", "custom-attribute-publication-failed",
-    "operation-offer-websocket-received", "operation-offer-long-poll-received", "operation-offer-long-poll-fallback",
-    "operation-started", "operation-terminal", "catalogue-query-succeeded", "catalogue-query-failed",
-    "catalogue-request-succeeded", "catalogue-request-failed", "self-install-request-succeeded",
-    "self-install-request-failed", "containment-started", "containment-terminal", "root-helper-started",
-    "root-helper-request-completed", "root-helper-request-refused", "device-identity-key-recovered",
-    "endpoint-update-poll-failed", "endpoint-update-trust-lineage", "compiled-protocol-revision",
-    "enrollment-identity-provider", "policy-trust-roots", "endpoint-update-assessor", "endpoint-update-target",
-  ]
-
-  private static func validLogValue(key: String, value: String) -> Bool {
-    guard !value.isEmpty, value.utf8.count <= 256 else { return false }
-    return switch key {
-    case "event": allowedEvents.contains(value)
-    default:
-      value.unicodeScalars.allSatisfy {
-        (0x30...0x39).contains($0.value)
-          || (0x41...0x5A).contains($0.value)
-          || (0x61...0x7A).contains($0.value)
-          || "-._/".unicodeScalars.contains($0)
-      }
-    }
+    BrewMDMDiagnosticsLogRedaction.redacted(value)
   }
 
   private static func sanitizedRevision(_ value: String?) -> String {
@@ -217,46 +157,29 @@ enum BrewMDMAppDiagnosticsBundle {
   }
 }
 
-private enum BrewMDMAppDiagnosticsLogCollector {
-  static func collect() -> (level: BrewMDMAppDiagnosticsLevel, text: String) {
-    let level = currentLevel()
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-    task.arguments = [
-      "show", "--predicate",
-      "subsystem == \"\(BrewMDMAgentBuild.variant.productIdentifierPrefix)\"",
-      "--last", "24h", "--style", "compact",
-    ] + (level == .debug ? ["--debug"] : level == .info ? ["--info"] : [])
-    let pipe = Pipe()
-    task.standardOutput = pipe
-    task.standardError = FileHandle.nullDevice
-    do {
-      try task.run()
-      let data = pipe.fileHandleForReading.readDataToEndOfFile()
-      task.waitUntilExit()
-      guard task.terminationStatus == 0,
-        let output = String(data: data.prefix(64 * 1024), encoding: .utf8)
-      else { return (level, "") }
-      return (level, output)
-    } catch {
-      return (level, "")
-    }
+/// Asks the daemon status XPC for the bounded, redacted log excerpt and its diagnostics level. The
+/// companion never launches a process or reads the service home for this: any failure is an empty
+/// excerpt at the default level.
+enum BrewMDMAppDiagnosticsLogCollector {
+  static func collectFromDaemon() async -> (level: BrewMDMAppDiagnosticsLevel, text: String) {
+    guard
+      let configuration = try? BrewMDMAppLaunchConfiguration.make(
+        signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
+      )
+    else { return (.info, "") }
+    return await collect(
+      using: BrewMDMDaemonStatusClient(
+        machServiceName: configuration.machServiceName,
+        daemonIdentity: configuration.daemonIdentity
+      )
+    )
   }
 
-  private static func currentLevel() -> BrewMDMAppDiagnosticsLevel {
-    guard let data = try? Data(
-      contentsOf: URL(fileURLWithPath: "/private/var/db/brewmdm/diagnostics-levels.json")
-    ),
-      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      root["schemaId"] as? String == "urn:brewmdm:protocol:agent-diagnostics-configuration:v1",
-      (root["protocolVersion"] as? NSNumber)?.uint64Value == 1,
-      let expiresAt = (root["expiresAt"] as? NSNumber)?.uint64Value,
-      expiresAt > UInt64(max(0, Date().timeIntervalSince1970.rounded(.down))),
-      let levels = root["levels"] as? [String: Any]
-    else { return .info }
-    let raw = ["daemon", "containment", "rootHelper"].compactMap { levels[$0] as? String }
-    guard raw.count == 3 else { return .info }
-    return .highest(raw.compactMap(BrewMDMAppDiagnosticsLevel.init(rawValue:)))
+  static func collect(
+    using requester: any BrewMDMDaemonDiagnosticsLogRequesting
+  ) async -> (level: BrewMDMAppDiagnosticsLevel, text: String) {
+    guard let excerpt = try? await requester.diagnosticsLog() else { return (.info, "") }
+    return (BrewMDMAppDiagnosticsLevel(rawValue: excerpt.level.rawValue) ?? .info, excerpt.text)
   }
 }
 
