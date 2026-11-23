@@ -438,7 +438,7 @@ jobs:
             ''|*[!A-Za-z0-9._-]*) exit 1 ;;
           esac
           case "$RUNNER_NAME" in
-            "$cache_slot"-[0-9]*) ;;
+            "$cache_slot"-[0-9]*|zoomies-*) ;;
             *) exit 1 ;;
           esac
           # `_work` is wiped between JIT jobs, while the runner account home is

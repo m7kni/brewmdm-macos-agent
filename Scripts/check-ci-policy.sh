@@ -254,7 +254,7 @@ test "$(grep -Fxc '      - name: Reclaim named runner disk and preflight capacit
 test "$(grep -Fxc "$reclaim_disk_step" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '        id: swiftpm-scratch' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          cache_slot=${RUNNER_NAME%-*}' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            "$cache_slot"-[0-9]*) ;;' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            "$cache_slot"-[0-9]*|zoomies-*) ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          test -n "${HOME:-}"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            push:refs/heads/main|workflow_dispatch:refs/heads/main)' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '              trust_namespace=trusted-main' "$workflow")" -eq 1 || fail

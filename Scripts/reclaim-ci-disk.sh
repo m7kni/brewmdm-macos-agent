@@ -15,7 +15,7 @@ case "$cache_slot" in
     ''|*[!A-Za-z0-9._-]*) capacity_fail "invalid runner cache slot: $cache_slot" ;;
 esac
 case "$RUNNER_NAME" in
-    "$cache_slot"-[0-9]*) ;;
+    "$cache_slot"-[0-9]*|zoomies-*) ;;
     *) capacity_fail "runner name does not identify a stable slot: $RUNNER_NAME" ;;
 esac
 

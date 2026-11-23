@@ -60,4 +60,28 @@ test "$(grep -Fc 'ci_disk stage=before ' "$failure_stdout")" -eq 1
 test "$(grep -Fc 'ci_disk stage=after ' "$failure_stdout")" -eq 1
 test "$(grep -Fc 'ci_disk_capacity: insufficient free space' "$failure_stderr")" -eq 1
 
+# A Zoomies runner's name ends in a random token rather than digits. It still
+# names one stable slot, and only that slot's scratch may be reclaimed.
+zoomies_home="$temporary_root/zoomies-home"
+mkdir -p \
+    "$zoomies_home/.brewmdm-swiftpm/trusted-main/zoomies-macos-arm64-host" \
+    "$zoomies_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4"
+HOME="$zoomies_home" \
+GITHUB_WORKSPACE="$fixture_workspace" \
+RUNNER_NAME='zoomies-macos-arm64-host-a3f9qz2m' \
+    "$reclaimer" >"$temporary_root/zoomies.output"
+test ! -e "$zoomies_home/.brewmdm-swiftpm/trusted-main/zoomies-macos-arm64-host"
+test -e "$zoomies_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4"
+
+# Accepting that form must not accept any other name without a numeric tail.
+set +e
+HOME="$zoomies_home" \
+GITHUB_WORKSPACE="$fixture_workspace" \
+RUNNER_NAME='other-runner-a3f9qz2m' \
+    "$reclaimer" >"$temporary_root/other.stdout" 2>"$temporary_root/other.stderr"
+other_status=$?
+set -e
+test "$other_status" -ne 0
+test "$(grep -Fc 'does not identify a stable slot' "$temporary_root/other.stderr")" -eq 1
+
 echo 'CI disk reclamation tests passed'
