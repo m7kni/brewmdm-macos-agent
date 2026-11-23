@@ -101,6 +101,12 @@ package protocol BrewCommandPathShimProbe: Sendable {
     func collision() throws -> BrewCommandPathShimCollision
 }
 
+package enum BrewCommandPathShimProbeError: Error, Equatable, Sendable {
+    /// The `brewmdm` user or group does not exist, so the native `brew` cannot
+    /// be run without privilege drop. The probe never falls back to root.
+    case serviceAccountUnavailable
+}
+
 package enum BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
     case parentMetadata
     case alreadyExists
@@ -113,7 +119,8 @@ package enum BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
 
 /// One fixed, disposable authority directory for the native `brew --version`
 /// collision probe. The package-owned parent is root:wheel 0755. Every probe
-/// creates the root:wheel 0700 leaf from absence, proves the opened descriptor
+/// creates the 0700 leaf from absence (owned by the account the probe child
+/// runs as, so that child can reach it; root only lists and removes it), proves the opened descriptor
 /// is still the linked pathname, requires it to be empty before and after the
 /// child, and removes it durably. Unexpected residue is retained and makes all
 /// later probes unavailable rather than being traversed or silently reused.
@@ -124,13 +131,15 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
     private let parent: URL
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let leafIdentity: @Sendable () throws -> (owner: uid_t, group: gid_t)
     private let beforeIdentityReadback: @Sendable () throws -> Void
 
     package convenience init() {
         self.init(
             parent: URL(fileURLWithPath: Self.productionParentPath, isDirectory: true),
             expectedOwnerID: 0,
-            expectedGroupID: 0
+            expectedGroupID: 0,
+            leafIdentity: { try DarwinBrewCommandPathShimProbe.serviceAccountIdentity() }
         )
     }
 
@@ -138,17 +147,21 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
         parent: URL,
         expectedOwnerID: uid_t,
         expectedGroupID: gid_t,
+        leafIdentity: (@Sendable () throws -> (owner: uid_t, group: gid_t))? = nil,
         beforeIdentityReadback: @escaping @Sendable () throws -> Void = {}
     ) {
         self.parent = parent
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        self.leafIdentity = leafIdentity ?? { (expectedOwnerID, expectedGroupID) }
         self.beforeIdentityReadback = beforeIdentityReadback
     }
 
     package func withInitiallyEmptyHome<Result>(
         _ body: (String) throws -> Result
     ) throws -> Result {
+        // Resolved before anything is created: an unavailable account leaves no leaf.
+        let leaf = try leafIdentity()
         let parentDescriptor = open(
             parent.path,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
@@ -183,19 +196,20 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
         defer { _ = Darwin.close(directory) }
 
         var opened = stat()
-        guard fchown(directory, expectedOwnerID, expectedGroupID) == 0,
+        guard fchown(directory, leaf.owner, leaf.group) == 0,
               fchmod(directory, 0o700) == 0,
               fstat(directory, &opened) == 0,
               (opened.st_mode & S_IFMT) == S_IFDIR,
-              opened.st_uid == expectedOwnerID,
-              opened.st_gid == expectedGroupID,
+              opened.st_uid == leaf.owner,
+              opened.st_gid == leaf.group,
               (opened.st_mode & 0o7777) == 0o700
         else { throw BrewCommandPathShimProbeHomeError.metadata }
 
         try beforeIdentityReadback()
         try requireLinkedIdentity(
             parentDescriptor: parentDescriptor,
-            opened: opened
+            opened: opened,
+            leaf: leaf
         )
         guard try isEmpty(directory) else {
             throw BrewCommandPathShimProbeHomeError.residue
@@ -214,7 +228,8 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
         }
         try requireLinkedIdentity(
             parentDescriptor: parentDescriptor,
-            opened: opened
+            opened: opened,
+            leaf: leaf
         )
         guard unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) == 0,
               fsync(parentDescriptor) == 0
@@ -232,7 +247,8 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
 
     private func requireLinkedIdentity(
         parentDescriptor: Int32,
-        opened: stat
+        opened: stat,
+        leaf: (owner: uid_t, group: gid_t)
     ) throws {
         var linked = stat()
         guard fstatat(
@@ -244,8 +260,8 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
               linked.st_dev == opened.st_dev,
               linked.st_ino == opened.st_ino,
               (linked.st_mode & S_IFMT) == S_IFDIR,
-              linked.st_uid == expectedOwnerID,
-              linked.st_gid == expectedGroupID,
+              linked.st_uid == leaf.owner,
+              linked.st_gid == leaf.group,
               (linked.st_mode & 0o7777) == 0o700
         else { throw BrewCommandPathShimProbeHomeError.identity }
     }
@@ -295,6 +311,10 @@ package final class DarwinBrewCommandPathShimProbe:
     package typealias ObserverVerifier = @Sendable (URL, BrewMDMCodeSigningIdentity) -> Bool
     package typealias VersionOutput = @Sendable () throws -> Data
     package typealias ExternalManagerDetector = @Sendable (Data) throws -> Bool
+    package typealias ServiceAccountLookup = @Sendable () -> Bool
+
+    package static let sudoPath = "/usr/bin/sudo"
+    package static let probeAccountName = "brewmdm"
 
     private static let versionOutputLimit = 64 * 1024
     private static let versionProbeTimeout = DispatchTimeInterval.seconds(15)
@@ -366,23 +386,69 @@ package final class DarwinBrewCommandPathShimProbe:
         return SecStaticCodeCheckValidity(staticCode, SecCSFlags(), requirement) == errSecSuccess
     }
 
-    package static func fixedNativeVersionProcess(home: String) -> Process {
+    /// True only when both the user and the group exist. A missing account
+    /// makes the probe unavailable; it never runs the prefix as root instead.
+    package static func serviceAccountExists() -> Bool {
+        getpwnam(probeAccountName) != nil && getgrnam(probeAccountName) != nil
+    }
+
+    /// The service account's user and group ids; the probe home leaf is owned
+    /// by them so the dropped child can reach it.
+    package static func serviceAccountIdentity() throws -> (owner: uid_t, group: gid_t) {
+        guard let user = getpwnam(probeAccountName), let group = getgrnam(probeAccountName) else {
+            throw BrewCommandPathShimProbeError.serviceAccountUnavailable
+        }
+        return (user.pointee.pw_uid, group.pointee.gr_gid)
+    }
+
+    package static let envPath = "/usr/bin/env"
+
+    /// The command `sudo` runs after it drops privilege. `sudo` resets `HOME`
+    /// to the target user's home whatever environment it is given, so the
+    /// isolated environment is applied by `env -i` after the drop: the native
+    /// `brew` receives only the disposable `HOME`.
+    package static func nativeVersionChildArguments(
+        home: String,
+        nativeBrewPath: String = BrewCommandPathShimAssets.nativeBrewPath
+    ) -> [String] {
+        [envPath, "-i", "HOME=\(home)", nativeBrewPath, "--version"]
+    }
+
+    /// The prefix is service-account owned after ownership migration, so no
+    /// root process may execute code from it. `sudo` drops to the service
+    /// user and group before the native `brew` starts, with the prompt
+    /// disabled; the isolated environment is applied after the drop (see
+    /// `nativeVersionChildArguments`). The probe home leaf is owned by the
+    /// service account, so the child can reach it. The working directory is `/`.
+    package static func fixedNativeVersionProcess(
+        home: String,
+        serviceAccountExists: ServiceAccountLookup = { DarwinBrewCommandPathShimProbe.serviceAccountExists() }
+    ) throws -> Process {
+        guard serviceAccountExists() else {
+            throw BrewCommandPathShimProbeError.serviceAccountUnavailable
+        }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: BrewCommandPathShimAssets.nativeBrewPath)
-        process.arguments = ["--version"]
-        process.environment = ["HOME": home]
-        process.currentDirectoryURL = URL(fileURLWithPath: home, isDirectory: true)
+        process.executableURL = URL(fileURLWithPath: sudoPath)
+        process.arguments = [
+            "-n", "-u", probeAccountName, "-g", probeAccountName, "--",
+        ] + nativeVersionChildArguments(home: home)
+        process.environment = [:]
+        process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         return process
     }
 
     package static func fixedNativeVersionOutput(
-        home: DarwinBrewCommandPathShimProbeHome = DarwinBrewCommandPathShimProbeHome()
+        home: DarwinBrewCommandPathShimProbeHome = DarwinBrewCommandPathShimProbeHome(),
+        serviceAccountExists: ServiceAccountLookup = { DarwinBrewCommandPathShimProbe.serviceAccountExists() }
     ) throws -> Data {
         try home.withInitiallyEmptyHome { authorityPath in
             try boundedOutput(
-                from: fixedNativeVersionProcess(home: authorityPath),
+                from: fixedNativeVersionProcess(
+                    home: authorityPath,
+                    serviceAccountExists: serviceAccountExists
+                ),
                 maximumBytes: versionOutputLimit,
                 timeout: versionProbeTimeout
             )

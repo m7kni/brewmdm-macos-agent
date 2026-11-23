@@ -166,8 +166,16 @@ received a control-plane outcome, the frozen default is enabled. This setting
 does not affect telemetry for commands BrewMDM itself executes.
 
 Before activating the paths file, the root install lifecycle runs the fixed
-native `/opt/homebrew/bin/brew --version` compatibility probe with no
-caller-controlled executable, arguments, environment, or output destination.
+native `/opt/homebrew/bin/brew --version` compatibility probe as the `brewmdm`
+user and group through `/usr/bin/sudo -n -u brewmdm -g brewmdm --`, never as
+root, because the Homebrew prefix is service-account owned after migration.
+`sudo` resets `HOME` to the target user's home, so the isolation is applied
+after the drop: the command is `/usr/bin/env -i HOME=<disposable home> brew
+--version`. The disposable home is a fresh, empty 0700 directory owned by the
+service account (so the dropped child can reach it) under a root-owned parent;
+root only lists and removes it, and any residue makes later probes unavailable.
+The probe has no caller-controlled executable, arguments, environment, or output
+destination, and reports unavailable when the `brewmdm` account does not exist.
 It applies the existing external-manager detector; no second detector or new
 product-name literal is introduced. If the already-detected external manager
 is present, the lifecycle removes any existing PATH activation before doing

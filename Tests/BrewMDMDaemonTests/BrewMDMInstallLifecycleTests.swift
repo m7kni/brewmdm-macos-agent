@@ -626,11 +626,13 @@ struct BrewMDMInstallLifecycleTests {
 
         try authority.withInitiallyEmptyHome { home in
             homePath = home
-            let process = DarwinBrewCommandPathShimProbe.fixedNativeVersionProcess(home: home)
-            #expect(process.executableURL?.path == BrewCommandPathShimAssets.nativeBrewPath)
-            #expect(process.arguments == ["--version"])
-            #expect(process.environment == ["HOME": home])
-            #expect(process.currentDirectoryURL?.path == home)
+            let process = try DarwinBrewCommandPathShimProbe.fixedNativeVersionProcess(
+                home: home,
+                serviceAccountExists: { true }
+            )
+            #expect(process.environment == [:])
+            #expect(process.arguments?.contains("HOME=\(home)") == true)
+            #expect(process.currentDirectoryURL?.path == "/")
             #expect(home == fixture.parent
                 .appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName).path)
             #expect(!["/var/root", "/private/var/root", "/var/db/brewmdm",
@@ -651,6 +653,106 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try fixture.mode(at: fixture.parent) == 0o755)
         #expect(try fixture.owner(at: fixture.parent) == geteuid())
         #expect(try fixture.group(at: fixture.parent) == getegid())
+    }
+
+    @Test("native version probe never executes the Homebrew prefix as root")
+    func nativeVersionProbeNeverRunsPrefixAsRoot() throws {
+        let process = try DarwinBrewCommandPathShimProbe.fixedNativeVersionProcess(
+            home: "/probe-home",
+            serviceAccountExists: { true }
+        )
+        let arguments = try #require(process.arguments)
+        #expect(process.executableURL?.path == "/usr/bin/sudo")
+        #expect(process.executableURL?.path != BrewCommandPathShimAssets.nativeBrewPath)
+        #expect(arguments == [
+            "-n", "-u", "brewmdm", "-g", "brewmdm", "--",
+            "/usr/bin/env", "-i", "HOME=/probe-home",
+            BrewCommandPathShimAssets.nativeBrewPath, "--version",
+        ])
+        let user = try #require(arguments.firstIndex(of: "-u"))
+        let brew = try #require(arguments.firstIndex(of: BrewCommandPathShimAssets.nativeBrewPath))
+        #expect(user < brew)
+        #expect(!arguments.contains("-E"))
+        #expect(!arguments.contains { $0.hasPrefix("--preserve-env") })
+        // sudo resets HOME to the target user's home, so nothing is passed
+        // through its environment: the isolation is applied after the drop.
+        #expect(process.environment == [:])
+    }
+
+    @Test("native version child receives only the disposable HOME after the privilege drop")
+    func nativeVersionChildReceivesOnlyTheDisposableHome() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let stub = fixture.parent.appendingPathComponent("stub-brew")
+        try Data("#!/bin/sh\nprintf 'HOME=%s\\nLEAK=%s\\n' \"$HOME\" \"${BREW_CONFIG-unset}\"\n".utf8).write(to: stub)
+        guard chmod(stub.path, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+
+        // Stands in for the environment sudo hands the command after it has
+        // reset HOME to the service account's home and kept other variables.
+        let process = Process()
+        let arguments = DarwinBrewCommandPathShimProbe.nativeVersionChildArguments(
+            home: "/disposable home",
+            nativeBrewPath: stub.path
+        )
+        process.executableURL = URL(fileURLWithPath: arguments[0])
+        process.arguments = Array(arguments.dropFirst())
+        process.environment = ["HOME": "/var/db/brewmdm", "BREW_CONFIG": "leak", "PATH": "/usr/bin"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        #expect(process.terminationStatus == 0)
+        #expect(String(bytes: data, encoding: .utf8) == "HOME=/disposable home\nLEAK=unset\n")
+    }
+
+    @Test("probe home provisioning is unavailable, and creates nothing, when the leaf account cannot be resolved")
+    func probeHomeWithoutLeafAccountCreatesNothing() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let authority = DarwinBrewCommandPathShimProbeHome(
+            parent: fixture.parent,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid(),
+            leafIdentity: { throw BrewCommandPathShimProbeError.serviceAccountUnavailable }
+        )
+        var executed = false
+        #expect(throws: BrewCommandPathShimProbeError.serviceAccountUnavailable) {
+            try authority.withInitiallyEmptyHome { _ in executed = true }
+        }
+        #expect(!executed)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
+    }
+
+    @Test("native version probe is unavailable and runs nothing without the service account")
+    func nativeVersionProbeUnavailableWithoutServiceAccount() throws {
+        #expect(throws: BrewCommandPathShimProbeError.serviceAccountUnavailable) {
+            try DarwinBrewCommandPathShimProbe.fixedNativeVersionProcess(
+                home: "/probe-home",
+                serviceAccountExists: { false }
+            )
+        }
+
+        let fixture = try ShimProbeHomeParentFixture()
+        let authority = fixture.authority()
+        let signing = ShimSigningInfoFixture()
+        let probe = DarwinBrewCommandPathShimProbe(
+            signingInfo: signing,
+            observerURL: URL(fileURLWithPath: "/fixed/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: {
+                try DarwinBrewCommandPathShimProbe.fixedNativeVersionOutput(
+                    home: authority,
+                    serviceAccountExists: { false }
+                )
+            },
+            detectsExternalManager: { _ in false }
+        )
+        let files = ShimFileSystemFixture()
+        #expect(try BrewCommandPathShimLifecycle(probe: probe, files: files).reconcile()
+            == .collisionCheckUnavailable)
+        #expect(!files.events.contains("activate"))
+        withExtendedLifetime(fixture) {}
     }
 
     @Test("probe HOME refuses pathname substitution by descriptor identity")
