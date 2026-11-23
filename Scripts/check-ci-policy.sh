@@ -85,7 +85,18 @@ just_recipe_section() {
 }
 
 policy_recipe=$(just_recipe_section policy)
+policy_macos_recipe=$(just_recipe_section policy-macos)
+installer_recipe=$(just_recipe_section installer-check)
+uninstall_recipe=$(just_recipe_section uninstall-check)
 packaging_recipe=$(just_recipe_section packaging-check)
+fmt_check_recipe=$(just_recipe_section fmt-check)
+
+# Every script line of a recipe the gate relies on is pinned, so a line dropped from a recipe fails
+# here. A line elsewhere in the justfile (a decoy recipe) does not count: the recipe's own section
+# is searched.
+recipe_has() {
+  test "$(printf '%s\n' "$1" | grep -Fxc -- "$2")" -eq 1 || fail
+}
 
 test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
@@ -107,6 +118,22 @@ test "$(grep -Fc 'enforce' "$workflow")" -eq 0 || fail
 test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
 test "$(grep -Fxc '    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]' "$workflow")" -eq 1 || fail
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
+# ci-success: the failed-or-cancelled step and the core-job step, with each job's result read.
+ci_success_section=$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow")
+recipe_has "$ci_success_section" '      - name: Fail if any required job did not pass'
+recipe_has "$ci_success_section" "        if: \${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}"
+recipe_has "$ci_success_section" '      - name: Fail if a core job did not succeed'
+recipe_has "$ci_success_section" '          ACTIONLINT: ${{ needs.actionlint.result }}'
+recipe_has "$ci_success_section" '          POLICY: ${{ needs.policy.result }}'
+recipe_has "$ci_success_section" '          LINUX_NEUTRAL: ${{ needs.linux-neutral.result }}'
+recipe_has "$ci_success_section" '          INSTALLER: ${{ needs.installer.result }}'
+recipe_has "$ci_success_section" '          INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}'
+recipe_has "$ci_success_section" '          PACKAGING: ${{ needs.packaging.result }}'
+recipe_has "$ci_success_section" '          SWIFT_TEST: ${{ needs.swift-test.result }}'
+recipe_has "$ci_success_section" '          for result in "$ACTIONLINT" "$POLICY" "$LINUX_NEUTRAL" "$INSTALLER" "$INSTALLER_UNINSTALL" "$PACKAGING" "$SWIFT_TEST"; do'
+recipe_has "$ci_success_section" '            if [ "$result" != "success" ]; then'
+recipe_has "$ci_success_section" '              exit 1'
+recipe_has "$ci_success_section" '      - name: All required jobs passed'
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
 test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
@@ -125,7 +152,40 @@ test "$(grep -Fxc '    runs-on: ci-fleet-arm64' "$workflow")" -eq 1 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
-test "$(printf '%s\n' "$policy_recipe" | grep -Fxc '    Scripts/reclaim-ci-disk.test.sh')" -eq 1 || fail
+recipe_has "$policy_recipe" '    Scripts/check-ci-policy.test.sh'
+recipe_has "$policy_recipe" '    Scripts/reclaim-ci-disk.test.sh'
+recipe_has "$policy_recipe" '    Scripts/check-release-workflow-policy.test.sh'
+recipe_has "$policy_recipe" '    Scripts/check-containment-composition.test.sh'
+recipe_has "$policy_recipe" '    Scripts/check-license.sh'
+recipe_has "$policy_macos_recipe" '    Scripts/check-package-policy.test.sh'
+recipe_has "$policy_macos_recipe" '    Scripts/check-build-variant-consistency.test.sh'
+recipe_has "$policy_macos_recipe" '    Scripts/check-endpoint-update-authority-policy.test.sh'
+recipe_has "$policy_macos_recipe" '    Scripts/resolve-protocol-root.test.sh'
+recipe_has "$policy_macos_recipe" '    Scripts/resolve-agent-core-root.test.sh'
+recipe_has "$policy_macos_recipe" '    Scripts/normalize-endpoint-update-window.test.sh'
+recipe_has "$policy_macos_recipe" '    Packaging/test-timestamped-signing.sh'
+recipe_has "$installer_recipe" '    Scripts/test-brew-command-path-shim.sh'
+recipe_has "$installer_recipe" '    Installer/test-preinstall.sh'
+recipe_has "$installer_recipe" '    Installer/test-service-bootstrap.sh'
+recipe_has "$uninstall_recipe" '    test -x /bin/mkdir'
+recipe_has "$uninstall_recipe" '    test -x /usr/bin/touch'
+recipe_has "$uninstall_recipe" '    test -x /usr/bin/sed'
+recipe_has "$uninstall_recipe" '    test -x /bin/chmod'
+recipe_has "$uninstall_recipe" '    test -x /bin/sh'
+recipe_has "$uninstall_recipe" '    Installer/test-brewmdm-uninstall.sh'
+recipe_has "$packaging_recipe" '    set -euo pipefail'
+recipe_has "$packaging_recipe" '    export BREWMDM_PROTOCOL_ROOT="${BREWMDM_PROTOCOL_ROOT:-$(Scripts/resolve-protocol-root.sh)}"'
+recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton-protocol-root.test.sh'
+recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton-agent-core-root.test.sh'
+recipe_has "$packaging_recipe" '    Packaging/test-release-metadata.sh'
+recipe_has "$packaging_recipe" '    Packaging/test-endpoint-update-manifest.sh'
+recipe_has "$fmt_check_recipe" '    just --fmt --check'
+recipe_has "$fmt_check_recipe" '        git diff --check "origin/$GITHUB_BASE_REF...HEAD"'
+recipe_has "$fmt_check_recipe" '        git diff --check'
+# The gate is the same list CI covers: a leg dropped from it, or from a job below, is a gap.
+test "$(grep -Fxc 'check: fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check' "$justfile")" -eq 1 || fail
+test "$(grep -Fxc "variant-check variant=env('BREWMDM_BUILD_VARIANT', 'production'): build" "$justfile")" -eq 1 || fail
+test "$(grep -Fxc "    Scripts/check-build-variant-consistency.sh Package.swift .build/release/brewmdmd '{{ variant }}'" "$justfile")" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
 # The fleet shares the host's Docker daemon, so linux-neutral streams the workspace into the
 # pinned Swift image instead of running as a container: job.
@@ -139,7 +199,7 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            restore_source')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-pool')" -eq 1 || fail
 test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
-test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 20')" -eq 1 || fail
+test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
@@ -161,7 +221,9 @@ test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $core_revision" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 6 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 7 || fail
+# The policy job's formatting step compares against the base branch, so its clone carries history.
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '          fetch-depth: 0')" -eq 1 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          path: .private-dependencies/agent-core-$core_revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
@@ -213,14 +275,6 @@ test "$(grep -Fxc '        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PA
 test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
 test "$(grep -Fxc '        run: just lint-workflows' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "    {{ require('actionlint') }} .github/workflows/*.yml" "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    test -x /bin/mkdir' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    test -x /usr/bin/touch' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    test -x /usr/bin/sed' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    test -x /bin/chmod' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    test -x /bin/sh' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    Installer/test-brewmdm-uninstall.sh' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    Installer/test-service-bootstrap.sh' "$justfile")" -eq 1 || fail
-test "$(grep -Fxc '    Scripts/check-package-policy.test.sh' "$justfile")" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '        run: just policy-macos')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '        run: just installer-check')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '      - name: Enforce SwiftLint baseline')" -eq 1 || fail
@@ -272,7 +326,14 @@ test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private-dependencies/agent-core-$core_revision")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_recipe" | grep -Fxc '    Packaging/test-package-skeleton.sh')" -eq 1 || fail
+recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
+# The packaging job runs the build-variant check once per variant, after the packaging gate.
+test "$(printf '%s\n' "$packaging_section" | grep -Fxc '      - name: Check the compiled build variant')" -eq 1 || fail
+test "$(printf '%s\n' "$packaging_section" | grep -Fxc '          for variant in production test; do')" -eq 1 || fail
+test "$(printf '%s\n' "$packaging_section" | grep -Fxc '            BREWMDM_BUILD_VARIANT="$variant" just variant-check')" -eq 1 || fail
+gate_line=$(printf '%s\n' "$packaging_section" | grep -nF 'just packaging-check' | head -n 1 | cut -d: -f1)
+variant_line=$(printf '%s\n' "$packaging_section" | grep -nF 'just variant-check' | head -n 1 | cut -d: -f1)
+test -n "$gate_line" && test -n "$variant_line" && test "$gate_line" -lt "$variant_line" || fail
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
 test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail

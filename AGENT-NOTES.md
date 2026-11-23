@@ -24,15 +24,7 @@ against `git show HEAD:Package.resolved`, or run the checker against the committ
 
 ## Linux-neutral Swift source boundary
 
-`Scripts/linux-neutral-targets.txt` is the one explicit source boundary for the Linux compile job.
-It currently names `BrewMDMBuild` and `BrewMDMInventoryCore`, whose complete SwiftPM source sets and
-transitive protocol dependency compile under Linux. Adding a module is a deliberate decision: a
-macOS-sounding module name or an individual portable file is not evidence that its target is portable.
-
-`BrewMDMApp` (SwiftUI/AppKit presentation), `BrewMDMXPC` (NSXPC and code-signature peer
-authentication), and `BrewMDMRootHelper` (Keychain custody and the signing-only privilege boundary)
-are deliberately excluded. These are scope decisions, not extraction TODOs. Other targets that still
-import Darwin are also outside this initial source set until their whole target is made portable.
+The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-neutral-targets.txt`), not in this repository; the CI job runs agent-core's own script and list.
 
 ## Lab Macs, releases and verification
 

@@ -98,6 +98,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The formatting step compares the pull request against its base, which needs the base
+          # branch and a merge base in the clone.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Assert runner-provided just
@@ -276,7 +279,7 @@ jobs:
   packaging:
     name: Packaging checks
     runs-on: macos-pool
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -343,6 +346,16 @@ jobs:
       - name: Run packaging gate under release mirror topology
         shell: bash
         run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-7e3224ba0713e32e55981de3d0d8649557a0efbe" just packaging-check
+
+      # The gate builds the release configuration and asserts the compiled daemon took the branch
+      # its variant implies, for each variant. The build here is the same one the gate runs.
+      - name: Check the compiled build variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in production test; do
+            BREWMDM_BUILD_VARIANT="$variant" just variant-check
+          done
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})

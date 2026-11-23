@@ -186,7 +186,7 @@ perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh\n//m; s/\z/\n# decoy r
 expect_failure misplaced-package-skeleton "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 20/$1 5/' "$temporary_root/ci.yml"
+perl -0pi -e 's/(  packaging:\n(?:.*\n){0,4}?    timeout-minutes:) 30/$1 5/' "$temporary_root/ci.yml"
 expect_failure shortened-packaging-timeout "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -200,6 +200,83 @@ expect_failure ci-only-agent-core-root "$repo_root/.github/workflows/ci.yml" "" 
 cp "$repo_root/justfile" "$temporary_root/justfile"
 perl -0pi -e 's/^    Packaging\/test-package-skeleton\.sh$/    BREWMDM_PROTOCOL_ROOT="\/tmp\/protocol" Packaging\/test-package-skeleton.sh/m' "$temporary_root/justfile"
 expect_failure ci-only-protocol-root "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+
+# Every script line of a recipe the gate relies on is pinned: dropping any one of them from its
+# recipe must fail the checker. The lines are read from the real justfile, so a line added to one of
+# these recipes without a pin fails here too.
+drop_recipe_line() {
+  awk -v recipe="$1" -v drop="$2" '
+    $0 == recipe ":" { in_recipe = 1; print; next }
+    in_recipe && /^[a-z][a-z0-9_-]*([^:]*)?:/ { in_recipe = 0 }
+    in_recipe && !dropped && $0 == drop { dropped = 1; next }
+    { print }
+  ' "$repo_root/justfile" > "$temporary_root/justfile"
+}
+
+for recipe in policy policy-macos installer-check uninstall-check packaging-check; do
+  awk -v recipe="$recipe" '
+    $0 == recipe ":" { in_recipe = 1; next }
+    in_recipe && /^[a-z][a-z0-9_-]*([^:]*)?:/ { in_recipe = 0 }
+    in_recipe && /^    / { print }
+  ' "$repo_root/justfile" > "$temporary_root/$recipe.lines"
+  test -s "$temporary_root/$recipe.lines"
+  index=0
+  while IFS= read -r line; do
+    index=$((index + 1))
+    drop_recipe_line "$recipe" "$line"
+    expect_failure "dropped-$recipe-line-$index" "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+  done < "$temporary_root/$recipe.lines"
+done
+
+for line in '    just --fmt --check' '        git diff --check "origin/$GITHUB_BASE_REF...HEAD"'; do
+  index=$((${index:-0} + 1))
+  drop_recipe_line fmt-check "$line"
+  expect_failure "dropped-fmt-check-line-$index" "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+done
+
+# The gate recipe and the variant recipe CI mirrors cannot lose a leg or a dependency.
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/ test build variant-check packaging-check/ test build packaging-check/' "$temporary_root/justfile"
+expect_failure gate-drops-variant-check "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/(variant-check variant=env\([^\n]*\)): build/$1:/' "$temporary_root/justfile"
+expect_failure variant-check-without-build "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+
+# The packaging job runs the build-variant check, once per variant, after the packaging gate.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/      # The gate builds the release configuration.*?\n      - name: Check the compiled build variant\n.*?done\n\n//s' "$temporary_root/ci.yml"
+expect_failure missing-variant-check-step "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/for variant in production test; do/for variant in production; do/' "$temporary_root/ci.yml"
+expect_failure variant-check-skips-test-variant "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/            BREWMDM_BUILD_VARIANT="\$variant" just variant-check/            just variant-check/' "$temporary_root/ci.yml"
+expect_failure variant-check-ignores-variant "$temporary_root/ci.yml"
+
+# ci-success must keep failing on a core job that was skipped or never ran.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/      - name: Fail if a core job did not succeed\n.*?(?=      - name: All required jobs passed)//s' "$temporary_root/ci.yml"
+expect_failure missing-core-job-step "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ "\$SWIFT_TEST"; do/; do/' "$temporary_root/ci.yml"
+expect_failure core-job-step-ignores-swift-test "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/if \[ "\$result" != "success" \]; then/if [ "\$result" = "failure" ]; then/' "$temporary_root/ci.yml"
+expect_failure core-job-step-accepts-skipped "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/          PACKAGING: \$\{\{ needs.packaging.result \}\}\n//' "$temporary_root/ci.yml"
+expect_failure core-job-step-drops-packaging-result "$temporary_root/ci.yml"
+
+# The formatting step compares a pull request with its base, which needs history in the clone.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(  policy:\n(?:.*\n)*?)          fetch-depth: 0\n/$1/' "$temporary_root/ci.yml"
+expect_failure policy-checkout-without-history "$temporary_root/ci.yml"
 
 # A release-path regression must fail the policy job before CI allocates the
 # signing runner: a plain checkout name cannot resolve a revision-named mirror.
