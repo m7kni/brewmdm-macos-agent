@@ -300,12 +300,17 @@ package struct HomebrewReadOnlyCommand: Equatable, Sendable {
 
     /// The same canonical-reference check the mutation builders apply, then the
     /// kind flag before the identity so brew cannot read it as an option or path.
+    /// `brew uses` is the exception: there `--formula` and `--cask` filter which
+    /// dependents are listed rather than naming the target's kind, so adding one
+    /// would drop every dependent of the other kind. The canonical identity
+    /// cannot start with a dash, so it needs no flag to stay an operand.
     private static func packageArguments(
         _ subcommand: String, _ target: HomebrewPackageReferenceV1
     ) throws -> [String] {
         guard (try? canonicalizeHomebrewPackageReferencesV1([target])) == [target] else {
             throw HomebrewReadOnlyCommandError.invalidTarget
         }
+        if subcommand == "uses" { return [subcommand, target.identity] }
         return [subcommand, target.kind == .formula ? "--formula" : "--cask", target.identity]
     }
 }

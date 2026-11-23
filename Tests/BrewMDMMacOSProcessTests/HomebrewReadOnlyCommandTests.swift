@@ -36,8 +36,21 @@ struct HomebrewReadOnlyCommandTests {
       == ["deps", "--formula", "homebrew/core/ripgrep"])
   }
 
+  @Test("uses names its target without a kind flag, which would filter dependents")
+  func usesDoesNotFilterDependentsByKind() throws {
+    let formula = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/openssl")
+    let cask = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/firefox")
+
+    #expect(try HomebrewReadOnlyCommand(
+      offer: commandOffer(subcommand: "uses", mutating: false, target: formula)
+    ).arguments == ["uses", "homebrew/core/openssl"])
+    #expect(try HomebrewReadOnlyCommand(
+      offer: unverifiedCommandOffer(subcommand: "uses", target: cask)
+    ).arguments == ["uses", "homebrew/cask/firefox"])
+  }
+
   @Test("a formula or cask target carries its kind flag before the identity", arguments: [
-    "info", "deps", "uses", "list", "outdated",
+    "info", "deps", "list", "outdated",
   ])
   func readOnlyTargetCarriesKindFlag(subcommand: String) throws {
     let formula = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/ripgrep")
