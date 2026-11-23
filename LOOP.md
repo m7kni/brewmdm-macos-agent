@@ -11,9 +11,10 @@ landing: pr
 Maintainers: the tracker working model is `~/repos/agent-docs/docs/github-tracker.md`.
 
 Gate notes: `just check` is the complete gate (install `just` 1.58.0 with `brew install just`). Its
-packaging recipe resolves the protocol and agent-core checkouts through `Scripts/resolve-*-root.sh`;
-never "fix" a gate script by adding `BREWMDM_PROTOCOL_ROOT` or `BREWMDM_AGENT_CORE_ROOT` to a workflow
-step. The package release is a manual `workflow_dispatch` (`release-package.yml`), never a push. The
+packaging recipe resolves the protocol and agent-core checkouts through `Scripts/resolve-*-root.sh`.
+Set `BREWMDM_PROTOCOL_ROOT` only where a test reads protocol vectors from the mirrored checkout (the
+packaging and swift-test steps and the release gate); never set `BREWMDM_AGENT_CORE_ROOT`, and never
+add either to make a resolver script pass. The package release is a manual `workflow_dispatch` (`release-package.yml`), never a push. The
 repo holds identity, signing, Keychain custody and privilege-boundary code, so every task is guarded.
 
 ## Queue
@@ -36,8 +37,9 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 - **`#1` to `#68` are archived issues** (`docs/history/issues/`); the board starts at `#86`.
 - **This repo holds the protocol pins, and counting them wrong half-lands a repin.** Count with
-  `rg --hidden -i -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l`: `--hidden` is required
-  because `.github/workflows/*.yml` holds most pins, and `-i` costs nothing. Acceptance for a repin is
+  `just pin-count <sha>` (`rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l`):
+  `--hidden` is required because `.github/workflows/*.yml` holds most pins, `-o` counts occurrences
+  rather than lines, and `-i` costs nothing. Acceptance for a repin is
   that a search for the old SHA returns nothing and the new count equals the old. Never write a full
   SHA into prose here; the counter counts it. A repin proves the repo compiles against the new
   revision, never that it reads a changed field.
@@ -51,13 +53,15 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - **Never attempt Secure Enclave, with no fallback path and no OS-version branch.** The fallback is
   banned too.
 - **Read-only remote commands run in the daemon's non-root `brewmdm` context,** never the privileged
-  mutation path and never the root helper. The companion is read-only with no new mach service.
+  mutation path and never the root helper. The companion is a
+  company-portal style user tool that may gain write actions: a write goes through the existing bounded
+  channels, adds no privilege path or mach service, and never executes commands itself.
 - **There is no general brew wrapper.** `HomebrewContainmentInvocationGate` is a lease and mutex that
   maps only `install` and `uninstall`; nothing observes every brew invocation.
 - **The Linux-neutral Swift source boundary lives in agent-core**, not in this repository; see its
   `Scripts/linux-neutral-targets.txt`.
 - Agent versions are `X.Y.Z-wave.N.<sha>` prereleases ordered by full semver precedence; the one
-  comparator is in `Sources/BrewMDMUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
+  comparator is in `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
   concluding a type is absent.
 - Host fence, an allowlist of ssh aliases: `macos26`, `macos27`, the staging host and `mbp14` (signing

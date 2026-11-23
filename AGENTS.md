@@ -106,10 +106,9 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
   the portable policy suites and the uninstaller check; no Swift build) before every push. It does
   not replace the gate.
 - Protocol and agent-core checkouts are resolved by `Scripts/resolve-protocol-root.sh` and
-  `Packaging/test-package-skeleton.sh`; the env vars are overrides, never requirements. **Never fix a gate script by setting
-  `BREWMDM_PROTOCOL_ROOT` or `BREWMDM_AGENT_CORE_ROOT` in a workflow step**; fix the script.
-- After any dependency-path change, dispatch the manual workflows too: `release-package.yml` runs a
-  bare `just check` and rots silently.
+  `Packaging/test-package-skeleton.sh`; the env vars are overrides, never requirements. **Set `BREWMDM_PROTOCOL_ROOT` only where a test reads protocol vectors from the mirrored checkout (the packaging and swift-test steps and the release gate); never set `BREWMDM_AGENT_CORE_ROOT`, and never add either to make a resolver script pass**; fix the script.
+- After any dependency-path change, dispatch the manual workflows too: `release-package.yml` is rarely
+  run and rots silently.
 
 ## Privilege boundaries (refuse proposals that cross them)
 
@@ -120,7 +119,10 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
   `.daemon` (UserName=brewmdm, non-root), `.apply` (root), `.containment`, `.root-helper`.
 - Read-only remote commands run in the daemon's non-root context, never the mutation path or the
   root helper.
-- The companion is read-only: no execution, no new mach service.
+- The companion is a company-portal style user tool that may gain write actions. Any write goes
+  through the existing bounded channels (the daemon status XPC and the daemon's own policy-checked
+  paths); it adds no new privilege path and no new mach service, never executes commands itself, and
+  the root helper still signs and does nothing else.
 - `/private/var/db/brewmdm` is the service-account home; follow `DarwinAtomicPolicyTrustStore` for
   atomic writes.
 

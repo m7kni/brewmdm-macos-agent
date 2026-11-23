@@ -12,6 +12,11 @@ code is intended to become endpoint software.
 
 ## Security boundary
 
-The current code may read local Homebrew inventory only. It must not gain
-network, enrollment, persistence, package-mutation, daemon, XPC, privileged or
-release authority without a separately reviewed issue contract.
+The endpoint separates authority across processes: a non-root daemon owns
+enrolment, reporting and policy; a non-root containment executor performs the
+bounded Homebrew operations policy admits; a root helper only signs; and a root
+apply and install lifecycle handles the installer, uninstaller and self-update.
+The companion app and CLI reach the daemon only over typed, code-signature-pinned
+XPC. No process gains a new network peer, privilege path, mach service, signing
+purpose or release authority without a separately reviewed issue contract, and
+Secure Enclave is never used.

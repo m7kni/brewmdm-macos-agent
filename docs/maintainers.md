@@ -7,9 +7,10 @@ the queue.
 - `just tracker --help` lists the tracker commands and `just issue BMA-0001` prints the issue a
   legacy board id became. Only the root, or the interactive main thread, writes issues and the
   Project, always through `just tracker`.
-- The ruleset requires two checks. `ci-success` covers the seven Swift and policy jobs of `ci.yml`;
-  four of those jobs run on the `macos-pool` runners and one release job on `brewmdm-signing`, so
-  nothing merges while the pool is offline. `pr-metadata-success` covers `ac-evidence`,
+- The ruleset requires two checks. `ci-success` covers the seven Swift and policy jobs of `ci.yml`
+  (workflow lint, policy, Linux-neutral, installer, installer uninstall, packaging and Swift tests);
+  three of those jobs run on the `macos-pool` runners, so nothing merges while the pool is offline.
+  The signing job lives only in `release-package.yml` and is not part of `ci-success`. `pr-metadata-success` covers `ac-evidence`,
   `backlog-freeze` and `zizmor`, which live in `.github/workflows/pr-metadata.yml`.
 - A pull request title or body edit re-runs only `pr-metadata.yml`, because the evidence check
   reads the body live. `ci.yml` does not listen for `edited`.

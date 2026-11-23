@@ -1,6 +1,6 @@
 # GUI status companion
 
-`BrewMDM.app` is the signed, read-only status companion for the Mac on which it runs. It renders the closed daemon enrolment state and, while approval is pending, the daemon-provided locator presentation. It is not an Owner console or a second frontend.
+`BrewMDM.app` is the signed, company-portal style user tool for the Mac on which it runs. It started as a status view and may gain write actions. It renders the closed daemon enrolment state and, while approval is pending, the daemon-provided locator presentation. It is not an Owner console or a second frontend.
 
 The Owner web UI remains the tenant-scoped authority for passkey-backed administration, device lifecycle, policy authoring, target selection, remote operations, audit, and fleet views. The app neither acquires nor carries Owner sessions, passkeys, CSRF material, device-session credentials, policy contents, operation authority, audit data, or raw endpoint output.
 
@@ -8,7 +8,7 @@ The Owner web UI remains the tenant-scoped authority for passkey-backed administ
 
 The app validates its own `<prefix>.app` code identity, then connects only to the daemon's status Mach service while pinning `<prefix>.daemon`. `<prefix>` is `uk.brewmdm` for test and `app.brewmdm` for production. Same-Team code-signing admission grants local readership only. Invalid or unavailable status information is presented as unavailable.
 
-The app has no mutation path. It does not invoke Homebrew, a shell, launchd, the daemon executable, or the containment executable; read or write policy, journal, enrolment, report-latch, root-key, or session state; or refresh policy, approve enrolment, retry reporting, repair installation, or create a session. A new user action that mutates state, contacts a new peer, acquires or handles credentials, or sends anything off this Mac requires its own reviewed authority contract. Actions confined to what the app already holds and already shows — copying displayed status to the clipboard, opening a local view, filtering a list — do not.
+The app may gain write actions, but never a path of its own. Any write is a request sent over an existing bounded channel to the daemon, which decides it under its own policy; the app adds no new privilege path and no new mach service. It never executes commands itself: it does not invoke Homebrew, a shell, launchd, the daemon executable, or the containment executable, and it does not read or write policy, journal, enrolment, report-latch, root-key, or session state directly. The root helper still signs and does nothing else. A new user action that mutates state, contacts a new peer, acquires or handles credentials, or sends anything off this Mac requires its own reviewed authority contract. Actions confined to what the app already holds and already shows — copying displayed status to the clipboard, opening a local view, filtering a list — do not.
 
 It does not connect to either root-helper service. The root helper remains restricted to its closed status and device-identity signing surfaces; the GUI is not a device-identity signing peer.
 

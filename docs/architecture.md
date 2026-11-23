@@ -40,8 +40,8 @@ configuration, run as root or accept a configurable executable/argument list.
 Output, time and child-process lifecycle are bounded. Errors contain fixed
 codes rather than command output or inventory data.
 
-Workbrew is a secondary compatibility observation only. Its wrapper path and
-environment never become production authority in this slice.
+An external Homebrew manager is a secondary compatibility observation only. Its
+wrapper path and environment never become production authority.
 
 ## Inventory reporting transport
 
