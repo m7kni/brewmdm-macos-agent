@@ -1362,7 +1362,7 @@ private struct RecordingApplySystem: EndpointUpdateApplySystem {
     var installedVersion = "1.0.0"
     /// What the bundle reads once an installer run has started, for a payload
     /// that is laid down before a failing postinstall.
-    var installedVersionAfterSpawn: String? = nil
+    var installedVersionAfterSpawn: String?
     var spawnStatus: Int32 = 0
 
     func effectiveUserID() -> uid_t { userID }
