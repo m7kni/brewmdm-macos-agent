@@ -5,7 +5,7 @@ set -eu
 # EFFECTIVE agent-version bounds as `NAME=value` lines for the manifest signer.
 #
 # Why this exists: every BrewMDM agent version is a semver PRERELEASE
-# (`X.Y.Z-waveN.<sha>`), and a prerelease sorts BELOW the same release. A window
+# (`X.Y.Z-wave.N.<sha>`), and a prerelease sorts BELOW the same release. A window
 # whose floor is a plain `X.Y.Z` therefore excludes the entire fleet, and the
 # agent rejects it silently on every poll. Release b79f3e8a shipped that way and
 # sat `assigned` for two hours with zero package requests. See macos-agent#40.
@@ -119,6 +119,39 @@ semver_compare() {
 }
 
 check_grammar BREWMDM_VERSION "$BREWMDM_VERSION_INPUT"
+
+# The shipped version has one shape: the wave is its own NUMERIC identifier, so
+# semver precedence orders releases by wave number (`wave.102` above `wave.91`).
+# The old `waveN` text identifier compared as text, which put `wave102` below
+# `wave91`. The build variant is appended by the packager and is not part of it.
+if ! printf '%s\n' "$BREWMDM_VERSION_INPUT" | /usr/bin/grep -Eq \
+    '^[0-9]+\.[0-9]+\.[0-9]+-wave\.[0-9]+\.[0-9a-f]{7,12}$'
+then
+    fail "version=\"$BREWMDM_VERSION_INPUT\" is not a release version shape this update path orders. The version must be X.Y.Z-wave.N.<sha>: N a number, <sha> 7 to 12 lowercase hex digits, and no build variant suffix."
+fi
+
+# A release must sort above every one already in the ledger, compared without the
+# commit so a repeated wave is refused rather than ordered by hex text. The first
+# release in the new shape therefore also raises Z: `wave.N` sorts below the old
+# `waveM` at the same X.Y.Z.
+release_ledger=${BREWMDM_RELEASE_LEDGER:-$(dirname -- "$0")/../docs/endpoint-update-release.md}
+[ -r "$release_ledger" ] || fail "release ledger \"$release_ledger\" is not readable, so the version cannot be checked against earlier releases."
+ledger_versions=$(/usr/bin/grep -Eo \
+    '`[0-9]+\.[0-9]+\.[0-9]+-wave\.?[0-9]+\.[0-9a-f]+(-(test|production))?`' \
+    "$release_ledger" | tr -d '`' | /usr/bin/sed -E 's/-(test|production)$//; s/\.[0-9a-f]+$//' || true)
+latest_released=
+for ledger_version in $ledger_versions; do
+    if [ -z "$latest_released" ] \
+        || [ "$(semver_compare "$ledger_version" "$latest_released")" = 1 ]
+    then
+        latest_released=$ledger_version
+    fi
+done
+if [ -n "$latest_released" ] \
+    && [ "$(semver_compare "${BREWMDM_VERSION_INPUT%.*}" "$latest_released")" != 1 ]
+then
+    fail "version=\"$BREWMDM_VERSION_INPUT\" does not sort above the newest released version \"$latest_released\" in docs/endpoint-update-release.md. Raise the wave number, or X.Y.Z when the newest release is in the old waveN shape."
+fi
 check_grammar minimum_agent_version "$BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION_INPUT"
 check_grammar maximum_agent_version "$BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION_INPUT"
 check_grammar minimum_macos_version "$BREWMDM_ENDPOINT_UPDATE_MINIMUM_MACOS_VERSION"
@@ -149,7 +182,7 @@ fi
 
 # The floor is the direction that breaks. `X.Y.Z-0` is the lowest prerelease of
 # X.Y.Z -- a numeric identifier sorts below every text one -- so it admits
-# `X.Y.Z` itself and every `X.Y.Z-waveN.<sha>` built for it, which is what the
+# `X.Y.Z` itself and every `X.Y.Z-wave.N.<sha>` built for it, which is what the
 # input description has always claimed a bare `X.Y.Z` means.
 minimum_agent_version=$BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION_INPUT
 if is_bare "$minimum_agent_version"; then
@@ -158,7 +191,7 @@ if is_bare "$minimum_agent_version"; then
 fi
 
 # The ceiling needs no normalisation and must not get one: a bare `X.Y.Z`
-# already outranks every `X.Y.Z-waveN.<sha>`, so it admits them and the release
+# already outranks every `X.Y.Z-wave.N.<sha>`, so it admits them and the release
 # itself. Appending `-0` here would exclude every prerelease it is meant to
 # cover, which is the same defect facing the other way.
 maximum_agent_version=$BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION_INPUT

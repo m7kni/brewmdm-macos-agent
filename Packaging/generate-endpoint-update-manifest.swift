@@ -384,7 +384,7 @@ private func generate() throws {
         throw ManifestGenerationError.failed
     }
 
-    // Every BrewMDM agent version is a semver prerelease (`X.Y.Z-waveN.<sha>`)
+    // Every BrewMDM agent version is a semver prerelease (`X.Y.Z-wave.N.<sha>`)
     // and a prerelease sorts BELOW the same release, so a plain `X.Y.Z` floor
     // excludes the whole fleet and the agent rejects the manifest silently on
     // every poll. `Scripts/normalize-endpoint-update-window.sh` rewrites the
@@ -396,7 +396,7 @@ private func generate() throws {
         throw ManifestGenerationError.rejected(
             """
             minimumAgentVersion \(minimumAgentVersion) has no prerelease component, \
-            so it excludes every X.Y.Z-waveN.<sha> agent. Use \(minimumAgentVersion)-0.
+            so it excludes every X.Y.Z-wave.N.<sha> agent. Use \(minimumAgentVersion)-0.
             """
         )
     }

@@ -130,7 +130,7 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
   `HomebrewContainmentLocalInvocation` maps only `install` and `uninstall`.
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
-- Agent versions are `X.Y.Z-waveN.<sha>`, full semver precedence with prerelease below release; the only comparator is in
+- Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in
   `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write another.
 - Tests: a double more permissive than production passes by construction. A fixture built from the
   fields your code reads never represents a third party's real response, and byte equality of two

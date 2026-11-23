@@ -384,7 +384,7 @@ expect_failure unchecked-active-root-count "$temporary_root/workflow.yml" "$pack
 
 # Binding a raw agent-version input straight to the name the signer reads is the
 # defect that shipped release b79f3e8a: a plain X.Y.Z floor excludes every
-# X.Y.Z-waveN.<sha> agent, and the endpoint rejects it without a word.
+# X.Y.Z-wave.N.<sha> agent, and the endpoint rejects it without a word.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's/BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION_INPUT:/BREWMDM_ENDPOINT_UPDATE_MINIMUM_AGENT_VERSION:/' \
@@ -396,6 +396,13 @@ perl -0pi -e \
     's/BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION_INPUT:/BREWMDM_ENDPOINT_UPDATE_MAXIMUM_AGENT_VERSION:/' \
     "$temporary_root/workflow.yml"
 expect_failure unnormalised-agent-ceiling "$temporary_root/workflow.yml" "$packager"
+
+# Loosening the shape check lets a `waveN` version through, and `wave102` then
+# sorts below `wave91` as text.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/\^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+-wave\\\.\[0-9\]\+\\\.\[0-9a-f\]\{7,12\}\$/^[0-9]+\\.[0-9]+\\.[0-9]+([.-][A-Za-z0-9.]+)?\$/' \
+    "$temporary_root/workflow.yml"
+expect_failure loosened-release-version-shape "$temporary_root/workflow.yml" "$packager"
 
 # Dropping the check, or the read of its result, puts the un-normalised window
 # back into the signed bytes.

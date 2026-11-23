@@ -5,14 +5,28 @@ value for the agent-version floor was wrong until 2026-08-10.
 
 ## The version shape
 
-Every BrewMDM agent version is a semver **prerelease**: `X.Y.Z-waveN.<sha>`, for
-example `0.3.15-wave7.83b8174`. That string is the package's
+Every BrewMDM agent version is a semver **prerelease**: `X.Y.Z-wave.N.<sha>`, for
+example `0.3.15-wave.7.83b8174`. That string is the package's
 `CFBundleShortVersionString`, it is what the daemon reports as `agentVersion`,
 and it is what `EndpointUpdateStager.matchesTarget` range-checks against a
 manifest's compatibility window. No BrewMDM build has ever been a plain `X.Y.Z`.
 
-The packaged release version is a different string: `X.Y.Z-waveN.<sha>-<variant>`,
-for example `0.3.16-wave8.94c4fb7-test`. That one identifies the artifact and the
+The wave is its own numeric identifier (`wave.N`), so semver precedence orders
+releases by wave number: `wave.10` is above `wave.9` and `wave.102` above
+`wave.91`. Builds before this shape wrote `waveN`, which compares as text and
+puts `wave102` below `wave91`. Those rows stay in the ledger below as history;
+the comparator still parses them, and the release workflow no longer accepts
+the old shape.
+
+`release-package.yml` refuses a `version` outside `X.Y.Z-wave.N.<sha>` (no
+variant suffix, 7 to 12 lowercase hex digits) and one that does not sort above
+the newest version in the ledger below, compared without the commit so a repeated
+wave is refused. At one `X.Y.Z`, `wave.N` sorts below the old `waveM`, so the
+first release in the new shape also raises `Z`. Append each dispatched version
+to the ledger, because that table is what the check reads.
+
+The packaged release version is a different string: `X.Y.Z-wave.N.<sha>-<variant>`,
+for example `0.3.16-wave.8.94c4fb7-test`. That one identifies the artifact and the
 installed receipt. It is **not** what the compatibility window is compared
 against.
 
@@ -23,7 +37,7 @@ The comparator implements full semver precedence
 the rule that a prerelease sorts **below** the release it belongs to:
 
 ```
-0.3.15-wave7.83b8174  <  0.3.15
+0.3.15-wave.7.83b8174  <  0.3.15
 ```
 
 So `minimumAgentVersion = 0.3.15` puts the floor above every build made for
@@ -33,7 +47,7 @@ endpoint resolved the manifest on every 300-second poll, rejected it in
 swallows failures without a diagnostic (#39) — said nothing for two hours.
 
 `X.Y.Z-0` is the prerelease-inclusive form. A numeric prerelease identifier sorts
-below a text one, so `0.3.15-0` is below every `0.3.15-waveN.<sha>` and below
+below a text one, so `0.3.15-0` is below every `0.3.15-wave.N.<sha>` and below
 `0.3.15` itself.
 
 ## What the inputs mean now
@@ -45,7 +59,7 @@ the notarisation, and decides the effective window.
 | --- | --- | --- |
 | `minimum_agent_version` | `X.Y.Z` | normalised to `X.Y.Z-0`: that version and every build made for it |
 | `minimum_agent_version` | `X.Y.Z-<pre>` | taken literally, for a floor part-way through a version |
-| `maximum_agent_version` | `X.Y.Z` | `X.Y.Z` and every `X.Y.Z-waveN.<sha>` — **not** normalised |
+| `maximum_agent_version` | `X.Y.Z` | `X.Y.Z` and every `X.Y.Z-wave.N.<sha>` — **not** normalised |
 | `minimum_macos_version` / `maximum_macos_version` | `X.Y` | literal; macOS versions are never prereleases and a prerelease bound here is rejected |
 
 The ceiling is deliberately left alone. A bare `X.Y.Z` already outranks every
@@ -71,12 +85,12 @@ notarisation, because it cannot be edited.
 
 ## Worked example
 
-Shipping `0.3.17-wave8.<sha>` to a fleet running `0.3.15-wave7.83b8174`:
+Shipping `0.3.17-wave.8.<sha>` to a fleet running `0.3.15-wave.7.83b8174`:
 
 ```
-version=0.3.17-wave8.<sha>
+version=0.3.17-wave.8.<sha>
 minimum_agent_version=0.3.15      # effective 0.3.15-0
-maximum_agent_version=0.3.17      # admits 0.3.17-wave8.<sha>
+maximum_agent_version=0.3.17      # admits 0.3.17-wave.8.<sha>
 minimum_macos_version=27.0
 maximum_macos_version=27.9
 ```
