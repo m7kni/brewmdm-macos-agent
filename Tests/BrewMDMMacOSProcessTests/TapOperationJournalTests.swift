@@ -403,8 +403,10 @@ struct TapOperationJournalTests {
             client: client,
             committer: committer,
             runner: ProductionWorkerRecordingRunner(calls: calls),
-            commandWorker: ProductionWorkerIdleCommandWorker(),
-            commandTelemetryReporter: { _ in },
+            command: HomebrewRemoteCommandAssembly(
+                worker: ProductionWorkerIdleCommandWorker(),
+                telemetryReporter: { _ in }
+            ),
             policyConvergenceRefresher: ProductionWorkerIdlePolicyRefresher()
         )
 
