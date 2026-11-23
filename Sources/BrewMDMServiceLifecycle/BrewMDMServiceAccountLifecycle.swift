@@ -1,8 +1,55 @@
+import Foundation
+
+/// Allocates local account identifiers while excluding the unsigned views of
+/// OpenDirectory's negative sentinel identities (for example `nobody`).
+package enum BrewMDMServiceIdentifierAllocator {
+    package static func allocate(
+        userIDs: [uid_t],
+        groupIDs: [gid_t]
+    ) throws -> (userID: uid_t, groupID: gid_t) {
+        guard let maximumUserID = largestLocalIdentifier(userIDs),
+              let maximumGroupID = largestLocalIdentifier(groupIDs),
+              maximumUserID < UInt32(Int32.max),
+              maximumGroupID < UInt32(Int32.max)
+        else {
+            throw BrewMDMServiceAccountLifecycleError.creationFailed
+        }
+        return (maximumUserID + 1, maximumGroupID + 1)
+    }
+
+    private static func largestLocalIdentifier(_ values: [UInt32]) -> UInt32? {
+        values.lazy.filter { Int32(bitPattern: $0) >= 0 }.max()
+    }
+}
+
 package enum BrewMDMServiceAccountState: Equatable, Sendable {
     case absent
     case exact
     case teardownInProgress
+    /// Creation died after making the fixed home and before handing it over:
+    /// the home is real, empty, private and still root-owned.
+    case interruptedCreation
     case conflicting
+}
+
+/// Maps the closed removal state to the installation state. Only a state that
+/// would otherwise conflict is offered to the interrupted-creation check.
+package enum BrewMDMServiceAccountInspection {
+    package static func state(
+        removalState: BrewMDMServiceAccountRemovalState,
+        isInterruptedCreation: () throws -> Bool
+    ) rethrows -> BrewMDMServiceAccountState {
+        switch removalState {
+        case .absent:
+            return .absent
+        case .exact(_, _, homePresent: true):
+            return .exact
+        case .exact(_, _, homePresent: false), .exactGroupOnly, .exactUserOnly:
+            return .teardownInProgress
+        case .conflicting:
+            return try isInterruptedCreation() ? .interruptedCreation : .conflicting
+        }
+    }
 }
 
 /// Closed removal states for the fixed BrewMDM identity. Partial states are
@@ -13,6 +60,40 @@ package enum BrewMDMServiceAccountRemovalState: Equatable, Sendable {
     case exactGroupOnly(groupID: UInt32)
     case exactUserOnly(userID: UInt32, groupID: UInt32, homePresent: Bool)
     case conflicting
+}
+
+/// Runs the fixed service-account creation transaction and its rollback.
+///
+/// The home-directory operation is kept separate so its creation can be
+/// recorded before later ownership or validation work runs.
+package enum BrewMDMServiceAccountCreation {
+    package static func perform<CreatedHome>(
+        createRecords: (_ registerRollback: (@escaping () -> Void) -> Void) throws -> Void,
+        createHomeDirectory: (_ createdHomeDirectory: inout CreatedHome?) throws -> Void,
+        removeHomeDirectory: (_ createdHomeDirectory: CreatedHome) throws -> Void,
+        verify: () throws -> Void
+    ) throws {
+        var recordRollbacks: [() -> Void] = []
+        var createdHomeDirectory: CreatedHome?
+        do {
+            try createRecords { recordRollbacks.append($0) }
+            try createHomeDirectory(&createdHomeDirectory)
+            try verify()
+        } catch let operationError {
+            var cleanupError: (any Error)?
+            if let createdHomeDirectory {
+                do {
+                    try removeHomeDirectory(createdHomeDirectory)
+                } catch {
+                    cleanupError = error
+                }
+            }
+            for rollback in recordRollbacks.reversed() {
+                rollback()
+            }
+            throw cleanupError ?? operationError
+        }
+    }
 }
 
 package enum BrewMDMServiceAccountRemoval {
@@ -114,7 +195,7 @@ package struct BrewMDMServiceAccountLifecycle: Sendable {
             return try confirm(.alreadyPresent)
         case .teardownInProgress, .conflicting:
             throw BrewMDMServiceAccountLifecycleError.conflictingAccount
-        case .absent:
+        case .absent, .interruptedCreation:
             do {
                 try system.createBrewMDMServiceAccount()
             } catch let error as BrewMDMServiceAccountLifecycleError {

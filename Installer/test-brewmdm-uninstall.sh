@@ -118,11 +118,16 @@ transform_uninstaller() {
   chmod 700 "$output"
 }
 
-make_assets() {
+make_directories() {
   /bin/mkdir -p "$temporary_root/library" "$temporary_root/launchdaemons" \
     "$temporary_root/launchagents" "$temporary_root/helpers" \
-    "$temporary_root/applications/BrewMDM.app" "$temporary_root/bin" \
+    "$temporary_root/applications" "$temporary_root/bin" \
     "$temporary_root/db/brewmdm-installer" "$temporary_root/db/brewmdm"
+}
+
+make_assets() {
+  make_directories
+  /bin/mkdir -p "$temporary_root/applications/BrewMDM.app"
   for suffix in root-helper daemon containment apply; do
     : > "$temporary_root/launchdaemons/$identifier_prefix.$suffix.plist"
   done
@@ -304,5 +309,152 @@ set -e
 ! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after bootout failure' >&2; exit 1; }
 ! grep -q '^rm ' "$events" || { echo 'removal ran after bootout failure' >&2; exit 1; }
 test -e "$temporary_root/launchdaemons/$identifier_prefix.containment.plist"
+
+# Interrupted state. An uninstall can be killed or fail part way, so a re-run
+# must converge from any half-removed state: it removes what remains, treats
+# what is already gone as done, exits 0, and leaves no owned path behind. It
+# must not touch anything it does not own.
+sentinel_name=unrelated-keep
+owned_paths() {
+  for suffix in root-helper daemon containment apply; do
+    printf '%s\n' "$temporary_root/launchdaemons/$identifier_prefix.$suffix.plist"
+  done
+  printf '%s\n' \
+    "$temporary_root/launchagents/$identifier_prefix.user-agent.plist" \
+    "$temporary_root/helpers/$identifier_prefix.root-helper" \
+    "$temporary_root/library/BrewMDMDaemon.app" \
+    "$temporary_root/library/BrewMDMContainment.app" \
+    "$temporary_root/applications/BrewMDM.app" \
+    "$temporary_root/library/brewmdm-user-agent" \
+    "$temporary_root/library/brewmdm-endpoint-apply" \
+    "$temporary_root/library/brewmdm-uninstall" \
+    "$temporary_root/bin/brewmdm" \
+    "$temporary_root/db/brewmdm-installer/endpoint-update-apply-v1.pkg" \
+    "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-v1.lock" \
+    "$temporary_root/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json" \
+    "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.json.tmp" \
+    "$temporary_root/db/brewmdm/endpoint-update-apply-failure-v1.json" \
+    "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.lock" \
+    "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp" \
+    "$temporary_root/db/brewmdm/endpoint-log-stream.v1.json" \
+    "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.lock" \
+    "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.tmp"
+}
+
+reset_interrupted_case() {
+  : > "$events"
+  rm -f -- "$late_writer_signal" "$late_writer_artifact"
+  rm -rf -- "${temporary_root:?}/library" "${temporary_root:?}/launchdaemons" \
+    "${temporary_root:?}/launchagents" "${temporary_root:?}/helpers" \
+    "${temporary_root:?}/applications" "${temporary_root:?}/bin" "${temporary_root:?}/db"
+  make_directories
+  : > "$temporary_root/library/$sentinel_name"
+  : > "$temporary_root/db/brewmdm-installer/$sentinel_name"
+}
+
+assert_nothing_owned_remains() {
+  [ ! -s "$state" ] || { echo 'a service is still loaded' >&2; return 1; }
+  owned_paths > "$temporary_root/owned"
+  while IFS= read -r owned; do
+    if [ -e "$owned" ] || [ -L "$owned" ]; then
+      echo "owned path remains: $owned" >&2
+      return 1
+    fi
+  done < "$temporary_root/owned"
+  leftovers=$(find "$temporary_root/library" "$temporary_root/launchdaemons" \
+    "$temporary_root/launchagents" "$temporary_root/helpers" \
+    "$temporary_root/applications" "$temporary_root/bin" \
+    "$temporary_root/db" -mindepth 1 ! -type d ! -name "$sentinel_name")
+  [ -z "$leftovers" ] || { echo "unowned leftovers: $leftovers" >&2; return 1; }
+  test -e "$temporary_root/library/$sentinel_name" || return 1
+  test -e "$temporary_root/db/brewmdm-installer/$sentinel_name" || return 1
+}
+
+# Runs the uninstaller against whatever state the caller left on disk and
+# requires exit 0 with nothing owned remaining.
+assert_converges() {
+  script=$1
+  set +e
+  run_uninstaller "$script" 0
+  converge_status=$?
+  set -e
+  [ "$converge_status" -eq 0 ] || { echo "uninstall exited $converge_status" >&2; return 1; }
+  assert_nothing_owned_remains
+}
+
+# A killed run: the daemons are already booted out and part of the payload is
+# gone, but the remainder, including a lock and a temporary file, is not.
+assert_half_removed_state_converges() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  : > "$temporary_root/db/brewmdm/endpoint-log-stream.v1.json"
+  : > "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.lock"
+  rm -f -- "$temporary_root"/launchdaemons/*.plist "$temporary_root/helpers/$identifier_prefix.root-helper" \
+    "$temporary_root/library/BrewMDMDaemon.app" "$temporary_root/bin/brewmdm" \
+    "$temporary_root/db/brewmdm-installer/endpoint-update-apply-v1.pkg" \
+    "$temporary_root/db/brewmdm/endpoint-update-apply-failure-v1.json"
+  printf '%s\n' "gui/501/$identifier_prefix.user-agent" > "$state"
+  assert_converges "$script"
+}
+
+# The payload file the daemons would have used is already absent.
+assert_one_payload_file_absent_converges() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  reset_services
+  rm -f -- "$temporary_root/library/brewmdm-endpoint-apply"
+  assert_converges "$script"
+}
+
+# Everything else is gone and only a lock remains.
+assert_lone_lock_converges() {
+  script=$1
+  for lock in \
+    "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.lock" \
+    "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.lock" \
+    "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-v1.lock"
+  do
+    reset_interrupted_case
+    : > "$state"
+    : > "$lock"
+    assert_converges "$script" || return 1
+  done
+}
+
+# A completed run followed by another: nothing is loaded, nothing is left, and
+# the second run neither fails nor boots anything out.
+assert_rerun_after_completion_converges() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  reset_services
+  assert_converges "$script" || return 1
+  : > "$events"
+  assert_converges "$script" || return 1
+  ! grep -q '^bootout ' "$events" || return 1
+}
+
+# Deliberate mutant: an uninstaller that forgets one lock must be rejected by
+# the lone-lock case, so that case is shown to fail before production passes.
+lock_mutant="$temporary_root/brewmdm-uninstall-lock-mutant"
+sed '/endpoint-update-apply-failure-v1\.lock/d' "$uninstaller" > "$lock_mutant"
+chmod 700 "$lock_mutant"
+if assert_lone_lock_converges "$lock_mutant" 2>/dev/null; then
+  echo 'uninstaller forgotten-lock mutant unexpectedly passed' >&2
+  exit 1
+fi
+if assert_half_removed_state_converges "$lock_mutant" 2>/dev/null; then
+  echo 'uninstaller forgotten-lock mutant passed the half-removed case' >&2
+  exit 1
+fi
+echo 'red: uninstaller forgotten-lock mutant was rejected'
+
+assert_half_removed_state_converges "$uninstaller" || { echo 'half-removed state did not converge' >&2; exit 1; }
+assert_one_payload_file_absent_converges "$uninstaller" || { echo 'one absent payload file did not converge' >&2; exit 1; }
+assert_lone_lock_converges "$uninstaller" || { echo 'a lone lock did not converge' >&2; exit 1; }
+assert_rerun_after_completion_converges "$uninstaller" || { echo 'a re-run after completion did not converge' >&2; exit 1; }
+echo 'green: interrupted uninstall states converge to nothing owned'
 
 echo 'uninstaller full lifecycle harness passed'

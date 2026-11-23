@@ -154,6 +154,116 @@ struct ServiceHomeDirectoryTests {
         #expect(FileManager.default.fileExists(atPath: nested.path))
         #expect(!fixture.homeIsAbsent())
     }
+
+    @Test("an interrupted creation, an empty private home still owned by its creator, is adopted")
+    func interruptedCreationIsAdopted() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        try fixture.createHome(mode: S_IRWXU)
+        var ownershipChanges: [String] = []
+
+        let identity = try fixture.create { _, user, group in
+            ownershipChanges.append("\(user):\(group)")
+            return 0
+        }
+
+        #expect(identity != nil)
+        #expect(ownershipChanges == ["\(geteuid()):\(getegid())"])
+        #expect(fixture.isExact(expectedUserID: geteuid(), expectedGroupID: getegid()))
+        // The adopted home is rolled back exactly like one this run created.
+        try fixture.removeCreatedIfExact(identity: try #require(identity))
+        #expect(fixture.homeIsAbsent())
+    }
+
+    @Test("an interrupted creation already owned by the intended identity is adopted")
+    func interruptedCreationAlreadyOwnedByIntendedIdentityIsAdopted() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        try fixture.createHome(mode: S_IRWXU)
+        let otherCaller = geteuid() == uid_t.max ? 0 : geteuid() + 1
+
+        let identity = try fixture.create(callerUserID: otherCaller)
+
+        #expect(identity != nil)
+        #expect(fixture.isExact(expectedUserID: geteuid(), expectedGroupID: getegid()))
+    }
+
+    @Test("an existing service home with content is refused and left alone")
+    func nonEmptyExistingHomeIsRefused() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        try fixture.createHome(mode: S_IRWXU)
+        let existing = fixture.homeURL.appending(path: "existing", directoryHint: .notDirectory)
+        try Data("kept".utf8).write(to: existing)
+        var ownershipChanges = 0
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try fixture.create { _, _, _ in
+                ownershipChanges += 1
+                return 0
+            }
+        }
+
+        #expect(ownershipChanges == 0)
+        #expect(FileManager.default.fileExists(atPath: existing.path))
+    }
+
+    @Test("an existing service home with a non-private mode is refused and left alone")
+    func nonPrivateExistingHomeIsRefused() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        let mode = S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH
+        try fixture.createHome(mode: mode)
+        var ownershipChanges = 0
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try fixture.create { _, _, _ in
+                ownershipChanges += 1
+                return 0
+            }
+        }
+
+        var status = stat()
+        #expect(lstat(fixture.homeURL.path, &status) == 0)
+        #expect(ownershipChanges == 0)
+        #expect(status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO) == mode)
+    }
+
+    @Test("a symlink at the service home name is refused without following it")
+    func symlinkExistingHomeIsRefused() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        let target = fixture.parentURL.appending(path: "target", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: fixture.homeURL, withDestinationURL: target)
+        var ownershipChanges = 0
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try fixture.create { _, _, _ in
+                ownershipChanges += 1
+                return 0
+            }
+        }
+
+        var status = stat()
+        #expect(lstat(fixture.homeURL.path, &status) == 0)
+        #expect(ownershipChanges == 0)
+        #expect((status.st_mode & S_IFMT) == S_IFLNK)
+    }
+
+    @Test("an existing service home owned by a foreign identity is refused and left alone")
+    func foreignOwnerExistingHomeIsRefused() throws {
+        let fixture = try ServiceHomeDirectoryFixture()
+        try fixture.createHome(mode: S_IRWXU)
+        let foreignUser = geteuid() == uid_t.max ? 0 : geteuid() + 1
+        let intendedUser = foreignUser == uid_t.max ? 0 : foreignUser + 1
+        var ownershipChanges = 0
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try fixture.create(callerUserID: foreignUser, intendedUserID: intendedUser) { _, _, _ in
+                ownershipChanges += 1
+                return 0
+            }
+        }
+
+        #expect(ownershipChanges == 0)
+        #expect(fixture.isExact(expectedUserID: geteuid(), expectedGroupID: getegid()))
+    }
 }
 
 private final class ServiceHomeDirectoryFixture {
@@ -191,6 +301,27 @@ private final class ServiceHomeDirectoryFixture {
             createdIdentity: &identity
         )
         guard let identity else { throw POSIXError(.EIO) }
+        return identity
+    }
+
+    func create(
+        callerUserID: uid_t = geteuid(),
+        intendedUserID: uid_t = geteuid(),
+        changeOwner: (Int32, uid_t, gid_t) -> Int32 = { fchown($0, $1, $2) }
+    ) throws -> BrewMDMServiceHomeDirectoryCreationIdentity? {
+        let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(parent) }
+        var identity: BrewMDMServiceHomeDirectoryCreationIdentity?
+        try BrewMDMServiceHomeDirectory.create(
+            parentDescriptor: parent,
+            intendedUserID: intendedUserID,
+            intendedGroupID: getegid(),
+            createdIdentity: &identity,
+            callerUserID: callerUserID,
+            callerGroupID: getegid(),
+            changeOwner: changeOwner
+        )
         return identity
     }
 

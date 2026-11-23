@@ -2,28 +2,6 @@ import Darwin
 import Foundation
 import OpenDirectory
 
-/// Allocates local account identifiers while excluding the unsigned views of
-/// OpenDirectory's negative sentinel identities (for example `nobody`).
-package enum BrewMDMServiceIdentifierAllocator {
-    package static func allocate(
-        userIDs: [uid_t],
-        groupIDs: [gid_t]
-    ) throws -> (userID: uid_t, groupID: gid_t) {
-        guard let maximumUserID = largestLocalIdentifier(userIDs),
-              let maximumGroupID = largestLocalIdentifier(groupIDs),
-              maximumUserID < UInt32(Int32.max),
-              maximumGroupID < UInt32(Int32.max)
-        else {
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
-        }
-        return (maximumUserID + 1, maximumGroupID + 1)
-    }
-
-    private static func largestLocalIdentifier(_ values: [UInt32]) -> UInt32? {
-        values.lazy.filter { Int32(bitPattern: $0) >= 0 }.max()
-    }
-}
-
 /// Builds the fixed record attributes using the array-valued contract required
 /// by OpenDirectory's dynamically typed record-creation API.
 package enum BrewMDMServiceDirectoryRecordAttributes {
@@ -43,40 +21,6 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
             kODAttributeTypeUserShell: ["/usr/bin/false"],
             kODAttributeTypeAuthenticationAuthority: [";DisabledUser;"],
         ]
-    }
-}
-
-/// Runs the fixed service-account creation transaction and its rollback.
-///
-/// The home-directory operation is kept separate so its creation can be
-/// recorded before later ownership or validation work runs.
-package enum BrewMDMServiceAccountCreation {
-    package static func perform<CreatedHome>(
-        createRecords: (_ registerRollback: (@escaping () -> Void) -> Void) throws -> Void,
-        createHomeDirectory: (_ createdHomeDirectory: inout CreatedHome?) throws -> Void,
-        removeHomeDirectory: (_ createdHomeDirectory: CreatedHome) throws -> Void,
-        verify: () throws -> Void
-    ) throws {
-        var recordRollbacks: [() -> Void] = []
-        var createdHomeDirectory: CreatedHome?
-        do {
-            try createRecords { recordRollbacks.append($0) }
-            try createHomeDirectory(&createdHomeDirectory)
-            try verify()
-        } catch let operationError {
-            var cleanupError: (any Error)?
-            if let createdHomeDirectory {
-                do {
-                    try removeHomeDirectory(createdHomeDirectory)
-                } catch {
-                    cleanupError = error
-                }
-            }
-            for rollback in recordRollbacks.reversed() {
-                rollback()
-            }
-            throw cleanupError ?? operationError
-        }
     }
 }
 
@@ -135,37 +79,75 @@ package enum BrewMDMServiceHomeDirectory {
             && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
     }
 
+    /// True only when the fixed name holds what a creator that died before
+    /// its ownership change leaves: a real, empty, mode 0700 directory still
+    /// owned by that creator.
+    package static func isInterruptedCreation(
+        parentDescriptor: Int32,
+        creatorUserID: uid_t,
+        creatorGroupID: gid_t
+    ) -> Bool {
+        var status = stat()
+        guard name.withCString({
+            fstatat(parentDescriptor, $0, &status, AT_SYMLINK_NOFOLLOW)
+        }) == 0 else { return false }
+        let creator = (userID: creatorUserID, groupID: creatorGroupID)
+        return isAdoptableInterruptedCreation(
+            parentDescriptor: parentDescriptor,
+            status: status,
+            caller: creator,
+            intended: creator
+        )
+    }
+
     package static func create(
         parentDescriptor: Int32,
         intendedUserID: uid_t,
         intendedGroupID: gid_t,
         createdIdentity: inout BrewMDMServiceHomeDirectoryCreationIdentity?,
+        callerUserID: uid_t = geteuid(),
+        callerGroupID: gid_t = getegid(),
         changeOwner: (Int32, uid_t, gid_t) -> Int32 = { fchown($0, $1, $2) }
     ) throws {
         guard createdIdentity == nil else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
         var existingStatus = stat()
+        var createdStatus = stat()
+        var adoptingInterruptedCreation = false
         if name.withCString({
             fstatat(parentDescriptor, $0, &existingStatus, AT_SYMLINK_NOFOLLOW)
         }) == 0 {
-            throw BrewMDMServiceAccountLifecycleError.conflictingAccount
-        }
-        guard errno == ENOENT,
-              name.withCString({ mkdirat(parentDescriptor, $0, S_IRWXU) }) == 0
-        else {
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
-        }
+            // A creator that died between mkdirat and the ownership change
+            // leaves an empty private directory owned by the creating
+            // identity. That one shape is adopted; any other entry is
+            // somebody else's custody and stays refused.
+            guard isAdoptableInterruptedCreation(
+                parentDescriptor: parentDescriptor,
+                status: existingStatus,
+                caller: (userID: callerUserID, groupID: callerGroupID),
+                intended: (userID: intendedUserID, groupID: intendedGroupID)
+            ) else {
+                throw BrewMDMServiceAccountLifecycleError.conflictingAccount
+            }
+            createdStatus = existingStatus
+            adoptingInterruptedCreation = true
+        } else {
+            guard errno == ENOENT,
+                  name.withCString({ mkdirat(parentDescriptor, $0, S_IRWXU) }) == 0
+            else {
+                throw BrewMDMServiceAccountLifecycleError.creationFailed
+            }
 
-        var createdStatus = stat()
-        guard name.withCString({
-            fstatat(parentDescriptor, $0, &createdStatus, AT_SYMLINK_NOFOLLOW)
-        }) == 0,
-            (createdStatus.st_mode & S_IFMT) == S_IFDIR,
-            (createdStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
-        else {
-            _ = name.withCString { unlinkat(parentDescriptor, $0, AT_REMOVEDIR) }
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
+            guard name.withCString({
+                fstatat(parentDescriptor, $0, &createdStatus, AT_SYMLINK_NOFOLLOW)
+            }) == 0,
+                (createdStatus.st_mode & S_IFMT) == S_IFDIR,
+                (createdStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+            else {
+                _ = name.withCString { unlinkat(parentDescriptor, $0, AT_REMOVEDIR) }
+                throw BrewMDMServiceAccountLifecycleError.creationFailed
+            }
         }
         let identity = BrewMDMServiceHomeDirectoryCreationIdentity(
             deviceID: createdStatus.st_dev,
@@ -192,6 +174,7 @@ package enum BrewMDMServiceHomeDirectory {
               stableIdentity(openedStatus) == (identity.deviceID, identity.inode),
               openedStatus.st_uid == identity.initialUserID,
               openedStatus.st_gid == identity.initialGroupID,
+              !adoptingInterruptedCreation || isEmptyDirectory(descriptor),
               changeOwner(descriptor, intendedUserID, intendedGroupID) == 0,
               fstat(descriptor, &openedStatus) == 0,
               stableIdentity(openedStatus) == (identity.deviceID, identity.inode),
@@ -202,6 +185,46 @@ package enum BrewMDMServiceHomeDirectory {
         else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
+    }
+
+    /// True only for the directory an interrupted `create` leaves behind: a
+    /// no-follow directory at the fixed name, exactly mode 0700, empty, and
+    /// still owned by the creating identity (or already by the intended one).
+    /// `mkdirat` gives the new directory the creator's user and, on Darwin,
+    /// the parent's group, so both are accepted as the initial group.
+    private static func isAdoptableInterruptedCreation(
+        parentDescriptor: Int32,
+        status: stat,
+        caller: (userID: uid_t, groupID: gid_t),
+        intended: (userID: uid_t, groupID: gid_t)
+    ) -> Bool {
+        var parentStatus = stat()
+        let descriptor = openat(
+            parentDescriptor,
+            name,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else { return false }
+        defer { _ = close(descriptor) }
+
+        var opened = stat()
+        guard fstat(parentDescriptor, &parentStatus) == 0,
+              fstat(descriptor, &opened) == 0,
+              stableIdentity(opened) == stableIdentity(status),
+              (opened.st_mode & S_IFMT) == S_IFDIR,
+              (opened.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU,
+              (opened.st_uid == caller.userID
+                  && [caller.groupID, parentStatus.st_gid].contains(opened.st_gid))
+                || (opened.st_uid == intended.userID && opened.st_gid == intended.groupID)
+        else { return false }
+        return isEmptyDirectory(descriptor)
+    }
+
+    private static func isEmptyDirectory(_ descriptor: Int32) -> Bool {
+        (try? directoryEntryNames(
+            descriptor,
+            budget: TraversalBudget(maximumEntries: 0)
+        ))?.isEmpty == true
     }
 
     package static func removeCreatedIfExact(
@@ -590,21 +613,61 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     package func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState {
-        switch try removalState() {
-        case .absent:
-            return .absent
-        case .exact(_, _, homePresent: true):
-            return .exact
-        case .exact(_, _, homePresent: false), .exactGroupOnly, .exactUserOnly:
-            return .teardownInProgress
-        case .conflicting:
-            return .conflicting
+        try BrewMDMServiceAccountInspection.state(
+            removalState: removalState(),
+            isInterruptedCreation: { try self.isInterruptedCreation() }
+        )
+    }
+
+    /// The records an interrupted creation can leave beside its home: none
+    /// (a failed rollback removed them) or the complete exact pair.
+    private enum InterruptedCreationRecords {
+        case absent
+        case exact(userID: uid_t, groupID: gid_t)
+    }
+
+    private func interruptedCreationRecords() throws -> InterruptedCreationRecords? {
+        switch (posixGroupSnapshot(), posixUserSnapshot()) {
+        case (nil, nil):
+            return try serviceDirectoryRecordsAreAbsent() ? .absent : nil
+        case let (.some(group), .some(user)):
+            guard posixRecordsAreExact(group: group, user: user),
+                  try exactGroupRecord(groupID: group.groupID) != nil,
+                  try exactUserRecord(userID: user.userID, groupID: group.groupID) != nil
+            else { return nil }
+            return .exact(userID: user.userID, groupID: group.groupID)
+        default:
+            return nil
         }
     }
 
+    private func isInterruptedCreation() throws -> Bool {
+        guard try interruptedCreationRecords() != nil else { return false }
+        let parent = open("/private/var/db", O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard parent >= 0 else { return false }
+        defer { _ = close(parent) }
+        return BrewMDMServiceHomeDirectory.isInterruptedCreation(
+            parentDescriptor: parent,
+            creatorUserID: 0,
+            creatorGroupID: 0
+        )
+    }
+
     package func createBrewMDMServiceAccount() throws {
-        guard try inspectBrewMDMServiceAccount() == .absent else {
+        let initialState = try inspectBrewMDMServiceAccount()
+        guard initialState == .absent || initialState == .interruptedCreation else {
             throw BrewMDMServiceAccountLifecycleError.conflictingAccount
+        }
+        if initialState == .interruptedCreation,
+           case let .exact(userID, groupID)? = try interruptedCreationRecords() {
+            // The records predate this run, so a failure leaves them and the
+            // still-adoptable home in place for the next attempt.
+            var adoptedHome: BrewMDMServiceHomeDirectoryCreationIdentity?
+            try createHomeDirectory(userID: userID, groupID: groupID, createdHomeDirectory: &adoptedHome)
+            guard try inspectBrewMDMServiceAccount() == .exact else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            return
         }
         let identifiers = try allocateIdentifiers()
         var userID: uid_t?

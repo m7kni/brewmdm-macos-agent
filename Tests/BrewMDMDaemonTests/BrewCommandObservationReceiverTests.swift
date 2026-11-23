@@ -319,7 +319,12 @@ struct BrewCommandObservationReceiverTests {
     )
 
     let task = Task { await runtime.run() }
-    for _ in 0..<200 where state.statuses.isEmpty { await Task.yield() }
+    // Cancelling before the reporting task's first pass skips its report, so
+    // wait for the report itself rather than a count of scheduler yields.
+    let deadline = ContinuousClock.now + .seconds(10)
+    while state.statuses.isEmpty, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(1))
+    }
     task.cancel()
     await task.value
 
