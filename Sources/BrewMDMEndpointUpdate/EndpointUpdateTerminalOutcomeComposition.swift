@@ -9,15 +9,23 @@ package struct EndpointUpdateApplyFailureDrop: Equatable, Sendable {
     /// the only writer and records it at the throwing site rather than
     /// inferring it during daemon reconciliation.
     package let cause: EndpointUpdateFailureCauseV1
+    /// True for a hold, not a terminal refusal: an installer run exited
+    /// non-zero after it may already have replaced the bundle, and the root job
+    /// still owns the retry. The daemon reads the replaced bundle version as
+    /// "applied" after any restart, so it must not report an outcome or clear
+    /// the staged package while this is set for the staged manifest.
+    package let retryPending: Bool
 
     package init(
         manifestID: String,
         stage: EndpointUpdateFailureStageV1,
-        cause: EndpointUpdateFailureCauseV1
+        cause: EndpointUpdateFailureCauseV1,
+        retryPending: Bool = false
     ) {
         self.manifestID = manifestID
         self.stage = stage
         self.cause = cause
+        self.retryPending = retryPending
     }
 }
 
@@ -286,17 +294,25 @@ package final class DarwinEndpointUpdateApplyFailureStore:
         // The drop is validated as a refusal request rather than a stage
         // request now that it carries a cause: same closed vocabulary, and the
         // root-written file cannot hold a value the wire would refuse.
-        let data = try JSONSerialization.data(
-            withJSONObject: [
-                "manifestId": drop.manifestID,
-                "stage": drop.stage.rawValue,
-                "cause": drop.cause.rawValue,
-            ],
+        let refusal: [String: Any] = [
+            "manifestId": drop.manifestID,
+            "stage": drop.stage.rawValue,
+            "cause": drop.cause.rawValue,
+        ]
+        let refusalData = try JSONSerialization.data(
+            withJSONObject: refusal,
             options: [.sortedKeys]
         )
-        guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes,
-              (try? EndpointUpdateProtocolV1.decodeRefusalRequest(data)) != nil
+        guard refusalData.count <= EndpointUpdateLimitsV1.outerIngressBytes,
+              (try? EndpointUpdateProtocolV1.decodeRefusalRequest(refusalData)) != nil
         else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        guard drop.retryPending else { return refusalData }
+        var held = refusal
+        held["retryPending"] = true
+        let data = try JSONSerialization.data(withJSONObject: held, options: [.sortedKeys])
+        guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes else {
             throw EndpointUpdateStoreError.persistence
         }
         return data
@@ -304,7 +320,8 @@ package final class DarwinEndpointUpdateApplyFailureStore:
 
     private func decode(_ data: Data) throws -> EndpointUpdateApplyFailureDrop {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys) == ["manifestId", "stage", "cause"],
+              Set(object.keys) == ["manifestId", "stage", "cause"]
+                || Set(object.keys) == ["manifestId", "stage", "cause", "retryPending"],
               let manifestID = object["manifestId"] as? String,
               let rawStage = object["stage"] as? String,
               let stage = EndpointUpdateFailureStageV1(rawValue: rawStage),
@@ -316,7 +333,8 @@ package final class DarwinEndpointUpdateApplyFailureStore:
         let drop = EndpointUpdateApplyFailureDrop(
             manifestID: manifestID,
             stage: stage,
-            cause: cause
+            cause: cause,
+            retryPending: object["retryPending"] != nil
         )
         guard try encode(drop) == data else { throw EndpointUpdateStoreError.persistence }
         return drop
@@ -362,7 +380,9 @@ package struct EndpointUpdateTerminalOutcomeComposition<
     }
 
     package func compose() throws -> EndpointUpdateTerminalOutcomeCandidate? {
-        let drop = try failureStore.read()
+        let stored = try failureStore.read()
+        // A hold is not a terminal refusal: it never composes a failed outcome.
+        let drop = stored?.retryPending == false ? stored : nil
         let staged: EndpointUpdateTerminalStagedManifest?
         do {
             staged = try stager.stagedForTerminalOutcome()
@@ -375,6 +395,12 @@ package struct EndpointUpdateTerminalOutcomeComposition<
             return failedCandidate(for: drop)
         }
         guard let staged else { return nil }
+        // The root job's failed installer run may have replaced the bundle, so
+        // version equality proves nothing until that retry finishes: report
+        // nothing and leave the staged package for it.
+        if let stored, stored.retryPending, stored.manifestID == staged.manifestID {
+            return nil
+        }
         if try installedReleaseVersion() == staged.releaseVersion {
             return EndpointUpdateTerminalOutcomeCandidate(
                 manifestID: staged.manifestID,

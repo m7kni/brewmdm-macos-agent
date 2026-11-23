@@ -123,6 +123,92 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         #expect(try composition.compose() == nil)
     }
 
+    @Test("a retry hold for the staged manifest suppresses the applied outcome until it lifts")
+    func retryHoldSuppressesAppliedOutcome() throws {
+        let fixture = try terminalFixture()
+        let hold = EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        )
+        let held = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore(hold),
+            installedReleaseVersion: { fixture.manifest.releaseVersion }
+        )
+        #expect(try held.compose() == nil)
+
+        let differentVersion = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore(hold),
+            installedReleaseVersion: { "0.0.1" }
+        )
+        #expect(try differentVersion.compose() == nil)
+
+        let otherHold = EndpointUpdateApplyFailureDrop(
+            manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        )
+        let unrelated = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore(otherHold),
+            installedReleaseVersion: { fixture.manifest.releaseVersion }
+        )
+        #expect(try unrelated.compose() == EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: fixture.manifest.manifestId,
+            outcome: .applied,
+            failure: nil
+        ))
+    }
+
+    @Test("a retry hold is never reported as a terminal failure")
+    func retryHoldIsNotATerminalFailure() throws {
+        let fixture = try terminalFixture(corruptPackage: true)
+        let composition = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore(
+                EndpointUpdateApplyFailureDrop(
+                    manifestID: fixture.manifest.manifestId,
+                    stage: .apply,
+                    cause: .installerFailed,
+                    retryPending: true
+                )
+            ),
+            installedReleaseVersion: { "0.0.1" }
+        )
+        #expect(throws: EndpointUpdateStagingError.rejected) {
+            try composition.compose()
+        }
+    }
+
+    @Test("a retry hold persists across restart and only its canonical form is accepted")
+    func retryHoldPersistsAcrossRestart() throws {
+        let fixture = try ApplyFailureFixture()
+        let hold = EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.drop.manifestID,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        )
+        try fixture.store().write(hold)
+        #expect(try fixture.store().read() == hold)
+        #expect(try fixture.store().read() != fixture.drop)
+
+        for noncanonical in [
+            "{\"cause\":\"installer-failed\",\"manifestId\":\"\(hold.manifestID)\",\"retryPending\":false,\"stage\":\"apply\"}",
+            "{\"cause\":\"installer-failed\",\"manifestId\":\"\(hold.manifestID)\",\"retryPending\":1,\"stage\":\"apply\"}",
+        ] {
+            let rejected = try ApplyFailureFixture()
+            try rejected.writeRecord(Data(noncanonical.utf8))
+            #expect(throws: EndpointUpdateStoreError.persistence) {
+                try rejected.store().read()
+            }
+        }
+    }
+
     @Test("failure drop persists privately across restart")
     func failureDropPersistsAcrossRestart() throws {
         let directory = try TerminalTestDirectory()

@@ -146,7 +146,10 @@ package struct EndpointUpdateApplyComposition<
                 } catch {
                     return try recordFailure(for: staged, stage: .apply, cause: .persistence)
                 }
-                guard failedInstallPending else { return .alreadyInstalled }
+                guard failedInstallPending else {
+                    releaseHeldInstall(for: staged)
+                    return .alreadyInstalled
+                }
             }
             guard staged.manifest.expiresAt > now() else {
                 return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
@@ -201,13 +204,43 @@ package struct EndpointUpdateApplyComposition<
                 guard attemptNumber < EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest else {
                     return try recordFailure(for: staged, stage: .apply, cause: .installerFailed)
                 }
+                holdForRetry(staged)
                 return .retryableFailure
             }
             // A failed write only costs a repeat installer run on the next
             // interval, so it must not turn a completed install into a failure.
             try? attempts.recordSuccess(manifestID: staged.manifest.manifestId)
+            releaseHeldInstall(for: staged)
             return .installed
         }
+    }
+
+    /// A failed installer run can leave the new bundle on disk, and the daemon
+    /// reads that version after any restart as "applied" and clears the staged
+    /// package this job needs for the retry. The root-owned attempt store is
+    /// unreadable to the daemon, so leave it a hold in the failure store it
+    /// already reads. Best effort: without the hold the retry still runs.
+    private func holdForRetry(_ staged: EndpointUpdateStagedPackage) {
+        if let version = try? system.installedReleaseVersion(),
+           version != staged.manifest.releaseVersion {
+            return
+        }
+        try? failureStore.write(EndpointUpdateApplyFailureDrop(
+            manifestID: staged.manifest.manifestId,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        ))
+    }
+
+    /// Lifts this manifest's hold once its install is complete. A terminal
+    /// refusal, or a hold for another manifest, is not this job's to clear.
+    private func releaseHeldInstall(for staged: EndpointUpdateStagedPackage) {
+        guard let held = try? failureStore.read(),
+              held.retryPending,
+              held.manifestID == staged.manifest.manifestId
+        else { return }
+        try? failureStore.clear()
     }
 
     private func recordFailure(

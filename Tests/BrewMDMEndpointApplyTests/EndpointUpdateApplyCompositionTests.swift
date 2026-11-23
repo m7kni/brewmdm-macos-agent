@@ -622,6 +622,143 @@ struct EndpointUpdateApplyCompositionTests {
         #expect(try store.consumeAttempt(manifestID: manifestID, maximumAttempts: 2) == .allowed(attempt: 1))
     }
 
+    @Test("a failed install that replaced the bundle leaves a hold the daemon honours until the install completes")
+    func failedInstallThatReplacedTheBundleHoldsForRetry() throws {
+        let fixture = try applyFixture()
+        let manifestID = fixture.manifest.manifestId
+        let hold = EndpointUpdateApplyFailureDrop(
+            manifestID: manifestID,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        )
+        let maximumAttempts = EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
+
+        func run(
+            installedVersion: String,
+            installedVersionAfterSpawn: String? = nil,
+            spawnStatus: Int32,
+            acceptance: EndpointUpdateApplyAttemptAcceptance,
+            failedAttempt: Bool,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore
+        ) throws -> EndpointUpdateApplyRunOutcome {
+            let boundaries = ApplyBoundaryRecorder()
+            return try applyComposition(
+                system: RecordingApplySystem(
+                    userID: 0,
+                    boundaries: boundaries,
+                    installedVersion: installedVersion,
+                    installedVersionAfterSpawn: installedVersionAfterSpawn,
+                    spawnStatus: spawnStatus
+                ),
+                reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+                verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: fixture.manifest),
+                assessor: RecordingApplyAssessor(
+                    boundaries: boundaries,
+                    assessment: EndpointUpdatePackageAssessment(
+                        packageIdentifier: fixture.manifest.packageIdentifier,
+                        developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                        releaseVersion: fixture.manifest.releaseVersion
+                    )
+                ),
+                attempts: RecordingAttemptStore(
+                    boundaries: boundaries,
+                    acceptance: acceptance,
+                    failedManifestIDs: failedAttempt ? [manifestID] : []
+                ),
+                failureStore: failureStore,
+                now: fixture.manifest.issuedAt
+            ).runOnce()
+        }
+
+        // First attempt: the payload is replaced, then the installer fails.
+        let held = InMemoryEndpointUpdateApplyFailureStore()
+        #expect(try run(
+            installedVersion: "1.0.0",
+            installedVersionAfterSpawn: fixture.manifest.releaseVersion,
+            spawnStatus: 1,
+            acceptance: .allowed(attempt: 1),
+            failedAttempt: false,
+            failureStore: held
+        ) == .retryableFailure)
+        #expect(try held.read() == hold)
+
+        // The retry succeeds: the hold lifts so the daemon can report applied.
+        #expect(try run(
+            installedVersion: fixture.manifest.releaseVersion,
+            spawnStatus: 0,
+            acceptance: .allowed(attempt: 2),
+            failedAttempt: true,
+            failureStore: held
+        ) == .installed)
+        #expect(try held.read() == nil)
+
+        // The retry fails again within budget: the hold stays.
+        let stillHeld = InMemoryEndpointUpdateApplyFailureStore(hold)
+        #expect(try run(
+            installedVersion: fixture.manifest.releaseVersion,
+            spawnStatus: 1,
+            acceptance: .allowed(attempt: maximumAttempts - 1),
+            failedAttempt: true,
+            failureStore: stillHeld
+        ) == .retryableFailure)
+        #expect(try stillHeld.read() == hold)
+
+        // The budget runs out: the terminal drop replaces the hold.
+        let exhausted = InMemoryEndpointUpdateApplyFailureStore(hold)
+        #expect(try run(
+            installedVersion: fixture.manifest.releaseVersion,
+            spawnStatus: 1,
+            acceptance: .allowed(attempt: maximumAttempts),
+            failedAttempt: true,
+            failureStore: exhausted
+        ) == .failed)
+        #expect(try exhausted.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: manifestID,
+            stage: .apply,
+            cause: .installerFailed
+        ))
+
+        // A failure before the bundle changes needs no hold.
+        let untouched = InMemoryEndpointUpdateApplyFailureStore()
+        #expect(try run(
+            installedVersion: "1.0.0",
+            spawnStatus: 1,
+            acceptance: .allowed(attempt: 1),
+            failedAttempt: false,
+            failureStore: untouched
+        ) == .retryableFailure)
+        #expect(try untouched.read() == nil)
+
+        // A completed install with no failed attempt clears a leftover hold for
+        // this manifest and never touches a hold or refusal for another one.
+        let leftover = InMemoryEndpointUpdateApplyFailureStore(hold)
+        #expect(try run(
+            installedVersion: fixture.manifest.releaseVersion,
+            spawnStatus: 0,
+            acceptance: .allowed(attempt: 1),
+            failedAttempt: false,
+            failureStore: leftover
+        ) == .alreadyInstalled)
+        #expect(try leftover.read() == nil)
+
+        let otherHold = EndpointUpdateApplyFailureDrop(
+            manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        )
+        let other = InMemoryEndpointUpdateApplyFailureStore(otherHold)
+        #expect(try run(
+            installedVersion: fixture.manifest.releaseVersion,
+            spawnStatus: 0,
+            acceptance: .allowed(attempt: 1),
+            failedAttempt: false,
+            failureStore: other
+        ) == .alreadyInstalled)
+        #expect(try other.read() == otherHold)
+    }
+
     @Test("an ordering-equivalent release with a different identity is not forward")
     func rejectsOrderingEquivalentDifferentReleaseIdentity() throws {
         let boundaries = ApplyBoundaryRecorder()
@@ -1223,6 +1360,9 @@ private struct RecordingApplySystem: EndpointUpdateApplySystem {
     let userID: uid_t
     let boundaries: ApplyBoundaryRecorder
     var installedVersion = "1.0.0"
+    /// What the bundle reads once an installer run has started, for a payload
+    /// that is laid down before a failing postinstall.
+    var installedVersionAfterSpawn: String? = nil
     var spawnStatus: Int32 = 0
 
     func effectiveUserID() -> uid_t { userID }
@@ -1234,6 +1374,9 @@ private struct RecordingApplySystem: EndpointUpdateApplySystem {
 
     func installedReleaseVersion() throws -> String {
         boundaries.record("version")
+        if let installedVersionAfterSpawn, !boundaries.invocations.isEmpty {
+            return installedVersionAfterSpawn
+        }
         return installedVersion
     }
 
