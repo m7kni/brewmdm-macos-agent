@@ -19,7 +19,7 @@ struct DeviceSessionClientTests {
       challenge: { body in
         #expect(body == candidate)
         let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
-        #expect(decoded.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader])
+        #expect(decoded.readerCapabilities == nil)
         return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
       },
       session: { body, idempotencyKey in
@@ -67,6 +67,37 @@ struct DeviceSessionClientTests {
     let returnedBytes = credential.withUnsafeBytes { Data($0) }
     #expect(returnedBytes == credentialBytes)
     #expect(transport.requestCounts() == [1, 1])
+  }
+
+  @Test("the session challenge advertises no upgrade-safety reader until deferral is enforced")
+  func sessionChallengeAdvertisesNoUpgradeSafetyReader() async throws {
+    let sent = SentChallengeBodies()
+    let transport = SessionTestTransport(
+      challenge: { body in
+        sent.record(body)
+        return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+      },
+      session: { _, _ in
+        AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+      }
+    )
+    let client = DeviceSessionClient(
+      instanceId: trustedInstanceId,
+      deviceId: trustedDeviceId,
+      keyId: trustedKeyId,
+      proofBuilder: DeviceIdentityProofBuilder(signingKey: SessionTestSigningKey()),
+      transport: transport,
+      idempotencyKey: { "fresh-idempotency-key" }
+    )
+
+    _ = try? await client.acquireSession()
+
+    let body = try #require(sent.bodies.first)
+    let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    #expect(object["readerCapabilities"] == nil)
+    #expect(Set(object.keys) == ["deviceId", "keyId"])
+    let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
+    #expect(decoded.readerCapabilities?.contains(ReaderCapabilitiesProtocolV1.upgradeSafetyReader) != true)
   }
 
   @Test(
@@ -461,6 +492,17 @@ enum TransportFailure: CaseIterable, CustomTestStringConvertible, Sendable {
   var testDescription: String { String(describing: self) }
 }
 
+private final class SentChallengeBodies: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: [Data] = []
+
+  var bodies: [Data] { lock.withLock { stored } }
+
+  func record(_ body: Data) {
+    lock.withLock { stored.append(body) }
+  }
+}
+
 private let trustedInstanceId = "123e4567-e89b-42d3-a456-426614174000"
 private let trustedDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let trustedKeyId = "123e4567-e89b-42d3-a456-426614174003"
@@ -468,7 +510,7 @@ private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
 private func exactCandidateBytes() -> Data {
   Data(
-    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","readerCapabilities":["upgrade-safety-reader\/v1"]}"#
+    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003"}"#
       .utf8
   )
 }
@@ -768,7 +810,7 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
     let candidate = try ReaderCapabilitiesProtocolV1.decode(body)
     guard candidate.deviceId == trustedDeviceId,
       candidate.keyId == trustedKeyId,
-      candidate.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+      candidate.readerCapabilities == nil
     else {
       return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
     }
