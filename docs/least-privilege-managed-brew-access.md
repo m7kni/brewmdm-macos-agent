@@ -35,8 +35,9 @@ an OpenDirectory writer and without turning root-helper XPC into a command runne
   over `/opt/homebrew`, BrewMDM state, the containment gate, or the service account home.
 - The companion is a user tool that may gain write actions through existing bounded channels; it is
   not a privileged-action peer.
-- Cask install and upgrade remain fail-closed. Tap mutation and arbitrary or external Homebrew
-  commands remain unavailable.
+- Cask install is fail-closed. Cask upgrade runs only as a policy-admitted remote operation on an
+  installed, outdated cask, through the containment coordinator. Tap mutation and arbitrary or
+  external Homebrew commands remain unavailable.
 - The new root action does not replace the containment coordinator. Group reconciliation is root
   work; every package mutation remains non-root containment work.
 - A local administrator remains outside the containment threat claim. Detected prefix, launcher,

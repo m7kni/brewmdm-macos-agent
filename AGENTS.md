@@ -132,6 +132,8 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
   the root helper still signs and does nothing else.
 - `/private/var/db/brewmdm` is the service-account home; follow `DarwinAtomicPolicyTrustStore` for
   atomic writes.
+- Cask install is fail-closed. Cask upgrade runs only as a policy-admitted remote operation on an
+  installed, outdated cask, through the containment coordinator.
 
 ## Traps
 

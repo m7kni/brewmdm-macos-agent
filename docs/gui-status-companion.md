@@ -14,6 +14,12 @@ It does not connect to either root-helper service. The root helper remains restr
 
 Remote operation handling remains outside the GUI. Offers, acknowledgement, start, output, result, journal, and containment-report work continue through the typed containment coordinator, its invocation gate, and the pending-report latch.
 
+## Self-service catalogue submission
+
+The one write the app makes today is a self-service request. The app reads the policy-derived catalogue through the daemon, and the user may ask to install a listed package or to have a package added to the catalogue (with a justification). Each is a typed request over the existing status Mach service. Only the app's own code identity, pinned by the daemon as its mutation client, is admitted for it; the CLI is not, and a peer the daemon has not admitted gets a denied reply.
+
+The daemon validates the request, adds the local macOS user it learned from the XPC peer, and submits it to the control plane over its own device session, keyed by the request's UUID as an idempotency key. The app never holds that session, the control plane's origin or any credential. The control plane decides: the reply to the app is only an outcome (accepted, denied, conflict, rate limited or unavailable). The app executes nothing, and an accepted request does not run Homebrew in the app or the daemon. Any package change that follows is an ordinary policy-admitted remote operation through the containment coordinator, which still refuses a cask install.
+
 ## Packaging boundary
 
 The app is independently signed as `<prefix>.app` and remains separate from the daemon and containment app bundles. It has no embedded provisioning profile or keychain-access-group entitlement, and it has no access to the profile used by the daemon and its sibling containment bundle. This separation is required for the existing AMFI/code-signing boundary; it does not introduce Apple account, signing-profile, entitlement, notarisation, or distribution work.
