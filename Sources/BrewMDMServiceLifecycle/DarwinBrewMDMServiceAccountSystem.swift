@@ -160,10 +160,8 @@ package enum BrewMDMServiceHomeDirectory {
             guard isAdoptableInterruptedCreation(
                 parentDescriptor: parentDescriptor,
                 status: existingStatus,
-                callerUserID: callerUserID,
-                callerGroupID: callerGroupID,
-                intendedUserID: intendedUserID,
-                intendedGroupID: intendedGroupID
+                caller: (userID: callerUserID, groupID: callerGroupID),
+                intended: (userID: intendedUserID, groupID: intendedGroupID)
             ) else {
                 throw BrewMDMServiceAccountLifecycleError.conflictingAccount
             }
@@ -232,10 +230,8 @@ package enum BrewMDMServiceHomeDirectory {
     private static func isAdoptableInterruptedCreation(
         parentDescriptor: Int32,
         status: stat,
-        callerUserID: uid_t,
-        callerGroupID: gid_t,
-        intendedUserID: uid_t,
-        intendedGroupID: gid_t
+        caller: (userID: uid_t, groupID: gid_t),
+        intended: (userID: uid_t, groupID: gid_t)
     ) -> Bool {
         var parentStatus = stat()
         let descriptor = openat(
@@ -252,9 +248,9 @@ package enum BrewMDMServiceHomeDirectory {
               stableIdentity(opened) == stableIdentity(status),
               (opened.st_mode & S_IFMT) == S_IFDIR,
               (opened.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU,
-              (opened.st_uid == callerUserID
-                  && [callerGroupID, parentStatus.st_gid].contains(opened.st_gid))
-                || (opened.st_uid == intendedUserID && opened.st_gid == intendedGroupID)
+              (opened.st_uid == caller.userID
+                  && [caller.groupID, parentStatus.st_gid].contains(opened.st_gid))
+                || (opened.st_uid == intended.userID && opened.st_gid == intended.groupID)
         else { return false }
         return isEmptyDirectory(descriptor)
     }
