@@ -524,18 +524,43 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
 
     private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
         try withDirectory { parent in
-            let descriptor = openat(
+            var descriptor = openat(
                 parent,
                 Self.lockName,
-                O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
                 0o600
             )
+            let created = descriptor >= 0
+            if !created {
+                guard errno == EEXIST else {
+                    throw BrewMDMPreauthorisedPrepareBindingError.persistence
+                }
+                descriptor = openat(
+                    parent,
+                    Self.lockName,
+                    O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                )
+            }
             guard descriptor >= 0 else {
                 throw BrewMDMPreauthorisedPrepareBindingError.persistence
             }
             defer { _ = close(descriptor) }
-            guard fchown(descriptor, fileOwner, fileGroup) == 0,
-                  fchmod(descriptor, 0o600) == 0,
+            // Only a lock created by this call is re-owned; a pre-existing inode
+            // is checked and never changed.
+            if created {
+                guard fchown(descriptor, fileOwner, fileGroup) == 0,
+                      fchmod(descriptor, 0o600) == 0
+                else {
+                    throw BrewMDMPreauthorisedPrepareBindingError.persistence
+                }
+            }
+            var status = stat()
+            guard fstat(descriptor, &status) == 0,
+                  (status.st_mode & S_IFMT) == S_IFREG,
+                  status.st_uid == fileOwner,
+                  status.st_gid == fileGroup,
+                  (status.st_mode & 0o7777) == 0o600,
+                  status.st_nlink == 1,
                   flock(descriptor, LOCK_EX) == 0
             else {
                 throw BrewMDMPreauthorisedPrepareBindingError.persistence
