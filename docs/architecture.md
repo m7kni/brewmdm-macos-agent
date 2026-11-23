@@ -159,10 +159,14 @@ one valid `containment-unknown` report in the fixed administrator-controlled
 state directory. It refines that reservation after post-state classification.
 If refinement or the one-shot authenticated upload fails, the valid pending
 record remains, the local outcome text is preserved, and the command exits
-nonzero. Every later invocation must deliver that exact report and receive a
-strict execution-matched `committed` or `replayed` receipt before a new
-mutation can begin. This is a capacity-one fail-closed latch, not a generic
-journal, queue, report stream, or retrying daemon.
+nonzero. The record names its origin: a local or scheduled run, or a named
+remote operation. A record with no origin reads as remote. No new mutation can
+begin until that exact report is delivered with a strict execution-matched
+`committed` or `replayed` receipt. The next scheduled run or remote recovery
+delivers a local or scheduled report under the invocation gate; a remote report
+is delivered only through its operation journal. A manual invocation does not
+deliver and returns the retained outcome. This is a capacity-one fail-closed
+latch, not a generic journal, queue, report stream, or retrying daemon.
 
 This mechanism does not prove that a denied package can never appear. Scheduled
 reconciliation removes only identities prohibited by the current policy; it

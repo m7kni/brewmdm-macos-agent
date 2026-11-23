@@ -1700,7 +1700,10 @@ package actor HomebrewContainmentCoordinator:
             operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
             boundary: .latchRetain, phase: .will
         )
-        try reportLatch.retain(report)
+        try reportLatch.retain(
+            report,
+            origin: .remote(operationID: UUID(uuidString: offer.operationId))
+        )
         try recorder.record(
             operationID: offer.operationId, deliveryAttemptID: offer.deliveryAttemptId,
             boundary: .latchRetain, phase: .did
@@ -1931,8 +1934,14 @@ package actor HomebrewContainmentCoordinator:
         isOperationInProgress = true
         defer { isOperationInProgress = false }
 
-        if let pendingResult = try await flushPendingReportWithoutLease() {
-            return pendingResult
+        // A mutation request never doubles as a delivery attempt: the scheduled
+        // run and remote recovery own delivery, each under the invocation gate.
+        if let pendingReport = try reportLatch.pendingReport() {
+            return HomebrewContainmentExecutionResult(
+                outcome: pendingReport.outcome,
+                report: pendingReport,
+                reportDeliveryPending: true
+            )
         }
 
         let operation = requestedOperation.protocolOperation
@@ -2261,7 +2270,7 @@ package actor HomebrewContainmentCoordinator:
                 planDigest: planDigest,
                 preState: preState
             )
-            try reportLatch.retain(reservedReport)
+            try reportLatch.retain(reservedReport, origin: retainedReportOrigin)
         } catch {
             if isRemoteStartAccepted {
                 return try await persistRemoteTerminalFailure(
@@ -2593,7 +2602,7 @@ package actor HomebrewContainmentCoordinator:
         }
         isOperationInProgress = true
         defer { isOperationInProgress = false }
-        return try await flushPendingReportWithoutLease()
+        return try await flushPendingReportWithoutLease(remoteCommitter: nil)
     }
 
     package func flushPendingReport(
@@ -2609,26 +2618,37 @@ package actor HomebrewContainmentCoordinator:
         )
     }
 
-    private func flushPendingReportWithoutLease()
-        async throws -> HomebrewContainmentExecutionResult?
-    {
-        try await flushPendingReportWithoutLease(remoteCommitter: nil)
+    private var retainedReportOrigin: HomebrewContainmentReportOrigin {
+        if let activeRemoteOperation {
+            return .remote(operationID: activeRemoteOperation.operationID)
+        }
+        return .localOrScheduled
     }
 
     private func flushPendingReportWithoutLease(
         remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
     ) async throws -> HomebrewContainmentExecutionResult?
     {
-        guard let pendingReport = try reportLatch.pendingReport() else { return nil }
+        guard let pendingRecord = try reportLatch.pendingRecord() else { return nil }
+        let pendingReport = pendingRecord.report
         let pendingResult = HomebrewContainmentExecutionResult(
             outcome: pendingReport.outcome,
             report: pendingReport,
             reportDeliveryPending: true
         )
-        // A retained report does not encode whether it came from local/scheduled
-        // work or from a remote operation. Without a remote journal witness its
-        // provenance is unknown, so submitting and clearing it would be able to
-        // bypass the remote result-commit ordering contract.
+        if pendingRecord.origin == .localOrScheduled {
+            // No remote result depends on this report, so the receipt alone
+            // settles it. The caller holds the invocation gate.
+            do {
+                try await reportSink.submit(pendingReport)
+            } catch {
+                return pendingResult
+            }
+            try reportLatch.clear(pendingReport)
+            return nil
+        }
+        // A remote report, or a record with no origin, is delivered only with
+        // its journal witness so the result-commit ordering cannot be bypassed.
         guard let remoteCommitter else { return pendingResult }
         do {
             try await reportSink.submit(pendingReport)
@@ -2870,7 +2890,7 @@ package actor HomebrewContainmentCoordinator:
             }
         } else {
             do {
-                try reportLatch.retain(report)
+                try reportLatch.retain(report, origin: retainedReportOrigin)
             } catch {
                 if isRemoteStartAccepted {
                     return try await persistRemoteTerminalFailure(

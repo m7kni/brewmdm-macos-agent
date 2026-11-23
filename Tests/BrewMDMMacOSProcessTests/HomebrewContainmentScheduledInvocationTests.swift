@@ -1,4 +1,7 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
+import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -44,6 +47,90 @@ struct HomebrewContainmentScheduledInvocationTests {
         #expect(await collector.callCount == 0)
         #expect(await operations.flushCount == 1)
         #expect(await operations.recordedOperations.isEmpty)
+    }
+
+    @Test("a failed first upload is delivered and cleared by the next scheduled run")
+    func retainedLocalReportIsDeliveredByNextScheduledRun() async throws {
+        let directory = try ScheduledLatchDirectory()
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/git")
+        let policy = ScheduledPolicyProvider(context: try await scheduledPolicyContext())
+        let predictor = ScheduledPlanPredictor(plan: HomebrewDependencyPlanV2(
+            operation: .install,
+            target: target,
+            references: [target]
+        ))
+        let collector = ScheduledStateCollector(state: try scheduledState([]))
+        let sink = ScheduledReportSink(failures: [true])
+        let first = try await HomebrewContainmentCoordinator(
+            policyProvider: policy,
+            predictor: predictor,
+            stateCollector: collector,
+            executor: ScheduledFixedExecutor(),
+            reportSink: sink,
+            reportLatch: directory.latch()
+        ).execute(
+            executionID: UUID(uuidString: "20000000-0000-4000-8000-000000000101")!,
+            operation: .install,
+            target: target
+        )
+        let retained = try #require(first.report)
+        #expect(first.reportDeliveryPending)
+        #expect(try directory.latch().pendingReport() == retained)
+
+        let result = try await HomebrewContainmentScheduledInvocationRunner(
+            policyProvider: policy,
+            predictor: predictor,
+            stateCollector: collector,
+            executor: ScheduledFixedExecutor(),
+            reportSink: sink,
+            reportLatch: directory.latch(),
+            invocationGate: ScheduledInvocationGate()
+        ).run()
+
+        #expect(result == .contained)
+        #expect(try directory.latch().pendingReport() == nil)
+        #expect(await sink.submitted == [retained, retained])
+    }
+
+    @Test("a retained report with no origin stays pending and is not submitted")
+    func retainedReportWithoutOriginStaysPending() async throws {
+        let directory = try ScheduledLatchDirectory()
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/git")
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x41, count: Int(HomebrewContainmentReportV1Limits.digestBytes))
+        )
+        let report = HomebrewContainmentReportV1(
+            executionId: "20000000-0000-4000-8000-000000000102",
+            operation: .install,
+            target: target,
+            effectiveRevision: 1,
+            authenticatedEnvelopeDigest: digest,
+            planDigest: digest,
+            preStateDigest: digest,
+            postStateDigest: nil,
+            outcome: .containmentUnknown,
+            unexpectedChanges: []
+        )
+        try directory.latch().retain(report)
+        let sink = ScheduledReportSink(failures: [])
+
+        let result = try await HomebrewContainmentScheduledInvocationRunner(
+            policyProvider: ScheduledPolicyProvider(context: try await scheduledPolicyContext()),
+            predictor: ScheduledPlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .install,
+                target: target,
+                references: [target]
+            )),
+            stateCollector: ScheduledStateCollector(state: try scheduledState([])),
+            executor: ScheduledFixedExecutor(),
+            reportSink: sink,
+            reportLatch: directory.latch(),
+            invocationGate: ScheduledInvocationGate()
+        ).run()
+
+        #expect(result == .reportDeliveryPending)
+        #expect(try directory.latch().pendingReport() == report)
+        #expect(await sink.submitted.isEmpty)
     }
 
     @Test("a missing required cask fails closed without attempting any mutation")
@@ -295,6 +382,179 @@ private actor ScheduledOperationRunner: HomebrewContainmentScheduledOperationRun
         if !results.isEmpty { return results.removeFirst() }
         return HomebrewContainmentExecutionResult(outcome: .executedContained, report: nil)
     }
+}
+
+private struct ScheduledPolicyProvider: HomebrewPolicyEnforcementContextProviding {
+    let context: PolicyEnforcementContext
+
+    func enforcementContext() -> PolicyEnforcementContext { context }
+}
+
+private struct ScheduledPlanPredictor: HomebrewDependencyPlanPredicting {
+    let plan: HomebrewDependencyPlanV2
+
+    func predict(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) -> HomebrewDependencyPlanV2 { plan }
+}
+
+private struct ScheduledFixedExecutor: HomebrewFixedOperationExecuting {
+    func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) {}
+
+    func execute(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
+    ) {}
+}
+
+private actor ScheduledReportSink: HomebrewContainmentReportSinking {
+    private var failures: [Bool]
+    private(set) var submitted: [HomebrewContainmentReportV1] = []
+
+    init(failures: [Bool]) {
+        self.failures = failures
+    }
+
+    func submit(_ report: HomebrewContainmentReportV1) throws {
+        submitted.append(report)
+        if !failures.isEmpty, failures.removeFirst() {
+            throw ScheduledTestError.unavailable
+        }
+    }
+}
+
+private final class ScheduledLatchDirectory: @unchecked Sendable {
+    let path: String
+
+    init() throws {
+        path = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(
+                path: "brewmdm-scheduled-latch-\(UUID().uuidString)",
+                directoryHint: .isDirectory
+            )
+            .path
+        try FileManager.default.createDirectory(
+            atPath: path,
+            withIntermediateDirectories: false
+        )
+        guard chown(path, geteuid(), getegid()) == 0,
+              chmod(path, S_IRWXU) == 0
+        else {
+            throw ScheduledTestError.unavailable
+        }
+    }
+
+    func latch() -> DarwinHomebrewContainmentReportLatch {
+        DarwinHomebrewContainmentReportLatch(
+            testDirectory: path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: path)
+    }
+}
+
+private actor ScheduledPolicyStore: PolicyTrustStore {
+    private var record: PolicyTrustStoreRecord
+
+    init(record: PolicyTrustStoreRecord) {
+        self.record = record
+    }
+
+    func transaction<Result: Sendable>(
+        _ body: @Sendable (PolicyTrustStoreRecord) throws
+            -> PolicyTrustStoreMutation<Result>
+    ) async throws -> Result {
+        switch try body(record) {
+        case .noChange(let result):
+            return result
+        case .replace(let state, let result):
+            record = .valid(state)
+            return result
+        }
+    }
+}
+
+private func scheduledPolicyContext() async throws -> PolicyEnforcementContext {
+    let openRules = EffectivePolicyRulesV2(
+        admission: .open,
+        allowed: [],
+        required: [],
+        prohibited: []
+    )
+    let payload = EffectivePolicyPayloadV2(
+        formulae: openRules,
+        casks: openRules,
+        forbiddenLicences: nil,
+        allowedTaps: nil
+    )
+    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
+    let privateKey = P256.Signing.PrivateKey()
+    let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+        privateKey.publicKey.x963Representation
+    )
+    let pinnedTrust = PolicyPinnedTrustV2(
+        instanceId: "20000000-0000-4000-8000-000000000002",
+        deviceId: "30000000-0000-4000-8000-000000000003",
+        policyKeyEpoch: 7,
+        policyRootPublicKey: publicKey,
+        policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+    )
+    var envelope = EffectivePolicyEnvelopeV2(
+        instanceId: pinnedTrust.instanceId,
+        deviceId: pinnedTrust.deviceId,
+        baselineRevision: 11,
+        effectiveRevision: 13,
+        signingKeyEpoch: pinnedTrust.policyKeyEpoch,
+        issuedAt: 1_800_000_000,
+        payload: payload,
+        canonicalPayloadSha256: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(SHA256.hash(data: payloadBytes))
+        ),
+        canonicalPayloadLength: UInt64(payloadBytes.count),
+        signatures: [
+            EffectivePolicySignatureV2(
+                epoch: pinnedTrust.policyKeyEpoch,
+                signature: try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+                    EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                        try privateKey.signature(for: Data()).rawRepresentation
+                    )
+                )
+            ),
+        ]
+    )
+    envelope.signatures[0].signature = try DeviceAuthenticationProtocolV1
+        .normalizeP1363Signature(
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                try privateKey.signature(
+                    for: EffectivePolicyProtocolV2.buildSignedBytes(envelope)
+                ).rawRepresentation
+            )
+        )
+    let state = try VerifiedPolicyStateCodec.makeLastKnownGood(
+        pinnedTrust: pinnedTrust,
+        envelope: envelope
+    )
+    return try await PolicyTrustManager(
+        store: ScheduledPolicyStore(record: .valid(state))
+    ).enforcementContext(authority: PolicyBootstrapAuthority(
+        instanceId: pinnedTrust.instanceId,
+        deviceId: pinnedTrust.deviceId,
+        activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x44, count: EffectivePolicyV2Generated.payloadDigestBytes)
+        ),
+        deviceAuthorityVersion: 1,
+        canonicalOrigin: "https://control.brewmdm.example",
+        expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
+    ))
 }
 
 private struct ScheduledInvocationGate: HomebrewContainmentInvocationGating {

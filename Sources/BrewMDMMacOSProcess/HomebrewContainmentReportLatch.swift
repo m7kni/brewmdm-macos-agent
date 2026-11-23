@@ -2,14 +2,158 @@ import BrewMDMProtocol
 import Darwin
 import Foundation
 
+// Where a retained report came from decides who may deliver it. A remote report
+// is delivered only through its journal; a record with no written origin reads
+// as remote, so it can never reach the server without that witness.
+package enum HomebrewContainmentReportOrigin: Equatable, Sendable {
+    case localOrScheduled
+    // A nil operation ID is a record that carries no origin.
+    case remote(operationID: UUID?)
+}
+
+package struct HomebrewContainmentRetainedReport: Equatable, Sendable {
+    package let report: HomebrewContainmentReportV1
+    package let origin: HomebrewContainmentReportOrigin
+
+    package init(
+        report: HomebrewContainmentReportV1,
+        origin: HomebrewContainmentReportOrigin
+    ) {
+        self.report = report
+        self.origin = origin
+    }
+}
+
 package protocol HomebrewContainmentReportLatching: Sendable {
     func pendingReport() throws -> HomebrewContainmentReportV1?
+    func pendingRecord() throws -> HomebrewContainmentRetainedReport?
     func retain(_ report: HomebrewContainmentReportV1) throws
+    func retain(
+        _ report: HomebrewContainmentReportV1,
+        origin: HomebrewContainmentReportOrigin
+    ) throws
     func replace(
         _ current: HomebrewContainmentReportV1,
         with successor: HomebrewContainmentReportV1
     ) throws
     func clear(_ report: HomebrewContainmentReportV1) throws
+}
+
+extension HomebrewContainmentReportLatching {
+    // A latch that stores no origin reads as remote, the fail-closed direction.
+    package func pendingRecord() throws -> HomebrewContainmentRetainedReport? {
+        guard let report = try pendingReport() else { return nil }
+        return HomebrewContainmentRetainedReport(
+            report: report,
+            origin: .remote(operationID: nil)
+        )
+    }
+
+    package func retain(
+        _ report: HomebrewContainmentReportV1,
+        origin: HomebrewContainmentReportOrigin
+    ) throws {
+        try retain(report)
+    }
+}
+
+// An origin belongs to one execution. Refining a report keeps it; a report from
+// another execution must not inherit a delivery route it was never granted.
+private func retainedOrigin(
+    replacing current: HomebrewContainmentRetainedReport,
+    with successor: HomebrewContainmentReportV1
+) -> HomebrewContainmentReportOrigin {
+    current.report.executionId == successor.executionId
+        ? current.origin
+        : .remote(operationID: nil)
+}
+
+// The record is an optional one-line origin header followed by the unchanged
+// report transport bytes. A record without the header is a report with no origin.
+enum HomebrewContainmentRetainedReportCodec {
+    private static let headerPrefix = Data("brewmdm-containment-report-origin.v1 ".utf8)
+    private static let localValue = "local-or-scheduled"
+    private static let remotePrefix = "remote "
+    private static let canonicalUUIDBytes = 36
+    private static let newline: UInt8 = 0x0A
+
+    private static var maximumHeaderBytes: Int {
+        headerPrefix.count + remotePrefix.utf8.count + canonicalUUIDBytes + 1
+    }
+
+    static var maximumRecordBytes: Int {
+        Int(HomebrewContainmentReportV1Limits.ingressBytes) + maximumHeaderBytes
+    }
+
+    static func encode(
+        reportBytes: Data,
+        origin: HomebrewContainmentReportOrigin
+    ) -> Data {
+        let value: String
+        switch origin {
+        case .localOrScheduled:
+            value = localValue
+        case .remote(operationID: let operationID?):
+            value = remotePrefix + operationID.uuidString.lowercased()
+        case .remote(operationID: nil):
+            return reportBytes
+        }
+        var record = headerPrefix
+        record.append(contentsOf: value.utf8)
+        record.append(newline)
+        record.append(reportBytes)
+        return record
+    }
+
+    static func decode(_ bytes: Data) throws -> HomebrewContainmentRetainedReport {
+        let record = Data([UInt8](bytes))
+        guard record.starts(with: headerPrefix) else {
+            return HomebrewContainmentRetainedReport(
+                report: try decodeReport(record),
+                origin: .remote(operationID: nil)
+            )
+        }
+        let valueStart = headerPrefix.count
+        guard let lineEnd = record[valueStart...].firstIndex(of: newline),
+              lineEnd < maximumHeaderBytes,
+              let value = String(data: record[valueStart..<lineEnd], encoding: .utf8)
+        else {
+            throw HomebrewContainmentReportLatchError.invalidState
+        }
+        return HomebrewContainmentRetainedReport(
+            report: try decodeReport(Data([UInt8](record[(lineEnd + 1)...]))),
+            origin: try decodeOrigin(value)
+        )
+    }
+
+    private static func decodeOrigin(
+        _ value: String
+    ) throws -> HomebrewContainmentReportOrigin {
+        if value == localValue { return .localOrScheduled }
+        guard value.hasPrefix(remotePrefix) else {
+            throw HomebrewContainmentReportLatchError.invalidState
+        }
+        let text = String(value.dropFirst(remotePrefix.count))
+        guard let operationID = UUID(uuidString: text),
+              operationID.uuidString.lowercased() == text
+        else {
+            throw HomebrewContainmentReportLatchError.invalidState
+        }
+        return .remote(operationID: operationID)
+    }
+
+    private static func decodeReport(_ bytes: Data) throws -> HomebrewContainmentReportV1 {
+        guard !bytes.isEmpty,
+              bytes.count <= Int(HomebrewContainmentReportV1Limits.ingressBytes)
+        else {
+            throw HomebrewContainmentReportLatchError.invalidState
+        }
+        do {
+            return try decodeHomebrewContainmentReportV1(bytes)
+        } catch {
+            throw HomebrewContainmentReportLatchError.invalidState
+        }
+    }
 }
 
 package enum HomebrewContainmentReportLatchError: Error, Equatable, Sendable {
@@ -145,29 +289,40 @@ package final class VolatileHomebrewContainmentReportLatch:
     HomebrewContainmentReportLatching, @unchecked Sendable
 {
     private let lock = NSLock()
-    private var report: HomebrewContainmentReportV1?
+    private var record: HomebrewContainmentRetainedReport?
 
     package init() {}
 
     package func pendingReport() -> HomebrewContainmentReportV1? {
-        lock.withLock { report }
+        lock.withLock { record?.report }
+    }
+
+    package func pendingRecord() -> HomebrewContainmentRetainedReport? {
+        lock.withLock { record }
     }
 
     package func retain(_ report: HomebrewContainmentReportV1) throws {
+        try retain(report, origin: .remote(operationID: nil))
+    }
+
+    package func retain(
+        _ report: HomebrewContainmentReportV1,
+        origin: HomebrewContainmentReportOrigin
+    ) throws {
         try lock.withLock {
-            guard self.report == nil else {
+            guard record == nil else {
                 throw HomebrewContainmentReportLatchError.occupied
             }
-            self.report = report
+            record = HomebrewContainmentRetainedReport(report: report, origin: origin)
         }
     }
 
     package func clear(_ report: HomebrewContainmentReportV1) throws {
         try lock.withLock {
-            guard self.report == report else {
+            guard record?.report == report else {
                 throw HomebrewContainmentReportLatchError.invalidState
             }
-            self.report = nil
+            record = nil
         }
     }
 
@@ -176,10 +331,13 @@ package final class VolatileHomebrewContainmentReportLatch:
         with successor: HomebrewContainmentReportV1
     ) throws {
         try lock.withLock {
-            guard report == current else {
+            guard let retained = record, retained.report == current else {
                 throw HomebrewContainmentReportLatchError.invalidState
             }
-            report = successor
+            record = HomebrewContainmentRetainedReport(
+                report: successor,
+                origin: retainedOrigin(replacing: retained, with: successor)
+            )
         }
     }
 }
@@ -214,25 +372,32 @@ package final class DarwinHomebrewContainmentReportLatch:
     }
 
     package func pendingReport() throws -> HomebrewContainmentReportV1? {
+        try pendingRecord()?.report
+    }
+
+    package func pendingRecord() throws -> HomebrewContainmentRetainedReport? {
         try withExclusiveLock { directoryDescriptor in
             try readRecord(directoryDescriptor: directoryDescriptor)
         }
     }
 
     package func retain(_ report: HomebrewContainmentReportV1) throws {
-        let bytes: Data
-        do {
-            bytes = try encodeHomebrewContainmentReportTransportV1(report)
-        } catch {
-            throw HomebrewContainmentReportLatchError.invalidState
-        }
+        try retain(report, origin: .remote(operationID: nil))
+    }
+
+    package func retain(
+        _ report: HomebrewContainmentReportV1,
+        origin: HomebrewContainmentReportOrigin
+    ) throws {
+        let record = HomebrewContainmentRetainedReport(report: report, origin: origin)
+        let bytes = try encodedRecord(record)
         try withExclusiveLock { directoryDescriptor in
             guard try readRecord(directoryDescriptor: directoryDescriptor) == nil else {
                 throw HomebrewContainmentReportLatchError.occupied
             }
             try publish(
                 bytes,
-                report: report,
+                record: record,
                 directoryDescriptor: directoryDescriptor,
                 replacingExisting: false
             )
@@ -241,7 +406,7 @@ package final class DarwinHomebrewContainmentReportLatch:
 
     package func clear(_ report: HomebrewContainmentReportV1) throws {
         try withExclusiveLock { directoryDescriptor in
-            guard try readRecord(directoryDescriptor: directoryDescriptor) == report,
+            guard try readRecord(directoryDescriptor: directoryDescriptor)?.report == report,
                   unlinkat(directoryDescriptor, Self.recordName, 0) == 0,
                   fsync(directoryDescriptor) == 0,
                   try readRecord(directoryDescriptor: directoryDescriptor) == nil
@@ -255,28 +420,39 @@ package final class DarwinHomebrewContainmentReportLatch:
         _ current: HomebrewContainmentReportV1,
         with successor: HomebrewContainmentReportV1
     ) throws {
-        let bytes: Data
-        do {
-            bytes = try encodeHomebrewContainmentReportTransportV1(successor)
-        } catch {
-            throw HomebrewContainmentReportLatchError.invalidState
-        }
         try withExclusiveLock { directoryDescriptor in
-            guard try readRecord(directoryDescriptor: directoryDescriptor) == current else {
+            guard let retained = try readRecord(directoryDescriptor: directoryDescriptor),
+                  retained.report == current
+            else {
                 throw HomebrewContainmentReportLatchError.invalidState
             }
-            try publish(
-                bytes,
+            let record = HomebrewContainmentRetainedReport(
                 report: successor,
+                origin: retainedOrigin(replacing: retained, with: successor)
+            )
+            try publish(
+                try encodedRecord(record),
+                record: record,
                 directoryDescriptor: directoryDescriptor,
                 replacingExisting: true
             )
         }
     }
 
+    private func encodedRecord(_ record: HomebrewContainmentRetainedReport) throws -> Data {
+        do {
+            return HomebrewContainmentRetainedReportCodec.encode(
+                reportBytes: try encodeHomebrewContainmentReportTransportV1(record.report),
+                origin: record.origin
+            )
+        } catch {
+            throw HomebrewContainmentReportLatchError.invalidState
+        }
+    }
+
     private func publish(
         _ bytes: Data,
-        report: HomebrewContainmentReportV1,
+        record: HomebrewContainmentRetainedReport,
         directoryDescriptor: Int32,
         replacingExisting: Bool
     ) throws {
@@ -326,14 +502,14 @@ package final class DarwinHomebrewContainmentReportLatch:
             throw HomebrewContainmentReportLatchError.invalidState
         }
         published = true
-        guard try readRecord(directoryDescriptor: directoryDescriptor) == report else {
+        guard try readRecord(directoryDescriptor: directoryDescriptor) == record else {
             throw HomebrewContainmentReportLatchError.invalidState
         }
     }
 
     private func readRecord(
         directoryDescriptor: Int32
-    ) throws -> HomebrewContainmentReportV1? {
+    ) throws -> HomebrewContainmentRetainedReport? {
         let descriptor = openat(
             directoryDescriptor,
             Self.recordName,
@@ -353,14 +529,14 @@ package final class DarwinHomebrewContainmentReportLatch:
                 == S_IRUSR | S_IWUSR,
               status.st_nlink == 1,
               status.st_size > 0,
-              status.st_size <= HomebrewContainmentReportV1Limits.ingressBytes
+              status.st_size <= HomebrewContainmentRetainedReportCodec.maximumRecordBytes
         else {
             throw HomebrewContainmentReportLatchError.invalidState
         }
         var bytes = Data()
         var buffer = [UInt8](
             repeating: 0,
-            count: Int(HomebrewContainmentReportV1Limits.ingressBytes)
+            count: HomebrewContainmentRetainedReportCodec.maximumRecordBytes
         )
         while true {
             let count = Darwin.read(descriptor, &buffer, buffer.count)
@@ -370,17 +546,13 @@ package final class DarwinHomebrewContainmentReportLatch:
             }
             if count == 0 { break }
             guard bytes.count
-                <= Int(HomebrewContainmentReportV1Limits.ingressBytes) - count
+                <= HomebrewContainmentRetainedReportCodec.maximumRecordBytes - count
             else {
                 throw HomebrewContainmentReportLatchError.invalidState
             }
             bytes.append(buffer, count: count)
         }
-        do {
-            return try decodeHomebrewContainmentReportV1(bytes)
-        } catch {
-            throw HomebrewContainmentReportLatchError.invalidState
-        }
+        return try HomebrewContainmentRetainedReportCodec.decode(bytes)
     }
 
     private func removeSafeTemporaryRecord(directoryDescriptor: Int32) throws {
