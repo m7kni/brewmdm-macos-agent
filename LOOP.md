@@ -51,7 +51,9 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - **Never attempt Secure Enclave, with no fallback path and no OS-version branch.** The fallback is
   banned too.
 - **Read-only remote commands run in the daemon's non-root `brewmdm` context,** never the privileged
-  mutation path and never the root helper. The companion is read-only with no new mach service.
+  mutation path and never the root helper. The companion is a
+  company-portal style user tool that may gain write actions: a write goes through the existing bounded
+  channels, adds no privilege path or mach service, and never executes commands itself.
 - **There is no general brew wrapper.** `HomebrewContainmentInvocationGate` is a lease and mutex that
   maps only `install` and `uninstall`; nothing observes every brew invocation.
 - **The Linux-neutral Swift source boundary lives in agent-core**, not in this repository; see its

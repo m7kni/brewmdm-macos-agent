@@ -33,7 +33,8 @@ an OpenDirectory writer and without turning root-helper XPC into a command runne
   branch, migration experiment, or future hook for it in this design.
 - Humans are never added to the `brewmdm` service group and receive no ACL or group-write permission
   over `/opt/homebrew`, BrewMDM state, the containment gate, or the service account home.
-- The companion remains read-only and is not a privileged-action peer.
+- The companion is a user tool that may gain write actions through existing bounded channels; it is
+  not a privileged-action peer.
 - Cask install and upgrade remain fail-closed. Tap mutation and arbitrary or external Homebrew
   commands remain unavailable.
 - The new root action does not replace the containment coordinator. Group reconciliation is root
