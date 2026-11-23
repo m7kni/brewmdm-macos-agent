@@ -260,6 +260,21 @@ package struct HomebrewInventoryPublicationTrigger: Sendable {
     }
 }
 
+// The command worker and the telemetry reporter for its offers travel together
+// into the production worker assembly.
+package struct HomebrewRemoteCommandAssembly: Sendable {
+    package let worker: any HomebrewRemoteCommandWorkerRunning
+    package let telemetryReporter: @Sendable (CommandOfferV1) async -> Void
+
+    package init(
+        worker: any HomebrewRemoteCommandWorkerRunning,
+        telemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void
+    ) {
+        self.worker = worker
+        self.telemetryReporter = telemetryReporter
+    }
+}
+
 package struct HomebrewRemoteOperationComposition: Sendable {
     private let worker: HomebrewRemoteOperationWorker
     private let recoveryLogger: any BrewMDMEndpointLogging
@@ -378,23 +393,41 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             runner: coordinator,
             committer: committer
         )
-        let tapRecorder = NoTapAttemptEventRecorder()
-        let tapWorker = Self.makeTapWorker(
-            journalStore: DarwinTapOperationJournal(), client: client,
-            targetBindingProvider: targetBindingProvider, coordinator: coordinator,
-            now: Self.unixSeconds, recorder: tapRecorder
-        )
-        worker = HomebrewRemoteOperationWorker(
+        worker = Self.makeWorker(
             client: client,
             committer: committer,
-            adapter: adapter,
-            commandWorker: commandWorker,
-            commandTelemetryReporter: commandTelemetryReporter,
-            tapWorker: tapWorker,
+            runner: adapter,
+            command: HomebrewRemoteCommandAssembly(
+                worker: commandWorker,
+                telemetryReporter: commandTelemetryReporter
+            ),
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 policyRefresher: policyRefresher,
                 logger: logger
             )
+        )
+    }
+
+    // The production worker carries no tap execution path: tap execution is not
+    // part of v1, so a tap offer reaches the worker's refusal and nothing runs.
+    // The tap types stay for a later programme; `makeTapWorker` below remains
+    // their assembly point but is deliberately not wired here. Tests share this
+    // assembly point so they exercise the shipped worker, not a stand-in.
+    // Every collaborator stays explicit at this boundary so a test cannot omit one.
+    package static func makeWorker(
+        client: HomebrewRemoteOperationClient,
+        committer: HomebrewRemoteOperationJournalCommitter,
+        runner: any HomebrewRemoteOperationWorkerRunning,
+        command: HomebrewRemoteCommandAssembly,
+        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
+    ) -> HomebrewRemoteOperationWorker {
+        HomebrewRemoteOperationWorker(
+            client: client,
+            committer: committer,
+            runner: runner,
+            commandWorker: command.worker,
+            commandTelemetryReporter: command.telemetryReporter,
+            policyConvergenceRefresher: policyConvergenceRefresher
         )
     }
 
