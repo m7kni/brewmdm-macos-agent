@@ -280,7 +280,7 @@ jobs:
 
       - name: Run complete repository gate
         # Bounded well below the job's 90 minutes ON PURPOSE. CI runs these same
-        # Swift tests under `timeout-minutes: 20`; without a step bound here a
+        # Swift tests under `timeout-minutes: 30`; without a step bound here a
         # hung `swift test` consumes the whole job budget and GitHub reports the
         # result as `cancelled`, which is indistinguishable from a human pressing
         # stop. Run 32647213752 burned 5310s that way on 2026-08-23 and produced
