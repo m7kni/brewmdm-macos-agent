@@ -47,6 +47,111 @@ struct HomebrewContainmentReportLatchTests {
         #expect(try latch.pendingReport() == original)
     }
 
+    @Test("a retained origin survives a new latch instance")
+    func retainedOriginSurvivesRestart() throws {
+        let operationID = UUID(uuidString: "20000000-0000-4000-8000-000000000011")!
+        for origin in [
+            HomebrewContainmentReportOrigin.localOrScheduled,
+            .remote(operationID: operationID),
+        ] {
+            let fixture = try ReportLatchFixture()
+            let report = try containmentReport(
+                executionID: "20000000-0000-4000-8000-000000000011"
+            )
+
+            try fixture.latch().retain(report, origin: origin)
+
+            let record = try #require(try fixture.latch().pendingRecord())
+            #expect(record.report == report)
+            #expect(record.origin == origin)
+            #expect(try fixture.latch().pendingReport() == report)
+            try fixture.latch().clear(report)
+            #expect(try fixture.latch().pendingRecord() == nil)
+        }
+    }
+
+    @Test("a record written before origins existed reads as remote and stays clearable")
+    func recordWithoutOriginReadsAsRemote() throws {
+        let fixture = try ReportLatchFixture()
+        let report = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000012"
+        )
+        try fixture.writePending(encodeHomebrewContainmentReportTransportV1(report))
+
+        let record = try #require(try fixture.latch().pendingRecord())
+
+        #expect(record.report == report)
+        #expect(record.origin == .remote(operationID: nil))
+        try fixture.latch().clear(report)
+        #expect(try fixture.latch().pendingReport() == nil)
+    }
+
+    @Test("refinement keeps the origin and another execution cannot inherit it")
+    func replacementBindsOriginToExecution() throws {
+        let fixture = try ReportLatchFixture()
+        let latch = fixture.latch()
+        let reserved = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000013",
+            outcome: .containmentUnknown
+        )
+        let refined = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000013"
+        )
+        let foreign = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000014"
+        )
+        try latch.retain(reserved, origin: .localOrScheduled)
+
+        try latch.replace(reserved, with: refined)
+        #expect(try latch.pendingRecord()?.origin == HomebrewContainmentReportOrigin.localOrScheduled)
+
+        try latch.replace(refined, with: foreign)
+        #expect(try latch.pendingRecord()?.report == foreign)
+        #expect(
+            try latch.pendingRecord()?.origin
+                == HomebrewContainmentReportOrigin.remote(operationID: nil)
+        )
+    }
+
+    @Test("capacity one holds across origins")
+    func capacityOneHoldsAcrossOrigins() throws {
+        let fixture = try ReportLatchFixture()
+        let latch = fixture.latch()
+        let original = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000015"
+        )
+        let other = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000016"
+        )
+        try latch.retain(original, origin: .localOrScheduled)
+
+        #expect(throws: HomebrewContainmentReportLatchError.occupied) {
+            try latch.retain(other, origin: .remote(operationID: nil))
+        }
+        #expect(try latch.pendingRecord()?.report == original)
+        #expect(try latch.pendingRecord()?.origin == HomebrewContainmentReportOrigin.localOrScheduled)
+    }
+
+    @Test(arguments: [
+        "brewmdm-containment-report-origin.v1 scheduled\n",
+        "brewmdm-containment-report-origin.v1 remote not-a-uuid\n",
+        "brewmdm-containment-report-origin.v1 remote 20000000-0000-4000-8000-00000000001A\n",
+        "brewmdm-containment-report-origin.v1 local-or-scheduled",
+    ])
+    func malformedOriginHeaderFailsClosed(_ header: String) throws {
+        let fixture = try ReportLatchFixture()
+        let report = try containmentReport(
+            executionID: "20000000-0000-4000-8000-000000000017"
+        )
+        var record = Data(header.utf8)
+        record.append(try encodeHomebrewContainmentReportTransportV1(report))
+        try fixture.writePending(record)
+
+        #expect(throws: HomebrewContainmentReportLatchError.invalidState) {
+            try fixture.latch().pendingRecord()
+        }
+    }
+
     @Test("a corrupt pending report fails closed")
     func corruptPendingReportFailsClosed() throws {
         let fixture = try ReportLatchFixture()
@@ -156,7 +261,8 @@ struct HomebrewContainmentReportLatchTests {
     }
 
     private func containmentReport(
-        executionID: String
+        executionID: String,
+        outcome: HomebrewContainmentOutcomeV1 = .targetDenied
     ) throws -> HomebrewContainmentReportV1 {
         let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
             Data(repeating: 0x41, count: Int(HomebrewContainmentReportV1Limits.digestBytes))
@@ -173,7 +279,7 @@ struct HomebrewContainmentReportLatchTests {
             planDigest: digest,
             preStateDigest: digest,
             postStateDigest: nil,
-            outcome: .targetDenied,
+            outcome: outcome,
             unexpectedChanges: []
         )
         _ = try buildHomebrewContainmentReportBytesV1(report)

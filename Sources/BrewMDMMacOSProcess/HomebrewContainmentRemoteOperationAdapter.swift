@@ -315,27 +315,34 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
               authority.canonicalOfferDigest == operation.canonicalOfferDigest
         else { return .journalAuthorityUnavailableOrCorrupt }
 
-        let pendingReport: HomebrewContainmentReportV1?
+        let pendingRecord: HomebrewContainmentRetainedReport?
         do {
-            pendingReport = try reportLatch.pendingReport()
+            pendingRecord = try reportLatch.pendingRecord()
         } catch {
             return .reportRecoveryUnavailableOrCorrupt
         }
-        if let pendingReport {
+        if let pendingRecord {
+            let pendingReport = pendingRecord.report
             guard let executionID = UUID(uuidString: pendingReport.executionId),
                   executionID.uuidString.lowercased() == pendingReport.executionId
             else {
                 return .reportRecoveryUnavailableOrCorrupt
             }
             let recovery: HomebrewContainmentRemotePendingReportRecovery
-            do {
-                recovery = try await committer.recoverPendingReport(
-                    executionID: executionID,
-                    report: pendingReport,
-                    canonicalDigest: try canonicalHomebrewContainmentReportDigest(pendingReport)
-                )
-            } catch {
-                return .reportRecoveryUnavailableOrCorrupt
+            if pendingRecord.origin == .localOrScheduled {
+                // The journal holds only remote operations, so it cannot witness
+                // this report and is not asked to.
+                recovery = .localOrScheduledSafeToDeliver
+            } else {
+                do {
+                    recovery = try await committer.recoverPendingReport(
+                        executionID: executionID,
+                        report: pendingReport,
+                        canonicalDigest: try canonicalHomebrewContainmentReportDigest(pendingReport)
+                    )
+                } catch {
+                    return .reportRecoveryUnavailableOrCorrupt
+                }
             }
             guard recovery != .unavailableOrCorrupt else {
                 return .reportRecoveryUnavailableOrCorrupt
