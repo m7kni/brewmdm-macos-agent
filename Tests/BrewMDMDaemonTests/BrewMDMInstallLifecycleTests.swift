@@ -704,7 +704,7 @@ struct BrewMDMInstallLifecycleTests {
         process.waitUntilExit()
 
         #expect(process.terminationStatus == 0)
-        #expect(String(decoding: data, as: UTF8.self) == "HOME=/disposable home\nLEAK=unset\n")
+        #expect(String(bytes: data, encoding: .utf8) == "HOME=/disposable home\nLEAK=unset\n")
     }
 
     @Test("probe home provisioning is unavailable, and creates nothing, when the leaf account cannot be resolved")
