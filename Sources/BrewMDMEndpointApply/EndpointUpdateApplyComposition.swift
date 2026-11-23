@@ -190,6 +190,11 @@ package struct EndpointUpdateApplyComposition<
             guard case .allowed(let attemptNumber) = attempt else {
                 return try recordFailure(for: staged, stage: .apply, cause: .persistence)
             }
+            // The installer restarts the daemon (postinstall) before this job
+            // sees its exit status, and that daemon reads the replaced bundle
+            // as applied and clears the staged package. The hold has to be
+            // durable before the installer starts, not after it fails.
+            holdForInstall(staged)
             let status: Int32
             do {
                 status = try system.spawn(EndpointUpdateInstallerInvocation(
@@ -204,7 +209,6 @@ package struct EndpointUpdateApplyComposition<
                 guard attemptNumber < EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest else {
                     return try recordFailure(for: staged, stage: .apply, cause: .installerFailed)
                 }
-                holdForRetry(staged)
                 return .retryableFailure
             }
             // A failed write only costs a repeat installer run on the next
@@ -215,16 +219,15 @@ package struct EndpointUpdateApplyComposition<
         }
     }
 
-    /// A failed installer run can leave the new bundle on disk, and the daemon
-    /// reads that version after any restart as "applied" and clears the staged
-    /// package this job needs for the retry. The root-owned attempt store is
-    /// unreadable to the daemon, so leave it a hold in the failure store it
-    /// already reads. Best effort: without the hold the retry still runs.
-    private func holdForRetry(_ staged: EndpointUpdateStagedPackage) {
-        if let version = try? system.installedReleaseVersion(),
-           version != staged.manifest.releaseVersion {
-            return
-        }
+    /// An installer run can lay the new bundle down and restart the daemon
+    /// before it exits, and that daemon reads the replaced version after any
+    /// restart as "applied" and clears the staged package this job needs for a
+    /// retry. The root-owned attempt store is unreadable to the daemon, so
+    /// leave it a hold in the failure store it already reads, before the
+    /// installer starts. A clean run lifts it, a final failure replaces it
+    /// with the terminal drop, and a non-final failure leaves it for the
+    /// retry. Best effort: without the hold the retry still runs.
+    private func holdForInstall(_ staged: EndpointUpdateStagedPackage) {
         try? failureStore.write(EndpointUpdateApplyFailureDrop(
             manifestID: staged.manifest.manifestId,
             stage: .apply,

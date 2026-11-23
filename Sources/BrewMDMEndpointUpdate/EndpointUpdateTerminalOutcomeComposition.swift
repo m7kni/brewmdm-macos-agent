@@ -401,6 +401,15 @@ package struct EndpointUpdateTerminalOutcomeComposition<
         if let stored, stored.retryPending, stored.manifestID == staged.manifestID {
             return nil
         }
+        // An exhausted retry budget leaves the replaced bundle on disk, so the
+        // installed version still equals the staged one: the root job's own
+        // terminal installer verdict for this manifest outranks that equality.
+        // Only these two causes are final; no later run can complete the
+        // install once the attempt budget is spent.
+        if let drop, drop.manifestID == staged.manifestID,
+           drop.cause == .installerFailed || drop.cause == .applyAttemptsExhausted {
+            return failedCandidate(for: drop)
+        }
         if try installedReleaseVersion() == staged.releaseVersion {
             return EndpointUpdateTerminalOutcomeCandidate(
                 manifestID: staged.manifestID,

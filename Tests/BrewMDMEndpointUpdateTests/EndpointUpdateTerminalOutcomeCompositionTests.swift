@@ -164,6 +164,52 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         ))
     }
 
+    @Test("an exhausted retry budget reports failed although the replaced bundle matches the staged release")
+    func exhaustedRetryBudgetOutranksBundleVersionEquality() throws {
+        let fixture = try terminalFixture()
+        let store = InMemoryEndpointUpdateApplyFailureStore(
+            EndpointUpdateApplyFailureDrop(
+                manifestID: fixture.manifest.manifestId,
+                stage: .apply,
+                cause: .installerFailed,
+                retryPending: true
+            )
+        )
+        let composition = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: store,
+            installedReleaseVersion: { fixture.manifest.releaseVersion }
+        )
+        // Retry in flight: nothing is reported and the staged package stays.
+        #expect(try composition.compose() == nil)
+
+        // The root job spends the last attempt and replaces the hold.
+        for cause in [EndpointUpdateFailureCauseV1.installerFailed, .applyAttemptsExhausted] {
+            try store.write(EndpointUpdateApplyFailureDrop(
+                manifestID: fixture.manifest.manifestId,
+                stage: .apply,
+                cause: cause
+            ))
+            #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
+                manifestID: fixture.manifest.manifestId,
+                outcome: .failed,
+                failure: EndpointUpdateFailureV1(stage: .apply, cause: cause)
+            ))
+        }
+
+        // A terminal drop for another manifest does not take the staged one.
+        try store.write(EndpointUpdateApplyFailureDrop(
+            manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+            stage: .apply,
+            cause: .installerFailed
+        ))
+        #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: fixture.manifest.manifestId,
+            outcome: .applied,
+            failure: nil
+        ))
+    }
+
     @Test("a retry hold is never reported as a terminal failure")
     func retryHoldIsNotATerminalFailure() throws {
         let fixture = try terminalFixture(corruptPackage: true)

@@ -719,7 +719,9 @@ struct EndpointUpdateApplyCompositionTests {
             cause: .installerFailed
         ))
 
-        // A failure before the bundle changes needs no hold.
+        // A failure before the bundle changes leaves the same hold: the hold is
+        // written before the installer starts, so it cannot depend on what the
+        // installer did. A hold with the old bundle version reports nothing.
         let untouched = InMemoryEndpointUpdateApplyFailureStore()
         #expect(try run(
             installedVersion: "1.0.0",
@@ -728,7 +730,7 @@ struct EndpointUpdateApplyCompositionTests {
             failedAttempt: false,
             failureStore: untouched
         ) == .retryableFailure)
-        #expect(try untouched.read() == nil)
+        #expect(try untouched.read() == hold)
 
         // A completed install with no failed attempt clears a leftover hold for
         // this manifest and never touches a hold or refusal for another one.
@@ -1191,7 +1193,7 @@ struct EndpointUpdateApplyCompositionTests {
         ))
     }
 
-    @Test("a nonfinal failed installer attempt remains retryable without a failure drop")
+    @Test("a nonfinal failed installer attempt remains retryable with a hold and no terminal drop")
     func nonfinalInstallerFailureRemainsRetryable() throws {
         let boundaries = ApplyBoundaryRecorder()
         let fixture = try applyFixture()
@@ -1228,7 +1230,72 @@ struct EndpointUpdateApplyCompositionTests {
 
         #expect(try composition.runOnce() == .retryableFailure)
         #expect(boundaries.invocations.count == 1)
-        #expect(try failureStore.read() == nil)
+        #expect(try failureStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        ))
+    }
+
+    @Test("the retry hold is durable before the installer starts, so a postinstall daemon restart sees it")
+    func retryHoldIsWrittenBeforeTheInstallerStarts() throws {
+        let fixture = try applyFixture()
+        let manifestID = fixture.manifest.manifestId
+        let hold = EndpointUpdateApplyFailureDrop(
+            manifestID: manifestID,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        )
+
+        func run(spawnStatus: Int32) throws -> (
+            EndpointUpdateApplyRunOutcome,
+            EndpointUpdateApplyFailureDrop?,
+            InMemoryEndpointUpdateApplyFailureStore
+        ) {
+            let boundaries = ApplyBoundaryRecorder()
+            let store = InMemoryEndpointUpdateApplyFailureStore()
+            let seenAtSpawn = SpawnTimeFailureObservation()
+            let outcome = try applyComposition(
+                system: RecordingApplySystem(
+                    userID: 0,
+                    boundaries: boundaries,
+                    spawnStatus: spawnStatus,
+                    onSpawn: { seenAtSpawn.record(try? store.read()) }
+                ),
+                reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+                verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: fixture.manifest),
+                assessor: RecordingApplyAssessor(
+                    boundaries: boundaries,
+                    assessment: EndpointUpdatePackageAssessment(
+                        packageIdentifier: fixture.manifest.packageIdentifier,
+                        developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                        releaseVersion: fixture.manifest.releaseVersion
+                    )
+                ),
+                attempts: RecordingAttemptStore(
+                    boundaries: boundaries,
+                    acceptance: .allowed(attempt: 1)
+                ),
+                failureStore: store,
+                now: fixture.manifest.issuedAt
+            ).runOnce()
+            return (outcome, seenAtSpawn.value, store)
+        }
+
+        // A clean first run: the hold is already in place while the installer
+        // runs, and is gone once it completes.
+        let (installed, seenWhileInstalling, cleanStore) = try run(spawnStatus: 0)
+        #expect(installed == .installed)
+        #expect(seenWhileInstalling == hold)
+        #expect(try cleanStore.read() == nil)
+
+        // A failed first run leaves the hold for the retry.
+        let (failed, seenWhileFailing, failedStore) = try run(spawnStatus: 1)
+        #expect(failed == .retryableFailure)
+        #expect(seenWhileFailing == hold)
+        #expect(try failedStore.read() == hold)
     }
 }
 
@@ -1269,6 +1336,17 @@ private func applyComposition(
         system: system,
         now: clock ?? { now }
     )
+}
+
+private final class SpawnTimeFailureObservation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var observed: EndpointUpdateApplyFailureDrop?
+
+    var value: EndpointUpdateApplyFailureDrop? { lock.withLock { observed } }
+
+    func record(_ drop: EndpointUpdateApplyFailureDrop?) {
+        lock.withLock { observed = drop }
+    }
 }
 
 private final class ApplyBoundaryRecorder: @unchecked Sendable {
@@ -1364,6 +1442,8 @@ private struct RecordingApplySystem: EndpointUpdateApplySystem {
     /// that is laid down before a failing postinstall.
     var installedVersionAfterSpawn: String?
     var spawnStatus: Int32 = 0
+    /// Runs as the installer starts, before it reports a status.
+    var onSpawn: (@Sendable () -> Void)?
 
     func effectiveUserID() -> uid_t { userID }
 
@@ -1387,6 +1467,7 @@ private struct RecordingApplySystem: EndpointUpdateApplySystem {
 
     func spawn(_ invocation: EndpointUpdateInstallerInvocation) throws -> Int32 {
         boundaries.recordInvocation(invocation)
+        onSpawn?()
         return spawnStatus
     }
 }
