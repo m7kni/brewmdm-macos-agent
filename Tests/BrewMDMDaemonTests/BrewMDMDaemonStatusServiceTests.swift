@@ -85,6 +85,11 @@ struct BrewMDMDaemonStatusServiceTests {
         #expect(excerpt.text.isEmpty)
     }
 
+    /// A synchronous wrapper: `DispatchSemaphore.wait` is unavailable directly inside an async test body.
+    private static func waitForSignal(_ semaphore: DispatchSemaphore) -> Bool {
+        semaphore.wait(timeout: .now() + 30) == .success
+    }
+
     @Test("a second request while a read is running is refused, not queued")
     func oneReadAtATime() async throws {
         let gate = DispatchSemaphore(value: 0)
@@ -95,7 +100,7 @@ struct BrewMDMDaemonStatusServiceTests {
         }
         let subject = reader(runner: runner)
         let first = Task.detached { subject.diagnosticsLog() }
-        started.wait()
+        #expect(Self.waitForSignal(started), "the first read never reached the runner")
         #expect(subject.diagnosticsLog() == nil)
         gate.signal()
         #expect(await first.value?.text == "event=daemon-started")
