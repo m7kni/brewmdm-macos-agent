@@ -106,6 +106,13 @@ enum MacOSHostSupport {
 struct HomebrewProcessSpecification: Sendable {
     static let executablePath = "/opt/homebrew/bin/brew"
 
+    /// Process guard for brew mutations (install, uninstall, formula and cask
+    /// upgrade, tap). A large bottle pour or a big cask upgrade outlasts the
+    /// 120 second read timeout, and expiry kills the process group mid-write.
+    /// This is a local process guard, not a protocol bound: promote it to the
+    /// homebrew containment runtime limits file at the next protocol cut.
+    static let mutationTimeout: Duration = .seconds(1800)
+
     let arguments: [String]
     let stdoutLimit: Int
     let stderrLimit: Int
@@ -180,18 +187,18 @@ struct HomebrewProcessSpecification: Sendable {
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
-        timeout = readBoundary.timeout
+        timeout = Self.mutationTimeout
     }
 
     init(tapName: String, remote: String) throws {
-        guard tapName.range(of: "^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9-]{0,98}$", options: .regularExpression) != nil,
+        guard Self.isCanonicalTapName(tapName),
               TapOperationExecutor.isCanonicalPublicRemote(remote)
         else { throw HomebrewMutationProcessError.invalidTarget }
         arguments = ["tap", tapName, remote]
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
-        timeout = readBoundary.timeout
+        timeout = Self.mutationTimeout
     }
 
     init(dependencyPlanFor target: HomebrewPackageReferenceV1) throws {
@@ -233,6 +240,13 @@ struct HomebrewProcessSpecification: Sendable {
         self.timeout = timeout
     }
 
+    static func isCanonicalTapName(_ name: String) -> Bool {
+        name.range(
+            of: "^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9-]{0,98}$",
+            options: .regularExpression
+        ) != nil
+    }
+
     private static func validate(_ target: HomebrewPackageReferenceV1) throws {
         do {
             guard try canonicalizeHomebrewPackageReferencesV1([target]) == [target] else {
@@ -249,13 +263,55 @@ package struct HomebrewReadOnlyCommand: Equatable, Sendable {
     package let arguments: [String]
     package init(offer: CommandOfferV1) throws {
         guard !offer.mutating else { throw HomebrewReadOnlyCommandError.mutatingCommand }
-        let target = offer.target?.identity
+        let target = offer.target
         switch offer.subcommand {
-        case "config", "doctor", "leaves": guard target == nil else { throw HomebrewReadOnlyCommandError.invalidTarget }; arguments = [offer.subcommand]
-        case "info", "deps", "uses": guard let target else { throw HomebrewReadOnlyCommandError.invalidTarget }; arguments = [offer.subcommand, target]
-        case "list", "outdated", "search", "tap-info": arguments = target.map { [offer.subcommand, $0] } ?? [offer.subcommand]
+        case "config", "doctor", "leaves":
+            guard target == nil else { throw HomebrewReadOnlyCommandError.invalidTarget }
+            arguments = [offer.subcommand]
+        case "info", "deps", "uses":
+            guard let target else { throw HomebrewReadOnlyCommandError.invalidTarget }
+            arguments = try Self.packageArguments(offer.subcommand, target)
+        case "list", "outdated":
+            arguments = try target.map { try Self.packageArguments(offer.subcommand, $0) }
+                ?? [offer.subcommand]
+        case "search":
+            // The operand is a search term, not a package reference; it must
+            // never be readable by brew as an option.
+            if let identity = target?.identity {
+                guard !identity.isEmpty, !identity.hasPrefix("-") else {
+                    throw HomebrewReadOnlyCommandError.invalidTarget
+                }
+                arguments = [offer.subcommand, identity]
+            } else {
+                arguments = [offer.subcommand]
+            }
+        case "tap-info":
+            if let identity = target?.identity {
+                guard HomebrewProcessSpecification.isCanonicalTapName(identity) else {
+                    throw HomebrewReadOnlyCommandError.invalidTarget
+                }
+                arguments = [offer.subcommand, identity]
+            } else {
+                arguments = [offer.subcommand]
+            }
         default: throw HomebrewReadOnlyCommandError.mutatingCommand
         }
+    }
+
+    /// The same canonical-reference check the mutation builders apply, then the
+    /// kind flag before the identity so brew cannot read it as an option or path.
+    /// `brew uses` is the exception: there `--formula` and `--cask` filter which
+    /// dependents are listed rather than naming the target's kind, so adding one
+    /// would drop every dependent of the other kind. The canonical identity
+    /// cannot start with a dash, so it needs no flag to stay an operand.
+    private static func packageArguments(
+        _ subcommand: String, _ target: HomebrewPackageReferenceV1
+    ) throws -> [String] {
+        guard (try? canonicalizeHomebrewPackageReferencesV1([target])) == [target] else {
+            throw HomebrewReadOnlyCommandError.invalidTarget
+        }
+        if subcommand == "uses" { return [subcommand, target.identity] }
+        return [subcommand, target.kind == .formula ? "--formula" : "--cask", target.identity]
     }
 }
 
