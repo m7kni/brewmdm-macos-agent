@@ -46,8 +46,10 @@ struct HomebrewReadOnlyCommandTests {
     #expect(try HomebrewReadOnlyCommand(
       offer: commandOffer(subcommand: subcommand, mutating: false, target: formula)
     ).arguments == [subcommand, "--formula", "homebrew/core/ripgrep"])
+    // The pinned protocol refuses a cask target in a command offer, so the
+    // builder cannot make this one; the runner must still emit the flag.
     #expect(try HomebrewReadOnlyCommand(
-      offer: commandOffer(subcommand: subcommand, mutating: false, target: cask)
+      offer: unverifiedCommandOffer(subcommand: subcommand, target: cask)
     ).arguments == [subcommand, "--cask", "homebrew/cask/firefox"])
   }
 
@@ -56,8 +58,8 @@ struct HomebrewReadOnlyCommandTests {
   ], ["--eval-all", "-v", "--fetch-HEAD"])
   func readOnlyTargetRejectsOptionShapedIdentity(subcommand: String, identity: String) throws {
     for kind in [HomebrewPackageKindV1.formula, .cask] {
-      let offer = try commandOffer(
-        subcommand: subcommand, mutating: false,
+      let offer = unverifiedCommandOffer(
+        subcommand: subcommand,
         target: HomebrewPackageReferenceV1(kind: kind, identity: identity)
       )
       #expect(throws: HomebrewReadOnlyCommandError.invalidTarget) {
@@ -70,8 +72,8 @@ struct HomebrewReadOnlyCommandTests {
     "info", "deps", "uses", "list", "outdated",
   ], ["/tmp/x.rb", "../x", "./x.rb"])
   func readOnlyTargetRejectsPathShapedIdentity(subcommand: String, identity: String) throws {
-    let offer = try commandOffer(
-      subcommand: subcommand, mutating: false,
+    let offer = unverifiedCommandOffer(
+      subcommand: subcommand,
       target: HomebrewPackageReferenceV1(kind: .formula, identity: identity)
     )
 
@@ -82,9 +84,9 @@ struct HomebrewReadOnlyCommandTests {
 
   @Test("search refuses an option-shaped operand and tap-info requires a tap name")
   func searchAndTapInfoOperandsAreChecked() throws {
-    func offer(_ subcommand: String, _ identity: String) throws -> CommandOfferV1 {
-      try commandOffer(
-        subcommand: subcommand, mutating: false,
+    func offer(_ subcommand: String, _ identity: String) -> CommandOfferV1 {
+      unverifiedCommandOffer(
+        subcommand: subcommand,
         target: HomebrewPackageReferenceV1(kind: .formula, identity: identity)
       )
     }
@@ -122,6 +124,32 @@ func commandOffer(
       effectiveRevision: 1, authenticatedEnvelopeDigest: commandDigest(0x30)
     ), offeredAt: 1, leaseExpiresAt: 2
   ))
+}
+
+/// A read-only offer built without the protocol's builder. The builder
+/// validates the target against the three-part package identity pattern and
+/// refuses a cask target, so it cannot make an option-shaped, path-shaped,
+/// cask, search-term or tap-name operand. The runner checks those itself
+/// because it must not depend on what built the offer, and `HomebrewReadOnlyCommand`
+/// never reads the digest.
+func unverifiedCommandOffer(
+  subcommand: String, target: HomebrewPackageReferenceV1?
+) -> CommandOfferV1 {
+  CommandOfferV1(
+    operationId: "10000000-0000-4000-8000-000000000001",
+    deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+    requestDigest: commandDigest(0x10),
+    targetBinding: TargetBindingV1(
+      endpointId: "30000000-0000-4000-8000-000000000001",
+      deviceKeyId: "40000000-0000-4000-8000-000000000001",
+      deviceKeyFingerprint: commandDigest(0x20), authorityVersion: 1
+    ),
+    subcommand: subcommand, mutating: false, target: target, flags: [],
+    policyIdentity: PolicyIdentityV1(
+      effectiveRevision: 1, authenticatedEnvelopeDigest: commandDigest(0x30)
+    ), offeredAt: 1, leaseExpiresAt: 2,
+    offerDigest: commandDigest(0x40)
+  )
 }
 
 func commandDigest(_ byte: UInt8) -> String {
