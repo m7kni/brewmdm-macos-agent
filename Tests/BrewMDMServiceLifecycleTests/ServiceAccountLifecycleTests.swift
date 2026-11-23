@@ -359,6 +359,159 @@ struct ServiceAccountLifecycleTests {
 
         #expect(observations == 3)
     }
+
+    @Test("ensure recovers an interrupted creation's empty root-style home")
+    func ensureRecoversInterruptedCreation() throws {
+        let system = try InterruptedHomeAccountSystem()
+        try system.createHome()
+
+        let outcome = try BrewMDMServiceAccountLifecycle(system: system).ensure()
+
+        #expect(outcome == .created)
+        #expect(system.adoptions == 1)
+    }
+
+    @Test("ensure refuses a non-empty existing home and leaves it alone")
+    func ensureRefusesNonEmptyHome() throws {
+        let system = try InterruptedHomeAccountSystem()
+        try system.createHome()
+        let kept = system.homeURL.appending(path: "kept", directoryHint: .notDirectory)
+        try Data("kept".utf8).write(to: kept)
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try BrewMDMServiceAccountLifecycle(system: system).ensure()
+        }
+
+        #expect(system.adoptions == 0)
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+    }
+
+    @Test("ensure refuses an existing home with the wrong owner")
+    func ensureRefusesWronglyOwnedHome() throws {
+        let otherCreator = geteuid() == uid_t.max ? 0 : geteuid() + 1
+        let system = try InterruptedHomeAccountSystem(creatorUserID: otherCreator)
+        try system.createHome()
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+            _ = try BrewMDMServiceAccountLifecycle(system: system).ensure()
+        }
+
+        #expect(system.adoptions == 0)
+    }
+
+    @Test("ensure refuses a symlink or a non-private home at the fixed name")
+    func ensureRefusesSymlinkAndNonPrivateHome() throws {
+        let linked = try InterruptedHomeAccountSystem()
+        let target = linked.parentURL.appending(path: "target", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: linked.homeURL, withDestinationURL: target)
+        let shared = try InterruptedHomeAccountSystem()
+        try shared.createHome(mode: S_IRWXU | S_IRGRP | S_IXGRP)
+
+        for system in [linked, shared] {
+            #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+                _ = try BrewMDMServiceAccountLifecycle(system: system).ensure()
+            }
+            #expect(system.adoptions == 0)
+        }
+    }
+
+    @Test("only a conflicting removal state is offered to the interrupted-creation check")
+    func inspectionOffersOnlyConflictingState() throws {
+        let others: [(BrewMDMServiceAccountRemovalState, BrewMDMServiceAccountState)] = [
+            (.absent, .absent),
+            (.exact(userID: 502, groupID: 702, homePresent: true), .exact),
+            (.exact(userID: 502, groupID: 702, homePresent: false), .teardownInProgress),
+            (.exactGroupOnly(groupID: 702), .teardownInProgress),
+            (.exactUserOnly(userID: 502, groupID: 702, homePresent: true), .teardownInProgress),
+        ]
+        for (removal, expected) in others {
+            let state = BrewMDMServiceAccountInspection.state(
+                removalState: removal,
+                isInterruptedCreation: {
+                    Issue.record("a non-conflicting state must not be reclassified")
+                    return true
+                }
+            )
+            #expect(state == expected)
+        }
+        #expect(BrewMDMServiceAccountInspection.state(
+            removalState: .conflicting,
+            isInterruptedCreation: { true }
+        ) == .interruptedCreation)
+        #expect(BrewMDMServiceAccountInspection.state(
+            removalState: .conflicting,
+            isInterruptedCreation: { false }
+        ) == .conflicting)
+    }
+}
+
+/// Drives the lifecycle over a real directory: until the home is adopted the
+/// account reads as production's conflicting removal state, so only the real
+/// interrupted-creation check can open the recovery path.
+private final class InterruptedHomeAccountSystem: BrewMDMServiceAccountSystem, @unchecked Sendable {
+    let parentURL: URL
+    let homeURL: URL
+    private let creatorUserID: uid_t
+    private(set) var adoptions = 0
+
+    init(creatorUserID: uid_t = geteuid()) throws {
+        self.creatorUserID = creatorUserID
+        parentURL = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-interrupted-\(UUID().uuidString)", directoryHint: .isDirectory)
+        homeURL = parentURL.appending(path: "brewmdm", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: parentURL, withIntermediateDirectories: false)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: parentURL) }
+
+    func createHome(mode: mode_t = S_IRWXU) throws {
+        guard mkdir(homeURL.path, mode) == 0,
+              chmod(homeURL.path, mode) == 0,
+              lchown(homeURL.path, geteuid(), getegid()) == 0
+        else { throw POSIXError(.EIO) }
+    }
+
+    private func withParent<Value>(_ body: (Int32) throws -> Value) throws -> Value {
+        let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = close(parent) }
+        return try body(parent)
+    }
+
+    func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState {
+        try BrewMDMServiceAccountInspection.state(
+            removalState: adoptions > 0
+                ? .exact(userID: geteuid(), groupID: getegid(), homePresent: true)
+                : .conflicting,
+            isInterruptedCreation: {
+                try self.withParent {
+                    BrewMDMServiceHomeDirectory.isInterruptedCreation(
+                        parentDescriptor: $0,
+                        creatorUserID: self.creatorUserID,
+                        creatorGroupID: getegid()
+                    )
+                }
+            }
+        )
+    }
+
+    func createBrewMDMServiceAccount() throws {
+        try withParent { parent in
+            var identity: BrewMDMServiceHomeDirectoryCreationIdentity?
+            try BrewMDMServiceHomeDirectory.create(
+                parentDescriptor: parent,
+                intendedUserID: geteuid(),
+                intendedGroupID: getegid(),
+                createdIdentity: &identity,
+                callerUserID: creatorUserID,
+                callerGroupID: getegid()
+            )
+        }
+        adoptions += 1
+    }
+
+    func removeBrewMDMServiceAccountIfExact() throws {}
 }
 
 private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
