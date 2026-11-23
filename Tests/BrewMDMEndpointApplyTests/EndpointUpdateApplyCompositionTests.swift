@@ -516,6 +516,112 @@ struct EndpointUpdateApplyCompositionTests {
         ])
     }
 
+    @Test("a failed attempt with a matching bundle version is retried, then fails terminally")
+    func failedAttemptWithMatchingBundleVersionIsRetried() throws {
+        let fixture = try applyFixture()
+        let maximumAttempts = EndpointUpdateApplyLimitsV1.maximumApplyAttemptsPerManifest
+
+        func run(
+            acceptance: EndpointUpdateApplyAttemptAcceptance,
+            spawnStatus: Int32,
+            failureStore: InMemoryEndpointUpdateApplyFailureStore
+        ) throws -> (EndpointUpdateApplyRunOutcome, ApplyBoundaryRecorder) {
+            let boundaries = ApplyBoundaryRecorder()
+            let composition = applyComposition(
+                system: RecordingApplySystem(
+                    userID: 0,
+                    boundaries: boundaries,
+                    installedVersion: fixture.manifest.releaseVersion,
+                    spawnStatus: spawnStatus
+                ),
+                reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+                verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: fixture.manifest),
+                assessor: RecordingApplyAssessor(
+                    boundaries: boundaries,
+                    assessment: EndpointUpdatePackageAssessment(
+                        packageIdentifier: fixture.manifest.packageIdentifier,
+                        developerTeamIdentifier: fixture.manifest.developerTeamIdentifier,
+                        releaseVersion: fixture.manifest.releaseVersion
+                    )
+                ),
+                attempts: RecordingAttemptStore(
+                    boundaries: boundaries,
+                    acceptance: acceptance,
+                    failedManifestIDs: [fixture.manifest.manifestId]
+                ),
+                failureStore: failureStore,
+                now: fixture.manifest.issuedAt
+            )
+            return (try composition.runOnce(), boundaries)
+        }
+
+        let retryStore = InMemoryEndpointUpdateApplyFailureStore()
+        let (retried, retryBoundaries) = try run(
+            acceptance: .allowed(attempt: 2),
+            spawnStatus: 0,
+            failureStore: retryStore
+        )
+        #expect(retried == .installed)
+        #expect(retryBoundaries.invocations.count == 1)
+        #expect(retryBoundaries.successes == [fixture.manifest.manifestId])
+        #expect(try retryStore.read() == nil)
+
+        let stillFailing = InMemoryEndpointUpdateApplyFailureStore()
+        let (failedAgain, failedBoundaries) = try run(
+            acceptance: .allowed(attempt: maximumAttempts),
+            spawnStatus: 1,
+            failureStore: stillFailing
+        )
+        #expect(failedAgain == .failed)
+        #expect(failedBoundaries.invocations.count == 1)
+        #expect(failedBoundaries.successes.isEmpty)
+        #expect(try stillFailing.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .installerFailed
+        ))
+
+        let exhaustedStore = InMemoryEndpointUpdateApplyFailureStore()
+        let (exhausted, exhaustedBoundaries) = try run(
+            acceptance: .exhausted,
+            spawnStatus: 0,
+            failureStore: exhaustedStore
+        )
+        #expect(exhausted == .failed)
+        #expect(exhaustedBoundaries.invocations.isEmpty)
+        #expect(try exhaustedStore.read() == EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .applyAttemptsExhausted
+        ))
+    }
+
+    @Test("the attempt store reports a failed attempt until a clean installer run retires it")
+    func attemptStoreRetiresCounterOnSuccess() throws {
+        let directory = try ApplyTestDirectory()
+        let manifestID = "00000000-0000-4000-8000-000000000001"
+        let otherID = "00000000-0000-4000-8000-000000000002"
+        let store = DarwinEndpointUpdateApplyAttemptStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let recordPath = directory.path + "/endpoint-update-apply-attempts-v1.json"
+
+        #expect(try store.hasFailedAttempt(manifestID: manifestID) == false)
+        #expect(try store.consumeAttempt(manifestID: manifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+        #expect(try store.hasFailedAttempt(manifestID: manifestID))
+        #expect(try store.hasFailedAttempt(manifestID: otherID) == false)
+
+        try store.recordSuccess(manifestID: otherID)
+        #expect(try store.hasFailedAttempt(manifestID: manifestID))
+
+        try store.recordSuccess(manifestID: manifestID)
+        #expect(try store.hasFailedAttempt(manifestID: manifestID) == false)
+        #expect(!FileManager.default.fileExists(atPath: recordPath))
+        #expect(try store.consumeAttempt(manifestID: manifestID, maximumAttempts: 2) == .allowed(attempt: 1))
+    }
+
     @Test("an ordering-equivalent release with a different identity is not forward")
     func rejectsOrderingEquivalentDifferentReleaseIdentity() throws {
         let boundaries = ApplyBoundaryRecorder()
@@ -1034,11 +1140,17 @@ private final class ApplyBoundaryRecorder: @unchecked Sendable {
     private var copyStorage: [RecordedApplyCopy] = []
     private var attemptStorage: [RecordedApplyAttempt] = []
     private var invocationStorage: [EndpointUpdateInstallerInvocation] = []
+    private var successStorage: [String] = []
 
     var events: [String] { lock.withLock { storage } }
     var copies: [RecordedApplyCopy] { lock.withLock { copyStorage } }
     var attempts: [RecordedApplyAttempt] { lock.withLock { attemptStorage } }
     var invocations: [EndpointUpdateInstallerInvocation] { lock.withLock { invocationStorage } }
+    var successes: [String] { lock.withLock { successStorage } }
+
+    func recordSuccess(manifestID: String) {
+        lock.withLock { successStorage.append(manifestID) }
+    }
 
     func record(_ event: String) {
         lock.withLock { storage.append(event) }
@@ -1178,6 +1290,7 @@ private struct RecordingAttemptStore: EndpointUpdateApplyAttemptStoring {
     let boundaries: ApplyBoundaryRecorder
     let acceptance: EndpointUpdateApplyAttemptAcceptance
     var error: (any Error)? = nil
+    var failedManifestIDs: Set<String> = []
 
     func consumeAttempt(
         manifestID: String,
@@ -1189,6 +1302,14 @@ private struct RecordingAttemptStore: EndpointUpdateApplyAttemptStoring {
         )
         if let error { throw error }
         return acceptance
+    }
+
+    func hasFailedAttempt(manifestID: String) throws -> Bool {
+        failedManifestIDs.contains(manifestID)
+    }
+
+    func recordSuccess(manifestID: String) throws {
+        boundaries.recordSuccess(manifestID: manifestID)
     }
 }
 

@@ -134,30 +134,43 @@ package struct EndpointUpdateApplyComposition<
             } catch {
                 return try recordFailure(for: staged, stage: .apply, cause: .persistence)
             }
-            if installedReleaseVersion == staged.manifest.releaseVersion {
-                return .alreadyInstalled
+            let installedMatchesStaged = installedReleaseVersion == staged.manifest.releaseVersion
+            if installedMatchesStaged {
+                // The bundle version alone cannot prove a completed install: the
+                // installer replaces the payload before postinstall runs, so a
+                // failed postinstall leaves the new version on disk. A manifest
+                // with a consumed attempt that never recorded success is retried.
+                let failedInstallPending: Bool
+                do {
+                    failedInstallPending = try attempts.hasFailedAttempt(manifestID: staged.manifest.manifestId)
+                } catch {
+                    return try recordFailure(for: staged, stage: .apply, cause: .persistence)
+                }
+                guard failedInstallPending else { return .alreadyInstalled }
             }
             guard staged.manifest.expiresAt > now() else {
                 return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
             }
-            let forwardDecision: EndpointUpdateForwardApplyDecision
-            do {
-                forwardDecision = try EndpointUpdateForwardApplyGate(floorStore: floorStore).decide(
-                    manifest: staged.manifest,
-                    installedReleaseVersion: installedReleaseVersion
-                )
-            } catch let error as EndpointUpdateForwardApplyGateError {
-                let cause: EndpointUpdateFailureCauseV1 = switch error {
-                case .notForward, .rollbackFloor: .rollbackFloor
-                case .persistence: .persistence
-                case .invalidVersion: .unclassified
+            if !installedMatchesStaged {
+                let forwardDecision: EndpointUpdateForwardApplyDecision
+                do {
+                    forwardDecision = try EndpointUpdateForwardApplyGate(floorStore: floorStore).decide(
+                        manifest: staged.manifest,
+                        installedReleaseVersion: installedReleaseVersion
+                    )
+                } catch let error as EndpointUpdateForwardApplyGateError {
+                    let cause: EndpointUpdateFailureCauseV1 = switch error {
+                    case .notForward, .rollbackFloor: .rollbackFloor
+                    case .persistence: .persistence
+                    case .invalidVersion: .unclassified
+                    }
+                    return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: cause)
+                } catch {
+                    return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .persistence)
                 }
-                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: cause)
-            } catch {
-                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .persistence)
-            }
-            guard forwardDecision == .apply else {
-                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .rollbackFloor)
+                guard forwardDecision == .apply else {
+                    return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .rollbackFloor)
+                }
             }
             let attempt: EndpointUpdateApplyAttemptAcceptance
             do {
@@ -190,6 +203,9 @@ package struct EndpointUpdateApplyComposition<
                 }
                 return .retryableFailure
             }
+            // A failed write only costs a repeat installer run on the next
+            // interval, so it must not turn a completed install into a failure.
+            try? attempts.recordSuccess(manifestID: staged.manifest.manifestId)
             return .installed
         }
     }
