@@ -23,6 +23,10 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   ) * 4_096
   private static let maximumFileBytes = magic.count + MemoryLayout<UInt32>.size
     + maximumPayloadBytes + digestBytes
+  // Delivered entries only suppress a recent duplicate outcome. Keep a small
+  // rolling window so pending entries retain nearly the whole payload budget
+  // and a long-lived endpoint cannot grow this file until every write is refused.
+  private static let deliveredRetentionLimit = 32
   private static let processLock = NSLock()
 
   private let directory: String
@@ -74,7 +78,10 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
       guard let index = entries.firstIndex(where: {
         $0.acknowledgement.acknowledgementId == acknowledgementID
       }), !entries[index].delivered else { return }
-      entries[index].delivered = true
+      var delivered = entries.remove(at: index)
+      delivered.delivered = true
+      // Delivery order, not enqueue order, decides which entry leaves the window.
+      entries.append(delivered)
       try persist(entries)
     }
   }
@@ -122,7 +129,8 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     return try Self.decode(bytes)
   }
 
-  private func persist(_ entries: [PolicyAcknowledgementEntry]) throws {
+  private func persist(_ allEntries: [PolicyAcknowledgementEntry]) throws {
+    let entries = Self.retainedEntries(allEntries)
     let bytes = try Self.encode(entries)
     try withDirectory { directoryDescriptor in
       _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
@@ -214,6 +222,20 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
       (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
     else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
     return try body(descriptor)
+  }
+
+  /// Drops the oldest delivered entries beyond the retention window and never
+  /// an undelivered one.
+  private static func retainedEntries(
+    _ entries: [PolicyAcknowledgementEntry]
+  ) -> [PolicyAcknowledgementEntry] {
+    var deliveredRetained = 0
+    return entries.reversed().filter { entry in
+      if !entry.delivered { return true }
+      guard deliveredRetained < deliveredRetentionLimit else { return false }
+      deliveredRetained += 1
+      return true
+    }.reversed()
   }
 
   private static func encode(_ entries: [PolicyAcknowledgementEntry]) throws -> Data {
