@@ -53,7 +53,8 @@ failure or success drops retained claim/proof/idempotency material.
 Only a bare HTTPS origin is accepted. The library constructs the fixed claim,
 challenge and completion paths and uses an ephemeral `URLSession` with no
 cache, cookies, shared credential storage or redirects. Requests and
-incrementally captured responses are limited to 8 KiB. Request and resource
+incrementally captured responses are limited to
+`DeviceAuthenticationV2Limits.enrollmentIngressBytes`. Request and resource
 timeouts are 30 and 60 seconds.
 
 Claim authorization is constructed immediately before dispatch from the

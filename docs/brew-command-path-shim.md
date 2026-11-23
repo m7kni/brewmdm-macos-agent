@@ -9,7 +9,8 @@ commands. It carries forward the decisions on
 not change the telemetry vocabulary or payload, grant command authority, or
 make command analytics audit evidence.
 
-One uninstall edge remains blocking at the end of this document: an already-open
+One uninstall edge was blocking at the end of this document, and the shipped
+tombstone resolves it: an already-open
 macOS Bash 3.2 process can retain a hashed wrapper pathname after that pathname
 is removed. Immediate removal of the prefix can therefore make `brew` return 127
 in that shell. The settled requirement to remove the prefix and the structural
@@ -356,7 +357,10 @@ install, upgrade or uninstall result is claimed by this design.
   socket. No XPC interface, launchd MachServices entry or new service process is
   introduced.
 
-All three section 5.0a findings are **no**, but S2 is **not yet authorised**:
+All three section 5.0a findings are **no**. The inactive forwarding tombstone
+(`brew-command-tombstone`) has since shipped with the install lifecycle, which
+resolves the conflict below; the paragraph that follows records the state at the
+time and is superseded. S2 was then **not yet authorised**:
 the immediate-prefix-removal requirement demonstrably conflicts with
 failure-open behaviour in an already-open Bash 3.2 process. The narrow resume
 point is a durable decision either permitting an inactive forwarding tombstone

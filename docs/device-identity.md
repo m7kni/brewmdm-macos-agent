@@ -16,8 +16,8 @@ the authenticated XPC boundary.
 
 The signing service accepts only the exact same-team daemon and containment
 identities running as the fixed `brewmdm` account. Its closed purposes are the
-published device-authentication, device-lifecycle and enrollment-commitment
-protocol revisions. It accepts no caller-selected key, keychain, locator,
+published device-authentication, device-lifecycle, enrollment-commitment,
+endpoint-log-batch and version-lock-application-receipt protocol revisions. It accepts no caller-selected key, keychain, locator,
 algorithm, executable, command, path or mutation. The status service remains a
 separate CLI-only XPC surface.
 
@@ -28,9 +28,13 @@ versioned custody identifier instead. The only exported key material is the
 validated uncompressed X9.63 public key. Signatures are raw IEEE-P1363
 ECDSA-SHA256 and are verified by the client before use.
 
-There is no alternate local active/staged key store. Key loss or a future
-custody-version change is an explicit owner-authorized wipe and re-enrollment,
-not a silent fallback or compatibility migration.
+There is no alternate local active/staged key store. A future custody-version
+change is an explicit owner-authorized wipe and re-enrollment, not a
+compatibility migration. One deliberate recovery exists: when the System
+keychain refuses the existing key because its access control needs interaction
+the non-interactive service cannot give, the root helper deletes that key and
+creates a new one. The new key is a new device identity, so the device must
+re-enrol; the old identity is never reused or silently continued.
 
 ## Proof boundary
 

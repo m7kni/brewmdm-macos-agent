@@ -24,16 +24,17 @@ files, environment variables, command arguments or diagnostics.
 ## Transport boundary
 
 The transport accepts only a bare HTTPS origin: no path, query, fragment or
-embedded user information. It constructs the three fixed agent routes itself:
-
-- `/agent/v1/authentication/challenges`
-- `/agent/v1/authentication/session`
-- `/agent/v1/inventory/homebrew/snapshots`
+embedded user information. It constructs every agent route itself, in fixed families under `/agent/v1/`:
+authentication, inventory, policy, operations, catalogue, device facts,
+runtime-surface status, endpoint-log streaming, command analytics and
+version-lock receipts. The route builder in `URLSessionAgentHTTPTransport` is the
+list of record.
 
 Each request uses an ephemeral `URLSession`. Its cache, cookies and URL
-credential storage are disabled, and redirects are refused. Control requests
-are limited to 8 KiB; the inventory request is limited to 4 MiB; every response
-body is limited to 8 KiB. Request and resource timeouts are 30 and 60 seconds.
+credential storage are disabled, and redirects are refused. Each request and response body is bounded by the limit constant its
+protocol owns (for example `DeviceAuthenticationV2Limits`,
+`HomebrewInventoryLimits` and `EffectivePolicyV2Generated.outerIngressBytes`
+for policy responses); no number is repeated here. Request and resource timeouts are 30 and 60 seconds.
 Malformed origins, responses, body sizes and transport failures surface only as
 fixed error codes; raw report data, response bodies, headers and credentials
 are not diagnostic output.

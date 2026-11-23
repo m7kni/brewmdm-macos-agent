@@ -126,10 +126,10 @@ release: if failures on the **active ring** exceed
 halted with reason `automatic-failure-threshold`. No human is needed for that,
 and the halt is written into the promotion history like any manual one.
 
-Rollback is the same machinery in reverse: a signed rollback directive names a
-source and destination manifest digest, resolve hands it out ahead of any
-forward assignment, and the agent verifies the directive against the manifest it
-currently holds before staging the destination.
+Rollback is rolling forward. The root apply gate refuses any lower version, and
+a rollback directive is refused once the source build has been cleared, so
+recovery from a bad release is a higher-versioned rebuild of the good content
+until a root-authorised downgrade exists.
 
 ## The properties worth remembering
 
