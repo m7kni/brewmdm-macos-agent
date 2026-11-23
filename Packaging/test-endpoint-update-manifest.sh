@@ -111,7 +111,7 @@ test "$(cat "$temporary_directory/permissions.stderr")" = \
 test ! -e "$temporary_directory/manifest.json"
 
 /bin/chmod 0600 "$private_key"
-# A plain X.Y.Z floor excludes every X.Y.Z-waveN.<sha> agent, which is every
+# A plain X.Y.Z floor excludes every X.Y.Z-wave.N.<sha> agent, which is every
 # agent there is, and the endpoint rejects it silently on each poll. The window
 # is inside the signed bytes, so this must fail here rather than after a
 # notarisation. Unlike every other rejection, it names the correct form: the

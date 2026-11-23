@@ -305,6 +305,9 @@ do
 done
 test "$(grep -Fxc '      - name: Validate release input and normalise the compatibility window' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          Scripts/normalize-endpoint-update-window.sh > "$RUNNER_TEMP/endpoint-update-window.env"' "$workflow")" -eq 1 || fail
+# The release version has one shape, with the wave a numeric identifier so that
+# semver precedence orders releases by wave number.
+test "$(grep -Fxc '          [[ "$BREWMDM_VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+-wave\.[0-9]+\.[0-9a-f]{7,12}$ ]]' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          . "$RUNNER_TEMP/endpoint-update-window.env"' "$workflow")" -eq 1 || fail
 # It must run BEFORE the repository gate, and therefore before the build and the
 # Apple notarisation. Discovering an unmatchable window afterwards costs a real

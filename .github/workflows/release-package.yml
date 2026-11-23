@@ -4,20 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Package version
+        description: >-
+          Release version X.Y.Z-wave.N.<sha>, with N a number. It must sort above
+          the newest version in the ledger in docs/endpoint-update-release.md.
         required: true
         type: string
       minimum_agent_version:
         description: >-
           Oldest agent version eligible. A plain X.Y.Z is normalised to X.Y.Z-0
-          so it admits every X.Y.Z-waveN.<sha> build; written literally it would
+          so it admits every X.Y.Z-wave.N.<sha> build; written literally it would
           exclude all of them. See docs/endpoint-update-release.md.
         required: true
         type: string
       maximum_agent_version:
         description: >-
           Newest agent version eligible. A plain X.Y.Z already admits every
-          X.Y.Z-waveN.<sha> build and is NOT normalised. It must not be below
+          X.Y.Z-wave.N.<sha> build and is NOT normalised. It must not be below
           the version being shipped.
         required: true
         type: string
@@ -273,7 +275,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$BREWMDM_VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]
+          [[ "$BREWMDM_VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+-wave\.[0-9]+\.[0-9a-f]{7,12}$ ]]
           Scripts/normalize-endpoint-update-window.sh > "$RUNNER_TEMP/endpoint-update-window.env"
 
       - name: Run complete repository gate

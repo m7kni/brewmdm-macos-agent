@@ -540,76 +540,70 @@ package struct EndpointUpdateStager<
     }
 
     private static func version(_ candidate: String, isWithin range: ClosedRange<String>) -> Bool {
-        guard let parsedCandidate = parseVersion(candidate),
-              let parsedMinimum = parseVersion(range.lowerBound),
-              let parsedMaximum = parseVersion(range.upperBound)
+        guard let aboveMinimum = EndpointUpdateVersionOrdering.compare(candidate, range.lowerBound),
+              let belowMaximum = EndpointUpdateVersionOrdering.compare(candidate, range.upperBound),
+              let span = EndpointUpdateVersionOrdering.compare(range.lowerBound, range.upperBound)
         else {
             return false
         }
-        return compare(parsedMinimum, parsedMaximum) != .orderedDescending
-            && compare(parsedCandidate, parsedMinimum) != .orderedAscending
-            && compare(parsedCandidate, parsedMaximum) != .orderedDescending
+        return span != .orderedDescending
+            && aboveMinimum != .orderedAscending
+            && belowMaximum != .orderedDescending
+    }
+}
+
+/// The one semver comparator: full precedence, a prerelease below its release,
+/// numeric identifiers below text ones. Both the stager's compatibility window
+/// and the root forward gate call it; do not write another.
+package enum EndpointUpdateVersionOrdering {
+    package static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult? {
+        guard let lhs = parse(lhs), let rhs = parse(rhs) else { return nil }
+        return compare(lhs, rhs)
     }
 
     private struct ParsedVersion {
         let core: [UInt64]
-        let prerelease: [VersionIdentifier]?
+        let prerelease: [Identifier]?
     }
 
-    private enum VersionIdentifier {
+    private enum Identifier {
         case numeric(UInt64)
         case text(String)
     }
 
-    private static func parseVersion(_ value: String) -> ParsedVersion? {
+    private static func parse(_ value: String) -> ParsedVersion? {
         let buildParts = value.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
         guard !buildParts[0].isEmpty,
               buildParts.count == 1 || !buildParts[1].isEmpty
-        else {
-            return nil
-        }
-        let releaseParts = buildParts[0].split(
-            separator: "-",
-            maxSplits: 1,
-            omittingEmptySubsequences: false
-        )
+        else { return nil }
+        let releaseParts = buildParts[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         let components = releaseParts[0].split(separator: ".", omittingEmptySubsequences: false)
         guard !components.isEmpty else { return nil }
         var core: [UInt64] = []
-        core.reserveCapacity(components.count)
         for component in components {
             guard !component.isEmpty,
                   component.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let numeric = UInt64(component)
-            else {
-                return nil
-            }
-            core.append(numeric)
+                  let number = UInt64(component)
+            else { return nil }
+            core.append(number)
         }
-
-        let prerelease: [VersionIdentifier]?
+        let prerelease: [Identifier]?
         if releaseParts.count == 1 {
             prerelease = nil
         } else {
-            let identifiers = releaseParts[1].split(
-                separator: ".",
-                omittingEmptySubsequences: false
-            )
-            guard !identifiers.isEmpty,
-                  identifiers.allSatisfy({ identifier in
-                      !identifier.isEmpty
-                          && identifier.allSatisfy({
-                              $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-")
-                          })
+            let parts = releaseParts[1].split(separator: ".", omittingEmptySubsequences: false)
+            guard !parts.isEmpty,
+                  parts.allSatisfy({ part in
+                      !part.isEmpty && part.allSatisfy({
+                          $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-")
+                      })
                   })
-            else {
-                return nil
-            }
-            prerelease = identifiers.map { identifier in
-                if identifier.allSatisfy({ $0.isNumber }), let numeric = UInt64(identifier) {
-                    return .numeric(numeric)
+            else { return nil }
+            prerelease = parts.map { part in
+                if part.allSatisfy({ $0.isNumber }), let number = UInt64(part) {
+                    return .numeric(number)
                 }
-                return .text(String(identifier))
+                return .text(String(part))
             }
         }
         return ParsedVersion(core: core, prerelease: prerelease)
@@ -617,7 +611,7 @@ package struct EndpointUpdateStager<
 
     private static func compare(_ lhs: ParsedVersion, _ rhs: ParsedVersion) -> ComparisonResult {
         let sharedCore = min(lhs.core.count, rhs.core.count)
-        for index in lhs.core.indices.prefix(sharedCore) {
+        for index in 0..<sharedCore {
             if lhs.core[index] < rhs.core[index] { return .orderedAscending }
             if lhs.core[index] > rhs.core[index] { return .orderedDescending }
         }
@@ -628,44 +622,29 @@ package struct EndpointUpdateStager<
                 return lhs.core.count > rhs.core.count ? .orderedDescending : .orderedAscending
             }
         }
-
         switch (lhs.prerelease, rhs.prerelease) {
-        case (nil, nil):
-            return .orderedSame
-        case (nil, .some):
-            return .orderedDescending
-        case (.some, nil):
-            return .orderedAscending
-        case let (.some(lhsIdentifiers), .some(rhsIdentifiers)):
-            let sharedIdentifiers = min(lhsIdentifiers.count, rhsIdentifiers.count)
-            for index in lhsIdentifiers.indices.prefix(sharedIdentifiers) {
-                let comparison = compare(
-                    lhsIdentifiers[index],
-                    rhsIdentifiers[index]
-                )
-                if comparison != .orderedSame { return comparison }
+        case (nil, nil): return .orderedSame
+        case (nil, .some): return .orderedDescending
+        case (.some, nil): return .orderedAscending
+        case let (.some(lhsParts), .some(rhsParts)):
+            let shared = min(lhsParts.count, rhsParts.count)
+            for index in 0..<shared {
+                let result = compare(lhsParts[index], rhsParts[index])
+                if result != .orderedSame { return result }
             }
-            if lhsIdentifiers.count == rhsIdentifiers.count { return .orderedSame }
-            return lhsIdentifiers.count < rhsIdentifiers.count
-                ? .orderedAscending : .orderedDescending
+            if lhsParts.count == rhsParts.count { return .orderedSame }
+            return lhsParts.count < rhsParts.count ? .orderedAscending : .orderedDescending
         }
     }
 
-    private static func compare(
-        _ lhs: VersionIdentifier,
-        _ rhs: VersionIdentifier
-    ) -> ComparisonResult {
+    private static func compare(_ lhs: Identifier, _ rhs: Identifier) -> ComparisonResult {
         switch (lhs, rhs) {
-        case let (.numeric(lhsValue), .numeric(rhsValue)):
-            if lhsValue == rhsValue { return .orderedSame }
-            return lhsValue < rhsValue ? .orderedAscending : .orderedDescending
-        case (.numeric, .text):
-            return .orderedAscending
-        case (.text, .numeric):
-            return .orderedDescending
-        case let (.text(lhsValue), .text(rhsValue)):
-            if lhsValue == rhsValue { return .orderedSame }
-            return lhsValue < rhsValue ? .orderedAscending : .orderedDescending
+        case let (.numeric(a), .numeric(b)):
+            return a == b ? .orderedSame : (a < b ? .orderedAscending : .orderedDescending)
+        case (.numeric, .text): return .orderedAscending
+        case (.text, .numeric): return .orderedDescending
+        case let (.text(a), .text(b)):
+            return a == b ? .orderedSame : (a < b ? .orderedAscending : .orderedDescending)
         }
     }
 }

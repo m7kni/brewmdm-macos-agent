@@ -152,13 +152,13 @@ struct EndpointUpdateStagerTests {
             }
         }
 
-        let installed = "0.3.15-wave7.83b8174"
+        let installed = "0.3.15-wave.7.83b8174"
         #expect(try admits(minimum: "0.3.15", maximum: "0.3.17", agentVersion: installed) == false)
         #expect(try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: installed))
 
         // The normalised floor must still exclude what a floor is for.
         #expect(
-            try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: "0.3.14-wave6.83b8174")
+            try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: "0.3.14-wave.6.83b8174")
                 == false
         )
 
@@ -168,7 +168,7 @@ struct EndpointUpdateStagerTests {
         // version: a bare ceiling at the shipped version admits its prereleases,
         // one version below rejects them. (The terminal-outcome read is exempt --
         // `stagedForTerminalOutcome()` skips target matching by design.)
-        let shipped = "0.3.17-wave8.e764f85"
+        let shipped = "0.3.17-wave.8.e764f85"
         #expect(try admits(minimum: "0.3.15-0", maximum: "0.3.17", agentVersion: shipped))
         #expect(try admits(minimum: "0.3.15-0", maximum: "0.3.16", agentVersion: shipped) == false)
     }
@@ -301,6 +301,54 @@ struct EndpointUpdateStagerTests {
             try gate.decide(
                 manifest: fixture.manifest,
                 installedReleaseVersion: "0.3.15"
+            )
+        }
+    }
+
+    @Test("root-side forward gate orders multi-digit waves numerically under the wave.N shape")
+    func forwardGateOrdersMultiDigitWaves() throws {
+        var fixture = try stagingFixture()
+        fixture.manifest.rollbackFloor = 1
+        let gate = EndpointUpdateForwardApplyGate(floorStore: InMemoryEndpointUpdateRollbackFloorStore())
+
+        func decide(shipping: String, installed: String) throws -> EndpointUpdateForwardApplyDecision {
+            var manifest = fixture.manifest
+            manifest.releaseVersion = shipping
+            return try gate.decide(manifest: manifest, installedReleaseVersion: installed)
+        }
+
+        #expect(try decide(shipping: "0.3.55-wave.10.1abcdef", installed: "0.3.55-wave.9.fffffff") == .apply)
+        #expect(try decide(shipping: "0.3.55-wave.102.0000000", installed: "0.3.55-wave.91.fffffff") == .apply)
+        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
+            try decide(shipping: "0.3.55-wave.9.fffffff", installed: "0.3.55-wave.10.1abcdef")
+        }
+        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
+            try decide(shipping: "0.3.55-wave.91.fffffff", installed: "0.3.55-wave.102.0000000")
+        }
+        #expect(try decide(shipping: "0.3.55-wave.102.0000000", installed: "0.3.55-wave.102.0000000") == .alreadyInstalled)
+    }
+
+    @Test("the first wave.N release is forward of an endpoint on the old waveN shape, which still parses")
+    func forwardGateParsesTheOldTextualWaveShape() throws {
+        var fixture = try stagingFixture()
+        fixture.manifest.rollbackFloor = 1
+        let gate = EndpointUpdateForwardApplyGate(floorStore: InMemoryEndpointUpdateRollbackFloorStore())
+
+        // The new shape is no longer produced, but an endpoint still running a
+        // waveN build must be able to take the first wave.N release, which raises Z.
+        fixture.manifest.releaseVersion = "0.3.55-wave.1.abcdef0"
+        #expect(try gate.decide(
+            manifest: fixture.manifest,
+            installedReleaseVersion: "0.3.54-wave99.3a98e67"
+        ) == .apply)
+
+        // The old textual identifiers are still parsed, not refused as invalid,
+        // and still compare as text: this is the ordering the new shape fixes.
+        fixture.manifest.releaseVersion = "0.3.51-wave102.7d3ccf8"
+        #expect(throws: EndpointUpdateForwardApplyGateError.notForward) {
+            try gate.decide(
+                manifest: fixture.manifest,
+                installedReleaseVersion: "0.3.51-wave91.2af7b88"
             )
         }
     }

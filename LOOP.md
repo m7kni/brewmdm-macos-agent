@@ -56,7 +56,7 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   maps only `install` and `uninstall`; nothing observes every brew invocation.
 - **The Linux-neutral Swift source boundary lives in agent-core**, not in this repository; see its
   `Scripts/linux-neutral-targets.txt`.
-- Agent versions are `X.Y.Z-waveN.<sha>` prereleases ordered by full semver precedence; the one
+- Agent versions are `X.Y.Z-wave.N.<sha>` prereleases ordered by full semver precedence; the one
   comparator is in `Sources/BrewMDMUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
   concluding a type is absent.
