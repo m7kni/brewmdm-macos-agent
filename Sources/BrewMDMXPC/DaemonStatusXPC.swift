@@ -416,10 +416,17 @@ public struct BrewMDMDaemonAdministratorContact: Equatable, Sendable {
 public struct BrewMDMDaemonStatusReply: Equatable, Sendable {
   public let requestIdentifier: UUID
   public let snapshot: BrewMDMDaemonStatusSnapshot
+  /// Present only when the request asked for it and the daemon could provide one.
+  public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
 
-  public init(requestIdentifier: UUID, snapshot: BrewMDMDaemonStatusSnapshot) {
+  public init(
+    requestIdentifier: UUID,
+    snapshot: BrewMDMDaemonStatusSnapshot,
+    diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil
+  ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
+    self.diagnosticsLog = diagnosticsLog
   }
 }
 
@@ -686,9 +693,13 @@ public enum BrewMDMDaemonSelfInstallReplyValidator {
 public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
   public static let supportsSecureCoding = true
   public let requestIdentifier: UUID
+  /// Asks the daemon to add its bounded, redacted log excerpt to the reply. Absent means no excerpt:
+  /// the periodic status poll never triggers a log read.
+  public let includeDiagnosticsLog: Bool
 
-  public init(requestIdentifier: UUID) {
+  public init(requestIdentifier: UUID, includeDiagnosticsLog: Bool = false) {
     self.requestIdentifier = requestIdentifier
+    self.includeDiagnosticsLog = includeDiagnosticsLog
   }
 
   public required init?(coder: NSCoder) {
@@ -700,11 +711,26 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
     else {
       return nil
     }
+    // Encoded only when true, as a number; any other shape under the key refuses the request.
+    if coder.containsValue(forKey: "includeDiagnosticsLog") {
+      guard
+        let flag = coder.decodeObject(of: NSNumber.self, forKey: "includeDiagnosticsLog"),
+        flag == NSNumber(value: true)
+      else {
+        return nil
+      }
+      includeDiagnosticsLog = true
+    } else {
+      includeDiagnosticsLog = false
+    }
     requestIdentifier = identifier
   }
 
   public func encode(with coder: NSCoder) {
     coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
+    if includeDiagnosticsLog {
+      coder.encode(NSNumber(value: true), forKey: "includeDiagnosticsLog")
+    }
   }
 }
 
@@ -712,10 +738,16 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   public static let supportsSecureCoding = true
   public let requestIdentifier: UUID
   public let snapshot: BrewMDMDaemonStatusSnapshot
+  public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
 
-  public init(requestIdentifier: UUID, snapshot: BrewMDMDaemonStatusSnapshot) {
+  public init(
+    requestIdentifier: UUID,
+    snapshot: BrewMDMDaemonStatusSnapshot,
+    diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil
+  ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
+    self.diagnosticsLog = diagnosticsLog
   }
 
   public required init?(coder: NSCoder) {
@@ -882,8 +914,10 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       }
       decoded = snapshot
     }
+    guard let diagnosticsLog = Self.decodeDiagnosticsLog(coder) else { return nil }
     requestIdentifier = identifier
     snapshot = decoded
+    self.diagnosticsLog = diagnosticsLog.value
   }
 
   public func encode(with coder: NSCoder) {
@@ -924,6 +958,34 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       coder.encode(snapshot.expiresAt.map(NSNumber.init(value:)), forKey: "expiresAt")
       coder.encode(snapshot.locatorRotated, forKey: "locatorRotated")
     }
+    if let diagnosticsLog {
+      coder.encode(diagnosticsLog.level.rawValue as NSString, forKey: "diagnosticsLog.level")
+      coder.encode(diagnosticsLog.text as NSString, forKey: "diagnosticsLog.text")
+    }
+  }
+
+  /// Both keys or neither. A level without text, text without a level, an unknown level, text over the
+  /// byte bound and text the redaction would still change each refuse the whole reply.
+  private static func decodeDiagnosticsLog(
+    _ coder: NSCoder
+  ) -> DecodedDiagnosticsLog? {
+    let hasLevel = coder.containsValue(forKey: "diagnosticsLog.level")
+    let hasText = coder.containsValue(forKey: "diagnosticsLog.text")
+    guard hasLevel || hasText else { return DecodedDiagnosticsLog(value: nil) }
+    guard
+      hasLevel, hasText,
+      let rawLevel = coder.decodeObject(of: NSString.self, forKey: "diagnosticsLog.level") as String?,
+      let level = BrewMDMDaemonDiagnosticsLevel(rawValue: rawLevel),
+      let text = coder.decodeObject(of: NSString.self, forKey: "diagnosticsLog.text") as String?,
+      let excerpt = try? BrewMDMDaemonDiagnosticsLogExcerpt(level: level, text: text)
+    else {
+      return nil
+    }
+    return DecodedDiagnosticsLog(value: excerpt)
+  }
+
+  private struct DecodedDiagnosticsLog {
+    let value: BrewMDMDaemonDiagnosticsLogExcerpt?
   }
 
   private static func decodeCanonicalUInt64(_ number: NSNumber) -> UInt64? {
@@ -1093,7 +1155,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   public var reply: BrewMDMDaemonStatusReply {
     BrewMDMDaemonStatusReply(
       requestIdentifier: requestIdentifier,
-      snapshot: snapshot
+      snapshot: snapshot,
+      diagnosticsLog: diagnosticsLog
     )
   }
 }
@@ -1106,26 +1169,33 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let catalogueSubmitter: (any BrewMDMDaemonCatalogueSubmitting)?
   private let peer: BrewMDMTrustedPeerIdentity?
   private let permitsSelfInstall: Bool
+  private let diagnosticsLogProvider: (any BrewMDMDaemonDiagnosticsLogProviding)?
 
-  public init(provider: any BrewMDMDaemonStatusProviding) {
+  public init(
+    provider: any BrewMDMDaemonStatusProviding,
+    diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil
+  ) {
     self.provider = provider
     selfInstallSubmitter = nil
     catalogueSubmitter = nil
     peer = nil
     permitsSelfInstall = false
+    diagnosticsLogProvider = diagnosticsLog
   }
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
     selfInstallSubmitter: any BrewMDMDaemonSelfInstallSubmitting,
     peer: BrewMDMTrustedPeerIdentity,
-    permitsSelfInstall: Bool
+    permitsSelfInstall: Bool,
+    diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil
   ) {
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
     catalogueSubmitter = nil
     self.peer = peer
     self.permitsSelfInstall = permitsSelfInstall
+    diagnosticsLogProvider = diagnosticsLog
   }
 
   public init(
@@ -1133,24 +1203,43 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     selfInstallSubmitter: any BrewMDMDaemonSelfInstallSubmitting,
     catalogueSubmitter: any BrewMDMDaemonCatalogueSubmitting,
     peer: BrewMDMTrustedPeerIdentity,
-    permitsSelfInstall: Bool
+    permitsSelfInstall: Bool,
+    diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil
   ) {
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
     self.catalogueSubmitter = catalogueSubmitter
     self.peer = peer
     self.permitsSelfInstall = permitsSelfInstall
+    diagnosticsLogProvider = diagnosticsLog
   }
 
   public func status(
     _ request: BrewMDMDaemonStatusXPCRequest,
     reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void
   ) {
-    reply(
-      BrewMDMDaemonStatusXPCReply(
-        requestIdentifier: request.requestIdentifier,
-        snapshot: provider.daemonStatus()
-      ))
+    let requestIdentifier = request.requestIdentifier
+    let snapshot = provider.daemonStatus()
+    // The log read blocks for up to its time bound, so it is only run when the request asked for it,
+    // and off the XPC delivery thread. Any status client the listener admitted may ask: the excerpt is
+    // read-only, redacted and bounded, and carries no authority.
+    guard request.includeDiagnosticsLog, let diagnosticsLogProvider else {
+      reply(
+        BrewMDMDaemonStatusXPCReply(
+          requestIdentifier: requestIdentifier,
+          snapshot: snapshot
+        ))
+      return
+    }
+    let replySink = BrewMDMDaemonStatusReplySink(reply)
+    DispatchQueue.global(qos: .utility).async {
+      replySink.send(
+        BrewMDMDaemonStatusXPCReply(
+          requestIdentifier: requestIdentifier,
+          snapshot: snapshot,
+          diagnosticsLog: diagnosticsLogProvider.diagnosticsLog()
+        ))
+    }
   }
 
   public func selfInstall(
@@ -1298,6 +1387,18 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
       uid: UInt64(peer.effectiveUserIdentifier),
       auditSessionID: Int64(peer.auditSessionIdentifier)
     )
+  }
+}
+
+private final class BrewMDMDaemonStatusReplySink: @unchecked Sendable {
+  private let reply: (BrewMDMDaemonStatusXPCReply) -> Void
+
+  init(_ reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void) {
+    self.reply = reply
+  }
+
+  func send(_ value: BrewMDMDaemonStatusXPCReply) {
+    reply(value)
   }
 }
 

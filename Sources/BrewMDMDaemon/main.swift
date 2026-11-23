@@ -270,6 +270,7 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
   clientIdentity: statusConfiguration.policyRefreshConfiguration.clientIdentity,
   performer: policyRefreshPerformer
 )
+let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,
@@ -280,7 +281,8 @@ let statusListener = BrewMDMDaemonStatusListener(
       selfInstallSubmitter: catalogueSubmitter,
       catalogueSubmitter: catalogueSubmitter,
       peer: peer,
-      permitsSelfInstall: permitsMutation
+      permitsSelfInstall: permitsMutation,
+      diagnosticsLog: diagnosticsLogReader
     )
   }
 )
