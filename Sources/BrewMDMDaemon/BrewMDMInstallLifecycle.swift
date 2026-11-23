@@ -119,7 +119,8 @@ package enum BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
 
 /// One fixed, disposable authority directory for the native `brew --version`
 /// collision probe. The package-owned parent is root:wheel 0755. Every probe
-/// creates the root:wheel 0700 leaf from absence, proves the opened descriptor
+/// creates the 0700 leaf from absence (owned by the account the probe child
+/// runs as, so that child can reach it; root only lists and removes it), proves the opened descriptor
 /// is still the linked pathname, requires it to be empty before and after the
 /// child, and removes it durably. Unexpected residue is retained and makes all
 /// later probes unavailable rather than being traversed or silently reused.
@@ -130,13 +131,15 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
     private let parent: URL
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let leafIdentity: @Sendable () throws -> (owner: uid_t, group: gid_t)
     private let beforeIdentityReadback: @Sendable () throws -> Void
 
     package convenience init() {
         self.init(
             parent: URL(fileURLWithPath: Self.productionParentPath, isDirectory: true),
             expectedOwnerID: 0,
-            expectedGroupID: 0
+            expectedGroupID: 0,
+            leafIdentity: { try DarwinBrewCommandPathShimProbe.serviceAccountIdentity() }
         )
     }
 
@@ -144,17 +147,21 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
         parent: URL,
         expectedOwnerID: uid_t,
         expectedGroupID: gid_t,
+        leafIdentity: (@Sendable () throws -> (owner: uid_t, group: gid_t))? = nil,
         beforeIdentityReadback: @escaping @Sendable () throws -> Void = {}
     ) {
         self.parent = parent
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        self.leafIdentity = leafIdentity ?? { (expectedOwnerID, expectedGroupID) }
         self.beforeIdentityReadback = beforeIdentityReadback
     }
 
     package func withInitiallyEmptyHome<Result>(
         _ body: (String) throws -> Result
     ) throws -> Result {
+        // Resolved before anything is created: an unavailable account leaves no leaf.
+        let leaf = try leafIdentity()
         let parentDescriptor = open(
             parent.path,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
@@ -189,19 +196,20 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
         defer { _ = Darwin.close(directory) }
 
         var opened = stat()
-        guard fchown(directory, expectedOwnerID, expectedGroupID) == 0,
+        guard fchown(directory, leaf.owner, leaf.group) == 0,
               fchmod(directory, 0o700) == 0,
               fstat(directory, &opened) == 0,
               (opened.st_mode & S_IFMT) == S_IFDIR,
-              opened.st_uid == expectedOwnerID,
-              opened.st_gid == expectedGroupID,
+              opened.st_uid == leaf.owner,
+              opened.st_gid == leaf.group,
               (opened.st_mode & 0o7777) == 0o700
         else { throw BrewCommandPathShimProbeHomeError.metadata }
 
         try beforeIdentityReadback()
         try requireLinkedIdentity(
             parentDescriptor: parentDescriptor,
-            opened: opened
+            opened: opened,
+            leaf: leaf
         )
         guard try isEmpty(directory) else {
             throw BrewCommandPathShimProbeHomeError.residue
@@ -220,7 +228,8 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
         }
         try requireLinkedIdentity(
             parentDescriptor: parentDescriptor,
-            opened: opened
+            opened: opened,
+            leaf: leaf
         )
         guard unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) == 0,
               fsync(parentDescriptor) == 0
@@ -238,7 +247,8 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
 
     private func requireLinkedIdentity(
         parentDescriptor: Int32,
-        opened: stat
+        opened: stat,
+        leaf: (owner: uid_t, group: gid_t)
     ) throws {
         var linked = stat()
         guard fstatat(
@@ -250,8 +260,8 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
               linked.st_dev == opened.st_dev,
               linked.st_ino == opened.st_ino,
               (linked.st_mode & S_IFMT) == S_IFDIR,
-              linked.st_uid == expectedOwnerID,
-              linked.st_gid == expectedGroupID,
+              linked.st_uid == leaf.owner,
+              linked.st_gid == leaf.group,
               (linked.st_mode & 0o7777) == 0o700
         else { throw BrewCommandPathShimProbeHomeError.identity }
     }
@@ -382,11 +392,34 @@ package final class DarwinBrewCommandPathShimProbe:
         getpwnam(probeAccountName) != nil && getgrnam(probeAccountName) != nil
     }
 
+    /// The service account's user and group ids; the probe home leaf is owned
+    /// by them so the dropped child can reach it.
+    package static func serviceAccountIdentity() throws -> (owner: uid_t, group: gid_t) {
+        guard let user = getpwnam(probeAccountName), let group = getgrnam(probeAccountName) else {
+            throw BrewCommandPathShimProbeError.serviceAccountUnavailable
+        }
+        return (user.pointee.pw_uid, group.pointee.gr_gid)
+    }
+
+    package static let envPath = "/usr/bin/env"
+
+    /// The command `sudo` runs after it drops privilege. `sudo` resets `HOME`
+    /// to the target user's home whatever environment it is given, so the
+    /// isolated environment is applied by `env -i` after the drop: the native
+    /// `brew` receives only the disposable `HOME`.
+    package static func nativeVersionChildArguments(
+        home: String,
+        nativeBrewPath: String = BrewCommandPathShimAssets.nativeBrewPath
+    ) -> [String] {
+        [envPath, "-i", "HOME=\(home)", nativeBrewPath, "--version"]
+    }
+
     /// The prefix is service-account owned after ownership migration, so no
     /// root process may execute code from it. `sudo` drops to the service
-    /// user and group before the native `brew` starts; `env_reset` applies
-    /// (no `-E`) and the prompt is disabled. The working directory is `/`
-    /// because the root-owned probe home is not traversable by that account.
+    /// user and group before the native `brew` starts, with the prompt
+    /// disabled; the isolated environment is applied after the drop (see
+    /// `nativeVersionChildArguments`). The probe home leaf is owned by the
+    /// service account, so the child can reach it. The working directory is `/`.
     package static func fixedNativeVersionProcess(
         home: String,
         serviceAccountExists: ServiceAccountLookup = { DarwinBrewCommandPathShimProbe.serviceAccountExists() }
@@ -398,9 +431,8 @@ package final class DarwinBrewCommandPathShimProbe:
         process.executableURL = URL(fileURLWithPath: sudoPath)
         process.arguments = [
             "-n", "-u", probeAccountName, "-g", probeAccountName, "--",
-            BrewCommandPathShimAssets.nativeBrewPath, "--version",
-        ]
-        process.environment = ["HOME": home]
+        ] + nativeVersionChildArguments(home: home)
+        process.environment = [:]
         process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
