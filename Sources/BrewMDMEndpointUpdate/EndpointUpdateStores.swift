@@ -73,17 +73,30 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    /// True for the root reader: it never creates, re-owns or re-modes anything in
+    /// the service home, so an absent lock means an empty slot.
+    private let readsExistingLockOnly: Bool
+
+    /// The lock does not exist and this store is not allowed to create it.
+    private struct LockAbsent: Error {}
 
     package init() {
         directory = "/private/var/db/brewmdm"
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        readsExistingLockOnly = false
     }
 
-    package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
+    package init(
+        testDirectory: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        readsExistingLockOnly: Bool = false
+    ) {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        self.readsExistingLockOnly = readsExistingLockOnly
     }
 
     package func replace(_ staged: EndpointUpdateStagedPackage) throws {
@@ -116,6 +129,14 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
     }
 
     package func read() throws -> EndpointUpdateStagedPackage? {
+        do {
+            return try readLocked()
+        } catch is LockAbsent {
+            return nil
+        }
+    }
+
+    private func readLocked() throws -> EndpointUpdateStagedPackage? {
         try withExclusiveDirectoryLock { directoryDescriptor in
             guard let recordData = try readFile(
                 directoryDescriptor: directoryDescriptor,
@@ -170,16 +191,44 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
         else {
             throw EndpointUpdateStoreError.persistence
         }
-        let lockDescriptor = openat(
-            directoryDescriptor,
-            Self.lockName,
-            O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-            S_IRUSR | S_IWUSR
-        )
+        var createdLock = false
+        var lockDescriptor: Int32 = -1
+        if !readsExistingLockOnly {
+            lockDescriptor = openat(
+                directoryDescriptor,
+                Self.lockName,
+                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                S_IRUSR | S_IWUSR
+            )
+            createdLock = lockDescriptor >= 0
+        }
+        if lockDescriptor < 0, readsExistingLockOnly || errno == EEXIST {
+            lockDescriptor = openat(
+                directoryDescriptor,
+                Self.lockName,
+                O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            )
+            if lockDescriptor < 0, readsExistingLockOnly, errno == ENOENT {
+                throw LockAbsent()
+            }
+        }
         guard lockDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
         defer { _ = close(lockDescriptor) }
-        guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
-              fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
+        // Only a lock created by this call is re-owned; a pre-existing inode is
+        // checked and never changed.
+        guard !createdLock
+                || (fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0
+                    && fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0)
+        else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        var lockStatus = stat()
+        guard fstat(lockDescriptor, &lockStatus) == 0,
+              (lockStatus.st_mode & S_IFMT) == S_IFREG,
+              lockStatus.st_uid == expectedOwnerID,
+              lockStatus.st_gid == expectedGroupID,
+              (lockStatus.st_mode & 0o7777) == (S_IRUSR | S_IWUSR),
+              lockStatus.st_nlink == 1,
               flock(lockDescriptor, LOCK_EX) == 0
         else {
             throw EndpointUpdateStoreError.persistence
@@ -300,7 +349,8 @@ package final class DarwinEndpointUpdateRootStagedPackageReader:
         store = DarwinEndpointUpdateStore(
             testDirectory: "/private/var/db/brewmdm",
             expectedOwnerID: userID,
-            expectedGroupID: primaryGroupID
+            expectedGroupID: primaryGroupID,
+            readsExistingLockOnly: true
         )
     }
 
@@ -308,7 +358,8 @@ package final class DarwinEndpointUpdateRootStagedPackageReader:
         store = DarwinEndpointUpdateStore(
             testDirectory: testDirectory,
             expectedOwnerID: expectedOwnerID,
-            expectedGroupID: expectedGroupID
+            expectedGroupID: expectedGroupID,
+            readsExistingLockOnly: true
         )
     }
 

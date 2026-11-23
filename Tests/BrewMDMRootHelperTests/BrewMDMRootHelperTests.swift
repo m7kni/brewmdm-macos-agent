@@ -766,6 +766,44 @@ struct BrewMDMPreauthorisedPrepareSigningTests {
         }
     }
 
+    @Test("a pre-existing unsafe lock is refused without being repaired")
+    func prepareBindingRefusesUnsafeExistingLock() throws {
+        let fixture = try PrepareBindingDirectoryFixture()
+        let lock = fixture.directory.appending(path: ".preauthorised-prepare-binding.v1.lock")
+        #expect(FileManager.default.createFile(atPath: lock.path, contents: Data()))
+        #expect(chmod(lock.path, 0o644) == 0)
+
+        #expect(throws: BrewMDMPreauthorisedPrepareBindingError.persistence) {
+            try makeSigner(custody: DeviceIdentitySigningCustodyFixture(), fixture: fixture)
+                .sign(prepareRequest(requestNonceByte: 0x21))
+        }
+
+        var status = stat()
+        #expect(lstat(lock.path, &status) == 0)
+        #expect((status.st_mode & 0o7777) == 0o644)
+    }
+
+    @Test("a hard-linked lock is refused without changing the linked inode")
+    func prepareBindingRefusesHardLinkedLock() throws {
+        let fixture = try PrepareBindingDirectoryFixture()
+        let retained = fixture.directory.appending(path: "retained-file")
+        let lock = fixture.directory.appending(path: ".preauthorised-prepare-binding.v1.lock")
+        #expect(FileManager.default.createFile(atPath: retained.path, contents: Data("retained".utf8)))
+        #expect(chmod(retained.path, 0o644) == 0)
+        #expect(link(retained.path, lock.path) == 0)
+
+        #expect(throws: BrewMDMPreauthorisedPrepareBindingError.persistence) {
+            try makeSigner(custody: DeviceIdentitySigningCustodyFixture(), fixture: fixture)
+                .sign(prepareRequest(requestNonceByte: 0x21))
+        }
+
+        var status = stat()
+        #expect(lstat(retained.path, &status) == 0)
+        #expect(status.st_nlink == 2)
+        #expect((status.st_mode & 0o7777) == 0o644)
+        #expect(try Data(contentsOf: retained) == Data("retained".utf8))
+    }
+
     private func makeSigner(
         custody: DeviceIdentitySigningCustodyFixture,
         fixture: PrepareBindingDirectoryFixture

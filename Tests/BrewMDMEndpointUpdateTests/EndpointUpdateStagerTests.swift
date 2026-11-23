@@ -404,6 +404,78 @@ struct EndpointUpdateStagerTests {
         }
     }
 
+    @Test("root reader refuses a hard-linked lock and leaves the linked inode untouched")
+    func rootReaderLeavesHardLinkedLockUntouched() throws {
+        let directory = try TestDirectory()
+        let retained = directory.path + "/retained"
+        let lock = directory.path + "/.endpoint-update-stage-v1.lock"
+        let bytes = Data("retained-bytes".utf8)
+        #expect(FileManager.default.createFile(
+            atPath: retained,
+            contents: bytes,
+            attributes: [.posixPermissions: 0o644]
+        ))
+        #expect(chmod(retained, 0o644) == 0)
+        #expect(link(retained, lock) == 0)
+
+        let reader = DarwinEndpointUpdateRootStagedPackageReader(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try reader.read()
+        }
+
+        var status = stat()
+        #expect(stat(retained, &status) == 0)
+        #expect(status.st_uid == geteuid())
+        #expect(status.st_mode & 0o7777 == 0o644)
+        #expect(status.st_nlink == 2)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: retained)) == bytes)
+    }
+
+    @Test("root reader reads an absent lock as an empty slot and never creates it")
+    func rootReaderNeverCreatesLock() throws {
+        let directory = try TestDirectory()
+        let reader = DarwinEndpointUpdateRootStagedPackageReader(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        #expect(try reader.read() == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @Test("daemon writer refuses a pre-existing unsafe lock without repairing it")
+    func writerDoesNotRepairExistingLock() throws {
+        let fixture = try stagingFixture()
+        let directory = try TestDirectory()
+        let lock = directory.path + "/.endpoint-update-stage-v1.lock"
+        #expect(FileManager.default.createFile(
+            atPath: lock,
+            contents: nil,
+            attributes: [.posixPermissions: 0o644]
+        ))
+        #expect(chmod(lock, 0o644) == 0)
+
+        let writer = DarwinEndpointUpdateStore(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) {
+            try writer.replace(EndpointUpdateStagedPackage(
+                manifest: fixture.manifest,
+                packageData: fixture.packageData
+            ))
+        }
+
+        var status = stat()
+        #expect(stat(lock, &status) == 0)
+        #expect(status.st_mode & 0o7777 == 0o644)
+    }
+
     @Test("terminal staged read re-verifies an incompatible post-upgrade manifest without target matching")
     func terminalStagedReadSkipsTargetMatching() throws {
         let fixture = try stagingFixture()

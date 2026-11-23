@@ -1,5 +1,6 @@
 import Testing
 import Darwin
+import Foundation
 @testable import BrewMDMHomebrewOwnership
 
 @Suite("Homebrew ownership migration")
@@ -245,4 +246,99 @@ private final class OwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @u
 private enum FixtureError: Error {
     case apply
     case exhausted
+}
+
+@Suite("Homebrew ownership migration file safety")
+struct HomebrewOwnershipFileSafetyTests {
+    @Test("a hard-linked regular file fails preflight and is left unchanged")
+    func migrationRefusesHardLinkedRegularFile() throws {
+        let fixture = try OwnershipPrefixFixture()
+        try fixture.link(fixture.leaf, to: fixture.outsideAlias)
+
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            try fixture.system().inspectBoundHomebrewOwnership()
+        }
+        try fixture.expectLeaf(mode: 0o644, links: 2)
+    }
+
+    @Test("a file hard-linked after inspection is refused at apply and left unchanged")
+    func applyRefusesFileLinkedAfterInspection() throws {
+        let fixture = try OwnershipPrefixFixture()
+        let system = fixture.system()
+        let inspection = try system.inspectBoundHomebrewOwnership()
+        try fixture.link(fixture.leaf, to: fixture.outsideAlias)
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        try fixture.expectLeaf(mode: 0o644, links: 2)
+    }
+
+    @Test("set-id bits are cleared before a file is re-owned")
+    func migrationClearsSetIDBitsBeforeChown() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        let system = fixture.system()
+        let inspection = try system.inspectBoundHomebrewOwnership()
+
+        try system.applyBrewMDMHomebrewOwnership(
+            from: inspection.snapshot,
+            expectedPrefixIdentity: inspection.prefixIdentity
+        )
+
+        try fixture.expectLeaf(mode: 0o755, links: 1)
+    }
+}
+
+private final class OwnershipPrefixFixture: @unchecked Sendable {
+    let prefix: URL
+    let leaf: URL
+    let outsideAlias: URL
+    private let outside: URL
+
+    init() throws {
+        let base = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let unique = UUID().uuidString
+        prefix = base.appending(path: "brewmdm-ownership-safety-\(unique)", directoryHint: .isDirectory)
+        outside = base.appending(path: "brewmdm-ownership-outside-\(unique)", directoryHint: .isDirectory)
+        leaf = prefix.appending(path: "regular-leaf")
+        outsideAlias = outside.appending(path: "alias")
+        try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        guard FileManager.default.createFile(atPath: leaf.path, contents: Data("regular".utf8)),
+              chmod(leaf.path, 0o644) == 0
+        else { throw POSIXError(.EIO) }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: prefix)
+        try? FileManager.default.removeItem(at: outside)
+    }
+
+    func system() -> DarwinHomebrewOwnershipMigrationSystem {
+        DarwinHomebrewOwnershipMigrationSystem(
+            testPrefixPath: prefix.path,
+            testUserID: geteuid(),
+            testGroupID: getegid(),
+            afterRegularFileValidation: { _ in }
+        )
+    }
+
+    func link(_ existing: URL, to alias: URL) throws {
+        guard Darwin.link(existing.path, alias.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    func expectLeaf(mode: mode_t, links: nlink_t) throws {
+        var status = stat()
+        #expect(lstat(leaf.path, &status) == 0)
+        #expect(status.st_mode & 0o7777 == mode)
+        #expect(status.st_nlink == links)
+        #expect(status.st_uid == geteuid())
+        #expect(try Data(contentsOf: leaf) == Data("regular".utf8))
+    }
 }
