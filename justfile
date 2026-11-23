@@ -27,12 +27,18 @@ fmt:
     just --fmt
     @echo 'no Swift formatter is configured; SwiftLint runs lint-only against a baseline'
 
-# verify justfile formatting and reject whitespace errors in the working tree
+# verify justfile formatting and reject whitespace errors (a pull request is compared with its base branch)
 [group('check')]
 [no-exit-message]
+[script('bash')]
 fmt-check:
+    set -euo pipefail
     just --fmt --check
-    git diff --check
+    if [ -n "${GITHUB_BASE_REF:-}" ]; then
+        git diff --check "origin/$GITHUB_BASE_REF...HEAD"
+    else
+        git diff --check
+    fi
 
 # enforce the SwiftLint whole-tree violation baseline
 [group('check')]
@@ -140,11 +146,6 @@ check: fmt-check lint lint-workflows policy policy-macos installer-check uninsta
 # the fast pre-push tier: the portable legs of the gate, with no Swift build and no macOS tool
 [group('check')]
 check-fast: fmt-check lint-workflows policy uninstall-check
-
-# compile the Linux-neutral target set (needs a Linux Swift toolchain)
-[group('build')]
-build-linux-neutral:
-    Scripts/build-linux-neutral.sh
 
 # remove the SwiftPM build directory, reproduced by `just build`
 [group('build')]

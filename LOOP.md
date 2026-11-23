@@ -54,9 +54,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   mutation path and never the root helper. The companion is read-only with no new mach service.
 - **There is no general brew wrapper.** `HomebrewContainmentInvocationGate` is a lease and mutex that
   maps only `install` and `uninstall`; nothing observes every brew invocation.
-- **`Scripts/linux-neutral-targets.txt` is the one explicit Linux compile boundary.** `BrewMDMApp`,
-  `BrewMDMXPC` and `BrewMDMRootHelper` are deliberately excluded; adding a module is a deliberate
-  decision.
+- **The Linux-neutral Swift source boundary lives in agent-core**, not in this repository; see its
+  `Scripts/linux-neutral-targets.txt`.
 - Agent versions are `X.Y.Z-waveN.<sha>` prereleases ordered by full semver precedence; the one
   comparator is in `Sources/BrewMDMUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
