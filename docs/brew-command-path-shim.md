@@ -166,8 +166,11 @@ received a control-plane outcome, the frozen default is enabled. This setting
 does not affect telemetry for commands BrewMDM itself executes.
 
 Before activating the paths file, the root install lifecycle runs the fixed
-native `/opt/homebrew/bin/brew --version` compatibility probe with no
-caller-controlled executable, arguments, environment, or output destination.
+native `/opt/homebrew/bin/brew --version` compatibility probe as the `brewmdm`
+user and group through `/usr/bin/sudo -n -u brewmdm -g brewmdm --`, never as
+root, because the Homebrew prefix is service-account owned after migration. The
+probe has no caller-controlled executable, arguments, environment, or output
+destination, and reports unavailable when the `brewmdm` account does not exist.
 It applies the existing external-manager detector; no second detector or new
 product-name literal is introduced. If the already-detected external manager
 is present, the lifecycle removes any existing PATH activation before doing

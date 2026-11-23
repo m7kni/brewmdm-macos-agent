@@ -101,6 +101,12 @@ package protocol BrewCommandPathShimProbe: Sendable {
     func collision() throws -> BrewCommandPathShimCollision
 }
 
+package enum BrewCommandPathShimProbeError: Error, Equatable, Sendable {
+    /// The `brewmdm` user or group does not exist, so the native `brew` cannot
+    /// be run without privilege drop. The probe never falls back to root.
+    case serviceAccountUnavailable
+}
+
 package enum BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
     case parentMetadata
     case alreadyExists
@@ -295,6 +301,10 @@ package final class DarwinBrewCommandPathShimProbe:
     package typealias ObserverVerifier = @Sendable (URL, BrewMDMCodeSigningIdentity) -> Bool
     package typealias VersionOutput = @Sendable () throws -> Data
     package typealias ExternalManagerDetector = @Sendable (Data) throws -> Bool
+    package typealias ServiceAccountLookup = @Sendable () -> Bool
+
+    package static let sudoPath = "/usr/bin/sudo"
+    package static let probeAccountName = "brewmdm"
 
     private static let versionOutputLimit = 64 * 1024
     private static let versionProbeTimeout = DispatchTimeInterval.seconds(15)
@@ -366,23 +376,47 @@ package final class DarwinBrewCommandPathShimProbe:
         return SecStaticCodeCheckValidity(staticCode, SecCSFlags(), requirement) == errSecSuccess
     }
 
-    package static func fixedNativeVersionProcess(home: String) -> Process {
+    /// True only when both the user and the group exist. A missing account
+    /// makes the probe unavailable; it never runs the prefix as root instead.
+    package static func serviceAccountExists() -> Bool {
+        getpwnam(probeAccountName) != nil && getgrnam(probeAccountName) != nil
+    }
+
+    /// The prefix is service-account owned after ownership migration, so no
+    /// root process may execute code from it. `sudo` drops to the service
+    /// user and group before the native `brew` starts; `env_reset` applies
+    /// (no `-E`) and the prompt is disabled. The working directory is `/`
+    /// because the root-owned probe home is not traversable by that account.
+    package static func fixedNativeVersionProcess(
+        home: String,
+        serviceAccountExists: ServiceAccountLookup = { Self.serviceAccountExists() }
+    ) throws -> Process {
+        guard serviceAccountExists() else {
+            throw BrewCommandPathShimProbeError.serviceAccountUnavailable
+        }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: BrewCommandPathShimAssets.nativeBrewPath)
-        process.arguments = ["--version"]
+        process.executableURL = URL(fileURLWithPath: sudoPath)
+        process.arguments = [
+            "-n", "-u", probeAccountName, "-g", probeAccountName, "--",
+            BrewCommandPathShimAssets.nativeBrewPath, "--version",
+        ]
         process.environment = ["HOME": home]
-        process.currentDirectoryURL = URL(fileURLWithPath: home, isDirectory: true)
+        process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         return process
     }
 
     package static func fixedNativeVersionOutput(
-        home: DarwinBrewCommandPathShimProbeHome = DarwinBrewCommandPathShimProbeHome()
+        home: DarwinBrewCommandPathShimProbeHome = DarwinBrewCommandPathShimProbeHome(),
+        serviceAccountExists: ServiceAccountLookup = { Self.serviceAccountExists() }
     ) throws -> Data {
         try home.withInitiallyEmptyHome { authorityPath in
             try boundedOutput(
-                from: fixedNativeVersionProcess(home: authorityPath),
+                from: fixedNativeVersionProcess(
+                    home: authorityPath,
+                    serviceAccountExists: serviceAccountExists
+                ),
                 maximumBytes: versionOutputLimit,
                 timeout: versionProbeTimeout
             )
