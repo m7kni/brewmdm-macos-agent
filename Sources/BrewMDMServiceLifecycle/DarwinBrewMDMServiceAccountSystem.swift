@@ -140,32 +140,51 @@ package enum BrewMDMServiceHomeDirectory {
         intendedUserID: uid_t,
         intendedGroupID: gid_t,
         createdIdentity: inout BrewMDMServiceHomeDirectoryCreationIdentity?,
+        callerUserID: uid_t = geteuid(),
+        callerGroupID: gid_t = getegid(),
         changeOwner: (Int32, uid_t, gid_t) -> Int32 = { fchown($0, $1, $2) }
     ) throws {
         guard createdIdentity == nil else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
         var existingStatus = stat()
+        var createdStatus = stat()
+        var adoptingInterruptedCreation = false
         if name.withCString({
             fstatat(parentDescriptor, $0, &existingStatus, AT_SYMLINK_NOFOLLOW)
         }) == 0 {
-            throw BrewMDMServiceAccountLifecycleError.conflictingAccount
-        }
-        guard errno == ENOENT,
-              name.withCString({ mkdirat(parentDescriptor, $0, S_IRWXU) }) == 0
-        else {
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
-        }
+            // A creator that died between mkdirat and the ownership change
+            // leaves an empty private directory owned by the creating
+            // identity. That one shape is adopted; any other entry is
+            // somebody else's custody and stays refused.
+            guard isAdoptableInterruptedCreation(
+                parentDescriptor: parentDescriptor,
+                status: existingStatus,
+                callerUserID: callerUserID,
+                callerGroupID: callerGroupID,
+                intendedUserID: intendedUserID,
+                intendedGroupID: intendedGroupID
+            ) else {
+                throw BrewMDMServiceAccountLifecycleError.conflictingAccount
+            }
+            createdStatus = existingStatus
+            adoptingInterruptedCreation = true
+        } else {
+            guard errno == ENOENT,
+                  name.withCString({ mkdirat(parentDescriptor, $0, S_IRWXU) }) == 0
+            else {
+                throw BrewMDMServiceAccountLifecycleError.creationFailed
+            }
 
-        var createdStatus = stat()
-        guard name.withCString({
-            fstatat(parentDescriptor, $0, &createdStatus, AT_SYMLINK_NOFOLLOW)
-        }) == 0,
-            (createdStatus.st_mode & S_IFMT) == S_IFDIR,
-            (createdStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
-        else {
-            _ = name.withCString { unlinkat(parentDescriptor, $0, AT_REMOVEDIR) }
-            throw BrewMDMServiceAccountLifecycleError.creationFailed
+            guard name.withCString({
+                fstatat(parentDescriptor, $0, &createdStatus, AT_SYMLINK_NOFOLLOW)
+            }) == 0,
+                (createdStatus.st_mode & S_IFMT) == S_IFDIR,
+                (createdStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
+            else {
+                _ = name.withCString { unlinkat(parentDescriptor, $0, AT_REMOVEDIR) }
+                throw BrewMDMServiceAccountLifecycleError.creationFailed
+            }
         }
         let identity = BrewMDMServiceHomeDirectoryCreationIdentity(
             deviceID: createdStatus.st_dev,
@@ -192,6 +211,7 @@ package enum BrewMDMServiceHomeDirectory {
               stableIdentity(openedStatus) == (identity.deviceID, identity.inode),
               openedStatus.st_uid == identity.initialUserID,
               openedStatus.st_gid == identity.initialGroupID,
+              !adoptingInterruptedCreation || isEmptyDirectory(descriptor),
               changeOwner(descriptor, intendedUserID, intendedGroupID) == 0,
               fstat(descriptor, &openedStatus) == 0,
               stableIdentity(openedStatus) == (identity.deviceID, identity.inode),
@@ -202,6 +222,48 @@ package enum BrewMDMServiceHomeDirectory {
         else {
             throw BrewMDMServiceAccountLifecycleError.creationFailed
         }
+    }
+
+    /// True only for the directory an interrupted `create` leaves behind: a
+    /// no-follow directory at the fixed name, exactly mode 0700, empty, and
+    /// still owned by the creating identity (or already by the intended one).
+    /// `mkdirat` gives the new directory the creator's user and, on Darwin,
+    /// the parent's group, so both are accepted as the initial group.
+    private static func isAdoptableInterruptedCreation(
+        parentDescriptor: Int32,
+        status: stat,
+        callerUserID: uid_t,
+        callerGroupID: gid_t,
+        intendedUserID: uid_t,
+        intendedGroupID: gid_t
+    ) -> Bool {
+        var parentStatus = stat()
+        let descriptor = openat(
+            parentDescriptor,
+            name,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else { return false }
+        defer { _ = close(descriptor) }
+
+        var opened = stat()
+        guard fstat(parentDescriptor, &parentStatus) == 0,
+              fstat(descriptor, &opened) == 0,
+              stableIdentity(opened) == stableIdentity(status),
+              (opened.st_mode & S_IFMT) == S_IFDIR,
+              (opened.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU,
+              (opened.st_uid == callerUserID
+                  && [callerGroupID, parentStatus.st_gid].contains(opened.st_gid))
+                || (opened.st_uid == intendedUserID && opened.st_gid == intendedGroupID)
+        else { return false }
+        return isEmptyDirectory(descriptor)
+    }
+
+    private static func isEmptyDirectory(_ descriptor: Int32) -> Bool {
+        (try? directoryEntryNames(
+            descriptor,
+            budget: TraversalBudget(maximumEntries: 0)
+        ))?.isEmpty == true
     }
 
     package static func removeCreatedIfExact(
