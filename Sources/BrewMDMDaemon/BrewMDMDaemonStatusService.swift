@@ -170,11 +170,25 @@ package final class BrewMDMDaemonDiagnosticsLogReader: BrewMDMDaemonDiagnosticsL
     let text =
       output.map {
         BrewMDMDiagnosticsLogRedaction.redacted(
-          String(
-            decoding: $0.prefix(BrewMDMDaemonDiagnosticsLogLimits.maximumExcerptUTF8Bytes),
-            as: UTF8.self
+          Self.lossyUTF8String(
+            $0.prefix(BrewMDMDaemonDiagnosticsLogLimits.maximumExcerptUTF8Bytes)
           ))
       } ?? ""
     return try? BrewMDMDaemonDiagnosticsLogExcerpt(level: level, text: text)
+  }
+
+  /// Decodes log bytes as UTF-8, replacing each invalid sequence with U+FFFD, so a byte-bound cut
+  /// in a multi-byte character or a stray byte in the log never discards the whole excerpt.
+  private static func lossyUTF8String(_ bytes: some Sequence<UInt8>) -> String {
+    var scalars = String.UnicodeScalarView()
+    var iterator = bytes.makeIterator()
+    var decoder = UTF8()
+    while true {
+      switch decoder.decode(&iterator) {
+      case .scalarValue(let scalar): scalars.append(scalar)
+      case .error: scalars.append("\u{FFFD}")
+      case .emptyInput: return String(scalars)
+      }
+    }
   }
 }

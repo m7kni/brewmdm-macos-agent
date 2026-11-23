@@ -95,9 +95,7 @@ private final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
     }
 
     var logRequests: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return requests
+        lock.withLock { requests }
     }
 
     func status() async throws -> BrewMDMDaemonStatusSnapshot {
@@ -110,9 +108,7 @@ private final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
     }
 
     func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
-        lock.lock()
-        requests += 1
-        lock.unlock()
+        lock.withLock { requests += 1 }
         return try excerpt.get()
     }
 }
