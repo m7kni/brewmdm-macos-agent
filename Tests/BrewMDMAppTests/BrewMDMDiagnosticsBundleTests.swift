@@ -95,15 +95,11 @@ private final class DiagnosticsLogRequesterFixture: BrewMDMDaemonDiagnosticsLogR
   }
 
   var requests: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return count
+    lock.withLock { count }
   }
 
   func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
-    lock.lock()
-    count += 1
-    lock.unlock()
+    lock.withLock { count += 1 }
     return try result.get()
   }
 }
