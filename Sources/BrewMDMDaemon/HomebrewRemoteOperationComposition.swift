@@ -396,6 +396,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
     // The tap types stay for a later programme; `makeTapWorker` below remains
     // their assembly point but is deliberately not wired here. Tests share this
     // assembly point so they exercise the shipped worker, not a stand-in.
+    // Every collaborator stays explicit at this boundary so a test cannot omit one.
+    // swiftlint:disable:next function_parameter_count
     package static func makeWorker(
         client: HomebrewRemoteOperationClient,
         committer: HomebrewRemoteOperationJournalCommitter,
