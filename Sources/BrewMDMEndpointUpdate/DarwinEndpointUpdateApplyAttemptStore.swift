@@ -16,6 +16,13 @@ package protocol EndpointUpdateApplyAttemptStoring: Sendable {
         manifestID: String,
         maximumAttempts: Int
     ) throws -> EndpointUpdateApplyAttemptAcceptance
+
+    /// True when an attempt for this manifest was consumed and no installer
+    /// run has since exited cleanly.
+    func hasFailedAttempt(manifestID: String) throws -> Bool
+
+    /// Retires the manifest's attempt counter once its installer run exited cleanly.
+    func recordSuccess(manifestID: String) throws
 }
 
 package final class DarwinEndpointUpdateApplyAttemptStore:
@@ -58,6 +65,31 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
             record.attemptsByManifest[manifestID] = next
             try write(record, directoryDescriptor: directoryDescriptor)
             return .allowed(attempt: next)
+        }
+    }
+
+    package func hasFailedAttempt(manifestID: String) throws -> Bool {
+        try validate(manifestID: manifestID)
+        return try withExclusiveLock { directoryDescriptor in
+            try read(directoryDescriptor: directoryDescriptor)?.attemptsByManifest[manifestID] != nil
+        }
+    }
+
+    package func recordSuccess(manifestID: String) throws {
+        try validate(manifestID: manifestID)
+        try withExclusiveLock { directoryDescriptor in
+            guard var record = try read(directoryDescriptor: directoryDescriptor),
+                  record.attemptsByManifest.removeValue(forKey: manifestID) != nil
+            else { return }
+            if record.attemptsByManifest.isEmpty {
+                guard unlinkat(directoryDescriptor, Self.recordName, 0) == 0,
+                      fsync(directoryDescriptor) == 0
+                else {
+                    throw EndpointUpdateApplyAttemptStoreError.persistence
+                }
+            } else {
+                try write(record, directoryDescriptor: directoryDescriptor)
+            }
         }
     }
 

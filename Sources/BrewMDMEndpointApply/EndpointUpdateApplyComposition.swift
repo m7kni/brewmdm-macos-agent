@@ -134,30 +134,46 @@ package struct EndpointUpdateApplyComposition<
             } catch {
                 return try recordFailure(for: staged, stage: .apply, cause: .persistence)
             }
-            if installedReleaseVersion == staged.manifest.releaseVersion {
-                return .alreadyInstalled
+            let installedMatchesStaged = installedReleaseVersion == staged.manifest.releaseVersion
+            if installedMatchesStaged {
+                // The bundle version alone cannot prove a completed install: the
+                // installer replaces the payload before postinstall runs, so a
+                // failed postinstall leaves the new version on disk. A manifest
+                // with a consumed attempt that never recorded success is retried.
+                let failedInstallPending: Bool
+                do {
+                    failedInstallPending = try attempts.hasFailedAttempt(manifestID: staged.manifest.manifestId)
+                } catch {
+                    return try recordFailure(for: staged, stage: .apply, cause: .persistence)
+                }
+                guard failedInstallPending else {
+                    releaseHeldInstall(for: staged)
+                    return .alreadyInstalled
+                }
             }
             guard staged.manifest.expiresAt > now() else {
                 return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
             }
-            let forwardDecision: EndpointUpdateForwardApplyDecision
-            do {
-                forwardDecision = try EndpointUpdateForwardApplyGate(floorStore: floorStore).decide(
-                    manifest: staged.manifest,
-                    installedReleaseVersion: installedReleaseVersion
-                )
-            } catch let error as EndpointUpdateForwardApplyGateError {
-                let cause: EndpointUpdateFailureCauseV1 = switch error {
-                case .notForward, .rollbackFloor: .rollbackFloor
-                case .persistence: .persistence
-                case .invalidVersion: .unclassified
+            if !installedMatchesStaged {
+                let forwardDecision: EndpointUpdateForwardApplyDecision
+                do {
+                    forwardDecision = try EndpointUpdateForwardApplyGate(floorStore: floorStore).decide(
+                        manifest: staged.manifest,
+                        installedReleaseVersion: installedReleaseVersion
+                    )
+                } catch let error as EndpointUpdateForwardApplyGateError {
+                    let cause: EndpointUpdateFailureCauseV1 = switch error {
+                    case .notForward, .rollbackFloor: .rollbackFloor
+                    case .persistence: .persistence
+                    case .invalidVersion: .unclassified
+                    }
+                    return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: cause)
+                } catch {
+                    return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .persistence)
                 }
-                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: cause)
-            } catch {
-                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .persistence)
-            }
-            guard forwardDecision == .apply else {
-                return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .rollbackFloor)
+                guard forwardDecision == .apply else {
+                    return try recordFailure(for: staged, stage: .rollbackAuthorization, cause: .rollbackFloor)
+                }
             }
             let attempt: EndpointUpdateApplyAttemptAcceptance
             do {
@@ -174,6 +190,11 @@ package struct EndpointUpdateApplyComposition<
             guard case .allowed(let attemptNumber) = attempt else {
                 return try recordFailure(for: staged, stage: .apply, cause: .persistence)
             }
+            // The installer restarts the daemon (postinstall) before this job
+            // sees its exit status, and that daemon reads the replaced bundle
+            // as applied and clears the staged package. The hold has to be
+            // durable before the installer starts, not after it fails.
+            holdForInstall(staged)
             let status: Int32
             do {
                 status = try system.spawn(EndpointUpdateInstallerInvocation(
@@ -190,8 +211,39 @@ package struct EndpointUpdateApplyComposition<
                 }
                 return .retryableFailure
             }
+            // A failed write only costs a repeat installer run on the next
+            // interval, so it must not turn a completed install into a failure.
+            try? attempts.recordSuccess(manifestID: staged.manifest.manifestId)
+            releaseHeldInstall(for: staged)
             return .installed
         }
+    }
+
+    /// An installer run can lay the new bundle down and restart the daemon
+    /// before it exits, and that daemon reads the replaced version after any
+    /// restart as "applied" and clears the staged package this job needs for a
+    /// retry. The root-owned attempt store is unreadable to the daemon, so
+    /// leave it a hold in the failure store it already reads, before the
+    /// installer starts. A clean run lifts it, a final failure replaces it
+    /// with the terminal drop, and a non-final failure leaves it for the
+    /// retry. Best effort: without the hold the retry still runs.
+    private func holdForInstall(_ staged: EndpointUpdateStagedPackage) {
+        try? failureStore.write(EndpointUpdateApplyFailureDrop(
+            manifestID: staged.manifest.manifestId,
+            stage: .apply,
+            cause: .installerFailed,
+            retryPending: true
+        ))
+    }
+
+    /// Lifts this manifest's hold once its install is complete. A terminal
+    /// refusal, or a hold for another manifest, is not this job's to clear.
+    private func releaseHeldInstall(for staged: EndpointUpdateStagedPackage) {
+        guard let held = try? failureStore.read(),
+              held.retryPending,
+              held.manifestID == staged.manifest.manifestId
+        else { return }
+        try? failureStore.clear()
     }
 
     private func recordFailure(

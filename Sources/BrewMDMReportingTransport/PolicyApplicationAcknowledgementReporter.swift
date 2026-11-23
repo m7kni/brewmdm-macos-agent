@@ -92,15 +92,23 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
     outcome: PolicyApplicationOutcomeV1,
     reason: String?
   ) async {
-    guard let acknowledgement = try? await journal.enqueue(
-      PolicyApplicationAcknowledgementV1(
-        acknowledgementId: acknowledgementID(),
-        effectiveRevision: effectiveRevision,
-        outcome: outcome,
-        reason: reason,
-        occurredAt: Self.timestamp(now())
+    let queued: PolicyApplicationAcknowledgementV1?
+    do {
+      queued = try await journal.enqueue(
+        PolicyApplicationAcknowledgementV1(
+          acknowledgementId: acknowledgementID(),
+          effectiveRevision: effectiveRevision,
+          outcome: outcome,
+          reason: reason,
+          occurredAt: Self.timestamp(now())
+        )
       )
-    ) else { return }
+    } catch {
+      // A refused journal write must not look like a duplicate: nothing was recorded.
+      logger(.failed)
+      return
+    }
+    guard let acknowledgement = queued else { return }
     await deliver(acknowledgement)
   }
 
