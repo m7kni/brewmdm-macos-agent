@@ -58,6 +58,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   channels, adds no privilege path or mach service, and never executes commands itself.
 - **There is no general brew wrapper.** `HomebrewContainmentInvocationGate` is a lease and mutex that
   maps only `install` and `uninstall`; nothing observes every brew invocation.
+- **Cask install is fail-closed; cask upgrade runs only as a policy-admitted remote operation on an
+  installed, outdated cask.** It goes through the containment coordinator, never a second path.
 - **The Linux-neutral Swift source boundary lives in agent-core**, not in this repository; see its
   `Scripts/linux-neutral-targets.txt`.
 - Agent versions are `X.Y.Z-wave.N.<sha>` prereleases ordered by full semver precedence; the one

@@ -200,12 +200,29 @@ the external gate produces and independently verifies the artifact;
 installation, live launchd execution, service-account, Homebrew-migration,
 root-helper, and macOS 27-or-later host acceptance remain separately unverified.
 
+## Remote operations
+
+The daemon polls the control plane for operation offers. A package operation is
+policy-admitted and then runs only through the containment coordinator, which
+revalidates the latest atomic policy and builds one fixed native Homebrew argv:
+formula install, formula upgrade, formula uninstall, cask uninstall and cask
+upgrade. A cask upgrade runs `brew upgrade --cask` (with `--greedy` only when the
+operation's cask upgrade policy includes self-updating casks) and is authorised
+only for an installed cask that the captured pre-state reports as outdated.
+Cask install stays fail-closed on this path as on the local one.
+
+Read-only commands are a separate non-mutating capability with their own
+journal, run in the daemon's non-root context and never reach the mutation
+worker. The signed companion may submit self-service catalogue requests to the
+daemon over its status channel; the daemon decides each one under its own policy
+and the companion executes nothing.
+
 ## Explicitly absent
 
 There is no general report queue or audit stream, graphical enrollment UI, claim/session
 persistence, tenant authority,
-remote package-mutation endpoint, generic command executor,
-remote command dispatch, update channel, release tag, distributed binary,
+generic command executor, cask install (it fails closed), update channel,
+release tag, distributed binary,
 public release, or verified installed-host behavior. The
 current CLI and its root-helper service are status-only; the root helper's
 separate device-identity service is custody/signing-only and accepts no command,
