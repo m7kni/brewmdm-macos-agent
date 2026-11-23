@@ -545,7 +545,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     package func establishSession() async throws {
-        guard runState == .idle else {
+        // Only a run in progress is refused. A retry after the startup released the
+        // established session (a later startup step failed) must remint.
+        guard runState != .running else {
             logger.record(.init(
                 component: .daemon,
                 event: .enrollmentRefused,

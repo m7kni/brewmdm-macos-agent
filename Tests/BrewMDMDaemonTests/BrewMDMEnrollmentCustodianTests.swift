@@ -363,6 +363,67 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("a startup retry after a released session remints from the stored binding")
+    func establishSessionRemintsAfterReleasedSession() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(results: [
+            .success(try credential(0x55)),
+            .success(try credential(0x66)),
+        ])
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+        try await custodian.establishSession()
+
+        #expect(minter.callCount == 2)
+        #expect(starter.beginCount == 0)
+        #expect(await custodian.hasActiveSession())
+        #expect(logger.records.filter { $0.cause == .concurrentRun }.isEmpty)
+    }
+
+    @Test("an establishSession call made while another is still running is refused")
+    func establishSessionRefusesWhileAnotherRunIsInProgress() async throws {
+        let signingKey = SigningKeyFixture()
+        let minter = BlockingRemintFixture()
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+        // The second mint suspends inside the minter, so this run stays in progress.
+        let suspended = Task { try await custodian.establishSession() }
+        await minter.waitUntilRemintEntered()
+
+        await #expect(throws: BrewMDMEnrollmentCustodyError.concurrentRun) {
+            try await custodian.establishSession()
+        }
+        minter.releaseRemint()
+        try await suspended.value
+
+        #expect(minter.callCount == 2)
+        #expect(logger.records.filter { $0.cause == .concurrentRun }.count == 1)
+    }
+
     @Test("an existing binding retains preauthorised helper custody")
     func existingBindingDoesNotReleasePreauthorisedHelper() async throws {
         let signingKey = SigningKeyFixture()
