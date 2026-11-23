@@ -279,6 +279,11 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         else {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
+        // A hard-linked regular file may be another owner's inode: refuse it
+        // before any ownership change.
+        guard kind != .regularFile || status.st_nlink == 1 else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
         entries.append(
             HomebrewOwnershipEntry(
                 path: path,
@@ -360,12 +365,27 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             }
             defer { _ = close(leafDescriptor) }
 
+            let setIDBits = mode_t(S_ISUID | S_ISGID)
             var opened = stat()
             guard fstat(leafDescriptor, &opened) == 0,
                   stableIdentity(opened) == entry.stableIdentity,
                   fileKind(opened) == entry.kind,
-                  fchown(leafDescriptor, ownerID, groupID) == 0
+                  entry.kind != .regularFile || opened.st_nlink == 1
             else {
+                throw HomebrewOwnershipMigrationError.applyFailed
+            }
+            if entry.kind == .regularFile, opened.st_mode & setIDBits != 0 {
+                // Clear set-id on the same descriptor before the file changes owner.
+                var cleared = stat()
+                guard fchmod(leafDescriptor, opened.st_mode & 0o1777) == 0,
+                      fstat(leafDescriptor, &cleared) == 0,
+                      stableIdentity(cleared) == entry.stableIdentity,
+                      cleared.st_mode & setIDBits == 0
+                else {
+                    throw HomebrewOwnershipMigrationError.applyFailed
+                }
+            }
+            guard fchown(leafDescriptor, ownerID, groupID) == 0 else {
                 throw HomebrewOwnershipMigrationError.applyFailed
             }
             var after = stat()
@@ -373,7 +393,8 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                   stableIdentity(after) == entry.stableIdentity,
                   after.st_uid == ownerID,
                   after.st_gid == groupID,
-                  fileKind(after) == entry.kind
+                  fileKind(after) == entry.kind,
+                  entry.kind != .regularFile || after.st_mode & setIDBits == 0
             else {
                 throw HomebrewOwnershipMigrationError.applyFailed
             }
