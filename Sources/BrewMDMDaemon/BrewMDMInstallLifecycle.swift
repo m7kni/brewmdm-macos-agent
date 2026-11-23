@@ -389,7 +389,7 @@ package final class DarwinBrewCommandPathShimProbe:
     /// because the root-owned probe home is not traversable by that account.
     package static func fixedNativeVersionProcess(
         home: String,
-        serviceAccountExists: ServiceAccountLookup = { Self.serviceAccountExists() }
+        serviceAccountExists: ServiceAccountLookup = { DarwinBrewCommandPathShimProbe.serviceAccountExists() }
     ) throws -> Process {
         guard serviceAccountExists() else {
             throw BrewCommandPathShimProbeError.serviceAccountUnavailable
@@ -409,7 +409,7 @@ package final class DarwinBrewCommandPathShimProbe:
 
     package static func fixedNativeVersionOutput(
         home: DarwinBrewCommandPathShimProbeHome = DarwinBrewCommandPathShimProbeHome(),
-        serviceAccountExists: ServiceAccountLookup = { Self.serviceAccountExists() }
+        serviceAccountExists: ServiceAccountLookup = { DarwinBrewCommandPathShimProbe.serviceAccountExists() }
     ) throws -> Data {
         try home.withInitiallyEmptyHome { authorityPath in
             try boundedOutput(
