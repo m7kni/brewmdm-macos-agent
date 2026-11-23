@@ -726,4 +726,31 @@ private actor RecordingMutationProcessExecutor: HomebrewProcessExecuting {
         arguments.append(specification.arguments)
         return stdout
     }
+
+    @Test("mutation specifications carry their own timeout, distinct from the read timeout")
+    func mutationTimeoutIsDistinctFromReadTimeout() throws {
+        let read = HomebrewProcessSpecification(command: .inventory)
+        let formula = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/git")
+        let cask = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/firefox")
+        let mutations = [
+            try HomebrewProcessSpecification(operation: .install, target: formula),
+            try HomebrewProcessSpecification(operation: .uninstall, target: formula),
+            try HomebrewProcessSpecification(operation: .uninstall, target: cask),
+            try HomebrewProcessSpecification(operation: .upgrade, target: formula),
+            try HomebrewProcessSpecification(
+                operation: .upgrade, target: cask, caskUpgradePolicy: .includeSelfUpdating
+            ),
+            try HomebrewProcessSpecification(
+                tapName: "acme/tools", remote: "https://github.com/acme/homebrew-tools"
+            ),
+        ]
+
+        #expect(read.timeout == .seconds(120))
+        for specification in mutations {
+            #expect(specification.timeout == HomebrewProcessSpecification.mutationTimeout)
+            #expect(specification.timeout > read.timeout)
+            #expect(specification.stdoutLimit == read.stdoutLimit)
+            #expect(specification.stderrLimit == read.stderrLimit)
+        }
+    }
 }

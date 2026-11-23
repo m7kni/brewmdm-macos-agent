@@ -106,6 +106,13 @@ enum MacOSHostSupport {
 struct HomebrewProcessSpecification: Sendable {
     static let executablePath = "/opt/homebrew/bin/brew"
 
+    /// Process guard for brew mutations (install, uninstall, formula and cask
+    /// upgrade, tap). A large bottle pour or a big cask upgrade outlasts the
+    /// 120 second read timeout, and expiry kills the process group mid-write.
+    /// This is a local process guard, not a protocol bound: promote it to the
+    /// homebrew containment runtime limits file at the next protocol cut.
+    static let mutationTimeout: Duration = .seconds(1800)
+
     let arguments: [String]
     let stdoutLimit: Int
     let stderrLimit: Int
@@ -180,7 +187,7 @@ struct HomebrewProcessSpecification: Sendable {
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
-        timeout = readBoundary.timeout
+        timeout = Self.mutationTimeout
     }
 
     init(tapName: String, remote: String) throws {
@@ -191,7 +198,7 @@ struct HomebrewProcessSpecification: Sendable {
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
-        timeout = readBoundary.timeout
+        timeout = Self.mutationTimeout
     }
 
     init(dependencyPlanFor target: HomebrewPackageReferenceV1) throws {
