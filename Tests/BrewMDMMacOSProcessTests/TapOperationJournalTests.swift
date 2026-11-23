@@ -372,6 +372,70 @@ struct TapOperationJournalTests {
             #expect(await fixture.containment.launchCount == 0)
         }
     }
+
+    @Test("the production worker assembly refuses a tap offer without acknowledging or running anything")
+    func productionWorkerRefusesTapOffer() async throws {
+        // Catches a composition that wires a tap worker again: a real tap worker
+        // acknowledges the offer to the server before it reaches containment.
+        let trace = try FixtureTrace.successful()
+        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-tap-refusal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard chmod(directory.path, S_IRWXU) == 0 else { throw TapTestError.simulatedCrash }
+        let calls = ProductionWorkerCalls()
+        let client = HomebrewRemoteOperationClient(
+            ports: .init(
+                receiveOffer: { await calls.record("receive"); return trace.offer },
+                acknowledge: { _ in await calls.record("acknowledge"); return Data() },
+                start: { _ in await calls.record("start"); return Data() },
+                outputChunk: { _ in await calls.record("output"); return Data() },
+                result: { _ in await calls.record("result"); return Data() },
+                failure: { _ in await calls.record("failure"); return Data() }
+            ),
+            now: { 1786651202 }, wait: { _ in }
+        )
+        let committer = HomebrewRemoteOperationJournalCommitter(
+            journal: DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path),
+            client: client, now: { 1786651202 }
+        )
+        let worker = HomebrewRemoteOperationComposition.makeWorker(
+            client: client,
+            committer: committer,
+            runner: ProductionWorkerRecordingRunner(calls: calls),
+            commandWorker: ProductionWorkerIdleCommandWorker(),
+            commandTelemetryReporter: { _ in },
+            policyConvergenceRefresher: ProductionWorkerIdlePolicyRefresher()
+        )
+
+        #expect(await worker.runCycle()
+            == .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds))
+        #expect(await calls.values == ["receive"])
+    }
+}
+
+private actor ProductionWorkerCalls {
+    private(set) var values: [String] = []
+    func record(_ value: String) { values.append(value) }
+}
+
+private struct ProductionWorkerRecordingRunner: HomebrewRemoteOperationWorkerRunning {
+    let calls: ProductionWorkerCalls
+    func run(
+        _: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition {
+        await calls.record("run")
+        return .terminalReplay
+    }
+}
+
+private struct ProductionWorkerIdleCommandWorker: HomebrewRemoteCommandWorkerRunning {
+    func drain() async -> Bool { true }
+    func run(_: CommandOfferV1) async -> Bool { false }
+}
+
+private struct ProductionWorkerIdlePolicyRefresher: HomebrewRemotePolicyConvergenceRefreshing {
+    func refresh() async {}
 }
 
 private final class TapWorkerFixture: @unchecked Sendable {

@@ -378,23 +378,39 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             runner: coordinator,
             committer: committer
         )
-        let tapRecorder = NoTapAttemptEventRecorder()
-        let tapWorker = Self.makeTapWorker(
-            journalStore: DarwinTapOperationJournal(), client: client,
-            targetBindingProvider: targetBindingProvider, coordinator: coordinator,
-            now: Self.unixSeconds, recorder: tapRecorder
-        )
-        worker = HomebrewRemoteOperationWorker(
+        worker = Self.makeWorker(
             client: client,
             committer: committer,
-            adapter: adapter,
+            runner: adapter,
             commandWorker: commandWorker,
             commandTelemetryReporter: commandTelemetryReporter,
-            tapWorker: tapWorker,
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 policyRefresher: policyRefresher,
                 logger: logger
             )
+        )
+    }
+
+    // The production worker carries no tap execution path: tap execution is not
+    // part of v1, so a tap offer reaches the worker's refusal and nothing runs.
+    // The tap types stay for a later programme; `makeTapWorker` below remains
+    // their assembly point but is deliberately not wired here. Tests share this
+    // assembly point so they exercise the shipped worker, not a stand-in.
+    package static func makeWorker(
+        client: HomebrewRemoteOperationClient,
+        committer: HomebrewRemoteOperationJournalCommitter,
+        runner: any HomebrewRemoteOperationWorkerRunning,
+        commandWorker: any HomebrewRemoteCommandWorkerRunning,
+        commandTelemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void,
+        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
+    ) -> HomebrewRemoteOperationWorker {
+        HomebrewRemoteOperationWorker(
+            client: client,
+            committer: committer,
+            runner: runner,
+            commandWorker: commandWorker,
+            commandTelemetryReporter: commandTelemetryReporter,
+            policyConvergenceRefresher: policyConvergenceRefresher
         )
     }
 
