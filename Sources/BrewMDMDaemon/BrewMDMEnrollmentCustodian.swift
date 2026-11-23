@@ -489,6 +489,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
     private let now: @Sendable () -> UInt64
+    /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
+    private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
     /// Cached across every consumer. `didSet` keeps the freshness stamp attached
     /// to the credential rather than to the several places that assign it, so a
@@ -528,6 +530,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         lifecycleBoundary: @escaping @Sendable (String) throws -> Void = { _ in },
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970.rounded(.down))
+        },
+        jitter: @escaping @Sendable (UInt64) -> UInt64 = { ceiling in
+            UInt64.random(in: 0 ... ceiling)
         }
     ) {
         self.configurationReader = configurationReader
@@ -541,11 +546,14 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.logger = logger
         self.sleep = sleep
         self.now = now
+        self.jitter = jitter
         self.lifecycleBoundary = lifecycleBoundary
     }
 
     package func establishSession() async throws {
-        guard runState == .idle else {
+        // Only a run in progress is refused. A retry after the startup released the
+        // established session (a later startup step failed) must remint.
+        guard runState != .running else {
             logger.record(.init(
                 component: .daemon,
                 event: .enrollmentRefused,
@@ -840,6 +848,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         startInteractive: Bool = false
     ) async throws -> EnrollmentApprovalProvenance {
         var hasPresentedLocator = false
+        // Consecutive enrolment errors in this run; the run's end resets it.
+        var errorFailures = 0
         var preAuthorization = initialPreAuthorization
         var useInteractiveFallback = startInteractive
         while true {
@@ -890,7 +900,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     event: .enrollmentRefused,
                     cause: Self.logCause(error)
                 ))
-                try await pollDelay()
+                errorFailures += 1
+                try await errorRetryDelay(failureOrdinal: errorFailures)
                 continue
             }
 
@@ -911,7 +922,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             }
 
             guard try await provePreapproval(pending) else {
-                try await pollDelay()
+                errorFailures += 1
+                try await errorRetryDelay(failureOrdinal: errorFailures)
                 continue
             }
 
@@ -939,7 +951,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                         event: .enrollmentRefused,
                         cause: Self.logCause(error)
                     ))
-                    try await pollDelay()
+                    errorFailures += 1
+                    try await errorRetryDelay(failureOrdinal: errorFailures)
                     continue
                 } catch is CancellationError {
                     throw CancellationError()
@@ -949,7 +962,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                         event: .enrollmentRefused,
                         cause: Self.logCause(error)
                     ))
-                    try await pollDelay()
+                    errorFailures += 1
+                    try await errorRetryDelay(failureOrdinal: errorFailures)
                     break
                 }
 
@@ -1045,6 +1059,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     private func provePreapproval(_ pending: any BrewMDMPendingEnrollment) async throws -> Bool {
+        var retryableFailures = 0
         while true {
             do {
                 try await pending.provePreapproval()
@@ -1057,7 +1072,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     event: .enrollmentRefused,
                     cause: Self.logCause(error)
                 ))
-                try await pollDelay()
+                retryableFailures += 1
+                try await errorRetryDelay(failureOrdinal: retryableFailures)
             } catch let error as EnrollmentTransportError
                 where error == .preapprovalOutcomeUnknown
             {
@@ -1080,10 +1096,30 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
+    /// The fixed interval for waits that are not server errors (a local binding
+    /// persistence retry). Every server error path backs off through
+    /// `errorRetryDelay` instead.
     private func pollDelay() async throws {
         try await sleep(UInt64(
             DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
         ))
+    }
+
+    /// Waits `min(cap, base * 2^(ordinal - 1))` with full jitter, never less than a
+    /// server `Retry-After`. The base and cap are the pinned operation transport
+    /// retry bounds until the protocol carries enrolment-specific ones. The wait
+    /// is at least one second so a zero draw cannot spin.
+    private func errorRetryDelay(
+        failureOrdinal: Int,
+        retryAfter: DeviceSessionRetryAfter? = nil
+    ) async throws {
+        let cap = OperationTransportLimitsV1.retryMaximumSeconds
+        let doublings = UInt64(min(max(failureOrdinal - 1, 0), 63))
+        let grown = OperationTransportLimitsV1.retryBaseSeconds
+            .multipliedReportingOverflow(by: UInt64(1) << doublings)
+        let ceiling = min(cap, grown.overflow ? cap : grown.partialValue)
+        let jittered = max(1, min(jitter(ceiling), ceiling))
+        try await sleep(max(jittered, retryAfter?.delaySeconds ?? 0))
     }
 
     private func blockedEnrollmentRetryDelay(_ failureOrdinal: Int) async throws {
@@ -1097,6 +1133,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> DeviceSessionCredential {
         var retryableFailures = 0
+        var errorFailures = 0
         while true {
             do {
                 return try await sessionMinter.mint(
@@ -1116,7 +1153,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                             ? .sessionTransient
                             : .sessionPersistent
                     ))
-                    try await sessionRetryDelay(retryAfter)
+                    errorFailures += 1
+                    try await errorRetryDelay(
+                        failureOrdinal: errorFailures,
+                        retryAfter: retryAfter
+                    )
                 case .terminal:
                     throw error
                 case .cancelled:
@@ -1130,16 +1171,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     event: .enrollmentRefused,
                     cause: .sessionUnavailable
                 ))
-                try await pollDelay()
+                errorFailures += 1
+                try await errorRetryDelay(failureOrdinal: errorFailures)
             }
         }
-    }
-
-    private func sessionRetryDelay(_ retryAfter: DeviceSessionRetryAfter?) async throws {
-        let pollInterval = UInt64(
-            DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
-        )
-        try await sleep(max(pollInterval, retryAfter?.delaySeconds ?? 0))
     }
 
     private static func fingerprint(

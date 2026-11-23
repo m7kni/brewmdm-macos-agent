@@ -85,6 +85,7 @@ proves that the same package can be applied again.
 ## Enrolment
 
 The package does not carry an unattended or pre-authorised enrolment path.
+A pre-authorisation file staged on the device is ignored.
 After installation, use the normal interactive BrewMDM enrolment flow and have
 an authorised owner approve the request in the control plane. Unattended
 enrolment through package deployment waits on BMC-0117, which is under a security

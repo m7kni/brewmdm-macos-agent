@@ -12,6 +12,9 @@ import Testing
 
 @testable import BrewMDMDaemon
 
+/// Halves each backoff ceiling so tests see a deterministic, visibly jittered wait.
+private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
+
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
     @Test("retains one claim across approval polling then persists only the success binding")
@@ -37,7 +40,8 @@ struct BrewMDMEnrollmentCustodianTests {
             sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
             statusUpdater: statuses,
             logger: logger,
-            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            jitter: halfCeilingJitter
         )
 
         try await custodian.establishSession()
@@ -45,9 +49,8 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(starter.beginCount == 1)
         #expect(pending.preapprovalCount == 1)
         #expect(pending.completionCount == 2)
-        #expect(sleeps.withLock { $0 } == [
-            UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds)
-        ])
+        // First error wait: ceiling 5 s halved by the injected jitter.
+        #expect(sleeps.withLock { $0 } == [2])
         let binding = try #require(bindings.binding)
         #expect(binding.origin == "https://brewmdm.uk")
         #expect(binding.instanceID == instanceID)
@@ -363,6 +366,121 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("a startup retry after a released session remints from the stored binding")
+    func establishSessionRemintsAfterReleasedSession() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(results: [
+            .success(try credential(0x55)),
+            .success(try credential(0x66)),
+        ])
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+        try await custodian.establishSession()
+
+        #expect(minter.callCount == 2)
+        #expect(starter.beginCount == 0)
+        #expect(await custodian.hasActiveSession())
+        #expect(logger.records.filter { $0.cause == .concurrentRun }.isEmpty)
+    }
+
+    @Test("an establishSession call made while another is still running is refused")
+    func establishSessionRefusesWhileAnotherRunIsInProgress() async throws {
+        let signingKey = SigningKeyFixture()
+        let minter = BlockingRemintFixture()
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+        // The second mint suspends inside the minter, so this run stays in progress.
+        let suspended = Task { try await custodian.establishSession() }
+        await minter.waitUntilRemintEntered()
+
+        await #expect(throws: BrewMDMEnrollmentCustodyError.concurrentRun) {
+            try await custodian.establishSession()
+        }
+        minter.releaseRemint()
+        try await suspended.value
+
+        #expect(minter.callCount == 2)
+        #expect(logger.records.filter { $0.cause == .concurrentRun }.count == 1)
+    }
+
+    @Test("repeated session mint errors back off to the cap")
+    func sessionMintErrorsBackOffToCap() async throws {
+        let signingKey = SigningKeyFixture()
+        var results: [Result<DeviceSessionCredential, Error>] = Array(
+            repeating: .failure(DeviceSessionAcquisitionError.retryable(retryAfter: nil)),
+            count: 10
+        )
+        results.append(.success(try credential(0x55)))
+        let sleeps = Mutex<[UInt64]>([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(results: results),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            jitter: { $0 }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(sleeps.withLock { $0 } == [5, 10, 20, 40, 80, 160, 300, 300, 300, 300])
+    }
+
+    @Test("the error backoff restarts from its base after a successful mint")
+    func sessionMintBackoffResetsAfterSuccess() async throws {
+        let signingKey = SigningKeyFixture()
+        let failure: Result<DeviceSessionCredential, Error> =
+            .failure(DeviceSessionAcquisitionError.retryable(retryAfter: nil))
+        let sleeps = Mutex<[UInt64]>([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(results: [
+                failure, failure, failure,
+                .success(try credential(0x55)),
+                failure,
+                .success(try credential(0x66)),
+            ]),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            jitter: { $0 }
+        )
+
+        try await custodian.establishSession()
+        await custodian.releaseEstablishedSession()
+        try await custodian.establishSession()
+
+        #expect(sleeps.withLock { $0 } == [5, 10, 20, 5])
+    }
+
     @Test("an existing binding retains preauthorised helper custody")
     func existingBindingDoesNotReleasePreauthorisedHelper() async throws {
         let signingKey = SigningKeyFixture()
@@ -674,16 +792,15 @@ struct BrewMDMEnrollmentCustodianTests {
             bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
             sessionMinter: minter,
             statusUpdater: StatusUpdaterFixture(),
-            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            jitter: halfCeilingJitter
         )
 
         try await custodian.establishSession()
 
         #expect(starter.beginCount == 0)
         #expect(minter.callCount == 2)
-        #expect(sleeps.withLock { $0 } == [
-            UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds)
-        ])
+        #expect(sleeps.withLock { $0 } == [2])
         #expect(await custodian.hasActiveSession())
     }
 
@@ -748,7 +865,8 @@ struct BrewMDMEnrollmentCustodianTests {
                     return values.count
                 }
                 if attempt == 2 { throw CancellationError() }
-            }
+            },
+            jitter: halfCeilingJitter
         )
 
         await #expect(throws: CancellationError.self) {
@@ -769,10 +887,8 @@ struct BrewMDMEnrollmentCustodianTests {
             ),
         ])
         #expect(logger.records.last?.level == .error)
-        #expect(sleeps.withLock { $0 } == [
-            UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds),
-            600,
-        ])
+        // Second wait: Retry-After 600 exceeds the 10 s ceiling, so it is honoured.
+        #expect(sleeps.withLock { $0 } == [2, 600])
         #expect(logger.records.allSatisfy { !$0.message.contains("600") })
     }
 

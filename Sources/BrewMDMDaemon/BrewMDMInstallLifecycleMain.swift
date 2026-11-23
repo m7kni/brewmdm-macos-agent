@@ -63,8 +63,9 @@ struct BrewMDMInstallLifecycleMain {
             )
             switch command {
             case .install:
+                // Pre-authorised custody is gated off until it is accepted: a
+                // staged pre-authorisation file is ignored, never transferred.
                 try lifecycle.install()
-                try DarwinBrewMDMPreauthorisationHandoff().transferIfPresent()
             case .uninstall: try lifecycle.uninstall()
             }
             let message = BrewMDMInstallLifecycleConsoleMessage.success(command: command)

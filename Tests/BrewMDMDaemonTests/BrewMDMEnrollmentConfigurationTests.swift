@@ -397,6 +397,60 @@ struct BrewMDMEnrollmentConfigurationTests {
         }
     }
 
+    @Test("an absent transition record reads as absent on a service-owned 0700 home")
+    func transitionJournalReadsAbsentOnServiceOwnedHome() throws {
+        let directory = try serviceOwnedHome()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let journal = productionShapedTransitionJournal(directory: directory)
+
+        #expect(try journal.read() == nil)
+    }
+
+    @Test("a present transition record on a home that fails the production contract is refused")
+    func transitionJournalRefusesPresentRecordOnWrongHome() throws {
+        let directory = try serviceOwnedHome()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recordPath = directory.appending(path: "enrolment-transition.v1").path
+        let record = try PreauthorisedEnrollmentTransitionRecord(
+            phase: .approved,
+            canonicalPayload: Data(#"{"generation":"old"}"#.utf8)
+        )
+        // Written under the test user's own contract, then read back under the
+        // production parent contract (root-owned, 0770), which this home fails.
+        try transitionJournal(directory: directory).commit(record)
+        #expect(FileManager.default.fileExists(atPath: recordPath))
+
+        let journal = productionShapedTransitionJournal(directory: directory)
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try journal.read()
+        }
+    }
+
+    private func serviceOwnedHome() throws -> URL {
+        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-transition-home-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        #expect(chown(directory.path, geteuid(), getegid()) == 0)
+        #expect(chmod(directory.path, 0o700) == 0)
+        return directory
+    }
+
+    /// The production parent contract (root-owned, mode 0770) over a test-owned path.
+    private func productionShapedTransitionJournal(
+        directory: URL
+    ) -> DarwinBrewMDMPreauthorisedTransitionJournal {
+        DarwinBrewMDMPreauthorisedTransitionJournal(
+            testPath: directory.appending(path: "enrolment-transition.v1").path,
+            parentOwner: 0,
+            parentGroup: getegid(),
+            parentMode: DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode,
+            fileOwner: geteuid(),
+            fileGroup: getegid()
+        )
+    }
+
     private func transitionJournal(
         directory: URL
     ) -> DarwinBrewMDMPreauthorisedTransitionJournal {

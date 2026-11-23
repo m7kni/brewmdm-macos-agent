@@ -294,7 +294,6 @@ package final class DarwinBrewMDMPreauthorisedTransitionJournal:
                 return nil
             }
             defer { _ = close(parent) }
-            try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
             let descriptor = openat(
                 parent,
                 name,
@@ -305,6 +304,9 @@ package final class DarwinBrewMDMPreauthorisedTransitionJournal:
                 throw BrewMDMPreauthorisationCustodyError.unsafeRecord
             }
             defer { _ = close(descriptor) }
+            // An absent record reads as absent on any home layout; the parent is
+            // validated only once a record exists to be trusted.
+            try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
             var status = stat()
             guard fstat(descriptor, &status) == 0,
                   (status.st_mode & S_IFMT) == S_IFREG,
