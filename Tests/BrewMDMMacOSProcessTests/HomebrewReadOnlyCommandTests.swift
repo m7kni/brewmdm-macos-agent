@@ -33,7 +33,75 @@ struct HomebrewReadOnlyCommandTests {
     let offer = try commandOffer(subcommand: "deps", mutating: false, target: target)
 
     #expect(try HomebrewReadOnlyCommand(offer: offer).arguments
-      == ["deps", "homebrew/core/ripgrep"])
+      == ["deps", "--formula", "homebrew/core/ripgrep"])
+  }
+
+  @Test("a formula or cask target carries its kind flag before the identity", arguments: [
+    "info", "deps", "uses", "list", "outdated",
+  ])
+  func readOnlyTargetCarriesKindFlag(subcommand: String) throws {
+    let formula = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/ripgrep")
+    let cask = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/firefox")
+
+    #expect(try HomebrewReadOnlyCommand(
+      offer: commandOffer(subcommand: subcommand, mutating: false, target: formula)
+    ).arguments == [subcommand, "--formula", "homebrew/core/ripgrep"])
+    #expect(try HomebrewReadOnlyCommand(
+      offer: commandOffer(subcommand: subcommand, mutating: false, target: cask)
+    ).arguments == [subcommand, "--cask", "homebrew/cask/firefox"])
+  }
+
+  @Test("an option-shaped target identity is refused", arguments: [
+    "info", "deps", "uses", "list", "outdated",
+  ], ["--eval-all", "-v", "--fetch-HEAD"])
+  func readOnlyTargetRejectsOptionShapedIdentity(subcommand: String, identity: String) throws {
+    for kind in [HomebrewPackageKindV1.formula, .cask] {
+      let offer = try commandOffer(
+        subcommand: subcommand, mutating: false,
+        target: HomebrewPackageReferenceV1(kind: kind, identity: identity)
+      )
+      #expect(throws: HomebrewReadOnlyCommandError.invalidTarget) {
+        _ = try HomebrewReadOnlyCommand(offer: offer)
+      }
+    }
+  }
+
+  @Test("a path-shaped target identity is refused", arguments: [
+    "info", "deps", "uses", "list", "outdated",
+  ], ["/tmp/x.rb", "../x", "./x.rb"])
+  func readOnlyTargetRejectsPathShapedIdentity(subcommand: String, identity: String) throws {
+    let offer = try commandOffer(
+      subcommand: subcommand, mutating: false,
+      target: HomebrewPackageReferenceV1(kind: .formula, identity: identity)
+    )
+
+    #expect(throws: HomebrewReadOnlyCommandError.invalidTarget) {
+      _ = try HomebrewReadOnlyCommand(offer: offer)
+    }
+  }
+
+  @Test("search refuses an option-shaped operand and tap-info requires a tap name")
+  func searchAndTapInfoOperandsAreChecked() throws {
+    func offer(_ subcommand: String, _ identity: String) throws -> CommandOfferV1 {
+      try commandOffer(
+        subcommand: subcommand, mutating: false,
+        target: HomebrewPackageReferenceV1(kind: .formula, identity: identity)
+      )
+    }
+
+    #expect(throws: HomebrewReadOnlyCommandError.invalidTarget) {
+      _ = try HomebrewReadOnlyCommand(offer: offer("search", "--eval-all"))
+    }
+    #expect(throws: HomebrewReadOnlyCommandError.invalidTarget) {
+      _ = try HomebrewReadOnlyCommand(offer: offer("tap-info", "--installed"))
+    }
+    #expect(throws: HomebrewReadOnlyCommandError.invalidTarget) {
+      _ = try HomebrewReadOnlyCommand(offer: offer("tap-info", "/tmp/x"))
+    }
+    #expect(try HomebrewReadOnlyCommand(offer: offer("search", "ripgrep")).arguments
+      == ["search", "ripgrep"])
+    #expect(try HomebrewReadOnlyCommand(offer: offer("tap-info", "homebrew/core")).arguments
+      == ["tap-info", "homebrew/core"])
   }
 }
 
