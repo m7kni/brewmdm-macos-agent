@@ -257,7 +257,10 @@ package enum BrewMDMServiceHomeDirectory {
             userID: status.st_uid, groupID: status.st_gid
         ) else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
         if status.st_uid == identity.initialUserID, status.st_gid == identity.initialGroupID { return }
+        // Read contents again through the held descriptor after restoring
+        // ownership. This is a snapshot, not a lock against other writers.
         guard fchown(descriptor, identity.initialUserID, identity.initialGroupID) == 0,
+              isEmptyDirectory(descriptor),
               matchesCreationHome(
                   parentDescriptor: parentDescriptor, identity: identity,
                   userID: identity.initialUserID, groupID: identity.initialGroupID
