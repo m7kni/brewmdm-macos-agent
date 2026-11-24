@@ -1398,7 +1398,7 @@ private final class MarkerFailingShimFileSystemFixture:
     func uninstallToForwardingTombstone() throws {}
 }
 
-private final class ShimFixture: BrewCommandPathShimReconciling, @unchecked Sendable {
+final class ShimFixture: BrewCommandPathShimReconciling, @unchecked Sendable {
     var events: [String] = []
     func reconcile() throws -> BrewCommandPathShimStatus { events.append("reconcile"); return .available }
     func uninstallToTombstone() throws { events.append("tombstone") }
@@ -1619,8 +1619,9 @@ private final class ShimRootFixture {
     }
 }
 
-private enum LifecycleFixtureError: Error {
+enum LifecycleFixtureError: Error {
     case removeAccount
+    case writeState
     case shim
 }
 
@@ -1641,7 +1642,7 @@ private final class LifecycleDeviceIdentityKeyFixture:
     }
 }
 
-private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
+final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
     private let events: LifecycleUninstallEvents?
     var removalError: LifecycleFixtureError?
     private let stateAfterRemovalFailure: BrewMDMServiceAccountState?
@@ -1663,9 +1664,12 @@ private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, 
 
     func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState { state }
 
-    func createBrewMDMServiceAccount() throws {
+    func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt {
         createCalls += 1
+        let before = state
         state = .exact
+        let rollback = { self.state = before }
+        return before == .absent ? .fresh(rollback: rollback) : .recovered(rollback: rollback)
     }
 
     func removeBrewMDMServiceAccountIfExact() throws {
@@ -1679,7 +1683,7 @@ private final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, 
     }
 }
 
-private final class LifecycleUninstallEvents: @unchecked Sendable {
+final class LifecycleUninstallEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [String] = []
 
@@ -1697,7 +1701,7 @@ private struct LifecycleEndpointLogStatusArtifactRemover:
     }
 }
 
-private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
+final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
     private(set) var isMigrated = true
     private(set) var applyCalls = 0
     private(set) var restoredSnapshot: HomebrewOwnershipSnapshot?
@@ -1709,6 +1713,8 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
     private let boundIdentityStableDeviceID: UInt64?
     private let boundVolumeUUID: UUID
     private let boundInspectionFails: Bool
+    private let failApply: Bool
+    private let failRestore: Bool
     private var currentOverride: HomebrewOwnershipSnapshot?
 
     init(
@@ -1720,7 +1726,9 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
         mutationStableDeviceID: UInt64? = nil,
         boundIdentityStableDeviceID: UInt64? = nil,
         boundVolumeUUID: UUID = UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)),
-        boundInspectionFails: Bool = false
+        boundInspectionFails: Bool = false,
+        failApply: Bool = false,
+        failRestore: Bool = false
     ) {
         isMigrated = initiallyMigrated
         self.includesPostMigrationEntry = includesPostMigrationEntry
@@ -1731,6 +1739,8 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
         self.boundIdentityStableDeviceID = boundIdentityStableDeviceID
         self.boundVolumeUUID = boundVolumeUUID
         self.boundInspectionFails = boundInspectionFails
+        self.failApply = failApply
+        self.failRestore = failRestore
     }
 
     static let prefixVolumeUUID = UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
@@ -1790,6 +1800,7 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
         applyCalls += 1
         isMigrated = true
         currentOverride = nil
+        if failApply { throw HomebrewOwnershipMigrationError.applyFailed }
     }
 
     func applyBrewMDMHomebrewOwnership(
@@ -1805,6 +1816,7 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
     }
 
     func restoreHomebrewOwnership(_ snapshot: HomebrewOwnershipSnapshot) throws {
+        if failRestore { throw HomebrewOwnershipMigrationError.rollbackFailed }
         restoredSnapshot = snapshot
         isMigrated = false
         var entries = snapshot.entries.map { entry in
@@ -1842,59 +1854,5 @@ private final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationS
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
         try restoreHomebrewOwnership(snapshot)
-    }
-}
-
-private final class LifecycleStateStoreFixture: BrewMDMInstallStateStoring, @unchecked Sendable {
-    private var state: BrewMDMInstallState?
-    var isAbsent: Bool { state == nil }
-    private(set) var writeCalls = 0
-
-    init(state: BrewMDMInstallState?) { self.state = state }
-
-    func read() throws -> BrewMDMInstallState {
-        guard let state else { throw BrewMDMInstallStateError.absent }
-        return state
-    }
-
-    func write(_ state: BrewMDMInstallState) throws {
-        writeCalls += 1
-        self.state = state
-    }
-    func remove() throws { state = nil }
-    func withExclusiveOperation<Result>(_ body: () throws -> Result) throws -> Result { try body() }
-}
-
-private extension BrewMDMInstallState {
-    static func fixture(
-        createdAccount: Bool,
-        ownerID: UInt32 = 501,
-        groupID: UInt32 = 20,
-        prefixVolumeUUID: UUID? = nil
-    ) -> Self {
-        .init(
-            createdAccount: createdAccount,
-            ownership: .init(entries: [
-                .init(
-                    path: "/opt/homebrew",
-                    kind: .directory,
-                    owner: "",
-                    group: "",
-                    ownerID: ownerID,
-                    groupID: groupID,
-                    stableIdentity: .init(deviceID: 1, inode: 1)
-                ),
-                .init(
-                    path: "/opt/homebrew/bin/brew",
-                    kind: .regularFile,
-                    owner: "",
-                    group: "",
-                    ownerID: ownerID,
-                    groupID: groupID,
-                    stableIdentity: .init(deviceID: 1, inode: 2)
-                ),
-            ]),
-            prefixVolumeUUID: prefixVolumeUUID
-        )
     }
 }

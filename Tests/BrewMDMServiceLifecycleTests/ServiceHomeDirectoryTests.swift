@@ -13,9 +13,10 @@ struct ServiceHomeDirectoryTests {
         #expect(fixture.isExact(expectedUserID: geteuid(), expectedGroupID: getegid()))
     }
 
-    @Test("creation rollback refuses a replacement at the fixed home name")
-    func creationRollbackRejectsReplacement() throws {
+    @Test("creation rollback refuses a replacement at the fixed home name", arguments: [false, true])
+    func creationRollbackRejectsReplacement(adopted: Bool) throws {
         let fixture = try ServiceHomeDirectoryFixture()
+        if adopted { try fixture.createHome(mode: S_IRWXU) }
         let identity = try fixture.createWithIdentity(
             intendedUserID: geteuid(),
             intendedGroupID: getegid()
@@ -23,7 +24,7 @@ struct ServiceHomeDirectoryTests {
         try fixture.replaceHomeDirectory()
 
         #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
-            try fixture.removeCreatedIfExact(identity: identity)
+            try fixture.rollbackCreation(identity: identity)
         }
         #expect(!fixture.homeIsAbsent())
     }
@@ -159,6 +160,8 @@ struct ServiceHomeDirectoryTests {
     func interruptedCreationIsAdopted() throws {
         let fixture = try ServiceHomeDirectoryFixture()
         try fixture.createHome(mode: S_IRWXU)
+        var before = stat()
+        #expect(lstat(fixture.homeURL.path, &before) == 0)
         var ownershipChanges: [String] = []
 
         let identity = try fixture.create { _, user, group in
@@ -169,9 +172,13 @@ struct ServiceHomeDirectoryTests {
         #expect(identity != nil)
         #expect(ownershipChanges == ["\(geteuid()):\(getegid())"])
         #expect(fixture.isExact(expectedUserID: geteuid(), expectedGroupID: getegid()))
-        // The adopted home is rolled back exactly like one this run created.
-        try fixture.removeCreatedIfExact(identity: try #require(identity))
-        #expect(fixture.homeIsAbsent())
+        // Rollback of adoption must retain the same prior home.
+        try fixture.rollbackCreation(identity: try #require(identity))
+        var after = stat()
+        #expect(lstat(fixture.homeURL.path, &after) == 0)
+        #expect(after.st_dev == before.st_dev && after.st_ino == before.st_ino)
+        #expect(after.st_mode == before.st_mode)
+        #expect(after.st_uid == before.st_uid && after.st_gid == before.st_gid)
     }
 
     @Test("an interrupted creation already owned by the intended identity is adopted")
@@ -358,13 +365,13 @@ private final class ServiceHomeDirectoryFixture {
         )
     }
 
-    func removeCreatedIfExact(
+    func rollbackCreation(
         identity: BrewMDMServiceHomeDirectoryCreationIdentity
     ) throws {
         let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard parent >= 0 else { throw POSIXError(.EIO) }
         defer { _ = close(parent) }
-        try BrewMDMServiceHomeDirectory.removeCreatedIfExact(
+        try BrewMDMServiceHomeDirectory.rollbackCreation(
             parentDescriptor: parent,
             identity: identity
         )

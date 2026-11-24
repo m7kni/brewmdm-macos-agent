@@ -297,9 +297,10 @@ private final class ServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecke
         state
     }
 
-    func createBrewMDMServiceAccount() throws {
+    func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt {
         events.values.append("create-account")
         state = .exact
+        return .fresh { try self.removeBrewMDMServiceAccountIfExact() }
     }
 
     func removeBrewMDMServiceAccountIfExact() throws {

@@ -58,7 +58,7 @@ struct ServiceAccountLifecycleTests {
 
         let outcome = try BrewMDMServiceAccountLifecycle(system: system).ensure()
 
-        #expect(outcome == .created)
+        #expect(outcome?.ownsWholeAccount == true)
         #expect(system.createCalls == 1)
         #expect(system.inspectCalls == 2)
     }
@@ -69,7 +69,7 @@ struct ServiceAccountLifecycleTests {
 
         let outcome = try BrewMDMServiceAccountLifecycle(system: system).ensure()
 
-        #expect(outcome == .alreadyPresent)
+        #expect(outcome == nil)
         #expect(system.createCalls == 0)
         #expect(system.inspectCalls == 2)
     }
@@ -118,7 +118,7 @@ struct ServiceAccountLifecycleTests {
                 createHomeDirectory: { createdHomeDirectory in
                     try fixture.createHomeThenFail(createdHomeDirectory: &createdHomeDirectory)
                 },
-                removeHomeDirectory: { _ in fixture.removeHomeDirectory() },
+                rollbackHomeDirectory: { _ in fixture.removeHomeDirectory() },
                 verify: {}
             )
         }
@@ -141,7 +141,7 @@ struct ServiceAccountLifecycleTests {
                         createdHomeDirectory: &createdHomeDirectory
                     )
                 },
-                removeHomeDirectory: { createdHomeDirectory in
+                rollbackHomeDirectory: { createdHomeDirectory in
                     try fixture.removeCreatedHomeDirectory(createdHomeDirectory)
                 },
                 verify: {}
@@ -166,7 +166,7 @@ struct ServiceAccountLifecycleTests {
                 createHomeDirectory: { (_: inout ServiceAccountCreationFixture.CreatedHome?) in
                     throw ServiceAccountCreationFixtureError.preMkdir
                 },
-                removeHomeDirectory: { _ in
+                rollbackHomeDirectory: { _ in
                     removeHomeDirectoryCalled = true
                     fixture.removeHomeDirectory()
                 },
@@ -367,7 +367,7 @@ struct ServiceAccountLifecycleTests {
 
         let outcome = try BrewMDMServiceAccountLifecycle(system: system).ensure()
 
-        #expect(outcome == .created)
+        #expect(outcome?.ownsWholeAccount == false)
         #expect(system.adoptions == 1)
     }
 
@@ -496,8 +496,8 @@ private final class InterruptedHomeAccountSystem: BrewMDMServiceAccountSystem, @
         )
     }
 
-    func createBrewMDMServiceAccount() throws {
-        try withParent { parent in
+    func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt {
+        let identity = try withParent { parent in
             var identity: BrewMDMServiceHomeDirectoryCreationIdentity?
             try BrewMDMServiceHomeDirectory.create(
                 parentDescriptor: parent,
@@ -507,8 +507,12 @@ private final class InterruptedHomeAccountSystem: BrewMDMServiceAccountSystem, @
                 callerUserID: creatorUserID,
                 callerGroupID: getegid()
             )
+            return try #require(identity)
         }
         adoptions += 1
+        return .recovered {
+            try self.withParent { try BrewMDMServiceHomeDirectory.rollbackCreation(parentDescriptor: $0, identity: identity) }
+        }
     }
 
     func removeBrewMDMServiceAccountIfExact() throws {}
@@ -534,9 +538,10 @@ private final class ServiceAccountSystemFixture: BrewMDMServiceAccountSystem, @u
         return states.removeFirst()
     }
 
-    func createBrewMDMServiceAccount() throws {
+    func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt {
         createCalls += 1
         if let createError { throw createError }
+        return .fresh {}
     }
 
     func removeBrewMDMServiceAccountIfExact() throws {}
@@ -604,7 +609,7 @@ private final class ServiceAccountCreationFixture {
         let parent = open(parentURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard parent >= 0 else { throw POSIXError(.EIO) }
         defer { _ = close(parent) }
-        try BrewMDMServiceHomeDirectory.removeCreatedIfExact(
+        try BrewMDMServiceHomeDirectory.rollbackCreation(
             parentDescriptor: parent,
             identity: createdHomeDirectory
         )
