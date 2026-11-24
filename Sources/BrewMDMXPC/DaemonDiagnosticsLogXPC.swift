@@ -117,9 +117,29 @@ public protocol BrewMDMDaemonDiagnosticsLogProviding: Sendable {
   func diagnosticsLog() -> BrewMDMDaemonDiagnosticsLogExcerpt?
 }
 
-/// Client side: asks the daemon status XPC for the excerpt instead of reading logs itself.
+/// The opt-in status data used by diagnostics exporters. Neither field conveys policy authority.
+public struct BrewMDMDaemonDiagnostics: Equatable, Sendable {
+  public let log: BrewMDMDaemonDiagnosticsLogExcerpt?
+  /// The persisted effective revision, if available, independent of log availability.
+  public let appliedPolicyRevision: UInt64?
+
+  public init(log: BrewMDMDaemonDiagnosticsLogExcerpt? = nil, appliedPolicyRevision: UInt64? = nil) {
+    self.log = log
+    self.appliedPolicyRevision = appliedPolicyRevision
+  }
+}
+
+/// Client side: asks the daemon status XPC instead of reading the service home or logs itself.
 public protocol BrewMDMDaemonDiagnosticsLogRequesting: Sendable {
   func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt
+  func diagnostics() async throws -> BrewMDMDaemonDiagnostics
+}
+
+public extension BrewMDMDaemonDiagnosticsLogRequesting {
+  /// A log-only client can still provide its excerpt without claiming a policy revision.
+  func diagnostics() async throws -> BrewMDMDaemonDiagnostics {
+    .init(log: try await diagnosticsLog())
+  }
 }
 
 public enum BrewMDMDaemonDiagnosticsLogReplyValidator {

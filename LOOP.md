@@ -54,9 +54,10 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - **Never attempt Secure Enclave, with no fallback path and no OS-version branch.** The fallback is
   banned too.
 - **Read-only remote commands run in the daemon's non-root `brewmdm` context,** never the privileged
-  mutation path and never the root helper. The companion is a
-  company-portal style user tool that may gain write actions: a write goes through the existing bounded
-  channels, adds no privilege path or mach service, and never executes commands itself.
+  mutation path and never the root helper. The companion is read-only except that it may submit
+  self-service catalogue requests only to the daemon over the existing status XPC channel. The
+  daemon decides what to forward under its own policy. The companion executes nothing and adds no
+  new privilege path or mach service.
 - **There is no general brew wrapper.** `HomebrewContainmentInvocationGate` is a lease and mutex that
   maps only `install` and `uninstall`; nothing observes every brew invocation.
 - **Cask install is fail-closed; cask upgrade runs only as a policy-admitted remote operation on an

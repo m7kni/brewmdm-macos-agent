@@ -1,5 +1,4 @@
 import BrewMDMBuild
-import CryptoKit
 import Foundation
 import Testing
 @testable import BrewMDMCLI
@@ -93,15 +92,9 @@ struct BrewMDMCLITests {
     }
 
     @Test("diagnostics export is one bounded artifact with the closed collection")
-    func exportsClosedDiagnosticsBundle() async throws {
-        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
-            lastCheckInAt: 1_785_751_800,
-            compliance: .compliant,
-            activeOperation: nil,
-            recentOperation: nil
-        )
+    func exportsClosedDiagnosticsBundle() async {
         let result = await BrewMDMDiagnosticsBundleCLI(
-            client: DaemonStatusClientFixture(snapshot),
+            client: DaemonClientFixture(.success(.init(appliedPolicyRevision: 42))),
             collectLogs: {
                 BrewMDMDiagnosticsLogCapture(
                     level: .debug,
@@ -109,7 +102,6 @@ struct BrewMDMCLITests {
                         + "2026-08-25 event=daemon-started protocol-revision=abc\n"
                 )
             },
-            policyRevisionID: { "42" },
             now: { 1_785_751_801 },
             versions: BrewMDMDiagnosticsBundleVersions(
                 agentVersion: "0.3.0-wave67.test",
@@ -138,14 +130,6 @@ struct BrewMDMCLITests {
         for exclusion in BrewMDMDiagnosticsBundle.exclusionList {
             #expect(result.standardOutput.contains("- " + exclusion))
         }
-    }
-
-    @Test("reads the effective revision from the framed policy trust state")
-    func readsEffectiveRevisionFromPolicyTrustState() {
-        #expect(
-            BrewMDMPolicyRevisionReader.revision(from: encodedPolicyTrustState(effectiveRevision: 42))
-                == "42"
-        )
     }
 
     @Test("doctor reports every named check and exits non-zero on any failure")
@@ -252,45 +236,6 @@ struct BrewMDMCLITests {
         #expect(unavailable.standardOutput == variantPrefix + "unavailable\n")
         #expect(unavailable.exitStatus == 1)
     }
-}
-
-private func encodedPolicyTrustState(effectiveRevision: UInt64) -> Data {
-    let fields: [(UInt8, Data)] = [
-        (1, Data("instance".utf8)),
-        (2, Data("device".utf8)),
-        (3, bigEndianData(1)),
-        (4, Data("root-key".utf8)),
-        (5, Data("root-fingerprint".utf8)),
-        (6, bigEndianData(1)),
-        (7, bigEndianData(7)),
-        (8, bigEndianData(effectiveRevision)),
-        (9, Data("envelope".utf8)),
-        (10, Data("envelope-digest".utf8)),
-        (11, Data("payload".utf8)),
-        (12, Data("payload-digest".utf8)),
-        (13, Data("root-key".utf8)),
-        (14, Data("root-fingerprint".utf8)),
-    ]
-    var record = Data("BMDMPS02".utf8)
-    record.append(2)
-    record.append(UInt8(fields.count))
-    for (tag, value) in fields {
-        record.append(tag)
-        record.append(contentsOf: bigEndianData(UInt32(value.count)))
-        record.append(value)
-    }
-
-    var body = Data("BMDMPTS2".utf8)
-    body.append(contentsOf: bigEndianData(UInt32(record.count)))
-    body.append(record)
-    var result = body
-    result.append(contentsOf: SHA256.hash(data: body))
-    return result
-}
-
-private func bigEndianData<T: FixedWidthInteger>(_ value: T) -> Data {
-    var value = value.bigEndian
-    return withUnsafeBytes(of: &value) { Data($0) }
 }
 
 private let variantPrefix = "build variant: \(BrewMDMAgentBuild.variant.rawValue)\n"

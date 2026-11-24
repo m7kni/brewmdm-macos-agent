@@ -62,6 +62,27 @@ struct VerifiedPolicyStateTests {
         #expect(lastKnownGood.payload == fixture.envelope.payload)
     }
 
+    @Test("diagnostics reports only the effective revision of a valid published policy")
+    func diagnosticsReadsEffectiveRevision() async throws {
+        let directory = try PolicyStoreDirectoryFixture()
+        let store = directory.store()
+        let fixture = try signedFixture(baselineRevision: 41, effectiveRevision: 7)
+        let trustOnly = try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: fixture.pinnedTrust)
+        let lastKnownGood = try VerifiedPolicyStateCodec.makeLastKnownGood(
+            pinnedTrust: fixture.pinnedTrust,
+            envelope: fixture.envelope
+        )
+
+        #expect(store.appliedPolicyRevisionForDiagnostics() == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        try await store.transaction { _ in .replace(trustOnly, ()) }
+        #expect(store.appliedPolicyRevisionForDiagnostics() == nil)
+        try await store.transaction { _ in .replace(lastKnownGood, ()) }
+        #expect(directory.store().appliedPolicyRevisionForDiagnostics() == 7)
+        try Data([0]).write(to: directory.recordURL)
+        #expect(store.appliedPolicyRevisionForDiagnostics() == nil)
+    }
+
     @Test("a signed payload retains but ignores an unknown policy term while known terms enforce")
     func signedUnknownPolicyTermIsIgnored() throws {
         let fixture = try signedFixture()

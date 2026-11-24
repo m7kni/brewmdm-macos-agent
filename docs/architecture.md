@@ -213,9 +213,10 @@ Cask install stays fail-closed on this path as on the local one.
 
 Read-only commands are a separate non-mutating capability with their own
 journal, run in the daemon's non-root context and never reach the mutation
-worker. The signed companion may submit self-service catalogue requests to the
-daemon over its status channel; the daemon decides each one under its own policy
-and the companion executes nothing.
+worker. The signed companion may submit self-service catalogue requests only to
+the daemon over its existing status XPC channel. The daemon checks the request
+and submits it using its own device session. The control plane decides the outcome;
+the companion executes nothing.
 
 ## Explicitly absent
 

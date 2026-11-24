@@ -21,51 +21,57 @@ struct BrewMDMDiagnosticsBundleTests {
       level: .debug,
       text: "event=policy-converged\nevent=daemon-started protocol-revision=abc"
     )
-    let daemon = DiagnosticsLogRequesterFixture(.success(excerpt))
+    let daemon = DiagnosticsRequesterFixture(.success(.init(log: excerpt)))
 
-    let capture = await BrewMDMAppDiagnosticsLogCollector.collect(using: daemon)
+    let capture = await BrewMDMAppDiagnosticsCollector.collect(using: daemon)
 
-    #expect(capture.level == .debug)
-    #expect(capture.text == excerpt.text)
+    #expect(capture.log?.level == .debug)
+    #expect(capture.log?.text == excerpt.text)
+    #expect(capture.appliedPolicyRevision == nil)
     #expect(daemon.requests == 1)
   }
 
   @Test("an unreachable daemon yields an empty excerpt at the default level")
   func unreachableDaemon() async {
-    let daemon = DiagnosticsLogRequesterFixture(.failure(BrewMDMDaemonStatusClientError.connectionUnavailable))
+    let daemon = DiagnosticsRequesterFixture(.failure(BrewMDMDaemonStatusClientError.connectionUnavailable))
 
-    let capture = await BrewMDMAppDiagnosticsLogCollector.collect(using: daemon)
+    let bundle = await export(using: daemon)
 
-    #expect(capture.level == .info)
-    #expect(capture.text.isEmpty)
+    #expect(bundle.contains("\ndiagnostics-level: info\n"))
+    #expect(bundle.contains("\n[recent agent logs]\nunavailable\n"))
+    #expect(bundle.contains("\n[applied policy]\nrevision-id: unavailable\n"))
     #expect(daemon.requests == 1)
   }
 
-  @Test("the exported bundle carries the daemon's level and excerpt in the unchanged layout")
+  @Test("the exported bundle carries the daemon's revision and excerpt in the unchanged layout")
   func bundleCarriesDaemonExcerpt() async throws {
     let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(
       level: .debug,
       text: "event=policy-converged\nevent=daemon-started protocol-revision=abc"
     )
-    let daemon = DiagnosticsLogRequesterFixture(.success(excerpt))
+    let daemon = DiagnosticsRequesterFixture(.success(.init(log: excerpt, appliedPolicyRevision: 42)))
 
-    let bundle = await BrewMDMAppDiagnosticsBundle.current(
+    let bundle = await export(using: daemon)
+
+    #expect(bundle.hasPrefix("BrewMDM diagnostics bundle v1\ngenerated-at: 1785751801\ndiagnostics-level: debug\n"))
+    #expect(bundle.contains("\n[applied policy]\nrevision-id: 42\n"))
+    #expect(bundle.contains("\n[recent agent logs]\nevent=policy-converged\nevent=daemon-started protocol-revision=abc\n\n[excluded from this artifact]\n"))
+    #expect(daemon.requests == 1)
+  }
+
+  private func export(using daemon: some BrewMDMDaemonDiagnosticsLogRequesting) async -> String {
+    await BrewMDMAppDiagnosticsBundle.current(
       status: .enrolled,
       snapshot: nil,
       connection: .connected,
       isSnapshotStale: false,
       now: { 1_785_751_801 },
-      logs: { await BrewMDMAppDiagnosticsLogCollector.collect(using: daemon) },
-      policyRevisionID: { "42" },
+      diagnostics: { await BrewMDMAppDiagnosticsCollector.collect(using: daemon) },
       versions: Self.versions
     )
-
-    #expect(bundle.hasPrefix("BrewMDM diagnostics bundle v1\ngenerated-at: 1785751801\ndiagnostics-level: debug\n"))
-    #expect(bundle.contains("\n[recent agent logs]\nevent=policy-converged\nevent=daemon-started protocol-revision=abc\n\n[excluded from this artifact]\n"))
-    #expect(daemon.requests == 1)
   }
 
-  @Test("the companion sources launch no process and read no log or level file themselves")
+  @Test("the companion sources launch no process and read no service home for diagnostics")
   func appSourcesLaunchNothing() throws {
     let sources = URL(filePath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -78,19 +84,20 @@ struct BrewMDMDiagnosticsBundleTests {
       #expect(!text.contains("/usr/bin/log"), "\(url.lastPathComponent) names the log reader")
       #expect(!text.contains("Process()"), "\(url.lastPathComponent) launches a process")
       #expect(!text.contains("diagnostics-levels.json"), "\(url.lastPathComponent) reads the level file")
+      #expect(!text.contains("policy-trust-state.v2"), "\(url.lastPathComponent) reads the policy trust record")
     }
     #expect(scanned > 0)
   }
 }
 
-private final class DiagnosticsLogRequesterFixture: BrewMDMDaemonDiagnosticsLogRequesting,
+private final class DiagnosticsRequesterFixture: BrewMDMDaemonDiagnosticsLogRequesting,
   @unchecked Sendable
 {
-  private let result: Result<BrewMDMDaemonDiagnosticsLogExcerpt, Error>
+  private let result: Result<BrewMDMDaemonDiagnostics, Error>
   private let lock = NSLock()
   private var count = 0
 
-  init(_ result: Result<BrewMDMDaemonDiagnosticsLogExcerpt, Error>) {
+  init(_ result: Result<BrewMDMDaemonDiagnostics, Error>) {
     self.result = result
   }
 
@@ -98,8 +105,13 @@ private final class DiagnosticsLogRequesterFixture: BrewMDMDaemonDiagnosticsLogR
     lock.withLock { count }
   }
 
-  func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
+  func diagnostics() async throws -> BrewMDMDaemonDiagnostics {
     lock.withLock { count += 1 }
     return try result.get()
+  }
+
+  func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
+    guard let log = try await diagnostics().log else { throw BrewMDMDaemonStatusClientError.invalidReply }
+    return log
   }
 }

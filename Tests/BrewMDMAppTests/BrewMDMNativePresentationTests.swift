@@ -1,7 +1,6 @@
 import AppKit
 import BrewMDMProtocol
 import BrewMDMXPC
-import CryptoKit
 import Foundation
 import SwiftUI
 import Testing
@@ -561,14 +560,6 @@ struct BrewMDMNativePresentationTests {
     }
   }
 
-  @Test("reads the effective revision from the framed policy trust state")
-  func readsEffectiveRevisionFromPolicyTrustState() {
-    #expect(
-      BrewMDMAppPolicyRevisionReader.revision(from: encodedAppPolicyTrustState(effectiveRevision: 42))
-        == "42"
-    )
-  }
-
   @Test("presents endpoint log stream state, health and sequence in copied diagnostics")
   @MainActor
   func presentsEndpointLogStreamStatus() async throws {
@@ -894,45 +885,6 @@ struct BrewMDMNativePresentationTests {
       selfInstallUnavailableReason: selfInstallUnavailableReason
     )
   }
-}
-
-private func encodedAppPolicyTrustState(effectiveRevision: UInt64) -> Data {
-  let fields: [(UInt8, Data)] = [
-    (1, Data("instance".utf8)),
-    (2, Data("device".utf8)),
-    (3, bigEndianAppData(1)),
-    (4, Data("root-key".utf8)),
-    (5, Data("root-fingerprint".utf8)),
-    (6, bigEndianAppData(1)),
-    (7, bigEndianAppData(7)),
-    (8, bigEndianAppData(effectiveRevision)),
-    (9, Data("envelope".utf8)),
-    (10, Data("envelope-digest".utf8)),
-    (11, Data("payload".utf8)),
-    (12, Data("payload-digest".utf8)),
-    (13, Data("root-key".utf8)),
-    (14, Data("root-fingerprint".utf8)),
-  ]
-  var record = Data("BMDMPS02".utf8)
-  record.append(2)
-  record.append(UInt8(fields.count))
-  for (tag, value) in fields {
-    record.append(tag)
-    record.append(contentsOf: bigEndianAppData(UInt32(value.count)))
-    record.append(value)
-  }
-
-  var body = Data("BMDMPTS2".utf8)
-  body.append(contentsOf: bigEndianAppData(UInt32(record.count)))
-  body.append(record)
-  var result = body
-  result.append(contentsOf: SHA256.hash(data: body))
-  return result
-}
-
-private func bigEndianAppData<T: FixedWidthInteger>(_ value: T) -> Data {
-  var value = value.bigEndian
-  return withUnsafeBytes(of: &value) { Data($0) }
 }
 
 private struct StatusFixture: BrewMDMDaemonStatusRequesting {
