@@ -108,11 +108,13 @@ struct DaemonDiagnosticsLogXPCTests {
 
     @Test("a revision is optional and an encoded revision must be canonical unsigned decimal")
     func replyRequiresCanonicalRevision() throws {
-        let legacy = try #require(decodeRawReply(level: "info", text: "event=daemon-started"))
+        let decodedLegacy = try decodeRawReply(level: "info", text: "event=daemon-started")
+        let legacy = try #require(decodedLegacy)
         #expect(legacy.appliedPolicyRevision == nil)
         #expect(legacy.diagnosticsLog?.text == "event=daemon-started")
 
-        let revisionOnly = try #require(decodeRawReply(level: nil, text: nil, revision: "0"))
+        let decodedRevisionOnly = try decodeRawReply(level: nil, text: nil, revision: "0")
+        let revisionOnly = try #require(decodedRevisionOnly)
         #expect(revisionOnly.appliedPolicyRevision == 0)
         #expect(revisionOnly.diagnosticsLog == nil)
 
