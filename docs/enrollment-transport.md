@@ -1,12 +1,12 @@
 # Enrollment transport
 
-`BrewMDMEnrollmentTransport` is a library-only interactive device-enrollment
-boundary. It creates an in-memory pending claim, proves possession of the
-proposed device key, and completes the existing owner-approved control-plane
-flow. It does not provide a CLI, browser UI, owner approval, configuration
-store, installer, daemon, polling loop or crash-resume promise.
+`BrewMDMEnrollmentTransport` implements interactive and preauthorised device
+enrolment. The interactive client creates an in-memory pending claim, proves
+possession of the proposed device key and completes the owner-approved flow.
+The library does not provide a CLI, browser UI, owner approval, installer,
+daemon or polling loop.
 
-## Trust and state flow
+## Interactive trust and state flow
 
 1. The caller supplies one exact HTTPS origin, a bounded device name and
    optional placement, and the same injected P-256 signer whose public key is
@@ -32,9 +32,9 @@ All signed values use the pinned public protocol codec. The application-owned
 created/completion wrappers reject duplicate, unknown, missing, malformed or
 substituted members before capability state advances.
 
-## Retry, cancellation and concurrency
+## Interactive retry, cancellation and concurrency
 
-The library never sleeps, polls or retries autonomously. A definitive `429` or
+The interactive client never sleeps, polls or retries autonomously. A definitive `429` or
 `503` returns fixed retry state for an explicit caller action.
 
 The completion proof bytes and idempotency key are generated once. A
@@ -50,12 +50,20 @@ failure or success drops retained claim/proof/idempotency material.
 
 ## HTTP and secret custody
 
-Only a bare HTTPS origin is accepted. The library constructs the fixed claim,
-challenge and completion paths and uses an ephemeral `URLSession` with no
-cache, cookies, shared credential storage or redirects. Requests and
-incrementally captured responses are limited to
-`DeviceAuthenticationV2Limits.enrollmentIngressBytes`. Request and resource
-timeouts are 30 and 60 seconds.
+Only a bare HTTPS origin is accepted.
+[`URLSessionEnrollmentHTTPTransport`](../Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
+constructs the fixed claim, challenge and completion paths. It also sends
+preauthorised prepare requests for first use or recovery to
+`/agent/v1/enrollment/preauthorized/prepare`. If prepare reports a consumed
+binding, the preauthorised client can query its disposition at
+`/agent/v1/enrollment/preauthorized/reconcile`.
+
+The transport uses an ephemeral `URLSession` with no cache, cookies, shared
+credential storage or redirects. Requests and incrementally captured responses
+are capped by `DeviceAuthenticationV2Limits.enrollmentIngressBytes`.
+`makeConfiguration` sets the local `timeoutIntervalForRequest` and
+`timeoutIntervalForResource` defaults. `send` sets the local request timeout;
+these timeouts are not protocol limits.
 
 Claim authorization is constructed immediately before dispatch from the
 retained claim ID and secret. Claim secrets, proof signatures, challenges,
@@ -65,9 +73,8 @@ or diagnostics.
 
 ## Explicitly deferred
 
-Pending claim state is intentionally abandoned on process exit. The Wave 1
-daemon now supplies persistent identity/configuration custody, one immutable
-binding, automatic approval observation, and a closed CLI status presentation.
-Crash-resuming claim secrets remains deliberately absent. Durable sessions,
-reporting cadence and queueing, package-operation authority, release signing,
-notarisation and distribution remain separate contracts.
+Interactive pending claim state is intentionally abandoned on process exit.
+Preauthorised recovery is a separate flow, not a way to resume an interactive
+claim secret. Durable sessions, reporting cadence and queueing,
+package-operation authority, release signing, notarisation and distribution
+remain separate contracts.

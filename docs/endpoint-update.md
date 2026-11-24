@@ -13,58 +13,56 @@ independent launchd jobs drive everything, and **they never talk to each other**
 
 | Job | Runs as | Cadence | What it does |
 | --- | --- | --- | --- |
-| `<prefix>.daemon` | `brewmdm` (unprivileged), `KeepAlive` | 300 s poll | resolve, verify, download, assess, stage |
-| `<prefix>.apply` | root, `RunAtLoad false` | `StartInterval` 300 s | install a staged package |
+| `<prefix>.daemon` | `brewmdm` (unprivileged), `KeepAlive` | Resolve poll delay, with a protocol fallback | resolve, verify, download, assess, stage |
+| `<prefix>.apply` | root, `RunAtLoad false` | `StartInterval` from `applyIntervalSeconds` | install a staged package |
 
 `<prefix>` is `uk.brewmdm` for test builds and `app.brewmdm` for production builds.
 
-Both intervals come from the protocol, not from the agent:
-`assignmentPollIntervalFloorSeconds` in `endpoint-update-rollout-limits.v1.json`
-and `applyIntervalSeconds` in `endpoint-update-apply-limits.v1.json`.
+After a successful resolve cycle, the daemon waits for the response's
+`pollAfterSeconds`. If the cycle throws, it uses
+`assignmentPollIntervalFloorSeconds` from `endpoint-update-rollout-limits.v1.json`.
+Packaging sets the apply job's `StartInterval` from `applyIntervalSeconds` in
+`endpoint-update-apply-limits.v1.json`.
 
 The handoff between them is **a file on disk**, not IPC:
 `/var/db/brewmdm/endpoint-update-stage-v1.pkg` plus its manifest, under an
 exclusive directory lock. The daemon that talks to the network has no root and
 cannot install anything; the job that installs has root and never touches the
-network. That separation is the point, and it is why an update can sit staged
-for up to 300 seconds before it is applied.
+network. That separation is why a staged update waits for a separate apply
+run; the interval is not an installation deadline.
 
 ## Where a release comes from — nothing polls GitHub
 
-The control plane makes **no outbound requests for updates at all**. It does not
-watch GitHub Releases, a feed, an appcast, or a bucket. Its only outbound HTTP
-is OIDC discovery and the Cloudflare email API; there is no GitHub coupling
-anywhere in it beyond Go module import paths.
+The control plane does not discover endpoint updates through GitHub Releases,
+a feed, an appcast or a bucket.
 
 Releases are **pushed into it** by an authenticated Owner action. The full chain:
 
 1. `release-package.yml` is dispatched by hand with the version and the
    compatibility window. It builds, signs, notarises and staples, and emits the
-   `.pkg` plus three signed manifests.
+   `.pkg` plus a signed manifest per rollout ring.
 2. Its only publishing step is `actions/upload-artifact`. **There is not even a
    GitHub Release object** — the package sits as a workflow artifact.
 3. Someone downloads that artifact and calls the Owner API from a host that can
    reach the control plane: `POST /api/v1/endpoint-update/releases` with the
-   three manifests, then `PUT …/packages/{manifestId}` once per ring.
+   manifests, then `PUT …/packages/{manifestId}` once per ring.
 4. The server verifies each manifest signature at registration and stores the
    signed bytes as `bytea`, to be served back byte-for-byte later.
 
-Step 3 is a **manual step, and the only unautomated link in the chain**. It is
-deliberate to the extent that publishing a fleet update should be an attributable
-Owner action rather than a side effect of a green build — but it is not a
-designed control, it is simply not built yet. Automating it needs a machine
-identity holding the release-management permission, which is a design question
-and not a wiring one.
+Building an artifact does not register a fleet update. Registration is a
+separate authenticated Owner API action.
 
 ## What the control plane decides
 
 Eligibility, never timing. An Owner does three things:
 
-1. **`CreateRelease`** — submits three independently signed manifests, one per
-   ring, and uploads the package once per ring. The server verifies each
-   signature at registration and stores the signed bytes verbatim (`bytea`,
-   served back byte-for-byte). It refuses while any ring of the same variant is
-   still `pending` or `active`, so the previous release must be halted first.
+1. **`CreateRelease`** submits an independently signed manifest per ring and
+   uploads the package once per ring. `ringCount` in
+   `endpoint-update-rollout-limits.v1.json` sets the expected manifest count.
+   The server verifies each signature at registration and stores the signed
+   bytes verbatim (`bytea`, served back byte-for-byte). It refuses while any
+   ring of the same variant is still `pending` or `active`, so the previous
+   release must be halted first.
 2. **`Promote` / `Halt`** — advances a release through its rings, or stops it.
    Rings start `canary` active, `early` and `broad` pending.
 3. **`AssignRing`** — puts a device in `canary`, `early` or `broad`. Requires
@@ -93,26 +91,24 @@ The agent then, all of it fail-closed:
 - **stages** it durably, after re-checking size and SHA-256 against the manifest
 - **acknowledges** with `POST /stages`, moving the assignment to `staged`
 
-Nothing here is retried aggressively. A refusal simply means the next poll tries
-again 300 seconds later, and the refusal is logged with the stage and cause that
-produced it — see `endpoint-diagnostics.md`. Until #39 that path was silent, and
-every rejection was indistinguishable from a healthy endpoint with nothing to do.
+After a failed cycle, the daemon waits for the fallback interval before polling
+again. Refusal logs name the stage and cause where available. See
+[reading an endpoint](endpoint-diagnostics.md).
 
 ## Applying
 
-The root job takes the same lock, reads the staged package, and re-does the work
-it cannot take on trust — signature, expiry, size, digest, Gatekeeper — because
-the staged file has been sitting on disk since some earlier poll.
+The root job takes its own apply lock and reads the staged package through the
+staging store. It verifies the signature, expiry, size and digest, then runs
+Gatekeeper on the verified copy it will install.
 
-Then three gates, in order:
-
-- **already installed** — if the installed release version equals the manifest's,
-  it stops. This is why hand-installing version N and registering version N
-  proves staging but can never prove apply.
-- **forward only** — the manifest must be ahead of what is installed and at or
-  above the persisted rollback floor.
-- **attempt budget** — `maximumApplyAttemptsPerManifest` is 3. Exhausting it
-  writes a durable failure drop rather than looping.
+- **Already installed:** a matching version stops apply unless a failed install
+  attempt is still recorded for that manifest. A matching bundle by itself is
+  not proof that postinstall succeeded.
+- **Forward only:** a different version must be newer than the installed one,
+  and its manifest must meet the persisted rollback floor.
+- **Attempt budget:** `maximumApplyAttemptsPerManifest` in
+  `endpoint-update-apply-limits.v1.json` limits installer attempts. Exhausting
+  the budget records a durable failure rather than looping.
 
 Only then does it spawn `/usr/sbin/installer -pkg … -target /` with a fixed
 argument vector and a fixed `PATH`.
@@ -121,15 +117,16 @@ argument vector and a fixed `PATH`.
 
 The daemon reports the terminal outcome — `applied` or `failed` — on a later
 poll. The server records it against the assignment, and then re-evaluates the
-release: if failures on the **active ring** exceed
-`automaticHaltFailureRatioBasisPoints` (1000, i.e. 10%), the whole release is
-halted with reason `automatic-failure-threshold`. No human is needed for that,
-and the halt is written into the promotion history like any manual one.
+release. If the failure ratio among applied and failed assignments on the
+**active ring** exceeds `automaticHaltFailureRatioBasisPoints` in
+`endpoint-update-rollout-limits.v1.json`, the release halts. The control plane
+records `automatic-failure-threshold` in the promotion history without an Owner
+action.
 
-Rollback is rolling forward. The root apply gate refuses any lower version, and
-a rollback directive is refused once the source build has been cleared, so
-recovery from a bad release is a higher-versioned rebuild of the good content
-until a root-authorised downgrade exists.
+Rollback is rolling forward. A rollback directive requires the source manifest
+and package to still be staged; it does not grant downgrade authority. The
+root apply gate refuses lower versions, so recovery from a bad release uses a
+higher-versioned rebuild of the good content.
 
 ## The properties worth remembering
 
@@ -139,6 +136,6 @@ until a root-authorised downgrade exists.
   binary.** The control plane's opinion of a manifest is not what admits it.
   macos-agent#47 was a build compiled against the wrong roots, and no amount of
   server-side correctness could have saved it.
-- **Every numeric bound is protocol, not code.** Poll interval, apply interval,
-  attempt budget, halt threshold, ring count.
+- **The protocol settings own the poll floor, apply interval, attempt budget,
+  halt threshold and ring count.**
 - **The network side never has root and the root side never has the network.**

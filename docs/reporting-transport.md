@@ -1,9 +1,9 @@
 # Reporting transport
 
-`BrewMDMReportingTransport` is a library boundary for one Homebrew inventory
-report. It is not a daemon, scheduler, installer or durable delivery system.
-The caller decides when to collect and report; this module neither stores a
-report nor arranges a later retry after it returns.
+`BrewMDMReportingTransport` sends Homebrew inventory and other agent requests.
+It is not a daemon, scheduler, installer or durable delivery system. For an
+inventory report, the caller decides when to collect and report; the library
+neither stores the report nor schedules a retry after it returns.
 
 ## Request flow
 
@@ -14,27 +14,38 @@ report nor arranges a later retry after it returns.
 3. POST the verified snapshot to
    `/agent/v1/inventory/homebrew/snapshots` with that session as a Bearer
    credential.
-4. Accept only a strict committed (`201`) or replayed (`200`) receipt.
+4. Require HTTP `200` and a strict `committed` or `replayed` receipt.
 
 The session exchange is bound to `POST /agent/v1/authentication/session` by a
-protocol-owned proof challenge and body digest. The session credential is
-exactly 32 bytes, stays in process memory and is not written to preferences,
-files, environment variables, command arguments or diagnostics.
+protocol-owned proof challenge and body digest. The session credential length
+is `DeviceAuthenticationV2Limits.credentialBytes`. The credential stays in
+process memory and is not written to preferences, files, environment variables,
+command arguments or diagnostics.
 
 ## Transport boundary
 
 The transport accepts only a bare HTTPS origin: no path, query, fragment or
-embedded user information. It constructs every agent route itself, in fixed families under `/agent/v1/`:
-authentication, inventory, policy, operations, catalogue, device facts,
-runtime-surface status, endpoint-log streaming, command analytics and
-version-lock receipts. The route builder in `URLSessionAgentHTTPTransport` is the
-list of record.
+embedded user information. The fixed route families in
+[`URLSessionAgentHTTPTransport`](../Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift)
+use two prefixes:
 
-Each request uses an ephemeral `URLSession`. Its cache, cookies and URL
-credential storage are disabled, and redirects are refused. Each request and response body is bounded by the limit constant its
-protocol owns (for example `DeviceAuthenticationV2Limits`,
-`HomebrewInventoryLimits` and `EffectivePolicyV2Generated.outerIngressBytes`
-for policy responses); no number is repeated here. Request and resource timeouts are 30 and 60 seconds.
+- `/agent/v1/` for authentication, inventory, policy, operations, catalogue,
+  device facts, runtime-surface status, endpoint-log streaming, command
+  analytics and version-lock receipts;
+- `/api/v1/agent/` for dependency edges, custom attributes, command offers,
+  endpoint secrets and install candidate licence evidence.
+
+HTTP requests use an ephemeral `URLSession` with no cache, cookies, shared
+credential storage or redirects. Body limits depend on the route and direction:
+for example, `DeviceAuthenticationV2Limits.authenticationIngressBytes` for the
+control body cap, `HomebrewInventoryLimits.maximumSnapshotV2EncodedBytes` for
+inventory uploads and `EffectivePolicyV2Generated.outerIngressBytes` for
+policy responses. The default HTTP request timeout is set in `send`, and
+`defaultResourceTimeoutInterval` provides the default resource timeout. These
+are local settings. Operation long polls and messages use the separate
+`operationPollTimeout` and `operationMessageTimeout` values derived from
+`OperationTransportLimitsV1`.
+
 Malformed origins, responses, body sizes and transport failures surface only as
 fixed error codes; raw report data, response bodies, headers and credentials
 are not diagnostic output.
@@ -47,14 +58,15 @@ The ID is a canonical lowercase UUIDv4 and timestamps must use canonical UTC
 milliseconds. Unknown, missing or substituted fields are terminal failures.
 
 The module retains the encoded report in memory for the duration of a single
-call. It permits at most three credential-acquisition cycles and five inventory
-upload attempts. An ambiguous challenge/session transport failure or an
+call. `HomebrewInventoryReportClient.report()` sets the local attempt budgets
+for credential acquisition and inventory upload. An ambiguous challenge/session
+transport failure or an
 explicit `429`/`503` starts a fresh acquisition cycle with a new challenge and
 idempotency key. An ambiguous inventory transport failure or upload
 `429`/`503` retries the exact retained bytes. An initial upload `401` permits
 one fresh session acquisition before resending those bytes; a second `401` is
 terminal. It never recollects while retrying. Retry delays use capped
-exponential jitter, with an upper bound of 15 minutes.
+exponential jitter, limited by `ReportingRetryPolicy.maximumDelay`.
 
 ## Cancellation and exclusions
 
