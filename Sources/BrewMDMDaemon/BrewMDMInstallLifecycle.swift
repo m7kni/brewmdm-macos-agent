@@ -1642,32 +1642,12 @@ package struct BrewMDMInstallLifecycle: Sendable {
         let original = try ownershipSystem.inspectBoundHomebrewOwnership()
         try validateCurrentPrefixIdentity(original)
         stageRecorder.record(.serviceAccountEnsure)
-        let accountOutcome = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
-        stageRecorder.record(.homebrewOwnershipMigration)
-        do {
-            _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate(
-                expectedPrefixIdentity: original.prefixIdentity
-            )
-        } catch let operationError {
-            if accountOutcome == .created,
-               (operationError as? HomebrewOwnershipMigrationError) != .rollbackFailed
-            {
-                stageRecorder.record(.serviceAccountRemoval)
-                do {
-                    try serviceSystem.removeBrewMDMServiceAccountIfExact()
-                } catch let rollbackError {
-                    throw BrewMDMInstallRollbackFailure(
-                        originatingError: operationError,
-                        rollbackError: rollbackError
-                    )
-                }
-            }
-            throw operationError
-        }
+        let accountReceipt = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
+        try migrateOwnership(expectedPrefixIdentity: original.prefixIdentity, accountReceipt: accountReceipt)
         do {
             stageRecorder.record(.stateWrite)
             try stateStore.write(.init(
-                createdAccount: accountOutcome == .created,
+                createdAccount: accountReceipt?.ownsWholeAccount == true,
                 ownership: original.snapshot,
                 prefixVolumeUUID: original.prefixIdentity.volumeUUID
             ))
@@ -1678,10 +1658,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
                     original.snapshot,
                     expectedPrefixIdentity: original.prefixIdentity
                 )
-                if accountOutcome == .created {
-                    stageRecorder.record(.serviceAccountRemoval)
-                    try serviceSystem.removeBrewMDMServiceAccountIfExact()
-                }
+                try rollbackAccount(accountReceipt)
             } catch let rollbackError {
                 throw BrewMDMInstallRollbackFailure(
                     originatingError: operationError,
@@ -1695,6 +1672,36 @@ package struct BrewMDMInstallLifecycle: Sendable {
         // failure remains resumable and can never enter the core rollback.
         stageRecorder.record(.commandPathShimReconciliation)
         reconcileOptionalCommandPathShim()
+    }
+
+    private func migrateOwnership(
+        expectedPrefixIdentity: HomebrewOwnershipPrefixIdentity,
+        accountReceipt: BrewMDMServiceAccountCreationReceipt?
+    ) throws {
+        stageRecorder.record(.homebrewOwnershipMigration)
+        do {
+            _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate(
+                expectedPrefixIdentity: expectedPrefixIdentity
+            )
+        } catch let operationError {
+            if (operationError as? HomebrewOwnershipMigrationError) != .rollbackFailed {
+                do {
+                    try rollbackAccount(accountReceipt)
+                } catch let rollbackError {
+                    throw BrewMDMInstallRollbackFailure(
+                        originatingError: operationError,
+                        rollbackError: rollbackError
+                    )
+                }
+            }
+            throw operationError
+        }
+    }
+
+    private func rollbackAccount(_ receipt: BrewMDMServiceAccountCreationReceipt?) throws {
+        guard let receipt else { return }
+        stageRecorder.record(.serviceAccountRemoval)
+        try receipt.rollback()
     }
 
     private func reconcileOptionalCommandPathShim() {
@@ -1728,8 +1735,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
         }
 
         stageRecorder.record(.serviceAccountEnsure)
-        let accountOutcome = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
-        if accountOutcome == .created, !recordedState.createdAccount {
+        let accountReceipt = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
+        if accountReceipt?.ownsWholeAccount == true, !recordedState.createdAccount {
             stageRecorder.record(.stateWrite)
             try stateStore.write(.init(
                 createdAccount: true,
@@ -1737,9 +1744,12 @@ package struct BrewMDMInstallLifecycle: Sendable {
                 prefixVolumeUUID: recordedState.prefixVolumeUUID
             ))
         }
-        stageRecorder.record(.homebrewOwnershipMigration)
-        _ = try HomebrewOwnershipMigration(system: ownershipSystem).migrate(
-            expectedPrefixIdentity: verifiedPrefix.currentIdentity
+        // Keep a freshly recreated, recorded account in place for retry, as
+        // before. Recovery grants no new durable custody; undo only this
+        // attempt's changes to it if ownership rollback succeeds.
+        try migrateOwnership(
+            expectedPrefixIdentity: verifiedPrefix.currentIdentity,
+            accountReceipt: accountReceipt?.ownsWholeAccount == false ? accountReceipt : nil
         )
     }
 

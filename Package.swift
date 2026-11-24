@@ -296,6 +296,7 @@ let package = Package(
             path: "Sources/BrewMDMServiceLifecycle",
             exclude: [
                 "BrewMDMServiceAccountLifecycle.swift",
+                "BrewMDMServiceHomeDirectory.swift",
                 "DarwinBrewMDMServiceAccountSystem.swift",
             ],
             sources: ["BrewMDMUserAgentMain.swift"]

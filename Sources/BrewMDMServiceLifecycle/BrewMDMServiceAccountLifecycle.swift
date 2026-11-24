@@ -67,31 +67,28 @@ package enum BrewMDMServiceAccountRemovalState: Equatable, Sendable {
 /// The home-directory operation is kept separate so its creation can be
 /// recorded before later ownership or validation work runs.
 package enum BrewMDMServiceAccountCreation {
-    package static func perform<CreatedHome>(
+    @discardableResult
+    package static func perform<Home>(
         createRecords: (_ registerRollback: (@escaping () -> Void) -> Void) throws -> Void,
-        createHomeDirectory: (_ createdHomeDirectory: inout CreatedHome?) throws -> Void,
-        removeHomeDirectory: (_ createdHomeDirectory: CreatedHome) throws -> Void,
+        createHomeDirectory: (_ home: inout Home?) throws -> Void,
+        rollbackHomeDirectory: (_ home: Home) throws -> Void,
         verify: () throws -> Void
-    ) throws {
+    ) throws -> Home? {
         var recordRollbacks: [() -> Void] = []
-        var createdHomeDirectory: CreatedHome?
+        var home: Home?
         do {
             try createRecords { recordRollbacks.append($0) }
-            try createHomeDirectory(&createdHomeDirectory)
+            try createHomeDirectory(&home)
             try verify()
+            return home
         } catch let operationError {
-            var cleanupError: (any Error)?
-            if let createdHomeDirectory {
-                do {
-                    try removeHomeDirectory(createdHomeDirectory)
-                } catch {
-                    cleanupError = error
-                }
-            }
+            // Leave the records in place if the home could not be restored or
+            // removed. It may still be owned by those identities.
+            if let home { try rollbackHomeDirectory(home) }
             for rollback in recordRollbacks.reversed() {
                 rollback()
             }
-            throw cleanupError ?? operationError
+            throw operationError
         }
     }
 }
@@ -161,9 +158,22 @@ package enum BrewMDMServiceRecordDeletionReadback {
     }
 }
 
-package enum BrewMDMServiceAccountLifecycleOutcome: Equatable, Sendable {
-    case created
-    case alreadyPresent
+/// A receipt for this attempt only. A recovered account never grants durable
+/// authority to remove the whole account and home during uninstall.
+package enum BrewMDMServiceAccountCreationReceipt {
+    case fresh(rollback: () throws -> Void)
+    case recovered(rollback: () throws -> Void)
+
+    package var ownsWholeAccount: Bool {
+        if case .fresh = self { return true }
+        return false
+    }
+
+    package var rollback: () throws -> Void {
+        switch self {
+        case let .fresh(rollback), let .recovered(rollback): return rollback
+        }
+    }
 }
 
 package enum BrewMDMServiceAccountLifecycleError: Error, Equatable, Sendable {
@@ -178,7 +188,7 @@ package enum BrewMDMServiceAccountLifecycleError: Error, Equatable, Sendable {
 /// used as a generic account-management or command-execution surface.
 package protocol BrewMDMServiceAccountSystem: Sendable {
     func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState
-    func createBrewMDMServiceAccount() throws
+    func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt
     func removeBrewMDMServiceAccountIfExact() throws
 }
 
@@ -189,22 +199,24 @@ package struct BrewMDMServiceAccountLifecycle: Sendable {
         self.system = system
     }
 
-    package func ensure() throws -> BrewMDMServiceAccountLifecycleOutcome {
+    package func ensure() throws -> BrewMDMServiceAccountCreationReceipt? {
+        let receipt: BrewMDMServiceAccountCreationReceipt?
         switch try inspectForPreflight() {
         case .exact:
-            return try confirm(.alreadyPresent)
+            receipt = nil
         case .teardownInProgress, .conflicting:
             throw BrewMDMServiceAccountLifecycleError.conflictingAccount
         case .absent, .interruptedCreation:
             do {
-                try system.createBrewMDMServiceAccount()
+                receipt = try system.createBrewMDMServiceAccount()
             } catch let error as BrewMDMServiceAccountLifecycleError {
                 throw error
             } catch {
                 throw BrewMDMServiceAccountLifecycleError.creationFailed
             }
-            return try confirm(.created)
         }
+        try confirmExact()
+        return receipt
     }
 
     private func inspectForPreflight() throws -> BrewMDMServiceAccountState {
@@ -215,14 +227,11 @@ package struct BrewMDMServiceAccountLifecycle: Sendable {
         }
     }
 
-    private func confirm(
-        _ outcome: BrewMDMServiceAccountLifecycleOutcome
-    ) throws -> BrewMDMServiceAccountLifecycleOutcome {
+    private func confirmExact() throws {
         do {
             guard try system.inspectBrewMDMServiceAccount() == .exact else {
                 throw BrewMDMServiceAccountLifecycleError.readbackFailed
             }
-            return outcome
         } catch let error as BrewMDMServiceAccountLifecycleError {
             throw error
         } catch {
