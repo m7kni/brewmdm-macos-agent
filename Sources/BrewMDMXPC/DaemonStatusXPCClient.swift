@@ -19,57 +19,27 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   }
 
   public func status() async throws -> BrewMDMDaemonStatusSnapshot {
-    let requestIdentifier = UUID()
-    let request = BrewMDMDaemonStatusXPCRequest(requestIdentifier: requestIdentifier)
-    let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
-    connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
-    connection.setCodeSigningRequirement(daemonIdentity.designatedRequirement)
-
-    return try await withCheckedThrowingContinuation { continuation in
-      let resolver = BrewMDMDaemonStatusContinuationResolver(
-        continuation,
-        connection: connection
-      )
-      connection.interruptionHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.invalidationHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.activate()
-      guard
-        let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-          resolver.resume(.failure(.connectionUnavailable))
-        }) as? BrewMDMDaemonStatusXPCProtocol
-      else {
-        resolver.resume(.failure(.connectionUnavailable))
-        return
-      }
-      proxy.status(request) { reply in
-        do {
-          resolver.resume(
-            .success(
-              try BrewMDMDaemonStatusReplyValidator.validate(
-                reply.reply,
-                for: requestIdentifier
-              )
-            ))
-        } catch let error as BrewMDMDaemonStatusClientError {
-          resolver.resume(.failure(error))
-        } catch {
-          resolver.resume(.failure(.invalidReply))
-        }
-      }
-    }
+    try await requestStatus().snapshot
   }
 
   public func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
+    let diagnostics = try await diagnostics()
+    guard let log = diagnostics.log else { throw BrewMDMDaemonStatusClientError.invalidReply }
+    return log
+  }
+
+  public func diagnostics() async throws -> BrewMDMDaemonDiagnostics {
+    let reply = try await requestStatus(includeDiagnosticsLog: true)
+    return .init(log: reply.diagnosticsLog, appliedPolicyRevision: reply.appliedPolicyRevision)
+  }
+
+  private func requestStatus(includeDiagnosticsLog: Bool = false) async throws -> BrewMDMDaemonStatusReply {
     let requestIdentifier = UUID()
     let request = BrewMDMDaemonStatusXPCRequest(
       requestIdentifier: requestIdentifier,
-      includeDiagnosticsLog: true
+      includeDiagnosticsLog: includeDiagnosticsLog
     )
-    let connection = catalogueConnection()
+    let connection = statusConnection()
     return try await withCheckedThrowingContinuation { continuation in
       let resolver = BrewMDMDaemonStatusContinuationResolver(
         continuation,
@@ -90,15 +60,11 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
         resolver.resume(.failure(.connectionUnavailable))
         return
       }
-      proxy.status(request) { reply in
+      proxy.status(request) { encodedReply in
+        let reply = encodedReply.reply
         do {
-          resolver.resume(
-            .success(
-              try BrewMDMDaemonDiagnosticsLogReplyValidator.validate(
-                reply.reply,
-                for: requestIdentifier
-              )
-            ))
+          _ = try BrewMDMDaemonStatusReplyValidator.validate(reply, for: requestIdentifier)
+          resolver.resume(.success(reply))
         } catch let error as BrewMDMDaemonStatusClientError {
           resolver.resume(.failure(error))
         } catch {
@@ -166,7 +132,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   public func catalogue() async throws -> BrewMDMDaemonCatalogueSnapshot {
     let requestIdentifier = UUID()
     let request = BrewMDMDaemonCatalogueXPCRequest(requestIdentifier: requestIdentifier)
-    let connection = catalogueConnection()
+    let connection = statusConnection()
     return try await withCheckedThrowingContinuation { continuation in
       let resolver = BrewMDMDaemonCatalogueContinuationResolver(
         continuation,
@@ -225,7 +191,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
       packageIdentity: packageIdentity,
       justification: justification
     )
-    let connection = catalogueConnection()
+    let connection = statusConnection()
     return try await withCheckedThrowingContinuation { continuation in
       let resolver = BrewMDMDaemonCatalogueContinuationResolver(
         continuation,
@@ -264,7 +230,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     }
   }
 
-  private func catalogueConnection() -> NSXPCConnection {
+  private func statusConnection() -> NSXPCConnection {
     let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
     connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
     connection.setCodeSigningRequirement(daemonIdentity.designatedRequirement)

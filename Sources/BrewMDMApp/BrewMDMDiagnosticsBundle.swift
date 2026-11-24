@@ -1,7 +1,5 @@
 import BrewMDMBuild
-import BrewMDMProtocol
 import BrewMDMXPC
-import CryptoKit
 import Foundation
 
 enum BrewMDMAppDiagnosticsLevel: String, Equatable, Sendable {
@@ -115,20 +113,20 @@ enum BrewMDMAppDiagnosticsBundle {
     now: @Sendable () -> UInt64 = {
       UInt64(max(0, Date().timeIntervalSince1970.rounded(.down)))
     },
-    logs: @Sendable () async -> (level: BrewMDMAppDiagnosticsLevel, text: String) =
-      BrewMDMAppDiagnosticsLogCollector.collectFromDaemon,
-    policyRevisionID: @Sendable () -> String? = BrewMDMAppPolicyRevisionReader.current,
+    diagnostics: @Sendable () async -> BrewMDMDaemonDiagnostics =
+      BrewMDMAppDiagnosticsCollector.collectFromDaemon,
     versions: BrewMDMDiagnosticsBundleVersions = .current()
   ) async -> String {
-    let capture = await logs()
+    let capture = await diagnostics()
+    let level = capture.log.flatMap { BrewMDMAppDiagnosticsLevel(rawValue: $0.level.rawValue) }
     return make(BrewMDMAppDiagnosticsBundleInput(
       status: status,
       snapshot: snapshot,
       connection: connection,
       isSnapshotStale: isSnapshotStale,
-      diagnosticsLevel: capture.level,
-      recentAgentLogs: capture.text,
-      appliedPolicyRevisionID: policyRevisionID(),
+      diagnosticsLevel: level ?? .info,
+      recentAgentLogs: capture.log?.text ?? "",
+      appliedPolicyRevisionID: capture.appliedPolicyRevision.map(String.init),
       generatedAt: now(),
       versions: versions
     ))
@@ -157,16 +155,14 @@ enum BrewMDMAppDiagnosticsBundle {
   }
 }
 
-/// Asks the daemon status XPC for the bounded, redacted log excerpt and its diagnostics level. The
-/// companion never launches a process or reads the service home for this: any failure is an empty
-/// excerpt at the default level.
-enum BrewMDMAppDiagnosticsLogCollector {
-  static func collectFromDaemon() async -> (level: BrewMDMAppDiagnosticsLevel, text: String) {
+/// Asks the existing daemon status XPC for the bounded excerpt and display-only revision.
+enum BrewMDMAppDiagnosticsCollector {
+  static func collectFromDaemon() async -> BrewMDMDaemonDiagnostics {
     guard
       let configuration = try? BrewMDMAppLaunchConfiguration.make(
         signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
       )
-    else { return (.info, "") }
+    else { return .init() }
     return await collect(
       using: BrewMDMDaemonStatusClient(
         machServiceName: configuration.machServiceName,
@@ -177,69 +173,7 @@ enum BrewMDMAppDiagnosticsLogCollector {
 
   static func collect(
     using requester: any BrewMDMDaemonDiagnosticsLogRequesting
-  ) async -> (level: BrewMDMAppDiagnosticsLevel, text: String) {
-    guard let excerpt = try? await requester.diagnosticsLog() else { return (.info, "") }
-    return (BrewMDMAppDiagnosticsLevel(rawValue: excerpt.level.rawValue) ?? .info, excerpt.text)
-  }
-}
-
-enum BrewMDMAppPolicyRevisionReader {
-  static func current() -> String? {
-    guard let data = try? Data(
-      contentsOf: URL(fileURLWithPath: "/private/var/db/brewmdm/policy-trust-state.v2")
-    ), data.count >= 42, data.count <= 1_000_000 else { return nil }
-    return revision(from: data)
-  }
-
-  static func revision(from data: Data) -> String? {
-    let digestBytes = 32
-    let outerMagic = Data("BMDMPTS2".utf8)
-    let recordMagic = Data("BMDMPS02".utf8)
-    let outerHeaderBytes = outerMagic.count + MemoryLayout<UInt32>.size
-    guard data.count >= outerHeaderBytes + recordMagic.count + 2 + digestBytes,
-      data.count <= 1_000_000
-    else { return nil }
-
-    let digestOffset = data.count - digestBytes
-    let body = data.prefix(digestOffset)
-    guard Data(SHA256.hash(data: body)) == data.suffix(digestBytes),
-      body.prefix(outerMagic.count) == outerMagic
-    else { return nil }
-
-    let recordLength = UInt32(body[8]) << 24
-      | UInt32(body[9]) << 16
-      | UInt32(body[10]) << 8
-      | UInt32(body[11])
-    guard Int(recordLength) == body.count - outerHeaderBytes else { return nil }
-    let recordStart = outerHeaderBytes
-    let recordEnd = recordStart + Int(recordLength)
-    let record = Data(body[recordStart..<recordEnd])
-    guard record.count >= 10,
-      record.prefix(recordMagic.count) == recordMagic,
-      record[8] == 2,
-      record[9] == 14
-    else { return nil }
-
-    var offset = 10
-    var effectiveRevision: UInt64?
-    for expectedTag in UInt8(1)...UInt8(14) {
-      guard record.count - offset >= 5, record[offset] == expectedTag else { return nil }
-      let length = UInt32(record[offset + 1]) << 24
-        | UInt32(record[offset + 2]) << 16
-        | UInt32(record[offset + 3]) << 8
-        | UInt32(record[offset + 4])
-      offset += 5
-      guard Int(length) <= record.count - offset else { return nil }
-      if expectedTag == 8, length == 8 {
-        var value: UInt64 = 0
-        for byte in record[offset..<(offset + Int(length))] {
-          value = (value << 8) | UInt64(byte)
-        }
-        effectiveRevision = value
-      }
-      offset += Int(length)
-    }
-    guard offset == record.count else { return nil }
-    return effectiveRevision.map { String($0) }
+  ) async -> BrewMDMDaemonDiagnostics {
+    (try? await requester.diagnostics()) ?? .init()
   }
 }

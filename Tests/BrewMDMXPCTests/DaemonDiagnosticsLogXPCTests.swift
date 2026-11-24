@@ -88,11 +88,13 @@ struct DaemonDiagnosticsLogXPCTests {
             BrewMDMDaemonStatusXPCReply(
                 requestIdentifier: identifier,
                 snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled),
-                diagnosticsLog: excerpt
+                diagnosticsLog: excerpt,
+                appliedPolicyRevision: 42
             )
         )
         #expect(decoded?.requestIdentifier == identifier)
         #expect(decoded?.diagnosticsLog == excerpt)
+        #expect(decoded?.reply.appliedPolicyRevision == 42)
 
         let without = try roundTrip(
             BrewMDMDaemonStatusXPCReply(
@@ -101,6 +103,22 @@ struct DaemonDiagnosticsLogXPCTests {
             )
         )
         #expect(without?.diagnosticsLog == nil)
+        #expect(without?.reply.appliedPolicyRevision == nil)
+    }
+
+    @Test("a revision is optional and an encoded revision must be canonical unsigned decimal")
+    func replyRequiresCanonicalRevision() throws {
+        let legacy = try #require(decodeRawReply(level: "info", text: "event=daemon-started"))
+        #expect(legacy.appliedPolicyRevision == nil)
+        #expect(legacy.diagnosticsLog?.text == "event=daemon-started")
+
+        let revisionOnly = try #require(decodeRawReply(level: nil, text: nil, revision: "0"))
+        #expect(revisionOnly.appliedPolicyRevision == 0)
+        #expect(revisionOnly.diagnosticsLog == nil)
+
+        for malformed in ["", "+7", "07", "-1", "７", "7\nextra", "18446744073709551616"] {
+            #expect(try decodeRawReply(level: "info", text: "event=daemon-started", revision: malformed) == nil)
+        }
     }
 
     @Test("a reply with a malformed, oversize or unredacted excerpt is refused whole")
@@ -140,6 +158,27 @@ struct DaemonDiagnosticsLogXPCTests {
         #expect(asked.requestIdentifier == identifier)
         #expect(asked.diagnosticsLog == excerpt)
         #expect(provider.calls == 1)
+    }
+
+    @Test("plain status does not read the revision and diagnostics can return it without logs")
+    func serviceReadsRevisionOnlyForDiagnostics() async {
+        let revision = RevisionSourceFixture()
+        let service = BrewMDMDaemonStatusService(
+            provider: FixedStatusProvider(),
+            diagnosticsPolicyRevision: { revision.read() }
+        )
+
+        let poll = await statusReply(from: service, request: .init(requestIdentifier: UUID()))
+        #expect(poll.appliedPolicyRevision == nil)
+        #expect(revision.calls == 0)
+
+        let diagnostics = await statusReply(
+            from: service,
+            request: .init(requestIdentifier: UUID(), includeDiagnosticsLog: true)
+        )
+        #expect(diagnostics.appliedPolicyRevision == 42)
+        #expect(diagnostics.diagnosticsLog == nil)
+        #expect(revision.calls == 1)
     }
 
     @Test("a daemon without a log provider still answers the status request")
@@ -205,9 +244,10 @@ private func decodeRawRequest(flag: NSObject) throws -> BrewMDMDaemonStatusXPCRe
 
 private func decodeRawReply(
     level: String?,
-    text: String?
+    text: String?,
+    revision: String? = nil
 ) throws -> BrewMDMDaemonStatusXPCReply? {
-    try decodeRawReply(level.map { NSString(string: $0) }, text: text)
+    try decodeRawReply(level.map { NSString(string: $0) }, text: text, revision: revision)
 }
 
 private func decodeRawReply(
@@ -219,7 +259,8 @@ private func decodeRawReply(
 
 private func decodeRawReply(
     _ level: NSObject?,
-    text: String?
+    text: String?,
+    revision: String? = nil
 ) throws -> BrewMDMDaemonStatusXPCReply? {
     let archiver = NSKeyedArchiver(requiringSecureCoding: true)
     archiver.encode(UUID() as NSUUID, forKey: "requestIdentifier")
@@ -239,6 +280,7 @@ private func decodeRawReply(
     archiver.encode("0" as NSString, forKey: "endpointLogStream.lastAcknowledgedSequence")
     if let level { archiver.encode(level, forKey: "diagnosticsLog.level") }
     if let text { archiver.encode(text as NSString, forKey: "diagnosticsLog.text") }
+    if let revision { archiver.encode(revision as NSString, forKey: "diagnostics.appliedPolicyRevision") }
     archiver.finishEncoding()
     let unarchiver = try NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
     defer { unarchiver.finishDecoding() }
@@ -276,10 +318,23 @@ private final class CountingDiagnosticsLogProvider: BrewMDMDaemonDiagnosticsLogP
     }
 }
 
+private final class RevisionSourceFixture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var calls: Int { lock.withLock { count } }
+
+    func read() -> UInt64 {
+        lock.withLock { count += 1 }
+        return 42
+    }
+}
+
 private struct StatusReplyValue: Sendable {
     let requestIdentifier: UUID
     let snapshot: BrewMDMDaemonStatusSnapshot
     let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
+    let appliedPolicyRevision: UInt64?
 }
 
 private func statusReply(
@@ -291,7 +346,8 @@ private func statusReply(
             continuation.resume(returning: StatusReplyValue(
                 requestIdentifier: reply.requestIdentifier,
                 snapshot: reply.snapshot,
-                diagnosticsLog: reply.diagnosticsLog
+                diagnosticsLog: reply.diagnosticsLog,
+                appliedPolicyRevision: reply.appliedPolicyRevision
             ))
         }
     }

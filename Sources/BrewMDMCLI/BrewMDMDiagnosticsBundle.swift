@@ -1,6 +1,5 @@
 import BrewMDMBuild
 import BrewMDMXPC
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -168,18 +167,15 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
 
 public struct BrewMDMDiagnosticsBundleCLI: Sendable {
     public typealias LogCollector = @Sendable () async -> BrewMDMDiagnosticsLogCapture
-    public typealias PolicyRevisionReader = @Sendable () -> String?
 
     private let client: any BrewMDMDaemonStatusRequesting
     private let collectLogs: LogCollector?
-    private let policyRevisionID: PolicyRevisionReader
     private let now: @Sendable () -> UInt64
     private let versions: BrewMDMDiagnosticsBundleVersions
 
     public init(
         client: any BrewMDMDaemonStatusRequesting,
         collectLogs: LogCollector? = nil,
-        policyRevisionID: @escaping PolicyRevisionReader = BrewMDMPolicyRevisionReader.current,
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(max(0, Date().timeIntervalSince1970.rounded(.down)))
         },
@@ -187,24 +183,25 @@ public struct BrewMDMDiagnosticsBundleCLI: Sendable {
     ) {
         self.client = client
         self.collectLogs = collectLogs
-        self.policyRevisionID = policyRevisionID
         self.now = now
         self.versions = versions
     }
 
     public func run() async -> BrewMDMEnrollmentStatusCLIResult {
         let snapshot = try? await client.status()
+        let requester = client as? any BrewMDMDaemonDiagnosticsLogRequesting
+        let diagnostics = try? await requester?.diagnostics()
         let logs: BrewMDMDiagnosticsLogCapture
         if let collectLogs {
             logs = await collectLogs()
         } else {
-            logs = await BrewMDMDiagnosticsLogCollector.collect(from: client)
+            logs = BrewMDMDiagnosticsLogCollector.capture(diagnostics?.log)
         }
         let bundle = BrewMDMDiagnosticsBundle(
             snapshot: snapshot,
             diagnosticsLevel: logs.level,
             recentAgentLogs: logs.text,
-            appliedPolicyRevisionID: policyRevisionID(),
+            appliedPolicyRevisionID: diagnostics?.appliedPolicyRevision.map(String.init),
             generatedAt: now(),
             versions: versions
         )
@@ -231,72 +228,14 @@ public enum BrewMDMDiagnosticsLogCollector {
     public static func collect(
         using requester: any BrewMDMDaemonDiagnosticsLogRequesting
     ) async -> BrewMDMDiagnosticsLogCapture {
-        guard let excerpt = try? await requester.diagnosticsLog() else {
-            return BrewMDMDiagnosticsLogCapture(level: .info, text: "")
-        }
+        capture(try? await requester.diagnosticsLog())
+    }
+
+    fileprivate static func capture(_ excerpt: BrewMDMDaemonDiagnosticsLogExcerpt?) -> BrewMDMDiagnosticsLogCapture {
+        guard let excerpt else { return BrewMDMDiagnosticsLogCapture(level: .info, text: "") }
         return BrewMDMDiagnosticsLogCapture(
             level: BrewMDMDiagnosticsLevel(rawValue: excerpt.level.rawValue) ?? .info,
             text: excerpt.text
         )
-    }
-}
-
-public enum BrewMDMPolicyRevisionReader {
-    public static func current() -> String? {
-        guard let data = try? Data(
-            contentsOf: URL(fileURLWithPath: "/private/var/db/brewmdm/policy-trust-state.v2")
-        ), data.count >= 42, data.count <= 1_000_000 else { return nil }
-        return revision(from: data)
-    }
-
-    static func revision(from data: Data) -> String? {
-        guard data.count >= 42, data.count <= 1_000_000 else { return nil }
-        let digestBytes = 32
-        let outerMagic = Data("BMDMPTS2".utf8)
-        let recordMagic = Data("BMDMPS02".utf8)
-        let outerHeaderBytes = outerMagic.count + MemoryLayout<UInt32>.size
-        guard data.count >= outerHeaderBytes + recordMagic.count + 2 + digestBytes else { return nil }
-
-        let digestOffset = data.count - digestBytes
-        let body = data.prefix(digestOffset)
-        guard Data(SHA256.hash(data: body)) == data.suffix(digestBytes),
-              body.prefix(outerMagic.count) == outerMagic
-        else { return nil }
-
-        let recordLength = UInt32(body[8]) << 24
-            | UInt32(body[9]) << 16
-            | UInt32(body[10]) << 8
-            | UInt32(body[11])
-        guard Int(recordLength) == body.count - outerHeaderBytes else { return nil }
-        let recordStart = outerHeaderBytes
-        let recordEnd = recordStart + Int(recordLength)
-        let record = Data(body[recordStart..<recordEnd])
-        guard record.count >= 10,
-              record.prefix(recordMagic.count) == recordMagic,
-              record[8] == 2,
-              record[9] == 14
-        else { return nil }
-
-        var offset = 10
-        var effectiveRevision: UInt64?
-        for expectedTag in UInt8(1)...UInt8(14) {
-            guard record.count - offset >= 5, record[offset] == expectedTag else { return nil }
-            let length = UInt32(record[offset + 1]) << 24
-                | UInt32(record[offset + 2]) << 16
-                | UInt32(record[offset + 3]) << 8
-                | UInt32(record[offset + 4])
-            offset += 5
-            guard Int(length) <= record.count - offset else { return nil }
-            if expectedTag == 8, length == 8 {
-                var value: UInt64 = 0
-                for byte in record[offset..<(offset + Int(length))] {
-                    value = (value << 8) | UInt64(byte)
-                }
-                effectiveRevision = value
-            }
-            offset += Int(length)
-        }
-        guard offset == record.count else { return nil }
-        return effectiveRevision.map { String($0) }
     }
 }

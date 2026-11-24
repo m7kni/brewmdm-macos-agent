@@ -282,7 +282,8 @@ let statusListener = BrewMDMDaemonStatusListener(
       catalogueSubmitter: catalogueSubmitter,
       peer: peer,
       permitsSelfInstall: permitsMutation,
-      diagnosticsLog: diagnosticsLogReader
+      diagnosticsLog: diagnosticsLogReader,
+      diagnosticsPolicyRevision: { policyStore.appliedPolicyRevisionForDiagnostics() }
     )
   }
 )

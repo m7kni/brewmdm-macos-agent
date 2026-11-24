@@ -15,22 +15,22 @@ struct BrewMDMCLIDiagnosticsLogTests {
         operatingSystem: "macOS 26.0"
     )
 
-    @Test("the log section and level come from the daemon excerpt")
+    @Test("the revision, log section and level come from the daemon diagnostics reply")
     func bundleUsesDaemonExcerpt() async throws {
         let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(
             level: .debug,
             text: "event=policy-converged\nevent=daemon-started protocol-revision=abc"
         )
-        let client = DaemonClientFixture(excerpt: .success(excerpt))
+        let client = DaemonClientFixture(.success(.init(log: excerpt, appliedPolicyRevision: 42)))
         let result = await BrewMDMDiagnosticsBundleCLI(
             client: client,
-            policyRevisionID: { "42" },
             now: { 1_785_751_801 },
             versions: Self.versions
         ).run()
 
         #expect(result.exitStatus == 0)
         #expect(result.standardOutput.contains("diagnostics-level: debug"))
+        #expect(result.standardOutput.contains("[applied policy]\nrevision-id: 42\n"))
         #expect(
             result.standardOutput.contains(
                 "[recent agent logs]\nevent=policy-converged\nevent=daemon-started protocol-revision=abc\n"
@@ -42,26 +42,37 @@ struct BrewMDMCLIDiagnosticsLogTests {
     @Test("a daemon that cannot supply an excerpt leaves the section unavailable at the default level")
     func unavailableExcerpt() async throws {
         let unreachable = await BrewMDMDiagnosticsBundleCLI(
-            client: DaemonClientFixture(excerpt: .failure(DaemonFixtureError.unavailable)),
-            policyRevisionID: { nil },
+            client: DaemonClientFixture(.failure(DaemonFixtureError.unavailable)),
             now: { 1_785_751_801 },
             versions: Self.versions
         ).run()
         #expect(unreachable.exitStatus == 0)
         #expect(unreachable.standardOutput.contains("diagnostics-level: info"))
         #expect(unreachable.standardOutput.contains("[recent agent logs]\nunavailable\n"))
+        #expect(unreachable.standardOutput.contains("[applied policy]\nrevision-id: unavailable\n"))
 
         let statusOnly = await BrewMDMDiagnosticsBundleCLI(
             client: StatusOnlyClientFixture(),
-            policyRevisionID: { nil },
             now: { 1_785_751_801 },
             versions: Self.versions
         ).run()
         #expect(statusOnly.standardOutput.contains("diagnostics-level: info"))
         #expect(statusOnly.standardOutput.contains("[recent agent logs]\nunavailable\n"))
+        #expect(statusOnly.standardOutput.contains("[applied policy]\nrevision-id: unavailable\n"))
     }
 
-    @Test("the CLI sources launch no process and read no log or level file themselves")
+    @Test("a legacy daemon's excerpt remains usable without a revision")
+    func legacyExcerptStillExports() async throws {
+        let log = try BrewMDMDaemonDiagnosticsLogExcerpt(level: .debug, text: "event=policy-converged")
+        let result = await BrewMDMDiagnosticsBundleCLI(
+            client: DaemonClientFixture(.success(.init(log: log)))
+        ).run()
+
+        #expect(result.standardOutput.contains("[recent agent logs]\nevent=policy-converged\n"))
+        #expect(result.standardOutput.contains("[applied policy]\nrevision-id: unavailable\n"))
+    }
+
+    @Test("the CLI sources launch no process and read no service home for diagnostics")
     func cliSourcesLaunchNothing() throws {
         let sources = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -74,6 +85,7 @@ struct BrewMDMCLIDiagnosticsLogTests {
             #expect(!text.contains("/usr/bin/log"), "\(url.lastPathComponent) names the log reader")
             #expect(!text.contains("Process()"), "\(url.lastPathComponent) launches a process")
             #expect(!text.contains("diagnostics-levels.json"), "\(url.lastPathComponent) reads the level file")
+            #expect(!text.contains("policy-trust-state.v2"), "\(url.lastPathComponent) reads the policy trust record")
         }
         #expect(scanned > 0)
     }
@@ -83,15 +95,15 @@ private enum DaemonFixtureError: Error {
     case unavailable
 }
 
-private final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
+final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
     BrewMDMDaemonDiagnosticsLogRequesting, @unchecked Sendable
 {
-    private let excerpt: Result<BrewMDMDaemonDiagnosticsLogExcerpt, Error>
+    private let result: Result<BrewMDMDaemonDiagnostics, Error>
     private let lock = NSLock()
     private var requests = 0
 
-    init(excerpt: Result<BrewMDMDaemonDiagnosticsLogExcerpt, Error>) {
-        self.excerpt = excerpt
+    init(_ result: Result<BrewMDMDaemonDiagnostics, Error>) {
+        self.result = result
     }
 
     var logRequests: Int {
@@ -107,9 +119,14 @@ private final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
         )
     }
 
-    func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
+    func diagnostics() async throws -> BrewMDMDaemonDiagnostics {
         lock.withLock { requests += 1 }
-        return try excerpt.get()
+        return try result.get()
+    }
+
+    func diagnosticsLog() async throws -> BrewMDMDaemonDiagnosticsLogExcerpt {
+        guard let log = try await diagnostics().log else { throw BrewMDMDaemonStatusClientError.invalidReply }
+        return log
     }
 }
 
