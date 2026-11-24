@@ -17,11 +17,23 @@ The endpoint is a set of cooperating processes with separated authority:
 - a command-line status tool and a signed companion app, both reaching the
   daemon over typed, code-signature-pinned XPC.
 
-The Swift package targets live in `Package.swift` and `Sources/`; that list is
-authoritative, and the library targets are small, typed boundaries (inventory
-collection, the Homebrew process adapter, device identity, reporting and
-enrolment transports, policy, endpoint update and XPC). The inventory parser
-itself comes from the shared agent-core package.
+### Swift package targets
+
+[Package.swift](Package.swift) is the source of truth for these targets. This
+list excludes tests and the development-only conformance probe.
+
+- **Packaged executables:** `BrewMDMDaemonExecutable`,
+  `BrewMDMContainmentExecutor`, `BrewMDMUserAgent`,
+  `BrewMDMInstallLifecycleExecutable`, `BrewMDMCommandObserver`,
+  `BrewMDMEndpointApply`, `BrewMDMRootHelper`, `BrewMDMCLI` and `BrewMDMApp`.
+- **Libraries linked into the agent:** `BrewMDMDaemon`, `BrewMDMLogging`,
+  `BrewMDMDiagnostics`, `BrewMDMInventoryCollector`, `BrewMDMMacOSProcess`,
+  `BrewMDMDeviceIdentity`, `BrewMDMEndpointLogStreaming`,
+  `BrewMDMReportingTransport`, `BrewMDMEnrollmentTransport`, `BrewMDMPolicy`,
+  `BrewMDMEndpointUpdate`, `BrewMDMServiceLifecycle`,
+  `BrewMDMHomebrewOwnership` and `BrewMDMXPC`.
+
+The inventory parser itself comes from the shared agent-core package.
 
 ## Principles
 

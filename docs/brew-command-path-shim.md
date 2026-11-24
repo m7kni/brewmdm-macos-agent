@@ -9,14 +9,9 @@ commands. It carries forward the decisions on
 not change the telemetry vocabulary or payload, grant command authority, or
 make command analytics audit evidence.
 
-One uninstall edge was blocking at the end of this document, and the shipped
-tombstone resolves it: an already-open
-macOS Bash 3.2 process can retain a hashed wrapper pathname after that pathname
-is removed. Immediate removal of the prefix can therefore make `brew` return 127
-in that shell. The settled requirement to remove the prefix and the structural
-failure-open requirement cannot both be met for that process without leaving an
-inactive forwarder at the old pathname. The implementation lane must not start
-until that conflict has a durable resolution.
+An already-open macOS Bash 3.2 process can retain the old wrapper path in
+its command cache. Uninstall leaves a forwarding tombstone at that path
+so those invocations can still reach native Homebrew without the observer.
 
 ## Fixed installation layout
 
@@ -243,45 +238,21 @@ observer therefore loses telemetry while the launcher's unconditional native
 exec remains intact. The paths file is never rewritten before all new assets
 have passed read-back.
 
-## Uninstall ordering and the open Bash cache conflict
+## Uninstall ordering and the Bash cache
 
-The repaired lifecycle, invoked by the fixed
-[`brewmdm-uninstall`](../Installer/brewmdm-uninstall) entry point, remains the
-only supported uninstall path. Shim deactivation must be moved inside its
-existing operation lock and must precede Homebrew ownership restoration,
-account removal, device-key removal, and install-state removal:
+The supported [`brewmdm-uninstall`](../Installer/brewmdm-uninstall) entry
+point invokes the locked install lifecycle. Its `uninstallToTombstone` step
+removes `/etc/paths.d/00-brewmdm`, atomically replaces the launcher at
+`/opt/brewmdm/bin/brew` with a script that forwards to native Homebrew, and
+removes the observer handoff runtime directory. The lifecycle must complete
+this step before restoring Homebrew ownership or removing the account, key
+and install state. The outer uninstaller continues package cleanup after the
+lifecycle returns successfully.
 
-1. unlink `/etc/paths.d/00-brewmdm`, fsync its parent, and prove the path absent;
-2. remove the launcher and observer handoff assets descriptor-relatively and
-   prove them absent;
-3. remove the empty `/opt/brewmdm/bin` and `/opt/brewmdm` directories and prove
-   them absent;
-4. unlink the socket, remove its empty runtime directory and remove the shim
-   state record, proving each absent;
-5. continue the current resumable ownership/account/key/state teardown;
-6. let the outer uninstaller remove package assets only after the lifecycle
-   returns success.
-
-This ordering prevents the issue-15 failure mode: if a later uninstall stage
-fails, another invocation resumes from an already-inactive shim rather than
-leaving a wrapper that points at a deleted observer. It is safe for fresh
-shells and for zsh 5.9, which re-searches PATH when a cached first executable
-disappears.
-
-It is not structurally safe for an already-open macOS Bash 3.2 shell. A local
-probe with two executable `brew` paths established the first in Bash's hash,
-removed it, and invoked `brew` again. Bash returned 127 with `No such file or
-directory` and `type -P brew` still returned the removed first path. The same
-probe under zsh 5.9 returned 0 and resolved the second path. Removing the
-prefix as required therefore breaks `brew` for that Bash process until
-`hash -r` or shell restart.
-
-Leaving `/opt/brewmdm/bin/brew` as an inactive forwarding tombstone would
-preserve cached Bash invocations, but it violates the settled requirement that
-uninstall remove the binary and prefix together. Killing user shells, editing
-their state, or adding a privileged deferred-cleanup service is not acceptable.
-This conflict needs a durable decision before implementation; tests must not
-paper over it by starting a fresh shell after uninstall.
+Fresh shells no longer get the shim from `paths.d`. A shell that still has
+its pathname cached can use the inactive forwarder without reaching the
+observer. Deleting the wrapper instead would break already-open Bash 3.2
+shells that have cached it until they run `hash -r` or restart.
 
 ## Tamper and absence behaviour
 
@@ -325,8 +296,8 @@ Implementation tests must cover:
   upgrade with the observer absent or invalid while invocations continue;
 - uninstall interruption after every stage followed by convergence, including
   populated service state from issue 15;
-- the already-open Bash command-hash case. It must remain a failing acceptance
-  test until the uninstall conflict is resolved.
+- the already-open Bash command-hash case: the cached pathname must still
+  reach native Homebrew after uninstall without the observer.
 
 Tests must assert both acceptance and refusal paths. Static packaging checks
 must reject set-user-ID/set-group-ID bits, unexpected entitlements, a new Mach
@@ -341,9 +312,8 @@ package contents. They cannot prove `path_helper`, `brew shellenv`, Gatekeeper,
 quarantine, code-signing, PackageKit replacement, an already-open shell, or the
 supported uninstaller on a real installed endpoint.
 
-Lane S2 therefore parks live acceptance after producing a package-ready diff.
-Rob owns building, signing, notarising and stapling the package. The eventual
-proof uses a disposable VM and records the exact package digest, signing and
+Live acceptance is separate from source proof. It uses a disposable VM and
+records the exact package digest, signing and
 Gatekeeper results, fresh zsh/Bash/non-interactive resolution order, no
 `brew shellenv` PATH export, observer failure cases, collision skip, Owner
 disable/enable convergence, in-place upgrade during repeated invocations, and
@@ -365,13 +335,6 @@ install, upgrade or uninstall result is claimed by this design.
   socket. No XPC interface, launchd MachServices entry or new service process is
   introduced.
 
-All three section 5.0a findings are **no**. The inactive forwarding tombstone
-(`brew-command-tombstone`) has since shipped with the install lifecycle, which
-resolves the conflict below; the paragraph that follows records the state at the
-time and is superseded. S2 was then **not yet authorised**:
-the immediate-prefix-removal requirement demonstrably conflicts with
-failure-open behaviour in an already-open Bash 3.2 process. The narrow resume
-point is a durable decision either permitting an inactive forwarding tombstone
-at the cached pathname or explicitly accepting that supported uninstall can
-require `hash -r`/shell restart. The first option is recommended because it
-preserves command execution; the second weakens the binding safety property.
+The shipped uninstall path keeps the inactive forwarding tombstone rather
+than removing the prefix immediately. This describes the packaged lifecycle,
+not a live installed-host result.
