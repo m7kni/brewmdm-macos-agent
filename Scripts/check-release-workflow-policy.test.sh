@@ -48,7 +48,8 @@ expect_failure() {
 # available. Run no other workflow code. Model GitHub's default success gate
 # with a marker in place of all downstream signing work; cleanup can still run
 # on GitHub. Reject step metadata that would invalidate that model.
-if ! /usr/bin/awk '
+extract_release_preflight() {
+    /usr/bin/awk '
     /^  package:$/ { package_job = 1; next }
     package_job && /^  [^ ]/ { exit }
     package_job && /^    steps:$/ { steps = 1; next }
@@ -58,7 +59,9 @@ if ! /usr/bin/awk '
         name = $0
         if (step == 1 && name != "      - name: Preflight OpenBao reachability") exit 1
     }
-    /^        continue-on-error:/ { exit 1 }
+    # Child fields of a step use simple, literal keys only: alternate YAML
+    # forms or unknown metadata could invalidate the default success gate.
+    /^        [^ #]/ && !/^        (env|id|if|run|shell|timeout-minutes|uses|with):/ { exit 1 }
     /^        if:/ {
         if (name == "      - name: Remove signing material" && $0 == "        if: always()") next
         if (name == "      - name: Read the production endpoint-update release key from OpenBao" &&
@@ -69,8 +72,18 @@ if ! /usr/bin/awk '
     step == 1 && /^        run: \|$/ { run = 1; next }
     step == 1 && run && (/^          / || /^$/) { print substr($0, 11) }
     END { if (!bash_shell || !run || step < 2) exit 1 }
-' "$workflow" >"$temporary_root/preflight.bash"; then
+' "$1"
+}
+if ! extract_release_preflight "$workflow" >"$temporary_root/preflight.bash"; then
     echo 'could not model the release preflight and downstream success gate' >&2
+    exit 1
+fi
+# A quoted mapping key is valid YAML but outside this scanner's restricted
+# step syntax. It must not hide metadata that the scanner has to interpret.
+perl -0pe 's/^(        )if: (always\(\))$/$1"if": $2/m' \
+    "$workflow" >"$temporary_root/quoted-step.yml"
+if extract_release_preflight "$temporary_root/quoted-step.yml" >/dev/null; then
+    echo 'release preflight scanner accepted unsupported quoted step metadata' >&2
     exit 1
 fi
 preflight_shell=$(command -v bash)
