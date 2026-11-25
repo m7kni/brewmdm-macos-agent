@@ -17,10 +17,6 @@ setup:
     @command -v actionlint >/dev/null || echo 'missing actionlint: brew install actionlint' >&2
     @command -v rg >/dev/null || echo 'missing ripgrep: brew install ripgrep' >&2
 
-# prepare the pinned task runner for portable checks in Cursor Cloud
-cloud-bootstrap:
-    bash .cursor/cloud-just.sh --install
-
 # format the justfile in place; this repo configures no Swift formatter
 [group('check')]
 fmt:
