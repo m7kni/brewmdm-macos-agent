@@ -18,7 +18,8 @@ self-hosted-runner:
     - macos-pool
     - macos-mbp14
     - brewmdm-signing
-    # The fleet's arm64 pool (m7kni/ci-fleet), an Ubuntu VM on mbp14: linux-neutral runs here.
+    # The fleet's arm64 pool (m7kni/ci-fleet), an Ubuntu VM on mbp14. No job here uses it today:
+    # linux-neutral moved to the x64 pool. Kept so a job that does need arm64 lints.
     - ci-fleet-arm64
     # The Zoomies runner fleet (x86_64, runner group zoomies-private); see m7kni/ci-fleet.
     - ci-fleet-x64
