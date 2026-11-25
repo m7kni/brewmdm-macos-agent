@@ -117,14 +117,15 @@ jobs:
 
   linux-neutral:
     name: Linux-neutral Swift build
-    # The fleet's arm64 pool (m7kni/ci-fleet), as on ARC before it. The fleet's runners share the
-    # host's Docker daemon, so this is not a `container:` job (the daemon would mount the runner's
-    # paths from the host): the workspace streams into the pinned Swift image over stdin and the
-    # build runs there.
-    runs-on: ci-fleet-arm64
+    # The fleet's x64 pool (m7kni/ci-fleet). Nothing here needs arm64: the pinned Swift image is the
+    # linux/amd64 manifest of swift 6.4.0, the same release the job built on arm64 before. The
+    # fleet's runners share the host's Docker daemon, so this is not a `container:` job (the daemon
+    # would mount the runner's paths from the host): the workspace streams into the pinned Swift
+    # image over stdin and the build runs there.
+    runs-on: ci-fleet-x64
     timeout-minutes: 10
     env:
-      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6
+      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
