@@ -44,6 +44,75 @@ expect_failure() {
 
 "$checker" "$workflow" "$packager" "$preinstall"
 
+# Execute the workflow's first step as Bash sees it, before any checkout is
+# available. Run no other workflow code. Model GitHub's default success gate
+# with a marker in place of all downstream signing work; cleanup can still run
+# on GitHub. Reject step metadata that would invalidate that model.
+if ! /usr/bin/awk '
+    /^  package:$/ { package_job = 1; next }
+    package_job && /^  [^ ]/ { exit }
+    package_job && /^    steps:$/ { steps = 1; next }
+    !steps { next }
+    /^      - / {
+        step++
+        name = $0
+        if (step == 1 && name != "      - name: Preflight OpenBao reachability") exit 1
+    }
+    /^        continue-on-error:/ { exit 1 }
+    /^        if:/ {
+        if (name == "      - name: Remove signing material" && $0 == "        if: always()") next
+        if (name == "      - name: Read the production endpoint-update release key from OpenBao" &&
+            $0 == "        if: inputs.build_variant == \047production\047") next
+        exit 1
+    }
+    step == 1 && /^        shell: bash$/ { bash_shell = 1 }
+    step == 1 && /^        run: \|$/ { run = 1; next }
+    step == 1 && run && (/^          / || /^$/) { print substr($0, 11) }
+    END { if (!bash_shell || !run || step < 2) exit 1 }
+' "$workflow" >"$temporary_root/preflight.bash"; then
+    echo 'could not model the release preflight and downstream success gate' >&2
+    exit 1
+fi
+preflight_shell=$(command -v bash)
+mkdir "$temporary_root/probe-bin"
+cat >"$temporary_root/probe-bin/curl" <<'EOF'
+#!/bin/sh
+for url do :; done
+case "$url" in
+    https://*/v1/sys/health) ;;
+    *) exit 2 ;;
+esac
+host=${url#https://}
+printf '%s\n' "${host%/v1/sys/health}" > "$HOME/probed-host"
+printf '000'
+exit 7
+EOF
+chmod +x "$temporary_root/probe-bin/curl"
+
+preflight_status=0
+if (
+    cd "$temporary_root"
+    # The deadline applies to the real step body, not a separate fixture script.
+    exec perl -e 'alarm 60; exec @ARGV or die "exec preflight: $!"' \
+        env -i HOME="$temporary_root" PATH="$temporary_root/probe-bin" RUNNER_NAME=synthetic-signing-slot \
+        "$preflight_shell" --noprofile --norc -e -o pipefail preflight.bash
+) >"$temporary_root/preflight.log" 2>&1; then
+    touch "$temporary_root/signing-started"
+else
+    preflight_status=$?
+fi
+if [ -e "$temporary_root/signing-started" ]; then
+    echo 'release preflight let downstream signing work start after an unreachable probe' >&2
+    exit 1
+fi
+if [ "$preflight_status" -ne 1 ] || [ ! -s "$temporary_root/probed-host" ] ||
+    ! grep -Fq "cause=unreachable-host runner=synthetic-signing-slot host=$(cat "$temporary_root/probed-host") curl_exit=7" \
+        "$temporary_root/preflight.log"; then
+    echo "expected the unreachable release preflight to fail with runner and host (exit $preflight_status)" >&2
+    exit 1
+fi
+printf '%s\n' 'release preflight: failed within 60s, named synthetic-signing-slot and the probed host, and did not start downstream signing'
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/workflow.yml"
 expect_failure macos-26-floor-check "$temporary_root/workflow.yml" "$packager"
