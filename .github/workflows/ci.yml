@@ -432,6 +432,8 @@ jobs:
       - name: Resolve stable SwiftPM scratch path
         id: swiftpm-scratch
         shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           cache_slot=${RUNNER_NAME%-*}
@@ -442,21 +444,46 @@ jobs:
             "$cache_slot"-[0-9]*|zoomies-*) ;;
             *) exit 1 ;;
           esac
-          # `_work` is wiped between JIT jobs, while the runner account home is
-          # retained. Keep SwiftPM state there so its incremental metadata is
-          # never archive-restored. Trust, slot, variant and manifest identity
-          # prevent untrusted or non-relocatable products crossing boundaries.
+          # `_work` is wiped between JIT jobs. Keep SwiftPM state outside it so
+          # its incremental metadata is never archive-restored. A zoomies runner
+          # wipes the account home after every job but provides a persistent
+          # folder through the cache-dir variable, so that folder is the root
+          # when it is set; otherwise the account home is, as before. Trust,
+          # slot, variant and manifest identity prevent untrusted or
+          # non-relocatable products crossing boundaries, and each scratch
+          # sits in a folder of its own, which the folder's size pruning
+          # relies on.
           test -n "${HOME:-}"
+          if test -n "${ZOOMIES_CACHE_DIR:-}"; then
+            cache_root=$ZOOMIES_CACHE_DIR
+            zoomies_cache_dir_used=true
+          else
+            cache_root=$HOME
+            zoomies_cache_dir_used=false
+          fi
+          # A pull request reuses its own earlier build and nothing else's: the
+          # same pull request is the same trust level, so a later push may
+          # start from what the previous push built. Another pull request and
+          # main stay apart: a build from unreviewed code must never seed a
+          # build that is trusted more than it. The number is read from the event through the
+          # environment and must be digits, so it cannot carry anything else
+          # into the path. Any other event keeps a namespace per run.
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
             push:refs/heads/main|workflow_dispatch:refs/heads/main)
               trust_namespace=trusted-main
+              ;;
+            pull_request:*)
+              case "${PR_NUMBER:-}" in
+                ''|*[!0-9]*) exit 1 ;;
+              esac
+              trust_namespace="isolated-pr-$PR_NUMBER"
               ;;
             *)
               trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
               ;;
           esac
           manifest_hash=$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
-          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"
+          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"
           if test -e "$scratch_path"; then
             scratch_path_preexisted=true
             scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')
@@ -466,7 +493,7 @@ jobs:
             scratch_path_entry_count=0
             scratch_path_disk_size_kib=0
           fi
-          printf 'swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"
+          printf 'swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"
           mkdir -p "$scratch_path"
           printf 'path=%s\n' "$scratch_path" >> "$GITHUB_OUTPUT"
 
