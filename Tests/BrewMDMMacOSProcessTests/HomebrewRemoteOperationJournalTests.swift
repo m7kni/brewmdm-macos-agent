@@ -828,7 +828,7 @@ struct HomebrewRemoteOperationJournalTests {
     }
 }
 
-private final class JournalFixture {
+final class JournalFixture {
     let directory: URL
     let journal: DarwinHomebrewRemoteOperationJournal
     let committer: HomebrewRemoteOperationJournalCommitter

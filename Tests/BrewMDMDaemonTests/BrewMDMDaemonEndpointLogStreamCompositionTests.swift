@@ -273,7 +273,11 @@ struct BrewMDMDaemonEndpointLogStreamCompositionTests {
         let keyProvider = DarwinBrewMDMDaemonDeviceIdentityKeyProvider(
             rootHelperSigner: rootHelperSigner
         )
-        #expect(!FileManager.default.fileExists(
+        // Construction must fail because this process cannot write the
+        // production store's folder. On a CI host that runs the daemon itself
+        // the folder exists, owned by the daemon's account, so absence is the
+        // wrong precondition: what the test needs is that it is not writable.
+        #expect(!FileManager.default.isWritableFile(
             atPath: BrewMDMEndpointLogStreamStore.location
                 .deletingLastPathComponent().path
         ))

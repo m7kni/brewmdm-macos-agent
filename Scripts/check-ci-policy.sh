@@ -66,10 +66,10 @@ case "$(sed -n 1p "$workflow")" in
   *) fail ;;
 esac
 
-revision='2e26a989f186d9864895265ca7e572db3bc571f5'
-core_revision='926d80294ad6003e937a5e6ec955212ad85cced5'
-swiftpm_scratch_path='          scratch_path="$HOME/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
-swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib"'
+revision='5d115c5d38a3296ca2517bf48610fb8021d3cded'
+core_revision='a4abe5bcc7ecac142b5b9ff21262becd675cbe77'
+swiftpm_scratch_path='          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
+swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"'
 reclaim_disk_step='        run: just reclaim-disk'
 package_skeleton=${2:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh}
 justfile=${3:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/justfile}
@@ -147,8 +147,8 @@ test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
 test "$(grep -Fc 'arc-arm64' "$workflow")" -eq 0 || fail
 test "$(grep -Fxc '    runs-on: ci-fleet-x64-small' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '    runs-on: ci-fleet-x64' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '    runs-on: ci-fleet-arm64' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    runs-on: ci-fleet-x64' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '    runs-on: ci-fleet-arm64' "$workflow")" -eq 0 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
@@ -189,10 +189,11 @@ test "$(grep -Fxc "variant-check variant=env('BREWMDM_BUILD_VARIANT', 'productio
 test "$(grep -Fxc "    Scripts/check-build-variant-consistency.sh Package.swift .build/release/brewmdmd '{{ variant }}'" "$justfile")" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
 # The fleet shares the host's Docker daemon, so linux-neutral streams the workspace into the
-# pinned Swift image instead of running as a container: job.
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-arm64')" -eq 1 || fail
+# pinned Swift image instead of running as a container: job. It runs on the x64 pool, so the image
+# is pinned to its linux/amd64 manifest; no job here needs the arm64 pool.
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^    container:')" -eq 0 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          tar -cf - . | docker run --rm -i "$SWIFT_IMAGE" bash -c '\''')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^            (if )?Scripts/build-linux-neutral\.sh')" -eq 3 || fail
@@ -256,6 +257,37 @@ test "$(grep -Fxc '        id: swiftpm-scratch' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          cache_slot=${RUNNER_NAME%-*}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            "$cache_slot"-[0-9]*|zoomies-*) ;;' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          test -n "${HOME:-}"' "$workflow")" -eq 1 || fail
+# The scratch root is the persistent folder the runner provides when it sets one, the account home
+# otherwise. A job that stops honouring the variable starts cold on every runner that wipes its home.
+swiftpm_scratch_section=$(sed -n '/^      - name: Resolve stable SwiftPM scratch path/,/^      - name: Record toolchain and platform/p' "$workflow")
+scratch_has() {
+  test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Fxc -- "$1")" -eq 1 || fail
+}
+scratch_has '          if test -n "${ZOOMIES_CACHE_DIR:-}"; then'
+scratch_has '            cache_root=$ZOOMIES_CACHE_DIR'
+scratch_has '            zoomies_cache_dir_used=true'
+scratch_has '            cache_root=$HOME'
+scratch_has '            zoomies_cache_dir_used=false'
+test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Ec '^ +(cache_root|zoomies_cache_dir_used)=')" -eq 4 || fail
+# A pull request gets a namespace of its own per pull request, never main's and never one shared
+# with another pull request. The number arrives through the environment and must be digits; no
+# event text is interpolated into the script, and the one expression in the step is that variable.
+scratch_has '        env:'
+scratch_has '          PR_NUMBER: ${{ github.event.pull_request.number }}'
+test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Fc '${{ github.event')" -eq 1 || fail
+scratch_has '            pull_request:*)'
+scratch_has '              case "${PR_NUMBER:-}" in'
+scratch_has "                ''|*[!0-9]*) exit 1 ;;"
+scratch_has '              trust_namespace="isolated-pr-$PR_NUMBER"'
+test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Ec '^ +trust_namespace=')" -eq 3 || fail
+test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Fxc '            *)')" -eq 1 || fail
+# A case takes the first arm that matches, so the order is part of the policy: main, then pull
+# requests, then every other event. A catch-all moved up would hand main's namespace to all of them.
+main_arm_line=$(printf '%s\n' "$swiftpm_scratch_section" | grep -nFx '            push:refs/heads/main|workflow_dispatch:refs/heads/main)' | cut -d: -f1)
+pull_request_arm_line=$(printf '%s\n' "$swiftpm_scratch_section" | grep -nFx '            pull_request:*)' | cut -d: -f1)
+default_arm_line=$(printf '%s\n' "$swiftpm_scratch_section" | grep -nFx '            *)' | cut -d: -f1)
+test -n "$main_arm_line" && test -n "$pull_request_arm_line" && test -n "$default_arm_line" || fail
+test "$main_arm_line" -lt "$pull_request_arm_line" && test "$pull_request_arm_line" -lt "$default_arm_line" || fail
 test "$(grep -Fxc '            push:refs/heads/main|workflow_dispatch:refs/heads/main)' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '              trust_namespace=trusted-main' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '              trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' "$workflow")" -eq 1 || fail

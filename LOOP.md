@@ -20,11 +20,11 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 ## Queue
 
-- `just tracker queue`: open issues of `m7kni/brewmdm-macos-agent` at Status `Ready` on m7kni
-  Project 2. `backlog/` is frozen.
-- A charter selects by labels and Project fields, never a list of legacy ids; a row names `#N`;
-  `just issue BMA-0074` resolves a legacy id. Only the root writes, through `just tracker`.
-- Never queue the Renovate Dependency Dashboard (#70) or a `needs-triage` issue.
+- The queue is open GitHub issues labelled `ready`. The retired board is historical only.
+- Only the root writes issues and labels, using `gh`. A lane reports its proposed
+  label changes and acceptance evidence.
+- A queue row names `#N`; a legacy id (`BMA-0074`) resolves with `just issue <ID>`.
+- Never queue the Dependency Dashboard (#70) or a `blocked`, `needs-owner` or `needs-triage` issue.
 
 ## Credentials
 

@@ -66,11 +66,11 @@ perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}aaaaaaaaaaaaaaaaa
 expect_failure changed-linux-neutral-swift-image-digest "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/2e26a989f186d9864895265ca7e572db3bc571f5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/5d115c5d38a3296ca2517bf48610fb8021d3cded/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/926d80294ad6003e937a5e6ec955212ad85cced5/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/a4abe5bcc7ecac142b5b9ff21262becd675cbe77/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-agent-core-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -162,8 +162,64 @@ perl -0pi -e 's/scratch_path_preexisted=%s/scratch_path_preexisted_wrong=%s/' "$
 expect_failure missing-swiftpm-scratch-observability "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#\$HOME/\.brewmdm-swiftpm#\$RUNNER_TEMP/brewmdm-swiftpm#' "$temporary_root/ci.yml"
+perl -0pi -e 's#\$cache_root/\.brewmdm-swiftpm#\$RUNNER_TEMP/brewmdm-swiftpm#' "$temporary_root/ci.yml"
 expect_failure nonpersistent-swiftpm-scratch-root "$temporary_root/ci.yml"
+
+# The runner's persistent folder must stay the scratch root when it is set: a job that ignores it
+# is cold on every runner that wipes the account home after each job.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/cache_root=\$ZOOMIES_CACHE_DIR/cache_root=\$HOME/' "$temporary_root/ci.yml"
+expect_failure swiftpm-scratch-ignores-zoomies-cache-dir "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/if test -n "\$\{ZOOMIES_CACHE_DIR:-\}"; then/if false; then/' "$temporary_root/ci.yml"
+expect_failure swiftpm-scratch-never-reads-zoomies-cache-dir "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/            cache_root=\$HOME\n/            cache_root=\$RUNNER_TEMP\n/' "$temporary_root/ci.yml"
+expect_failure swiftpm-scratch-fallback-not-account-home "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ zoomies_cache_dir_used=%s//' "$temporary_root/ci.yml"
+expect_failure swiftpm-scratch-log-drops-cache-dir-use "$temporary_root/ci.yml"
+
+# A pull request must not share main's namespace, and must not share one with another pull request.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/push:refs\/heads\/main\|workflow_dispatch:refs\/heads\/main\)/push:refs\/heads\/main|workflow_dispatch:refs\/heads\/main|pull_request:*)/' "$temporary_root/ci.yml"
+expect_failure pull-request-shares-main-swiftpm-namespace "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/trust_namespace="isolated-pr-\$PR_NUMBER"/trust_namespace=trusted-main/' "$temporary_root/ci.yml"
+expect_failure pull-request-swiftpm-namespace-is-main "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/trust_namespace="isolated-pr-\$PR_NUMBER"/trust_namespace=isolated-pr/' "$temporary_root/ci.yml"
+expect_failure pull-requests-share-one-swiftpm-namespace "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/            pull_request:\*\)\n.*?              ;;\n//s' "$temporary_root/ci.yml"
+expect_failure pull-request-swiftpm-namespace-arm-removed "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/                \x27\x27\|\*\[!0-9\]\*\) exit 1 ;;\n/                \x27\x27) exit 1 ;;\n/' "$temporary_root/ci.yml"
+expect_failure pull-request-number-not-validated "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/trust_namespace="isolated-pr-\$PR_NUMBER"/trust_namespace="isolated-pr-\x24\x7b\x7b github.event.pull_request.number \x7d\x7d"/' "$temporary_root/ci.yml"
+expect_failure pull-request-number-interpolated-into-script "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/          PR_NUMBER: \$\{\{ github.event.pull_request.number \}\}\n/          PR_NUMBER: 0\n/' "$temporary_root/ci.yml"
+expect_failure pull-request-number-not-from-event "$temporary_root/ci.yml"
+
+# First match wins in a case: a catch-all above the pull request arm would take every pull request.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(            pull_request:\*\)\n(?:.*\n){4}              ;;\n)(            \*\)\n.*\n              ;;\n)/$2$1/' "$temporary_root/ci.yml"
+expect_failure swiftpm-catch-all-before-pull-request-arm "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(            push:refs\/heads\/main\|workflow_dispatch:refs\/heads\/main\)\n.*\n              ;;\n)(            pull_request:\*\)\n(?:.*\n){4}              ;;\n)/$2$1/' "$temporary_root/ci.yml"
+expect_failure swiftpm-pull-request-arm-before-main "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/trust_namespace=trusted-main/trust_namespace=shared/' "$temporary_root/ci.yml"
@@ -403,11 +459,21 @@ perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-small/${1}
 expect_failure moved-sentinel-off-ephemeral-runner "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-arm64/${1}arc-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-back-on-arc "$temporary_root/ci.yml"
 
+# linux-neutral needs no arm64, so it must not drift back onto that pool, and its image must stay the
+# linux/amd64 manifest (the digest below is the arm64 manifest it used before).
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-arm64\n)/${1}    container: public.ecr.aws\/docker\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}ci-fleet-arm64/m' "$temporary_root/ci.yml"
+expect_failure linux-neutral-back-on-arm64-pool "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}fb14099c63f632939980d6575a57cd6e7782ebcb42f3f747ad91af699ec7f3a6/' "$temporary_root/ci.yml"
+expect_failure linux-neutral-arm64-swift-image "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-x64\n)/${1}    container: public.ecr.aws\/docker\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
