@@ -277,6 +277,132 @@ struct HomebrewOwnershipFileSafetyTests {
         try fixture.expectLeaf(mode: 0o644, links: 2)
     }
 
+    @Test("hard links that all stay inside the prefix pass inspection as one inode")
+    func inspectionAcceptsHardLinksInsidePrefix() throws {
+        let fixture = try OwnershipPrefixFixture()
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+
+        let identity = try fixture.leafIdentity()
+        let linked = inspection.snapshot.entries.filter { $0.stableIdentity == identity }
+        #expect(Set(linked.map(\.path)) == [fixture.leaf.path, fixture.insideAlias.path])
+        #expect(linked.allSatisfy { $0.kind == .regularFile })
+        try fixture.expectLeaf(mode: 0o644, links: 2)
+    }
+
+    @Test("hard links in different directories of the prefix pass inspection")
+    func inspectionAcceptsHardLinksAcrossPrefixDirectories() throws {
+        let fixture = try OwnershipPrefixFixture()
+        let first = try fixture.directory("first")
+        let second = try fixture.directory("second")
+        try fixture.link(fixture.leaf, to: first.appending(path: "tool"))
+        try fixture.link(fixture.leaf, to: second.appending(path: "tool"))
+
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+
+        let identity = try fixture.leafIdentity()
+        #expect(Set(inspection.snapshot.entries.filter { $0.stableIdentity == identity }.map(\.path)) == [
+            fixture.leaf.path,
+            first.appending(path: "tool").path,
+            second.appending(path: "tool").path,
+        ])
+        try fixture.expectLeaf(mode: 0o644, links: 3)
+    }
+
+    @Test("an inode with links inside and outside the prefix fails preflight unchanged")
+    func inspectionRefusesInodeWithAnyLinkOutsidePrefix() throws {
+        let fixture = try OwnershipPrefixFixture()
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        try fixture.link(fixture.leaf, to: fixture.outsideAlias)
+
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            try fixture.system().inspectBoundHomebrewOwnership()
+        }
+        try fixture.expectLeaf(mode: 0o644, links: 3)
+    }
+
+    @Test("apply and restore change a shared inode once and read back the same snapshot")
+    func applyAndRestoreChangeSharedInodeOnce() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let mutated = OwnershipMutationRecorder()
+        let system = fixture.system(afterRegularFileValidation: { mutated.record($0) })
+        let inspection = try system.inspectBoundHomebrewOwnership()
+        let linkPaths: Set = [fixture.leaf.path, fixture.insideAlias.path]
+
+        try system.applyBrewMDMHomebrewOwnership(
+            from: inspection.snapshot,
+            expectedPrefixIdentity: inspection.prefixIdentity
+        )
+
+        #expect(mutated.paths.count == 1)
+        #expect(mutated.paths.allSatisfy { linkPaths.contains($0) })
+        try fixture.expectLeaf(mode: 0o755, links: 2)
+        #expect(try fixture.ownershipByPath(system.inspectHomebrewOwnership())
+            == fixture.ownershipByPath(inspection.snapshot))
+
+        try system.restoreHomebrewOwnership(
+            inspection.snapshot,
+            expectedPrefixIdentity: inspection.prefixIdentity
+        )
+
+        #expect(mutated.paths.count == 2)
+        #expect(mutated.paths.allSatisfy { linkPaths.contains($0) })
+        try fixture.expectLeaf(mode: 0o755, links: 2)
+        #expect(try fixture.ownershipByPath(system.inspectHomebrewOwnership())
+            == fixture.ownershipByPath(inspection.snapshot))
+    }
+
+    @Test("the second path of a shared inode is still re-verified before apply succeeds")
+    func applyReverifiesSecondPathOfSharedInode() throws {
+        let fixture = try OwnershipPrefixFixture()
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+        let identity = try fixture.leafIdentity()
+        let linked = inspection.snapshot.entries.filter { $0.stableIdentity == identity }.map(\.path)
+        try #require(linked.count == 2)
+        let replaced = URL(filePath: linked[1])
+        let mutated = OwnershipMutationRecorder()
+        let system = fixture.system(afterRegularFileValidation: { path in
+            mutated.record(path)
+            guard path == linked[0] else { return }
+            // Keep the inode's link count at two, so only the second path's
+            // own identity check can notice that it now names another file.
+            try fixture.link(URL(filePath: linked[0]), to: fixture.prefix.appending(path: ".third-link"))
+            try fixture.replace(replaced)
+        })
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(mutated.paths == [linked[0]])
+        var status = stat()
+        #expect(lstat(replaced.path, &status) == 0)
+        #expect(status.st_ino != ino_t(identity.inode))
+    }
+
+    @Test("a shared inode linked outside the prefix after inspection is refused at apply")
+    func applyRefusesSharedInodeLinkedOutsideAfterInspection() throws {
+        let fixture = try OwnershipPrefixFixture()
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let system = fixture.system()
+        let inspection = try system.inspectBoundHomebrewOwnership()
+        try fixture.link(fixture.leaf, to: fixture.outsideAlias)
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        try fixture.expectLeaf(mode: 0o644, links: 3)
+    }
+
     @Test("set-id bits are cleared before a file is re-owned")
     func migrationClearsSetIDBitsBeforeChown() throws {
         let fixture = try OwnershipPrefixFixture()
@@ -297,6 +423,7 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
     let prefix: URL
     let leaf: URL
     let outsideAlias: URL
+    let insideAlias: URL
     private let outside: URL
 
     init() throws {
@@ -306,6 +433,7 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
         outside = base.appending(path: "brewmdm-ownership-outside-\(unique)", directoryHint: .isDirectory)
         leaf = prefix.appending(path: "regular-leaf")
         outsideAlias = outside.appending(path: "alias")
+        insideAlias = prefix.appending(path: "regular-leaf-alias")
         try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: false)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
         guard FileManager.default.createFile(atPath: leaf.path, contents: Data("regular".utf8)),
@@ -318,13 +446,48 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
         try? FileManager.default.removeItem(at: outside)
     }
 
-    func system() -> DarwinHomebrewOwnershipMigrationSystem {
+    func system(
+        afterRegularFileValidation: @escaping @Sendable (String) throws -> Void = { _ in }
+    ) -> DarwinHomebrewOwnershipMigrationSystem {
         DarwinHomebrewOwnershipMigrationSystem(
             testPrefixPath: prefix.path,
             testUserID: geteuid(),
             testGroupID: getegid(),
-            afterRegularFileValidation: { _ in }
+            afterRegularFileValidation: afterRegularFileValidation
         )
+    }
+
+    func directory(_ name: String) throws -> URL {
+        let url = prefix.appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        return url
+    }
+
+    func leafIdentity() throws -> HomebrewOwnershipStableIdentity {
+        var status = stat()
+        guard lstat(leaf.path, &status) == 0 else { throw POSIXError(.EIO) }
+        return .init(deviceID: UInt64(status.st_dev), inode: UInt64(status.st_ino))
+    }
+
+    /// Replaces one link of the leaf with a new inode, leaving the leaf's other links in place.
+    func replace(_ link: URL) throws {
+        let replacement = prefix.appending(path: ".replacement-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: replacement.path, contents: Data("other".utf8)),
+              rename(replacement.path, link.path) == 0
+        else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    func ownershipByPath(
+        _ snapshot: HomebrewOwnershipSnapshot
+    ) -> [String: OwnershipReadback] {
+        Dictionary(uniqueKeysWithValues: snapshot.entries.map { entry in
+            (entry.path, OwnershipReadback(
+                kind: entry.kind,
+                ownerID: entry.ownerID,
+                groupID: entry.groupID,
+                stableIdentity: entry.stableIdentity
+            ))
+        })
     }
 
     func link(_ existing: URL, to alias: URL) throws {
@@ -340,5 +503,24 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
         #expect(status.st_nlink == links)
         #expect(status.st_uid == geteuid())
         #expect(try Data(contentsOf: leaf) == Data("regular".utf8))
+    }
+}
+
+private struct OwnershipReadback: Equatable {
+    let kind: HomebrewOwnershipEntryKind
+    let ownerID: UInt32?
+    let groupID: UInt32?
+    let stableIdentity: HomebrewOwnershipStableIdentity?
+}
+
+/// Records each regular-file path the mutation path validated and was about to re-own.
+private final class OwnershipMutationRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+
+    var paths: [String] { lock.withLock { recorded } }
+
+    func record(_ path: String) {
+        lock.withLock { recorded.append(path) }
     }
 }

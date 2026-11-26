@@ -21,6 +21,32 @@ struct BrewMDMInstallStateStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
     }
 
+    @Test("round-trips two paths that share one inode")
+    func roundTripsSharedInodePaths() throws {
+        let fixture = try InstallStateFixture()
+        let store = fixture.store()
+        let base = fixture.state()
+        let shared = try #require(base.ownership.entries.last)
+        let state = base.replacingOwnership(entries: base.ownership.entries + [
+            HomebrewOwnershipEntry(
+                path: "/opt/homebrew/state-link",
+                kind: shared.kind,
+                owner: shared.owner,
+                group: shared.group,
+                ownerID: shared.ownerID,
+                groupID: shared.groupID,
+                stableIdentity: shared.stableIdentity
+            ),
+        ])
+
+        try store.write(state)
+
+        let decoded = try store.read()
+        #expect(decoded == state)
+        #expect(decoded.ownership.entries.filter { $0.stableIdentity == shared.stableIdentity }.map(\.path)
+            == ["/opt/homebrew/state", "/opt/homebrew/state-link"])
+    }
+
     @Test("reads v1 device-and-inode provenance as a legacy record awaiting upgrade")
     func readsLegacyRecordWithoutVolumeUUID() throws {
         let fixture = try InstallStateFixture()
