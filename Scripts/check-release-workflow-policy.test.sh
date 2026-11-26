@@ -158,7 +158,7 @@ reject_mutation() {
 reject_mutation quoted-step-key 's/^(        )if: (always\(\))$/$1"if": $2/m'
 reject_mutation tagged-step-key 's/^(        )if: (always\(\))$/$1!!str if: $2/m'
 reject_mutation tagged-if-value 's/^(        if: )(always\(\))$/$1!!str $2/m'
-reject_mutation tagged-run-value 's/^(        run: )\|$/$1!!str |/m' 
+reject_mutation tagged-run-value 's/^(        run: )\|$/$1!!str |/m'
 reject_mutation tagged-name 's/^(      - name: )(Remove signing material)$/$1!!str $2/m'
 reject_mutation anchored-step 's/^(        shell: bash)$/$1 \&anchor/m'
 reject_mutation always-on-other-step 's/^(      - name: Upload protected package artifacts\n)/$1        if: always()\n/m'
