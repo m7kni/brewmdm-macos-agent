@@ -416,13 +416,193 @@ struct HomebrewOwnershipFileSafetyTests {
         let inspection = try system.inspectBoundHomebrewOwnership()
         try fixture.link(fixture.leaf, to: fixture.outsideAlias)
 
-        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+        // The link group is checked before the pass changes anything, so this
+        // is a preflight refusal with nothing to roll back.
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
             try system.applyBrewMDMHomebrewOwnership(
                 from: inspection.snapshot,
                 expectedPrefixIdentity: inspection.prefixIdentity
             )
         }
         try fixture.expectLeaf(mode: 0o644, links: 3)
+    }
+
+    @Test("a shared link moved out of the prefix after inspection is refused before apply changes anything")
+    func applyRefusesSharedLinkMovedOutAfterInspection() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let mutated = OwnershipMutationRecorder()
+        let system = fixture.system(afterRegularFileValidation: { mutated.record($0) })
+        let inspection = try system.inspectBoundHomebrewOwnership()
+        let linked = try fixture.linkedPaths(in: inspection.snapshot)
+        // The link count stays at two, so only the recorded paths show that
+        // one link now lies outside the prefix.
+        #expect(rename(linked[1], fixture.outsideAlias.path) == 0)
+
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(mutated.paths.isEmpty)
+        try fixture.expectInode(at: fixture.outsideAlias, mode: 0o6755, links: 2)
+    }
+
+    @Test("a link moved between recorded paths while apply checks its group is not counted twice")
+    func applyRefusesLinkMovedBetweenRecordedPathsDuringCheck() throws {
+        let fixture = try OwnershipPrefixFixture()
+        let first = try fixture.directory("first")
+        let second = try fixture.directory("second")
+        try fixture.link(fixture.leaf, to: first.appending(path: "tool"))
+        try fixture.link(fixture.leaf, to: second.appending(path: "tool"))
+        #expect(unlink(fixture.leaf.path) == 0)
+        #expect(chmod(first.appending(path: "tool").path, 0o6755) == 0)
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+        // Now one link is outside and one inside, which the mover places at
+        // each recorded path just before that path is read, so every single
+        // read finds the inode where the snapshot recorded it.
+        try fixture.link(second.appending(path: "tool"), to: fixture.outsideAlias)
+        #expect(unlink(second.appending(path: "tool").path) == 0)
+        let mover = OwnershipLinkMover(directories: [first, second])
+        let changed = OwnershipMutationRecorder()
+        let system = fixture.system(inspectionProbe: { step in
+            if case .changedSharedInode(let path) = step { changed.record(path) }
+            try mover.step(step)
+        })
+
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(changed.paths.isEmpty)
+        try fixture.expectInode(at: fixture.outsideAlias, mode: 0o6755, links: 2)
+    }
+
+    @Test("a shared link moved out of the prefix is refused before restore changes anything")
+    func restoreRefusesSharedLinkMovedOut() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let mutated = OwnershipMutationRecorder()
+        let system = fixture.system(afterRegularFileValidation: { mutated.record($0) })
+        let inspection = try system.inspectBoundHomebrewOwnership()
+        let linked = try fixture.linkedPaths(in: inspection.snapshot)
+        #expect(rename(linked[1], fixture.outsideAlias.path) == 0)
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.restoreHomebrewOwnership(
+                inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(mutated.paths.isEmpty)
+        try fixture.expectInode(at: fixture.outsideAlias, mode: 0o6755, links: 2)
+    }
+
+    @Test("a shared link moved out just before its inode is changed is refused unchanged")
+    func applyRefusesSharedLinkMovedOutBeforeItsTurn() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+        let linked = try fixture.linkedPaths(in: inspection.snapshot)
+        let mutated = OwnershipMutationRecorder()
+        let changed = OwnershipMutationRecorder()
+        let system = fixture.system(
+            afterRegularFileValidation: { path in
+                mutated.record(path)
+                // After the pass's first check of the group, before this inode
+                // is opened and changed.
+                guard path == linked[0] else { return }
+                guard rename(linked[1], fixture.outsideAlias.path) == 0 else { throw POSIXError(.EIO) }
+            },
+            inspectionProbe: { step in
+                if case .changedSharedInode(let path) = step { changed.record(path) }
+            }
+        )
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(mutated.paths == [linked[0]])
+        // Refused before the change, not changed and put back.
+        #expect(changed.paths.isEmpty)
+        try fixture.expectInode(at: fixture.outsideAlias, mode: 0o6755, links: 2)
+    }
+
+    @Test("a shared link moved out while apply changes its inode is put back and refused")
+    func applyPutsBackSharedInodeWhenLinkMovesOutDuringChange() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+        let linked = try fixture.linkedPaths(in: inspection.snapshot)
+        let mover = OwnershipChangeRacer(moving: URL(filePath: linked[1]), to: fixture.outsideAlias)
+        let system = fixture.system(inspectionProbe: { try mover.step($0) })
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(mover.changedPaths == [linked[0]])
+        try fixture.expectInode(at: fixture.outsideAlias, mode: 0o6755, links: 2)
+    }
+
+    @Test("a shared link moved out and back while apply changes its inode is put back and refused")
+    func applyPutsBackSharedInodeWhenLinkMovesOutAndBackDuringChange() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+        let linked = try fixture.linkedPaths(in: inspection.snapshot)
+        let changed = OwnershipMutationRecorder()
+        let system = fixture.system(inspectionProbe: { step in
+            guard case .changedSharedInode(let path) = step else { return }
+            changed.record(path)
+            // Out and back again before the group is checked once more: the
+            // link is where it was, but its directory has changed since the seal.
+            guard rename(linked[1], fixture.outsideAlias.path) == 0,
+                  rename(fixture.outsideAlias.path, linked[1]) == 0
+            else { throw POSIXError(.EIO) }
+        })
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.applyBrewMDMHomebrewOwnership(
+                from: inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(changed.paths == [linked[0]])
+        try fixture.expectInode(at: URL(filePath: linked[1]), mode: 0o6755, links: 2)
+    }
+
+    @Test("a shared link moved out while restore changes its inode is put back and refused")
+    func restorePutsBackSharedInodeWhenLinkMovesOutDuringChange() throws {
+        let fixture = try OwnershipPrefixFixture()
+        #expect(chmod(fixture.leaf.path, 0o6755) == 0)
+        try fixture.link(fixture.leaf, to: fixture.insideAlias)
+        let inspection = try fixture.system().inspectBoundHomebrewOwnership()
+        let linked = try fixture.linkedPaths(in: inspection.snapshot)
+        let mover = OwnershipChangeRacer(moving: URL(filePath: linked[1]), to: fixture.outsideAlias)
+        let system = fixture.system(inspectionProbe: { try mover.step($0) })
+
+        #expect(throws: HomebrewOwnershipMigrationError.applyFailed) {
+            try system.restoreHomebrewOwnership(
+                inspection.snapshot,
+                expectedPrefixIdentity: inspection.prefixIdentity
+            )
+        }
+        #expect(mover.changedPaths == [linked[0]])
+        try fixture.expectInode(at: fixture.outsideAlias, mode: 0o6755, links: 2)
     }
 
     @Test("set-id bits are cleared before a file is re-owned")
@@ -458,7 +638,13 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
         insideAlias = prefix.appending(path: "regular-leaf-alias")
         try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: false)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
-        guard FileManager.default.createFile(atPath: leaf.path, contents: Data("regular".utf8)),
+        // On macOS a new file takes its directory's group, so everything under
+        // /private/tmp starts in a group the test user may not belong to.
+        // Give the prefix the test user's own group, the one the test system
+        // migrates to, so a restore can always put back what was recorded.
+        guard chown(prefix.path, geteuid(), getegid()) == 0,
+              FileManager.default.createFile(atPath: leaf.path, contents: Data("regular".utf8)),
+              chown(leaf.path, geteuid(), getegid()) == 0,
               chmod(leaf.path, 0o644) == 0
         else { throw POSIXError(.EIO) }
     }
@@ -484,7 +670,29 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
     func directory(_ name: String) throws -> URL {
         let url = prefix.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        guard chown(url.path, geteuid(), getegid()) == 0 else { throw POSIXError(.EIO) }
         return url
+    }
+
+    /// The leaf's paths in the order the snapshot records them, so a test can
+    /// move the one apply and restore reach second.
+    func linkedPaths(in snapshot: HomebrewOwnershipSnapshot) throws -> [String] {
+        let identity = try leafIdentity()
+        let linked = snapshot.entries.filter { $0.stableIdentity == identity }.map(\.path)
+        try #require(linked.count == 2)
+        return linked
+    }
+
+    /// Expects the inode at `link` to be exactly as the fixture made it: the
+    /// test user's owner and group, `mode` and `links` links.
+    func expectInode(at link: URL, mode: mode_t, links: nlink_t) throws {
+        var status = stat()
+        #expect(lstat(link.path, &status) == 0)
+        #expect(status.st_mode & 0o7777 == mode)
+        #expect(status.st_nlink == links)
+        #expect(status.st_uid == geteuid())
+        #expect(status.st_gid == getegid())
+        #expect(try Data(contentsOf: link) == Data("regular".utf8))
     }
 
     func leafIdentity() throws -> HomebrewOwnershipStableIdentity {
@@ -585,6 +793,8 @@ private final class OwnershipLinkMover: @unchecked Sendable {
                 try move(to: directory.appending(path: "tool"))
             case .verifyingHardLink(let path):
                 try move(to: URL(filePath: path))
+            case .changedSharedInode:
+                return
             }
         }
     }
@@ -595,5 +805,31 @@ private final class OwnershipLinkMover: @unchecked Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         link = target
+    }
+}
+
+/// Moves one link of a shared inode out of the prefix right after the
+/// mutation path changes that inode through another link.
+private final class OwnershipChangeRacer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let source: URL
+    private let destination: URL
+    private var changed: [String] = []
+
+    init(moving source: URL, to destination: URL) {
+        self.source = source
+        self.destination = destination
+    }
+
+    var changedPaths: [String] { lock.withLock { changed } }
+
+    func step(_ step: HomebrewOwnershipInspectionProbe) throws {
+        guard case .changedSharedInode(let path) = step else { return }
+        try lock.withLock {
+            changed.append(path)
+            guard rename(source.path, destination.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
     }
 }

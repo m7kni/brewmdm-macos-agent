@@ -17,12 +17,17 @@ package enum HomebrewOwnershipDirectoryEntryReader {
     }
 }
 
-/// A traversal step a test can race. `recorded` follows each entry the
-/// traversal records, before a directory's own entries are read;
-/// `verifyingHardLink` precedes the final check of one hard link.
+/// A traversal or mutation step a test can race. `recorded` follows each
+/// entry the traversal records, before a directory's own entries are read;
+/// `verifyingHardLink` precedes each later check of one hard link (the
+/// traversal's final check, and each read of a shared inode's link group
+/// during apply and restore);
+/// `changedSharedInode` follows the ownership change of an inode with several
+/// links, made through the named path, before its link group is checked again.
 enum HomebrewOwnershipInspectionProbe: Equatable, Sendable {
     case recorded(String)
     case verifyingHardLink(String)
+    case changedSharedInode(String)
 }
 
 /// Descriptor-relative implementation for the one fixed Homebrew prefix.
