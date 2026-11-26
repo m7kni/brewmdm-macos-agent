@@ -44,6 +44,167 @@ expect_failure() {
 
 "$checker" "$workflow" "$packager" "$preinstall"
 
+# Execute the workflow's first step as Bash sees it, before any checkout is
+# available. Run no other workflow code. Model GitHub's default success gate
+# with a marker in place of all downstream signing work; cleanup can still run
+# on GitHub. Reject step metadata that would invalidate that model.
+#
+# The scanner is POSIX awk only (no gawk extensions, no \047 escapes, no
+# regular-expression intervals), so a Linux runner's awk and the macOS awk
+# accept exactly the same structural set. Every line of the steps section
+# outside a literal `run: |` body must match one allowed shape; anything else
+# (explicit YAML tags, anchors, aliases, quoted keys, flow mappings, unknown
+# keys) fails closed, so there is no per-adapter parse difference to exploit.
+# The only step permitted to run after a failure is the one whose complete text
+# equals the pinned cleanup step below; its name alone never earns the exception.
+cleanup_pin="$temporary_root/cleanup-step.pinned"
+cat >"$cleanup_pin" <<'PIN'
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          signing_keychain="$RUNNER_TEMP/brewmdm-signing/release.keychain-db"
+          previous_list="$RUNNER_TEMP/previous-keychain-search-list"
+          if [ -s "$previous_list" ]; then
+            # shellcheck disable=SC2046 # intentional split: multiple paths
+            security list-keychains -d user -s $(cat "$previous_list") || true
+            rm -f -- "$previous_list"
+          fi
+          security delete-keychain "$signing_keychain" >/dev/null 2>&1 || true
+          rm -rf -- "$RUNNER_TEMP/brewmdm-signing"
+PIN
+extract_release_preflight() {
+    /usr/bin/awk -v q="'" -v cleanup_out="$2" '
+    function flush() {
+        if (cur != "") {
+            sub(/\n+$/, "", cur)
+            if (always) { printf "%s\n", cur > cleanup_out; cleanups++ }
+        }
+        cur = ""; always = 0
+    }
+    function bad_value(v) { return v ~ /^[!&*]/ }
+    /^  package:$/ { package_job = 1; next }
+    package_job && /^  [^ ]/ { exit_now = 1 }
+    exit_now { next }
+    package_job && /^    steps:$/ { steps = 1; next }
+    !steps { next }
+    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 1 && run) print substr($0, 11); next }
+    { block = 0 }
+    /^ *#/ { cur = cur $0 "\n"; next }
+    /^      - name: [A-Za-z]/ {
+        flush(); step++; run = 0; mapping = 0
+        if (step == 1 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
+        cur = $0 "\n"; next
+    }
+    /^        (env|with):$/ { mapping = 1; cur = cur $0 "\n"; next }
+    mapping && /^          [A-Za-z_][A-Za-z0-9_-]*: / {
+        v = $0; sub(/^ *[A-Za-z0-9_-]*: /, "", v)
+        if (bad_value(v)) bad = 1
+        if (v == "|" || v == "|-") block = 1
+        cur = cur $0 "\n"; next
+    }
+    /^        (id|if|shell|timeout-minutes|uses): [^ ]/ {
+        mapping = 0
+        v = $0; sub(/^ *[a-z-]*: /, "", v)
+        if (bad_value(v) || substr(v, 1, 1) == "\"" || substr(v, 1, 1) == q) bad = 1
+        if ($0 ~ /^        if:/) {
+            if ($0 == "        if: always()") always = 1
+            else if ($0 != "        if: inputs.build_variant == " q "production" q) bad = 1
+        }
+        if (step == 1 && $0 == "        shell: bash") bash_shell = 1
+        cur = cur $0 "\n"; next
+    }
+    /^        run: [^|>!&*"]/ && substr($0, 14, 1) != q {
+        mapping = 0
+        if (step == 1) bad = 1
+        cur = cur $0 "\n"; next
+    }
+    /^        run: \|$/ {
+        mapping = 0; block = 1; run = 1
+        cur = cur $0 "\n"; next
+    }
+    /^$/ { cur = cur $0 "\n"; next }
+    { bad = 1 }
+    END { flush(); if (bad || !bash_shell || !run || step < 2 || cleanups != 1) exit 1 }
+' "$1"
+}
+scan() { extract_release_preflight "$1" "$temporary_root/scan-cleanup.out"; }
+if ! extract_release_preflight "$workflow" "$temporary_root/cleanup-step.actual" >"$temporary_root/preflight.bash"; then
+    echo 'could not model the release preflight and downstream success gate' >&2
+    exit 1
+fi
+# The one step allowed to run after a failure is pinned by its whole text, not
+# its name: a changed cleanup command, or a new always() step, must be refused.
+if ! cmp -s "$cleanup_pin" "$temporary_root/cleanup-step.actual"; then
+    echo 'release cleanup step differs from the pinned cleanup body' >&2
+    exit 1
+fi
+# Each mutation is valid YAML (or a real behaviour change) outside the scanner's
+# restricted syntax and must be refused, identically on every awk.
+reject_mutation() {
+    mutation_name=$1
+    mutation_perl=$2
+    perl -0pe "$mutation_perl" "$workflow" >"$temporary_root/$mutation_name.yml"
+    if cmp -s "$workflow" "$temporary_root/$mutation_name.yml"; then
+        echo "release preflight scanner mutation made no change: $mutation_name" >&2
+        exit 1
+    fi
+    if scan "$temporary_root/$mutation_name.yml" >/dev/null 2>&1 \
+        && cmp -s "$cleanup_pin" "$temporary_root/scan-cleanup.out"; then
+        echo "release preflight scanner accepted $mutation_name" >&2
+        exit 1
+    fi
+}
+reject_mutation quoted-step-key 's/^(        )if: (always\(\))$/$1"if": $2/m'
+reject_mutation tagged-step-key 's/^(        )if: (always\(\))$/$1!!str if: $2/m'
+reject_mutation tagged-if-value 's/^(        if: )(always\(\))$/$1!!str $2/m'
+reject_mutation tagged-run-value 's/^(        run: )\|$/$1!!str |/m'
+reject_mutation tagged-name 's/^(      - name: )(Remove signing material)$/$1!!str $2/m'
+reject_mutation anchored-step 's/^(        shell: bash)$/$1 \&anchor/m'
+reject_mutation always-on-other-step 's/^(      - name: Upload protected package artifacts\n)/$1        if: always()\n/m'
+reject_mutation cleanup-command-changed 's/security delete-keychain "\$signing_keychain" >\/dev\/null 2>&1 \|\| true/true/'
+reject_mutation cleanup-command-appended 's/(rm -rf -- "\$RUNNER_TEMP\/brewmdm-signing")/$1\n          echo extra/'
+reject_mutation cleanup-renamed-keeps-always 's/- name: Remove signing material/- name: Remove signing material (renamed)/'
+preflight_shell=$(command -v bash)
+mkdir "$temporary_root/probe-bin"
+cat >"$temporary_root/probe-bin/curl" <<'EOF'
+#!/bin/sh
+for url do :; done
+case "$url" in
+    https://*/v1/sys/health) ;;
+    *) exit 2 ;;
+esac
+host=${url#https://}
+printf '%s\n' "${host%/v1/sys/health}" > "$HOME/probed-host"
+printf '000'
+exit 7
+EOF
+chmod +x "$temporary_root/probe-bin/curl"
+
+preflight_status=0
+if (
+    cd "$temporary_root"
+    # The deadline applies to the real step body, not a separate fixture script.
+    exec perl -e 'alarm 60; exec @ARGV or die "exec preflight: $!"' \
+        env -i HOME="$temporary_root" PATH="$temporary_root/probe-bin" RUNNER_NAME=synthetic-signing-slot \
+        "$preflight_shell" --noprofile --norc -e -o pipefail preflight.bash
+) >"$temporary_root/preflight.log" 2>&1; then
+    touch "$temporary_root/signing-started"
+else
+    preflight_status=$?
+fi
+if [ -e "$temporary_root/signing-started" ]; then
+    echo 'release preflight let downstream signing work start after an unreachable probe' >&2
+    exit 1
+fi
+if [ "$preflight_status" -ne 1 ] || [ ! -s "$temporary_root/probed-host" ] ||
+    ! grep -Fq "cause=unreachable-host runner=synthetic-signing-slot host=$(cat "$temporary_root/probed-host") curl_exit=7" \
+        "$temporary_root/preflight.log"; then
+    echo "expected the unreachable release preflight to fail with runner and host (exit $preflight_status)" >&2
+    exit 1
+fi
+printf '%s\n' 'release preflight: failed within 60s, named synthetic-signing-slot and the probed host, and did not start downstream signing'
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/workflow.yml"
 expect_failure macos-26-floor-check "$temporary_root/workflow.yml" "$packager"
