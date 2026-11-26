@@ -1,0 +1,113 @@
+# Owned set of the BrewMDM macOS package and agent. Test data only: never staged into the package.
+# The uninstaller keeps its own literal list; Installer/test-brewmdm-uninstall.sh makes the two equal.
+# Design: docs/uninstall-owned-set-design.md
+# Columns, tab separated: path, kind, origin, remover.
+#   kind: file, bundle, prefix-glob, directory, directory-if-empty, receipt
+#   origin: payload, preinstall, lifecycle, store, external (supplied by an administrator or the system)
+#   remover: shell, lifecycle, home (removed with the service home), kept, never
+# __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__ is the placeholder the uninstaller is staged with.
+# A receipt row is the package receipt identifier of the production variant, which the harness runs.
+/Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.root-helper.plist	file	payload	shell
+/Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.daemon.plist	file	payload	shell
+/Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.containment.plist	file	payload	shell
+/Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.apply.plist	file	payload	shell
+/Library/LaunchAgents/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.user-agent.plist	file	payload	shell
+/Library/PrivilegedHelperTools/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.root-helper	file	payload	shell
+/Library/Application Support/BrewMDM/BrewMDMDaemon.app	bundle	payload	shell
+/Library/Application Support/BrewMDM/BrewMDMContainment.app	bundle	payload	shell
+/Applications/BrewMDM.app	bundle	payload	shell
+/Library/Application Support/BrewMDM/brewmdm-user-agent	file	payload	shell
+/Library/Application Support/BrewMDM/brewmdm-endpoint-apply	file	payload	shell
+/Library/Application Support/BrewMDM/brewmdm-command-observer	file	payload	shell
+/Library/Application Support/BrewMDM/brew-command-launcher	file	payload	shell
+/Library/Application Support/BrewMDM/brew-command-tombstone	file	payload	shell
+/Library/Application Support/BrewMDM/brewmdm-install-lifecycle	file	payload	shell
+/Library/Application Support/BrewMDM/brewmdm-uninstall	file	payload	shell
+/usr/local/bin/brewmdm	file	payload	shell
+__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
+/Library/Application Support/BrewMDM	directory-if-empty	payload	shell
+/private/var/db/brewmdm-installer	directory-if-empty	preinstall	shell
+/private/var/db/brewmdm-installer/install-state.v1	file	lifecycle	lifecycle
+/private/var/db/brewmdm-installer/.install-state.v1.tmp	file	lifecycle	shell
+/private/var/db/brewmdm-installer/.install-state.v1.lock	file	lifecycle	shell
+/private/etc/paths.d/00-brewmdm	file	lifecycle	lifecycle
+/private/var/db/brewmdm-runtime	directory	lifecycle	lifecycle
+/private/var/db/brewmdm-runtime/command-observation.v1.sock	file	lifecycle	lifecycle
+/opt/brewmdm/bin/brew	file	lifecycle	kept
+/Library/Application Support/BrewMDM/.brew-command-path-shim-probe-home	file	lifecycle	kept
+/Library/Application Support/BrewMDM/brew-command-path-shim-state.v1	file	lifecycle	shell
+/Library/Application Support/BrewMDM/configuration-profiles.v1.json	file	store	shell
+/Library/Application Support/BrewMDM/.configuration-profiles.v1.*	prefix-glob	store	shell
+/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg	file	store	shell
+/private/var/db/brewmdm-installer/.endpoint-update-apply-v1.lock	file	store	shell
+/private/var/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json	file	store	shell
+/private/var/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.json.tmp	file	store	shell
+/private/var/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.lock	file	store	shell
+/private/var/db/brewmdm-installer/endpoint-update-rollback-floor-v1	file	store	shell
+/private/var/db/brewmdm-installer/.endpoint-update-rollback-floor-v1.tmp	file	store	shell
+/private/var/db/brewmdm-installer/.endpoint-update-rollback-floor-v1.lock	file	store	shell
+/private/var/db/brewmdm/endpoint-update-apply-failure-v1.json	file	store	shell
+/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.lock	file	store	shell
+/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp	file	store	shell
+/private/var/db/brewmdm/endpoint-log-stream.v1.json	file	store	shell
+/private/var/db/brewmdm/.endpoint-log-stream.v1.json.lock	file	store	shell
+/private/var/db/brewmdm/.endpoint-log-stream.v1.json.tmp	file	store	shell
+/private/var/db/brewmdm/diagnostics-levels.json	file	store	home
+/private/var/db/brewmdm/.diagnostics-levels.json.tmp	file	store	home
+/private/var/db/brewmdm/policy-trust-state.v2	file	store	home
+/private/var/db/brewmdm/.policy-trust-state.v2.tmp	file	store	home
+/private/var/db/brewmdm/.policy-trust-state.v2.lock	file	store	home
+/private/var/db/brewmdm/enrollment-binding.v1	file	store	home
+/private/var/db/brewmdm/enrollment-binding.v2	file	store	home
+/private/var/db/brewmdm/enrollment-binding.v3	file	store	home
+/private/var/db/brewmdm/enrollment-binding.v4	file	store	home
+/private/var/db/brewmdm/.enrollment-binding.v4.tmp	file	store	home
+/private/var/db/brewmdm/.enrollment-binding.v4.lock	file	store	home
+/private/var/db/brewmdm/version-lock-application-receipts.v1	file	store	home
+/private/var/db/brewmdm/.version-lock-application-receipts.v1.tmp	file	store	home
+/private/var/db/brewmdm/.version-lock-application-receipts.v1.lock	file	store	home
+/private/var/db/brewmdm/runtime-surface-status.v1	file	store	home
+/private/var/db/brewmdm/.runtime-surface-status.v1.tmp	file	store	home
+/private/var/db/brewmdm/.runtime-surface-status.v1.lock	file	store	home
+/private/var/db/brewmdm/policy-application-acknowledgements.v1	file	store	home
+/private/var/db/brewmdm/.policy-application-acknowledgements.v1.tmp	file	store	home
+/private/var/db/brewmdm/.policy-application-acknowledgements.v1.lock	file	store	home
+/private/var/db/brewmdm/endpoint-log-status.v1	file	store	home
+/private/var/db/brewmdm/.endpoint-log-status.v1.tmp	file	store	home
+/private/var/db/brewmdm/.endpoint-log-status.v1.lock	file	store	home
+/private/var/db/brewmdm/endpoint-update-stage-v1.json	file	store	home
+/private/var/db/brewmdm/.endpoint-update-stage-v1.json.tmp	file	store	home
+/private/var/db/brewmdm/endpoint-update-stage-v1.pkg	file	store	home
+/private/var/db/brewmdm/.endpoint-update-stage-v1.pkg.tmp	file	store	home
+/private/var/db/brewmdm/.endpoint-update-stage-v1.lock	file	store	home
+/private/var/db/brewmdm/endpoint-update-receipt-v1.json	file	store	home
+/private/var/db/brewmdm/.endpoint-update-receipt-v1.json.tmp	file	store	home
+/private/var/db/brewmdm/.endpoint-update-receipt-v1.lock	file	store	home
+/private/var/db/brewmdm/.endpoint-update-assessment-v1.pkg	file	store	home
+/private/var/db/brewmdm/.endpoint-update-assessment-v1.lock	file	store	home
+/private/var/db/brewmdm/homebrew-containment-report.v1.pending	file	store	home
+/private/var/db/brewmdm/.homebrew-containment-report.v1.pending.tmp	file	store	home
+/private/var/db/brewmdm/.homebrew-containment-report.v1.pending.lock	file	store	home
+/private/var/db/brewmdm/.homebrew-containment.v1.lock	file	store	home
+/private/var/db/brewmdm/brew-configuration.v1.json	file	store	home
+/private/var/db/brewmdm/.brew-configuration.v1.json.tmp	file	store	home
+/private/var/db/brewmdm/brew-command-telemetry.v1.json	file	store	home
+/private/var/db/brewmdm/brew-command-user-origin-telemetry.v1.json	file	store	home
+/private/var/db/brewmdm/homebrew-remote-operation.v1	file	store	home
+/private/var/db/brewmdm/operation-presentation-history.v1	file	store	home
+/private/var/db/brewmdm/.operation-presentation-history.pending.v1	file	store	home
+/private/var/db/brewmdm/tap-operation.v1	file	store	home
+/private/var/db/brewmdm/homebrew-read-only-command.v1	file	store	home
+/private/var/db/brewmdm/.command-observation.v1.sock.lock	file	store	home
+/private/var/db/brewmdm/preauthorised-prepare-binding.v1	file	store	home
+/private/var/db/brewmdm/preauthorised-zero-use-terminal.v1	file	store	home
+/private/var/db/brewmdm/.preauthorised-prepare-binding.v1.lock	file	store	home
+/private/var/db/brewmdm/pre-authorisation.v1	file	store	home
+/private/var/db/brewmdm/enrolment-transition.v1	file	store	home
+/private/var/db/brewmdm/enrollment-response-trust.v1	file	store	home
+/private/var/db/brewmdm/.enrollment-response-trust.v1.lock	file	store	home
+/private/var/db/brewmdm/package-homes	directory	store	home
+/private/var/db/brewmdm/tap-homes	directory	store	home
+/private/etc/brewmdm/enrollment.v1.json	file	external	never
+/private/var/db/brewmdm-bootstrap	directory	external	never
+/private/var/db/ConfigurationProfiles/Settings/.profilesAreInstalled	file	external	never
