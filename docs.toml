@@ -28,6 +28,7 @@ exclude = [
     "endpoint-log-streaming.md",
     "endpoint-log-status-persistence-design.md",
     "unified-log-persistence-design.md",
+    "uninstall-owned-set-design.md",
 ]
 
 [[site.nav]]
