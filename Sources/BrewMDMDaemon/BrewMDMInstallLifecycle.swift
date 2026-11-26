@@ -1374,7 +1374,8 @@ package enum BrewMDMHomebrewOwnershipRestorationPlanError: Error, Equatable, Sen
 /// Produces the complete uninstall ownership target from the installation
 /// snapshot and the current fixed-prefix tree. Entries created after migration
 /// inherit the original prefix-root owner/group. Replaced entries do too; only
-/// a stable identity present in both snapshots retains its original owner.
+/// a stable identity present in both snapshots retains its original owner, and
+/// a hard link added since to such an inode restores to that same owner.
 package enum BrewMDMHomebrewOwnershipRestorationPlan {
     private static let prefix = "/opt/homebrew"
     private static let brewExecutable = "/opt/homebrew/bin/brew"
@@ -1421,12 +1422,34 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
             throw BrewMDMHomebrewOwnershipRestorationPlanError.unsafeSnapshot
         }
 
+        // A regular file's hard links share one owner. When any current link
+        // of an inode is a path the original snapshot recorded for it, every
+        // link of that inode, including one added since, restores to that
+        // recorded owner.
+        var sharedInodeOwners: [HomebrewOwnershipStableIdentity: HomebrewOwnershipEntry] = [:]
+        for currentEntry in current.entries where currentEntry.kind == .regularFile {
+            guard let identity = currentEntry.stableIdentity,
+                  sharedInodeOwners[identity] == nil,
+                  let originalEntry = originalByPath[currentEntry.path],
+                  originalEntry.kind == currentEntry.kind,
+                  originalEntry.stableIdentity?.inode == identity.inode
+            else {
+                continue
+            }
+            sharedInodeOwners[identity] = originalEntry
+        }
+
         let entries = try current.entries.map { currentEntry in
             let originalEntry = originalByPath[currentEntry.path]
             let retainsOriginalIdentity = originalEntry?.kind == currentEntry.kind
                 && originalEntry?.stableIdentity?.inode == currentEntry.stableIdentity?.inode
+            let sharedInodeOwner = currentEntry.kind == .regularFile
+                ? currentEntry.stableIdentity.flatMap { sharedInodeOwners[$0] }
+                : nil
             let ownerSource = if retainsOriginalIdentity, let originalEntry {
                 originalEntry
+            } else if let sharedInodeOwner {
+                sharedInodeOwner
             } else {
                 originalRoot
             }

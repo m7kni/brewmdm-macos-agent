@@ -7,7 +7,7 @@ package enum HomebrewOwnershipEntryKind: Equatable, Sendable {
     case other
 }
 
-package struct HomebrewOwnershipStableIdentity: Equatable, Sendable {
+package struct HomebrewOwnershipStableIdentity: Hashable, Sendable {
     package let deviceID: UInt64
     package let inode: UInt64
 
@@ -165,8 +165,9 @@ package struct HomebrewOwnershipMigration: Sendable {
                 try system.applyBrewMDMHomebrewOwnership(from: before)
             }
         } catch HomebrewOwnershipMigrationError.preflightFailed {
-            // Descriptor-bound identity rejection occurs before any fchown,
-            // so there is no ownership mutation to roll back.
+            // Descriptor-bound identity rejection, and the check that every
+            // shared inode still has exactly its recorded links, occur before
+            // any fchown, so there is no ownership mutation to roll back.
             throw HomebrewOwnershipMigrationError.preflightFailed
         } catch {
             try rollback(to: before, expectedPrefixIdentity: expectedPrefixIdentity)

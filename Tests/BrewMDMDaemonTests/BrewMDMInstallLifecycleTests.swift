@@ -331,6 +331,49 @@ struct BrewMDMInstallLifecycleTests {
         #expect(state.isAbsent)
     }
 
+    @Test("every path of a shared inode restores to the owner the inode had at install")
+    func restorationGivesSharedInodeOneOwner() throws {
+        let fixture = BrewMDMInstallState.fixture(createdAccount: true).ownership
+        let recordedLink = "/opt/homebrew/Cellar/zsh/5.9/bin/zsh"
+        let laterLink = "/opt/homebrew/Cellar/zsh/5.9/bin/zsh-5.9"
+        let original = HomebrewOwnershipSnapshot(entries: fixture.entries + [
+            .init(
+                path: recordedLink,
+                kind: .regularFile,
+                owner: "",
+                group: "",
+                ownerID: 801,
+                groupID: 802,
+                stableIdentity: .init(deviceID: 1, inode: 10)
+            ),
+        ])
+        let current = HomebrewOwnershipSnapshot(entries: (original.entries.map(\.path) + [laterLink]).map { path in
+            HomebrewOwnershipEntry(
+                path: path,
+                kind: path == "/opt/homebrew" ? .directory : .regularFile,
+                owner: "brewmdm",
+                group: "brewmdm",
+                ownerID: 702,
+                groupID: 703,
+                stableIdentity: path == laterLink
+                    ? HomebrewOwnershipStableIdentity(deviceID: 1, inode: 10)
+                    : original.entries.first { $0.path == path }?.stableIdentity
+            )
+        })
+
+        let restoration = try BrewMDMHomebrewOwnershipRestorationPlan.make(
+            original: original,
+            current: current,
+            recordedPrefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID,
+            currentPrefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        )
+
+        let shared = restoration.entries.filter { $0.stableIdentity?.inode == 10 }
+        #expect(shared.map(\.path) == [recordedLink, laterLink])
+        #expect(shared.allSatisfy { $0.ownerID == 801 && $0.groupID == 802 })
+        #expect(restoration.entries.first { $0.path == "/opt/homebrew" }?.ownerID == 501)
+    }
+
     @Test("uninstall accepts live owner names omitted by persisted install state")
     func uninstallAcceptsResolvedOwnershipNames() throws {
         let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
