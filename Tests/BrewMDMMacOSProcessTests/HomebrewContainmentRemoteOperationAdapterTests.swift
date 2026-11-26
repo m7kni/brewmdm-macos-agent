@@ -405,6 +405,32 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
     }
 
+    @Test("retained remote report after accepted start still needs a terminal witness",
+          arguments: [false, true])
+    func acceptedStartCrashRequiresTerminalWitness(witnessDisappears: Bool) async throws {
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
+        let pending = try await fixture.acceptStartAndMakeReport(operation)
+        let origin = HomebrewContainmentReportOrigin.remote(operationID: operation.operationID)
+        try fixture.latch.retain(pending, origin: origin)
+        try #require(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
+        let before = try #require(try fixture.journal.read())
+        try #require(try decodeOperationJournalRecordV1(before.record).phase == "start-accepted")
+        try #require(before.report == nil)
+
+        let absentWitness = witnessDisappears ? try RemoteJournalFixture() : nil
+        let adapter = fixture.adapter(for: operation, expecting: pending, absentWitness: absentWitness)
+        #expect(try await adapter.run(operation) == .reportRecoveryUnavailableOrCorrupt)
+        #expect(fixture.events.values == (witnessDisappears
+            ? ["gate-acquire", "witness-refused", "gate-release"]
+            : ["gate-acquire", "gate-release"]))
+        #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
+        #expect(try fixture.journal.read()?.integrity == before.integrity)
+        if let absentWitness {
+            #expect(try absentWitness.journal.read() == nil)
+        }
+    }
+
     @Test("corrupt pending report latch fails closed before preflight")
     func corruptPendingReportLatchNeverExecutes() async throws {
         let events = RemoteEventLog()
@@ -542,6 +568,17 @@ private final class RemoteJournalFixture {
     func commitInterruptedExecution(
         _ operation: HomebrewContainmentRemoteOperation
     ) async throws -> HomebrewContainmentReportV1 {
+        let report = try await acceptStartAndMakeReport(operation)
+        try await committer.beginOutputCapture()
+        try await committer.persistTerminalDecision(.report(
+            report, canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
+        ))
+        return report
+    }
+
+    func acceptStartAndMakeReport(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentReportV1 {
         let target = operation.target
         let context = try HomebrewContainmentRemoteRecoveryContext(
             plan: .init(operation: .install, target: target, references: [target]),
@@ -557,8 +594,7 @@ private final class RemoteJournalFixture {
             preStateDigest: context.preStateDigest,
             recoveryContext: context
         ))
-        try await committer.beginOutputCapture()
-        let report = HomebrewContainmentReportV1(
+        return HomebrewContainmentReportV1(
             executionId: operation.operationID.uuidString.lowercased(),
             operation: .install,
             target: target,
@@ -570,17 +606,22 @@ private final class RemoteJournalFixture {
             outcome: .containmentUnknown,
             unexpectedChanges: []
         )
-        try await committer.persistTerminalDecision(.report(
-            report, canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
-        ))
-        return report
     }
 
     func adapter(
         for operation: HomebrewContainmentRemoteOperation,
-        expecting report: HomebrewContainmentReportV1
+        expecting report: HomebrewContainmentReportV1,
+        absentWitness: RemoteJournalFixture? = nil
     ) -> HomebrewContainmentRemoteOperationAdapter {
         let unexpected = UnexpectedRecoveryExecution()
+        let recoveryCommitter: any HomebrewContainmentRemoteExecutionCommitting
+        if let absentWitness {
+            recoveryCommitter = RemoteJournalWitnessGap(
+                current: committer, absent: absentWitness.committer, events: events
+            )
+        } else {
+            recoveryCommitter = committer
+        }
         return HomebrewContainmentRemoteOperationAdapter(
             invocationGate: RemoteGate(events: events),
             reportLatch: latch,
@@ -604,8 +645,56 @@ private final class RemoteJournalFixture {
                 },
                 reportLatch: latch
             ),
-            committer: committer
+            committer: recoveryCommitter
         )
+    }
+}
+
+// Model a journal absent at the witness read only. Interrupted-output recovery
+// still sees the accepted-start journal, so a second missing-file error cannot
+// mask a failure to honour the nonthrowing refusal.
+private struct RemoteJournalWitnessGap: HomebrewContainmentRemoteExecutionCommitting {
+    let current: HomebrewRemoteOperationJournalCommitter
+    let absent: HomebrewRemoteOperationJournalCommitter
+    let events: RemoteEventLog
+
+    func journalAuthority(for operationID: UUID) async throws -> HomebrewContainmentRemoteJournalAuthority {
+        try await current.journalAuthority(for: operationID)
+    }
+
+    func recoverPendingReport(
+        executionID: UUID, report: HomebrewContainmentReportV1, canonicalDigest: Data
+    ) async throws -> HomebrewContainmentRemotePendingReportRecovery {
+        let recovery = try await absent.recoverPendingReport(
+            executionID: executionID, report: report, canonicalDigest: canonicalDigest
+        )
+        #expect(recovery == .unavailableOrCorrupt)
+        events.append("witness-refused")
+        return recovery
+    }
+
+    func recoverInterruptedOutputCapture() async throws -> HomebrewOperationOutputCapture? {
+        try await current.recoverInterruptedOutputCapture()
+    }
+
+    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws {
+        try await current.acceptStart(context)
+    }
+
+    func persistPrelaunchFailure(_ context: HomebrewContainmentRemotePrelaunchFailureContext) async throws {
+        try await current.persistPrelaunchFailure(context)
+    }
+
+    func persistTerminalDecision(_ decision: HomebrewContainmentRemoteTerminalDecision) async throws {
+        try await current.persistTerminalDecision(decision)
+    }
+
+    func persistReportDelivery(report: HomebrewContainmentReportV1, canonicalDigest: Data) async throws {
+        try await current.persistReportDelivery(report: report, canonicalDigest: canonicalDigest)
+    }
+
+    func deliverPendingResult() async throws {
+        try await current.deliverPendingResult()
     }
 }
 
