@@ -3022,7 +3022,10 @@ struct HomebrewContainmentCoordinatorTests {
 
         #expect(result.reportDeliveryPending)
         #expect(await sink.reports.isEmpty)
-        #expect(try fixture.latch().pendingReport() == result.report)
+        let report = try #require(result.report)
+        #expect(try fixture.latch().pendingRecord() == .init(
+            report: report, origin: .remote(operationID: operation.operationID)
+        ))
     }
 
     @Test("a concurrent operation fails closed while one mutation boundary is active")
