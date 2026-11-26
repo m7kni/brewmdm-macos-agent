@@ -126,7 +126,6 @@ package struct HomebrewContainmentRemoteJournalAuthority: Equatable, Sendable {
 }
 
 package enum HomebrewContainmentRemotePendingReportRecovery: Equatable, Sendable {
-    case localOrScheduledSafeToDeliver
     case remoteDecisionDurablyCommittedOrReplayed
     case unavailableOrCorrupt
 }
@@ -328,31 +327,25 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             else {
                 return .reportRecoveryUnavailableOrCorrupt
             }
-            let recovery: HomebrewContainmentRemotePendingReportRecovery
-            if pendingRecord.origin == .localOrScheduled {
-                // The journal holds only remote operations, so it cannot witness
-                // this report and is not asked to.
-                recovery = .localOrScheduledSafeToDeliver
-            } else {
+            let remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)?
+            switch pendingRecord.origin {
+            case .localOrScheduled:
+                // The journal holds only remote operations, so it cannot witness this report.
+                remoteCommitter = nil
+            case .remote(let operationID):
+                // A historical record has no named origin. It still needs an
+                // exact journal match for the execution named by the report.
+                guard operationID == nil || operationID == executionID else {
+                    return .reportRecoveryUnavailableOrCorrupt
+                }
                 do {
-                    recovery = try await committer.recoverPendingReport(
+                    guard try await committer.recoverPendingReport(
                         executionID: executionID,
                         report: pendingReport,
                         canonicalDigest: try canonicalHomebrewContainmentReportDigest(pendingReport)
-                    )
-                } catch {
-                    return .reportRecoveryUnavailableOrCorrupt
-                }
-            }
-            guard recovery != .unavailableOrCorrupt else {
-                return .reportRecoveryUnavailableOrCorrupt
-            }
-            let remoteCommitter: (any HomebrewContainmentRemoteExecutionCommitting)? =
-                recovery == .remoteDecisionDurablyCommittedOrReplayed
-                    ? committer
-                    : nil
-            if recovery == .remoteDecisionDurablyCommittedOrReplayed {
-                do {
+                    ) == .remoteDecisionDurablyCommittedOrReplayed else {
+                        return .reportRecoveryUnavailableOrCorrupt
+                    }
                     if let capture = try await committer.recoverInterruptedOutputCapture() {
                         try await committer.persistOutputCapture(capture)
                         try await committer.deliverPendingOutput()
@@ -360,6 +353,7 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
                 } catch {
                     return .reportRecoveryUnavailableOrCorrupt
                 }
+                remoteCommitter = committer
             }
             if let pending = try await runner.flushPendingReport(
                 remoteCommitter: remoteCommitter

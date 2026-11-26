@@ -75,25 +75,40 @@ struct HomebrewContainmentScheduledInvocationTests {
         )
         let retained = try #require(first.report)
         #expect(first.reportDeliveryPending)
-        #expect(try directory.latch().pendingReport() == retained)
+        #expect(try directory.latch().pendingRecord() == .init(report: retained, origin: .localOrScheduled))
 
-        let result = try await HomebrewContainmentScheduledInvocationRunner(
+        let gate = directory.gate()
+        let runner = HomebrewContainmentScheduledInvocationRunner(
             policyProvider: policy,
             predictor: predictor,
             stateCollector: collector,
             executor: ScheduledFixedExecutor(),
-            reportSink: sink,
+            reportSink: HomebrewContainmentReportSink { report in
+                #expect(throws: HomebrewContainmentCoordinatorError.operationInProgress) {
+                    try gate.acquire().release()
+                }
+                try await sink.submit(report)
+            },
             reportLatch: directory.latch(),
-            invocationGate: ScheduledInvocationGate()
-        ).run()
+            invocationGate: gate
+        )
 
-        #expect(result == .contained)
+        let competingLease = try gate.acquire()
+        await #expect(throws: HomebrewContainmentCoordinatorError.operationInProgress) {
+            try await runner.run()
+        }
+        competingLease.release()
+        #expect(try directory.latch().pendingReport() == retained)
+        #expect(await sink.submitted == [retained])
+
+        #expect(try await runner.run() == .contained)
         #expect(try directory.latch().pendingReport() == nil)
         #expect(await sink.submitted == [retained, retained])
     }
 
-    @Test("a retained report with no origin stays pending and is not submitted")
-    func retainedReportWithoutOriginStaysPending() async throws {
+    @Test("named and historical remote reports stay pending on the scheduled path",
+          arguments: [true, false])
+    func retainedRemoteReportStaysPending(named: Bool) async throws {
         let directory = try ScheduledLatchDirectory()
         let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/git")
         let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
@@ -111,7 +126,9 @@ struct HomebrewContainmentScheduledInvocationTests {
             outcome: .containmentUnknown,
             unexpectedChanges: []
         )
-        try directory.latch().retain(report)
+        let executionID = try #require(UUID(uuidString: report.executionId))
+        let origin = HomebrewContainmentReportOrigin.remote(operationID: named ? executionID : nil)
+        try directory.latch().retain(report, origin: origin)
         let sink = ScheduledReportSink(failures: [])
 
         let result = try await HomebrewContainmentScheduledInvocationRunner(
@@ -125,11 +142,11 @@ struct HomebrewContainmentScheduledInvocationTests {
             executor: ScheduledFixedExecutor(),
             reportSink: sink,
             reportLatch: directory.latch(),
-            invocationGate: ScheduledInvocationGate()
+            invocationGate: directory.gate()
         ).run()
 
         #expect(result == .reportDeliveryPending)
-        #expect(try directory.latch().pendingReport() == report)
+        #expect(try directory.latch().pendingRecord() == .init(report: report, origin: origin))
         #expect(await sink.submitted.isEmpty)
     }
 
@@ -454,6 +471,12 @@ private final class ScheduledLatchDirectory: @unchecked Sendable {
             testDirectory: path,
             expectedOwnerID: geteuid(),
             expectedGroupID: getegid()
+        )
+    }
+
+    func gate() -> DarwinHomebrewContainmentInvocationGate {
+        DarwinHomebrewContainmentInvocationGate(
+            testDirectory: path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
         )
     }
 

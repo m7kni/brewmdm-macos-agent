@@ -1,3 +1,4 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
 import Darwin
 import Foundation
@@ -56,106 +57,70 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         ])
     }
 
-    @Test("matching restart evidence is journalled before report clearance")
-    func matchingPendingReportIsDecidedBeforeFlush() async throws {
-        let events = RemoteEventLog()
-        let operation = remoteOperation()
-        let pending = try remoteReport(executionID: operation.operationID)
-        let adapter = HomebrewContainmentRemoteOperationAdapter(
-            invocationGate: RemoteGate(events: events),
-            reportLatch: PendingRemoteLatch(events: events, report: pending),
-            targetBindingProvider: RemoteBindingProvider(
-                events: events,
-                binding: operation.targetBinding
-            ),
-            policyRefresher: RemotePolicyRefresher(events: events),
-            policyIdentityProvider: RemotePolicyIdentityProvider(
-                events: events,
-                identity: operation.policyIdentity
-            ),
-            runner: PendingRemoteRunner(events: events),
-            committer: RecordingPendingCommitter(events: events)
-        )
+    @Test("an exact journal witness permits output, report and result replay in order",
+          arguments: [true, false])
+    func matchingPendingReportIsDecidedBeforeFlush(named: Bool) async throws {
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
+        let pending = try await fixture.commitInterruptedExecution(operation)
+        try fixture.latch.retain(pending, origin: .remote(operationID: named ? operation.operationID : nil))
 
-        #expect(try await adapter.run(operation) == .recoveredPendingReport)
-        #expect(events.values == [
-            "gate-acquire", "journal", "latch",
-            "decision-\(operation.operationID.uuidString.lowercased())",
-            "recover-output", "persist-output", "deliver-output", "flush-remote", "gate-release",
-        ])
-    }
-
-    @Test("report A journal recovery precedes flush while offer B is supplied")
-    func priorOperationReportIsRecoveredBeforeCurrentOffer() async throws {
-        let events = RemoteEventLog()
-        let operationB = remoteOperation()
-        let operationA = UUID(uuidString: "10000000-0000-4000-8000-000000000299")!
-        let pending = try remoteReport(executionID: operationA)
-        let adapter = HomebrewContainmentRemoteOperationAdapter(
-            invocationGate: RemoteGate(events: events),
-            reportLatch: PendingRemoteLatch(events: events, report: pending),
-            targetBindingProvider: RemoteBindingProvider(
-                events: events,
-                binding: operationB.targetBinding
-            ),
-            policyRefresher: RemotePolicyRefresher(events: events),
-            policyIdentityProvider: RemotePolicyIdentityProvider(
-                events: events,
-                identity: operationB.policyIdentity
-            ),
-            runner: PendingRemoteRunner(events: events),
-            committer: RecordingPendingCommitter(events: events)
-        )
-
-        #expect(try await adapter.run(operationB) == .recoveredPendingReport)
-        #expect(events.values == [
-            "gate-acquire", "journal", "latch",
-            "decision-\(operationA.uuidString.lowercased())",
-            "recover-output", "persist-output", "deliver-output", "flush-remote", "gate-release",
-        ])
+        let adapter = fixture.adapter(for: operation, expecting: pending)
+        #expect(try await adapter.run(operation) == .terminalReplay)
+        #expect(fixture.events.values == ["gate-acquire", "output", "report", "result", "gate-release"])
+        let saved = try #require(try fixture.journal.read())
+        #expect(saved.outputChunkReceipt != nil)
+        #expect(saved.resultReceipt != nil)
+        #expect(try fixture.latch.pendingRecord() == nil)
     }
 
     @Test("a local or scheduled record is delivered without a journal witness")
     func localRecordIsDeliveredWithoutJournalWitness() async throws {
-        let events = RemoteEventLog()
-        let journal = try RemoteJournalFixture()
-        let operation = try journal.persistOffer()
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
         let pending = try remoteReport(executionID: remoteUnrelatedExecutionID)
-        let adapter = pendingRecordAdapter(
-            events: events,
-            operation: operation,
-            origin: .localOrScheduled,
-            report: pending,
-            committer: journal.committer
-        )
+        try fixture.latch.retain(pending, origin: .localOrScheduled)
+        let before = try fixture.journal.read()
 
+        let adapter = fixture.adapter(for: operation, expecting: pending)
         #expect(try await adapter.run(operation) == .recoveredPendingReport)
-        #expect(events.values == [
-            "gate-acquire", "latch", "flush-local", "gate-release",
-        ])
+        #expect(fixture.events.values == ["gate-acquire", "report", "gate-release"])
+        #expect(try fixture.latch.pendingRecord() == nil)
+        #expect(try fixture.journal.read()?.record == before?.record)
     }
 
-    @Test("the production journal refuses a remote record it did not commit")
-    func remoteRecordWithoutJournalWitnessIsNotDelivered() async throws {
-        for origin in [
-            HomebrewContainmentReportOrigin.remote(operationID: remoteUnrelatedExecutionID),
-            .remote(operationID: nil),
-        ] {
-            let events = RemoteEventLog()
-            let journal = try RemoteJournalFixture()
-            let operation = try journal.persistOffer()
-            let pending = try remoteReport(executionID: remoteUnrelatedExecutionID)
-            let adapter = pendingRecordAdapter(
-                events: events,
-                operation: operation,
-                origin: origin,
-                report: pending,
-                committer: journal.committer
-            )
+    @Test("a named remote latch must agree with the exact report's journal witness")
+    func retainedRemoteOriginMustMatchJournalWitness() async throws {
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
+        let pending = try await fixture.commitInterruptedExecution(operation)
+        let wrongOrigin = HomebrewContainmentReportOrigin.remote(operationID: remoteUnrelatedExecutionID)
+        try fixture.latch.retain(pending, origin: wrongOrigin)
+        let before = try fixture.journal.read()
 
-            #expect(try await adapter.run(operation) == .reportRecoveryUnavailableOrCorrupt)
-            #expect(events.values == ["gate-acquire", "latch", "gate-release"])
-        }
+        let adapter = fixture.adapter(for: operation, expecting: pending)
+        #expect(try await adapter.run(operation) == .reportRecoveryUnavailableOrCorrupt)
+        #expect(fixture.events.values == ["gate-acquire", "gate-release"])
+        #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: wrongOrigin))
+        #expect(try fixture.journal.read()?.record == before?.record)
+    }
+
+    @Test("a journal for the next offer cannot witness a prior retained remote report",
+          arguments: [true, false])
+    func priorOperationReportIsNotWitnessedByCurrentOffer(named: Bool) async throws {
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
+        _ = try await fixture.commitInterruptedExecution(operation)
+        let pending = try remoteReport(executionID: remoteUnrelatedExecutionID)
+        let origin = HomebrewContainmentReportOrigin.remote(operationID: named ? remoteUnrelatedExecutionID : nil)
+        try fixture.latch.retain(pending, origin: origin)
+        let before = try fixture.journal.read()
+
+        let adapter = fixture.adapter(for: operation, expecting: pending)
+        #expect(try await adapter.run(operation) == .reportRecoveryUnavailableOrCorrupt)
+        #expect(fixture.events.values == ["gate-acquire", "gate-release"])
+        #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
+        #expect(try fixture.journal.read()?.record == before?.record)
     }
 
     @Test(arguments: RemoteJournalMismatch.allCases)
@@ -365,33 +330,6 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
         ])
     }
 
-    @Test("terminal journal with a pending report recovers then returns terminal replay")
-    func terminalJournalPendingReportNeverLaunches() async throws {
-        let events = RemoteEventLog()
-        let operation = remoteOperation()
-        let pending = try remoteReport(executionID: operation.operationID)
-        let adapter = HomebrewContainmentRemoteOperationAdapter(
-            invocationGate: RemoteGate(events: events),
-            reportLatch: PendingRemoteLatch(events: events, report: pending),
-            targetBindingProvider: RemoteBindingProvider(
-                events: events,
-                binding: operation.targetBinding
-            ),
-            policyRefresher: RemotePolicyRefresher(events: events),
-            policyIdentityProvider: RemotePolicyIdentityProvider(
-                events: events,
-                identity: operation.policyIdentity
-            ),
-            runner: PendingRemoteRunner(events: events),
-            committer: RemoteCommitter(events: events, phase: .terminal)
-        )
-
-        #expect(try await adapter.run(operation) == .terminalReplay)
-        #expect(events.values == [
-            "gate-acquire", "journal", "latch", "flush-remote", "gate-release",
-        ])
-    }
-
     @Test("preflight-accepted resumes exact start delivery and execution")
     func preflightAcceptedResumesStartAndExecution() async throws {
         let events = RemoteEventLog()
@@ -455,32 +393,16 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
 
     @Test("unproven pending report authority prevents delivery and clearance")
     func unprovenPendingReportNeverFlushes() async throws {
-        let events = RemoteEventLog()
-        let operation = remoteOperation()
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
         let pending = try remoteReport(executionID: operation.operationID)
-        let adapter = HomebrewContainmentRemoteOperationAdapter(
-            invocationGate: RemoteGate(events: events),
-            reportLatch: PendingRemoteLatch(events: events, report: pending),
-            targetBindingProvider: RemoteBindingProvider(
-                events: events,
-                binding: operation.targetBinding
-            ),
-            policyRefresher: RemotePolicyRefresher(events: events),
-            policyIdentityProvider: RemotePolicyIdentityProvider(
-                events: events,
-                identity: operation.policyIdentity
-            ),
-            runner: PendingRemoteRunner(events: events),
-            committer: UnavailableRecoveryCommitter(events: events)
-        )
+        let origin = HomebrewContainmentReportOrigin.remote(operationID: operation.operationID)
+        try fixture.latch.retain(pending, origin: origin)
 
-        #expect(
-            try await adapter.run(operation) == .reportRecoveryUnavailableOrCorrupt
-        )
-        #expect(events.values == [
-            "gate-acquire", "journal", "latch", "recovery-unavailable",
-            "gate-release",
-        ])
+        let adapter = fixture.adapter(for: operation, expecting: pending)
+        #expect(try await adapter.run(operation) == .reportRecoveryUnavailableOrCorrupt)
+        #expect(fixture.events.values == ["gate-acquire", "gate-release"])
+        #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
     }
 
     @Test("corrupt pending report latch fails closed before preflight")
@@ -549,55 +471,42 @@ private struct EmptyRemoteLatch: HomebrewContainmentReportLatching {
     func clear(_ report: HomebrewContainmentReportV1) throws {}
 }
 
-private struct PendingRemoteLatch: HomebrewContainmentReportLatching {
-    let events: RemoteEventLog
-    let report: HomebrewContainmentReportV1
-    func pendingReport() -> HomebrewContainmentReportV1? {
-        events.append("latch")
-        return report
-    }
-    func retain(_ report: HomebrewContainmentReportV1) throws {}
-    func replace(
-        _ current: HomebrewContainmentReportV1,
-        with successor: HomebrewContainmentReportV1
-    ) throws {}
-    func clear(_ report: HomebrewContainmentReportV1) throws {}
-}
-
-private struct OriginRemoteLatch: HomebrewContainmentReportLatching {
-    let events: RemoteEventLog
-    let record: HomebrewContainmentRetainedReport
-    func pendingReport() -> HomebrewContainmentReportV1? { record.report }
-    func pendingRecord() -> HomebrewContainmentRetainedReport? {
-        events.append("latch")
-        return record
-    }
-    func retain(_ report: HomebrewContainmentReportV1) throws {}
-    func replace(
-        _ current: HomebrewContainmentReportV1,
-        with successor: HomebrewContainmentReportV1
-    ) throws {}
-    func clear(_ report: HomebrewContainmentReportV1) throws {}
-}
-
-private final class RemoteJournalFixture: @unchecked Sendable {
+private final class RemoteJournalFixture {
     let directory: URL
+    let journal: DarwinHomebrewRemoteOperationJournal
+    let latch: DarwinHomebrewContainmentReportLatch
     let committer: HomebrewRemoteOperationJournalCommitter
+    let events = RemoteEventLog()
 
     init() throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appending(path: "brewmdm-adapter-journal-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        guard chmod(directory.path, S_IRWXU) == 0 else { throw RemoteJournalFixtureError.unavailable }
+        guard chown(directory.path, geteuid(), getegid()) == 0,
+              chmod(directory.path, S_IRWXU) == 0 else {
+            try? FileManager.default.removeItem(at: directory)
+            throw RemoteTestError.unavailable
+        }
+        journal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
+        latch = DarwinHomebrewContainmentReportLatch(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
         committer = HomebrewRemoteOperationJournalCommitter(
-            journal: DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path),
+            journal: journal,
             client: HomebrewRemoteOperationClient(
                 ports: HomebrewRemoteOperationHTTPPorts(
                     receiveOffer: { nil },
-                    acknowledge: { _ in Data() },
-                    start: { _ in Data() },
-                    outputChunk: { _ in Data() },
-                    result: { _ in Data() }
+                    acknowledge: { try JournalFixture.acknowledgementReceipt(for: $0) },
+                    start: { try JournalFixture.startReceipt(for: $0) },
+                    outputChunk: { [events] bytes in
+                        events.append("output")
+                        return try JournalFixture.outputChunkReceipt(for: bytes)
+                    },
+                    result: { [events, latch] bytes in
+                        events.append("result")
+                        #expect(try latch.pendingReport() != nil)
+                        return try remoteResultReceipt(for: bytes)
+                    }
                 ),
                 now: { 100 },
                 wait: { _ in }
@@ -629,41 +538,114 @@ private final class RemoteJournalFixture: @unchecked Sendable {
             leaseExpiresAt: 101
         )))
     }
+
+    func commitInterruptedExecution(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentReportV1 {
+        let target = operation.target
+        let context = try HomebrewContainmentRemoteRecoveryContext(
+            plan: .init(operation: .install, target: target, references: [target]),
+            preState: HomebrewAuthoritativePackageState(entries: [])
+        )
+        try await committer.acceptStart(.init(
+            operationID: operation.operationID,
+            deliveryAttemptID: operation.deliveryAttemptID,
+            canonicalOfferDigest: operation.canonicalOfferDigest,
+            operation: operation.operation,
+            target: target,
+            policyIdentity: operation.policyIdentity,
+            preStateDigest: context.preStateDigest,
+            recoveryContext: context
+        ))
+        try await committer.beginOutputCapture()
+        let report = HomebrewContainmentReportV1(
+            executionId: operation.operationID.uuidString.lowercased(),
+            operation: .install,
+            target: target,
+            effectiveRevision: operation.policyIdentity.effectiveRevision,
+            authenticatedEnvelopeDigest: operation.policyIdentity.authenticatedEnvelopeDigest,
+            planDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(context.planDigest),
+            preStateDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(context.preStateDigest),
+            postStateDigest: nil,
+            outcome: .containmentUnknown,
+            unexpectedChanges: []
+        )
+        try await committer.persistTerminalDecision(.report(
+            report, canonicalDigest: try canonicalHomebrewContainmentReportDigest(report)
+        ))
+        return report
+    }
+
+    func adapter(
+        for operation: HomebrewContainmentRemoteOperation,
+        expecting report: HomebrewContainmentReportV1
+    ) -> HomebrewContainmentRemoteOperationAdapter {
+        let unexpected = UnexpectedRecoveryExecution()
+        return HomebrewContainmentRemoteOperationAdapter(
+            invocationGate: RemoteGate(events: events),
+            reportLatch: latch,
+            targetBindingProvider: RemoteBindingProvider(events: events, binding: operation.targetBinding),
+            policyRefresher: RemotePolicyRefresher(events: events),
+            policyIdentityProvider: RemotePolicyIdentityProvider(events: events, identity: operation.policyIdentity),
+            runner: HomebrewContainmentCoordinator(
+                policyProvider: unexpected,
+                predictor: unexpected,
+                stateCollector: unexpected,
+                executor: unexpected,
+                reportSink: HomebrewContainmentReportSink { [events, latch] submitted in
+                    events.append("report")
+                    #expect(submitted == report)
+                    do {
+                        let retained = try latch.pendingReport()
+                        #expect(retained == report)
+                    } catch {
+                        Issue.record("could not read the latch during report delivery")
+                    }
+                },
+                reportLatch: latch
+            ),
+            committer: committer
+        )
+    }
 }
 
-private enum RemoteJournalFixtureError: Error {
-    case unavailable
+private struct UnexpectedRecoveryExecution: HomebrewPolicyEnforcementContextProviding,
+    HomebrewDependencyPlanPredicting, HomebrewAuthoritativeStateCollecting, HomebrewFixedOperationExecuting
+{
+    func enforcementContext() throws -> PolicyEnforcementContext { try unexpected() }
+    func collect() throws -> HomebrewAuthoritativePackageState { try unexpected() }
+    func predict(
+        operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1
+    ) throws -> HomebrewDependencyPlanV2 { try unexpected() }
+    func execute(
+        operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1
+    ) throws { try unexpected() as Void }
+
+    private func unexpected<Value>() throws -> Value {
+        Issue.record("retained report recovery must not preflight or execute an operation")
+        throw RemoteTestError.unavailable
+    }
 }
 
 private let remoteUnrelatedExecutionID = UUID(
     uuidString: "10000000-0000-4000-8000-000000000299"
 )!
 
-private func pendingRecordAdapter(
-    events: RemoteEventLog,
-    operation: HomebrewContainmentRemoteOperation,
-    origin: HomebrewContainmentReportOrigin,
-    report: HomebrewContainmentReportV1,
-    committer: HomebrewRemoteOperationJournalCommitter
-) -> HomebrewContainmentRemoteOperationAdapter {
-    HomebrewContainmentRemoteOperationAdapter(
-        invocationGate: RemoteGate(events: events),
-        reportLatch: OriginRemoteLatch(
-            events: events,
-            record: HomebrewContainmentRetainedReport(report: report, origin: origin)
+private func remoteResultReceipt(for bytes: Data) throws -> Data {
+    let result = try decodeOperationResultV1(bytes)
+    return try JSONSerialization.data(withJSONObject: [
+        "schemaId": OperationSchemaIDsV1.operation_result_receipt,
+        "protocolVersion": 1,
+        "operationId": result.operationId,
+        "deliveryAttemptId": result.deliveryAttemptId,
+        "offerDigest": result.offerDigest,
+        "containmentReportDigest": result.containmentReportDigest,
+        "outputManifestDigest": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            try hashOperationV1(.outputManifest(result.outputManifest))
         ),
-        targetBindingProvider: RemoteBindingProvider(
-            events: events,
-            binding: operation.targetBinding
-        ),
-        policyRefresher: RemotePolicyRefresher(events: events),
-        policyIdentityProvider: RemotePolicyIdentityProvider(
-            events: events,
-            identity: operation.policyIdentity
-        ),
-        runner: PendingRemoteRunner(events: events),
-        committer: committer
-    )
+        "targetState": "failed",
+        "acceptedAt": 101,
+    ], options: [.sortedKeys])
 }
 
 private struct CorruptRemoteLatch: HomebrewContainmentReportLatching {
@@ -858,7 +840,8 @@ private struct RemoteCommitter: HomebrewContainmentRemoteExecutionCommitting {
         report: HomebrewContainmentReportV1,
         canonicalDigest: Data
     ) -> HomebrewContainmentRemotePendingReportRecovery {
-        .remoteDecisionDurablyCommittedOrReplayed
+        Issue.record("unexpected retained report recovery")
+        return .unavailableOrCorrupt
     }
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
         events.append("start")
@@ -907,7 +890,8 @@ private actor RepeatRunCommitter: HomebrewContainmentRemoteExecutionCommitting {
         report: HomebrewContainmentReportV1,
         canonicalDigest: Data
     ) -> HomebrewContainmentRemotePendingReportRecovery {
-        .remoteDecisionDurablyCommittedOrReplayed
+        Issue.record("unexpected retained report recovery")
+        return .unavailableOrCorrupt
     }
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
         events.append("start")
@@ -968,84 +952,6 @@ private actor TerminalDecidingRemoteRunner: HomebrewContainmentRemoteOperationRu
             report: nil
         )
     }
-}
-
-private struct UnavailableRecoveryCommitter:
-    HomebrewContainmentRemoteExecutionCommitting
-{
-    let events: RemoteEventLog
-    func journalAuthority(
-        for operationID: UUID
-    ) -> HomebrewContainmentRemoteJournalAuthority {
-        events.append("journal")
-        return remoteJournalAuthority(operationID: operationID, phase: .startAccepted)
-    }
-    func recoverPendingReport(
-        executionID: UUID,
-        report: HomebrewContainmentReportV1,
-        canonicalDigest: Data
-    ) -> HomebrewContainmentRemotePendingReportRecovery {
-        events.append("recovery-unavailable")
-        return .unavailableOrCorrupt
-    }
-    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {}
-    func persistPrelaunchFailure(
-        _ context: HomebrewContainmentRemotePrelaunchFailureContext
-    ) {}
-    func persistTerminalDecision(
-        _ decision: HomebrewContainmentRemoteTerminalDecision
-    ) {}
-    func persistReportDelivery(
-        report: HomebrewContainmentReportV1,
-        canonicalDigest: Data
-    ) {}
-}
-
-private struct RecordingPendingCommitter: HomebrewContainmentRemoteExecutionCommitting {
-    let events: RemoteEventLog
-    func journalAuthority(
-        for operationID: UUID
-    ) -> HomebrewContainmentRemoteJournalAuthority {
-        events.append("journal")
-        return remoteJournalAuthority(operationID: operationID, phase: .startAccepted)
-    }
-    func recoverPendingReport(
-        executionID: UUID,
-        report: HomebrewContainmentReportV1,
-        canonicalDigest: Data
-    ) -> HomebrewContainmentRemotePendingReportRecovery {
-        events.append("decision-\(executionID.uuidString.lowercased())")
-        return .remoteDecisionDurablyCommittedOrReplayed
-    }
-    func recoverInterruptedOutputCapture() -> HomebrewOperationOutputCapture? {
-        events.append("recover-output")
-        return HomebrewOperationOutputCapture(
-            summary: OperationOutputSummaryV1(
-                stdoutCategories: [], stderrCategories: [], termination: "io-failed"
-            ),
-            truncated: true,
-            succeeded: false
-        )
-    }
-    func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) {
-        events.append("persist-output")
-    }
-    func deliverPendingOutput() {
-        events.append("deliver-output")
-    }
-    func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
-        Issue.record("pending report must not start")
-    }
-    func persistPrelaunchFailure(
-        _ context: HomebrewContainmentRemotePrelaunchFailureContext
-    ) {}
-    func persistTerminalDecision(
-        _ decision: HomebrewContainmentRemoteTerminalDecision
-    ) {}
-    func persistReportDelivery(
-        report: HomebrewContainmentReportV1,
-        canonicalDigest: Data
-    ) {}
 }
 
 enum RemoteJournalMismatch: CaseIterable, Equatable, Sendable {
