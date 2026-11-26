@@ -40,7 +40,9 @@ enum HomebrewOwnershipInspectionProbe: Equatable, Sendable {
 /// saw every one of its links inside the prefix, and saw them all at once:
 /// each directory holding a link, and the inode itself, must be unchanged from
 /// before it was read until after the whole traversal. Apply and restore then
-/// change such an inode through its first path and only re-verify the others.
+/// prove the inode's whole recorded link group is still in place before any
+/// change, change it through its first path, prove the group again, and only
+/// re-verify the other paths.
 package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
     private struct VolumeAttributes {
         var length: UInt32 = 0
@@ -77,17 +79,38 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     /// already changed.
     private struct MutationPass {
         let journal: [String: HomebrewOwnershipEntry]
-        let linkCounts: [HomebrewOwnershipStableIdentity: Int]
+        /// Every snapshot path naming each regular-file inode, in snapshot order.
+        let linkGroups: [HomebrewOwnershipStableIdentity: [String]]
         var changedInodes = Set<HomebrewOwnershipStableIdentity>()
 
-        /// The link count `entry`'s inode must have, and whether an earlier
-        /// path in this pass already changed it.
-        mutating func links(for entry: HomebrewOwnershipEntry) -> (expected: Int, alreadyChanged: Bool) {
+        /// The recorded paths of `entry`'s inode, and whether an earlier path
+        /// in this pass already changed it.
+        mutating func links(for entry: HomebrewOwnershipEntry) -> (group: [String], alreadyChanged: Bool) {
             guard entry.kind == .regularFile, let identity = entry.stableIdentity else {
-                return (1, false)
+                return ([entry.path], false)
             }
-            return (linkCounts[identity] ?? 1, !changedInodes.insert(identity).inserted)
+            return (linkGroups[identity] ?? [entry.path], !changedInodes.insert(identity).inserted)
         }
+
+        /// The inodes the snapshot records under more than one path.
+        var sharedLinkGroups: [(HomebrewOwnershipStableIdentity, [String])] {
+            linkGroups.filter { $0.value.count > 1 }.map { ($0.key, $0.value) }
+        }
+    }
+
+    /// One shared inode's recorded link group, and the error a check of it raises.
+    private struct LinkGroupCheck {
+        let identity: HomebrewOwnershipStableIdentity
+        let paths: [String]
+        let journal: [String: HomebrewOwnershipEntry]
+        let failure: HomebrewOwnershipMigrationError
+    }
+
+    /// Where one recorded link of a shared inode was found: the change times
+    /// of the directory holding it and of the inode.
+    private struct LinkReading {
+        let directoryChange: timespec
+        let inodeChange: timespec
     }
 
     private static let fixedPrefixPath = "/opt/homebrew"
@@ -172,8 +195,11 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             )
             var pass = try MutationPass(
                 journal: journalIndex(snapshot, rootStatus: rootStatus),
-                linkCounts: regularFileLinkCounts(snapshot)
+                linkGroups: regularFileLinkGroups(snapshot)
             )
+            // Nothing has changed yet, so a refusal here is a preflight
+            // failure and needs no rollback.
+            try verifySharedLinkGroups(pass, rootDescriptor: rootDescriptor, failure: .preflightFailed)
             for entry in snapshot.entries {
                 try update(
                     entry: entry,
@@ -204,8 +230,9 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             )
             var pass = try MutationPass(
                 journal: journalIndex(snapshot, rootStatus: rootStatus),
-                linkCounts: regularFileLinkCounts(snapshot)
+                linkGroups: regularFileLinkGroups(snapshot)
             )
+            try verifySharedLinkGroups(pass, rootDescriptor: rootDescriptor, failure: .applyFailed)
             for entry in snapshot.entries {
                 guard let ownerID = entry.ownerID, let groupID = entry.groupID else {
                     throw HomebrewOwnershipMigrationError.rollbackFailed
@@ -458,13 +485,13 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         }
     }
 
-    /// The number of snapshot paths naming each regular-file inode. Inspection
-    /// recorded every link of a shared inode, so this is its expected link
-    /// count. Every path of one inode must carry one target owner and group.
-    private func regularFileLinkCounts(
+    /// The snapshot paths naming each regular-file inode. Inspection recorded
+    /// every link of a shared inode, so the number of paths is its expected
+    /// link count. Every path of one inode must carry one target owner and group.
+    private func regularFileLinkGroups(
         _ snapshot: HomebrewOwnershipSnapshot
-    ) throws -> [HomebrewOwnershipStableIdentity: Int] {
-        var counts: [HomebrewOwnershipStableIdentity: Int] = [:]
+    ) throws -> [HomebrewOwnershipStableIdentity: [String]] {
+        var groups: [HomebrewOwnershipStableIdentity: [String]] = [:]
         var owners: [HomebrewOwnershipStableIdentity: (UInt32?, UInt32?)] = [:]
         for entry in snapshot.entries where entry.kind == .regularFile {
             guard let identity = entry.stableIdentity else {
@@ -477,9 +504,82 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             } else {
                 owners[identity] = (entry.ownerID, entry.groupID)
             }
-            counts[identity, default: 0] += 1
+            groups[identity, default: []].append(entry.path)
         }
-        return counts
+        return groups
+    }
+
+    /// Proves, before the pass changes anything, that every shared inode still
+    /// has exactly its recorded links, all inside the prefix.
+    private func verifySharedLinkGroups(
+        _ pass: MutationPass,
+        rootDescriptor: Int32,
+        failure: HomebrewOwnershipMigrationError
+    ) throws {
+        for (identity, paths) in pass.sharedLinkGroups {
+            _ = try sealLinkGroup(
+                LinkGroupCheck(identity: identity, paths: paths, journal: pass.journal, failure: failure),
+                rootDescriptor: rootDescriptor
+            )
+        }
+    }
+
+    /// Proves that every recorded path of one shared inode names it, walked
+    /// no-follow from the prefix root through the journal's directories, and
+    /// that its link count equals the number of recorded paths, so it has no
+    /// link anywhere else. Returns the change time of each link's directory.
+    ///
+    /// The links are walked twice. A directory whose change time is the same
+    /// on both walks gained or lost no entry in between, and an inode whose
+    /// change time is the same kept its link count, so when the first walk
+    /// ended every recorded link was in place at once. A link moved between
+    /// the two walks cannot pass as two. The inode's change time is compared
+    /// only within one seal, never across an ownership change: changing the
+    /// owner or mode updates it, so it would refuse our own change.
+    private func sealLinkGroup(_ check: LinkGroupCheck, rootDescriptor: Int32) throws -> [timespec] {
+        let first = try check.paths.map { try readLink($0, check, rootDescriptor: rootDescriptor) }
+        let second = try check.paths.map { try readLink($0, check, rootDescriptor: rootDescriptor) }
+        guard zip(first, second).allSatisfy({
+            sameInstant($0.directoryChange, $1.directoryChange)
+                && sameInstant($0.inodeChange, $1.inodeChange)
+        }) else {
+            throw check.failure
+        }
+        return second.map(\.directoryChange)
+    }
+
+    private func readLink(
+        _ path: String,
+        _ check: LinkGroupCheck,
+        rootDescriptor: Int32
+    ) throws -> LinkReading {
+        guard let components = try? relativeComponents(for: path), !components.isEmpty else {
+            throw check.failure
+        }
+        try? inspectionProbe?(.verifyingHardLink(path))
+        return try withParentDescriptor(
+            rootDescriptor: rootDescriptor,
+            components: components,
+            journal: check.journal,
+            failure: check.failure
+        ) { parentDescriptor, leaf in
+            var directoryStatus = stat()
+            var leafStatus = stat()
+            guard fstat(parentDescriptor, &directoryStatus) == 0,
+                  leaf.withCString({
+                      fstatat(parentDescriptor, $0, &leafStatus, AT_SYMLINK_NOFOLLOW)
+                  }) == 0,
+                  stableIdentity(leafStatus) == check.identity,
+                  fileKind(leafStatus) == .regularFile,
+                  Int(leafStatus.st_nlink) == check.paths.count
+            else {
+                throw check.failure
+            }
+            return LinkReading(
+                directoryChange: directoryStatus.st_ctimespec,
+                inodeChange: leafStatus.st_ctimespec
+            )
+        }
     }
 
     private func journalIndex(
@@ -509,7 +609,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         ownerID: uid_t,
         groupID: gid_t
     ) throws {
-        let (expectedLinks, alreadyChanged) = pass.links(for: entry)
+        let (linkGroup, alreadyChanged) = pass.links(for: entry)
         let components = try relativeComponents(for: entry.path)
         if components.isEmpty {
             try verifyRoot(entry, descriptor: rootDescriptor)
@@ -553,10 +653,11 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             guard fstat(leafDescriptor, &opened) == 0,
                   stableIdentity(opened) == entry.stableIdentity,
                   fileKind(opened) == entry.kind,
-                  entry.kind != .regularFile || Int(opened.st_nlink) == expectedLinks
+                  entry.kind != .regularFile || Int(opened.st_nlink) == linkGroup.count
             else {
                 throw HomebrewOwnershipMigrationError.applyFailed
             }
+            let sharedInode = entry.kind == .regularFile && linkGroup.count > 1 ? entry.stableIdentity : nil
             if alreadyChanged {
                 // This inode was re-owned through an earlier path in this pass.
                 // Prove this path names it, in its target state, and change
@@ -569,6 +670,13 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 }
                 return
             }
+            // A shared inode is re-owned for every one of its links, so prove
+            // again, as close to the change as possible, that each link is
+            // still a recorded path inside the prefix.
+            let groupCheck = sharedInode.map {
+                LinkGroupCheck(identity: $0, paths: linkGroup, journal: pass.journal, failure: .applyFailed)
+            }
+            let sealedDirectories = try groupCheck.map { try sealLinkGroup($0, rootDescriptor: rootDescriptor) }
             if entry.kind == .regularFile, opened.st_mode & setIDBits != 0 {
                 // Clear set-id on the same descriptor before the file changes owner.
                 var cleared = stat()
@@ -593,6 +701,49 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             else {
                 throw HomebrewOwnershipMigrationError.applyFailed
             }
+            guard let groupCheck, let sealedDirectories else { return }
+
+            // A writer could still move a link out of the prefix between the
+            // seal above and the change. Before migration that writer is the
+            // user who owns the prefix; after it, during uninstall or a
+            // rollback, it is the service account. So prove the group once
+            // more, and require each link's directory to be unchanged since
+            // the seal (our change touched only the inode). If the group no
+            // longer holds, put the inode back as it was through the open
+            // descriptor and fail closed. What remains is the interval
+            // between the seal and this check. A link moved out of the prefix
+            // in it is caught here, but names the new owner until it is put
+            // back. A link added outside the prefix and removed again within
+            // it touches no recorded directory and leaves the count as it was,
+            // so it is not seen at all. Either needs a writer racing this pass
+            // to the instant, and the inode it reaches is one that writer
+            // could already link: the user's own file before migration, the
+            // service account's during restore.
+            try? inspectionProbe?(.changedSharedInode(entry.path))
+            let resealed = try? sealLinkGroup(groupCheck, rootDescriptor: rootDescriptor)
+            guard let resealed,
+                  zip(sealedDirectories, resealed).allSatisfy({ sameInstant($0, $1) })
+            else {
+                try putBack(leafDescriptor, to: opened)
+                throw HomebrewOwnershipMigrationError.applyFailed
+            }
+        }
+    }
+
+    /// Returns an inode to the owner, group and mode it had before this pass
+    /// changed it, through the descriptor the change used.
+    private func putBack(_ descriptor: Int32, to before: stat) throws {
+        let permissionBits = mode_t(0o7777)
+        var restored = stat()
+        guard fchown(descriptor, before.st_uid, before.st_gid) == 0,
+              fchmod(descriptor, before.st_mode & permissionBits) == 0,
+              fstat(descriptor, &restored) == 0,
+              stableIdentity(restored) == stableIdentity(before),
+              restored.st_uid == before.st_uid,
+              restored.st_gid == before.st_gid,
+              restored.st_mode & permissionBits == before.st_mode & permissionBits
+        else {
+            throw HomebrewOwnershipMigrationError.rollbackFailed
         }
     }
 
