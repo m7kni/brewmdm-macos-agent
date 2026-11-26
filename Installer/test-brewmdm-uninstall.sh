@@ -813,14 +813,47 @@ assert_lone_row_converges_for() {
   return "$lone_result"
 }
 
+# D6: a directory the uninstaller prunes may hold something unowned (the
+# sentinels). A full run must leave every sentinel in place.
+assert_directory_sentinels_survive() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  reset_services
+  set +e
+  run_uninstaller "$script" 0
+  sentinel_status=$?
+  set -e
+  [ "$sentinel_status" -eq 0 ] || return 1
+  test -e "$temporary_root/library/$sentinel_name" || { echo 'a pruned directory lost its sentinel (library)' >&2; return 1; }
+  test -e "$temporary_root/db/brewmdm-installer/$sentinel_name" || { echo 'a pruned directory lost its sentinel (installer)' >&2; return 1; }
+}
+
+# A mutant is rejected only when a defined checker runs and returns a plain
+# failure. Exit 126 or 127 means the checker never ran (not executable, not
+# found), and any status above 125 is the shell, not the checker: a harness
+# error, never a rejection. The checker's output is kept for that report.
 assert_mutant_rejected() {
   mutant_name=$1
   mutant_script=$2
   shift 2
-  if "$@" "$mutant_script" >/dev/null 2>&1; then
-    echo "uninstaller mutant unexpectedly passed: $mutant_name" >&2
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "harness error: checker $1 for mutant $mutant_name is not defined" >&2
     exit 1
   fi
+  mutant_status=0
+  "$@" "$mutant_script" >"$temporary_root/mutant-checker.out" 2>&1 || mutant_status=$?
+  case "$mutant_status" in
+    0)
+      echo "uninstaller mutant unexpectedly passed: $mutant_name" >&2
+      exit 1
+      ;;
+    126|127|12[89]|1[3-9][0-9]|2[0-9][0-9])
+      echo "harness error: checker for mutant $mutant_name exited $mutant_status, so it did not run to a verdict" >&2
+      tail -n 5 "$temporary_root/mutant-checker.out" >&2
+      exit 1
+      ;;
+  esac
 }
 
 # Deliberate mutant: an uninstaller that forgets one lock must be rejected by
@@ -828,14 +861,11 @@ assert_mutant_rejected() {
 lock_mutant="$temporary_root/brewmdm-uninstall-lock-mutant"
 sed '/endpoint-update-apply-failure-v1\.lock/d' "$uninstaller" > "$lock_mutant"
 chmod 700 "$lock_mutant"
-if assert_lone_row_converges_for "$lock_mutant" endpoint-update-apply-failure-v1.lock 2>/dev/null; then
-  echo 'uninstaller forgotten-lock mutant unexpectedly passed' >&2
-  exit 1
-fi
-if assert_half_removed_state_converges "$lock_mutant" 2>/dev/null; then
-  echo 'uninstaller forgotten-lock mutant passed the half-removed case' >&2
-  exit 1
-fi
+assert_lone_lock_row_converges() {
+  assert_lone_row_converges_for "$1" endpoint-update-apply-failure-v1.lock
+}
+assert_mutant_rejected forgotten-lock-lone-row "$lock_mutant" assert_lone_lock_row_converges
+assert_mutant_rejected forgotten-lock-half-removed "$lock_mutant" assert_half_removed_state_converges
 echo 'red: uninstaller forgotten-lock mutant was rejected'
 
 assert_half_removed_state_converges "$uninstaller" || { echo 'half-removed state did not converge' >&2; exit 1; }
@@ -887,7 +917,7 @@ done
 assert_mutant_rejected no-forget "$temporary_root/mutant-no-forget" assert_full_run_matches_manifest
 assert_mutant_rejected wrong-receipt "$temporary_root/mutant-wrong-receipt" assert_full_run_matches_manifest
 assert_mutant_rejected no-glob "$temporary_root/mutant-no-glob" assert_full_run_matches_manifest
-assert_mutant_rejected rm-rf-directory-sentinel "$temporary_root/mutant-rm-rf-directory" assert_lone_row_converges_for_directories
+assert_mutant_rejected rm-rf-directory-sentinel "$temporary_root/mutant-rm-rf-directory" assert_directory_sentinels_survive
 assert_mutant_rejected lifecycle-required "$temporary_root/mutant-lifecycle-required" assert_lifecycle_absent_rerun_converges
 assert_mutant_rejected missing-lifecycle-ignored "$temporary_root/mutant-missing-lifecycle-ignored" assert_missing_lifecycle_with_state_refuses
 assert_mutant_rejected receipt-status-ignored "$temporary_root/mutant-receipt-status-ignored" assert_unexpected_receipt_status_stops
@@ -896,19 +926,18 @@ chmod 700 "$temporary_root/mutant-wrong-test-receipt"
 assert_mutant_rejected wrong-test-receipt "$temporary_root/mutant-wrong-test-receipt" assert_variant_receipt_is_own
 echo 'red: receipt, glob, directory and lifecycle mutants were rejected'
 
+# The interrupted matrix, narrowed to the row $directory_row of the current mutant.
+assert_lone_directory_row_converges() {
+  assert_lone_row_converges_for "$1" "$directory_row"
+}
+
 # One row per directory must also fail the interrupted matrix. Each line is the
 # uninstaller text to delete and the fake path of the row it removed.
 while IFS="$tab" read -r directory_pattern directory_row; do
   grep -vF -- "$directory_pattern" "$uninstaller" > "$temporary_root/mutant-directory"
   cmp -s "$temporary_root/mutant-directory" "$uninstaller" && { echo "directory mutant changed nothing: $directory_pattern" >&2; exit 1; }
   chmod 700 "$temporary_root/mutant-directory"
-  lone_filter=$directory_row
-  if assert_lone_row_converges "$temporary_root/mutant-directory" >/dev/null 2>&1; then
-    lone_filter=
-    echo "uninstaller mutant unexpectedly passed the interrupted matrix: $directory_pattern" >&2
-    exit 1
-  fi
-  lone_filter=
+  assert_mutant_rejected "$directory_pattern" "$temporary_root/mutant-directory" assert_lone_directory_row_converges
 done <<EOF
 launchdaemons/$tab$temporary_root/launchdaemons/$identifier_prefix.root-helper
 helpers/\$identifier_prefix.root-helper$tab$temporary_root/helpers/
@@ -923,6 +952,7 @@ echo 'red: one deleted row per directory was rejected by the interrupted matrix'
 
 # Full-run, interrupted-matrix and lifecycle cases on the real uninstaller.
 assert_full_run_matches_manifest "$uninstaller" || { echo 'the full run does not match the manifest' >&2; exit 1; }
+assert_directory_sentinels_survive "$uninstaller" || { echo 'a pruned directory lost an unowned file' >&2; exit 1; }
 assert_empty_directories_are_pruned "$uninstaller" || { echo 'empty package directories were not pruned' >&2; exit 1; }
 assert_lone_row_converges "$uninstaller" || { echo 'a lone row did not converge' >&2; exit 1; }
 assert_every_prefix_converges "$uninstaller" || { echo 'a cut run did not converge' >&2; exit 1; }
