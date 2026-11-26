@@ -181,34 +181,22 @@ leaves no note makes the next one a guess.
 | 2026-09-04 | `0.3.50-wave88.f35666a` | 400 | **WAVE 89 LANE A — SUCCEEDED, HAND-INSTALLED, AND PROVED AUTHENTICATED READER CAPABILITIES.** Run 33815528509 from exact `main` SHA `f35666aa5052c8db5fb3497d4fab827ce603a623` completed successfully; the complete repository gate, OpenBao read, signing, notarisation, stapling, artifact upload and cleanup all passed, while the production endpoint-update key correctly skipped for `build_variant=test`. Artifact `brewmdm-macos-agent-test-f35666aa5052c8db5fb3497d4fab827ce603a623` (19,615,843 bytes) contained `BrewMDM-0.3.50-wave88.f35666a-test.pkg`; its own `.sha256` sidecar and local/endpoint checks matched package SHA-256 `190483f8c275ba0bc69ca0ce6e5619e9eca7a3a7253031cba4f842e4a9b51f20`. Gatekeeper accepted the notarised Developer ID package. Hand-install proceeded on macos26 first: receipt became `0.3.50-wave88.f35666a-test`, fresh daemon/root-helper PIDs were 46854/46872, and fresh authenticated server sessions stored exactly `{upgrade-safety-reader/v1}`. Only then macos27 was upgraded: receipt became `0.3.50-wave88.f35666a-test`, fresh daemon/root-helper PIDs were 15276/15291, and fresh authenticated server sessions stored exactly `{upgrade-safety-reader/v1}`. The prior fresh sessions for both endpoints held `{}`. Floor held at 400. Counts: one pre-existing successful run, one artifact download, two hand-installs, two temporary endpoint package copies removed, and one local temporary artifact directory removed. No dispatch was made. |
 
 
-**Never push to `macos-agent` while a release is running — 2026-08-23.** The
-release job is `runs-on: brewmdm-signing`; CI's Swift jobs are `runs-on:
-macos-pool`. Those are **not disjoint pools**. Every macOS runner carries all
-four labels:
+**Keep macOS CI idle during a package release.** The [release workflow](../.github/workflows/release-package.yml)
+targets `brewmdm-signing`. The macOS jobs in [CI](../.github/workflows/ci.yml)
+target `macos-pool`. These labels select runners, not physical machines. Do not
+infer which jobs can share a host from the labels alone.
 
-```
-mbp14-1    labels=macos-mbp14,macos-pool,macos-host-mbp14,brewmdm-signing
-mbp14-2    labels=macos-mbp14,macos-pool,macos-host-mbp14,brewmdm-signing
-macmini-1  labels=macos-mbp14,macos-pool,macos-host-macmini,brewmdm-signing
-```
+On 2026-08-23, a release and a CI build ran on the same physical Mac. The
+release stalled at the SwiftPM mutex and timed out after 90 minutes, which
+GitHub reported as `cancelled`.
 
-`mbp14-1` and `mbp14-2` are two runners on the **same physical Mac**, so a
-release and a CI build are scheduled onto one machine and then block on the
-SwiftPM mutex — two concurrent `macos-agent` builds block silently with no
-output. The release does not fail; it produces nothing for 90 minutes and is
-then reported `cancelled`, which reads like someone cancelled it.
+The `protected-package-build` group serialises releases. CI cancels superseded
+runs for the same pull request. The groups are separate: neither prevents CI
+from running alongside a release.
 
-CI's `concurrency: ci-${{ github.ref }}` with `cancel-in-progress` protects CI
-runs from each other. **Nothing protects a release from CI** — the release's
-own group is `protected-package-build`, which only serialises releases against
-other releases.
-
-So: dispatch a release only when the macOS pool is idle, and land no commits on
-`macos-agent` until it finishes. Check first:
-
-```sh
-gh api orgs/m7kni/actions/runners -q '.runners[]|select(.busy==true)|.name'
-```
+Check GitHub Actions for running or queued macOS CI and releases before
+dispatching. Dispatch only when both are idle, and do not push to this
+repository or start macOS CI until the release finishes.
 
 Values before 2026-08-19 were not recorded and are not recoverable. Both lab
 endpoints held no floor record when 400 was dispatched, so 400 is the effective
