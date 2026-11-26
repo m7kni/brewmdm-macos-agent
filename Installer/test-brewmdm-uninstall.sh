@@ -11,11 +11,15 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 identifier_prefix=app.brewmdm
 state="$temporary_root/services"
 events="$temporary_root/events"
-lifecycle="$temporary_root/lifecycle"
-fake_launchctl="$temporary_root/launchctl"
-fake_pgrep="$temporary_root/pgrep"
-fake_sleep="$temporary_root/sleep"
-fake_rm="$temporary_root/rm"
+lifecycle="$temporary_root/library/brewmdm-install-lifecycle"
+manifest="$repo_root/Installer/uninstall-owned-set.v1.tsv"
+pathmap="$temporary_root/pathmap.sed"
+receipts="$temporary_root/receipts"
+fake_pkgutil="$temporary_root/fake-pkgutil"
+install_state_file="$temporary_root/db/brewmdm-installer/install-state.v1"
+tab=$(printf '\t')
+export BREWMDM_TEST_RECEIPTS="$receipts"
+prelude="$temporary_root/prelude.sh"
 late_writer_signal="$temporary_root/daemon-booted"
 late_writer_artifact="$temporary_root/db/brewmdm/endpoint-log-status.v1"
 
@@ -35,86 +39,122 @@ reset_services() {
     "gui/501/$identifier_prefix.user-agent" > "$state"
 }
 
-cat > "$fake_launchctl" <<'EOF'
+# The tools the uninstaller calls are shell functions placed at the top of the
+# transformed script, which saves a process per call. Each keeps the contract
+# of the real tool the script depends on.
+cat > "$prelude" <<'EOF'
+state_has() {
+  while IFS= read -r state_line; do
+    [ "$state_line" = "$1" ] && return 0
+  done < "${BREWMDM_TEST_SERVICE_STATE:?}"
+  return 1
+}
+
+fake_launchctl() {
+  launchctl_command=$1
+  shift
+  case "$launchctl_command" in
+    print)
+      target=$1
+      if [ "${BREWMDM_TEST_PRINT_FAILURE:-}" = "$target" ]; then
+        return "${BREWMDM_TEST_PRINT_STATUS:-70}"
+      fi
+      state_has "$target" || return 113
+      ;;
+    bootout)
+      target=$1
+      printf 'bootout %s\n' "$target" >> "$BREWMDM_TEST_EVENTS"
+      if [ "${BREWMDM_TEST_BOOTOUT_FAILURE:-}" = "$target" ]; then return 71; fi
+      while IFS= read -r state_line; do
+        [ "$state_line" = "$target" ] || printf '%s\n' "$state_line"
+      done < "$BREWMDM_TEST_SERVICE_STATE" > "$BREWMDM_TEST_SERVICE_STATE.next"
+      /bin/mv "$BREWMDM_TEST_SERVICE_STATE.next" "$BREWMDM_TEST_SERVICE_STATE"
+      if [ "$target" = "system/app.brewmdm.daemon" ] && [ -n "${BREWMDM_TEST_LATE_WRITER_SIGNAL:-}" ]; then
+        : > "$BREWMDM_TEST_LATE_WRITER_SIGNAL"
+      fi
+      ;;
+    *) return 64 ;;
+  esac
+}
+
+fake_pgrep() {
+  [ "$1" = -f ] || return 99
+  [ "$2" = "${BREWMDM_TEST_EXPECTED_PGREP_PATTERN:?}" ] || return 99
+  if [ -n "${BREWMDM_TEST_PGREP_STATUS:-}" ]; then
+    return "$BREWMDM_TEST_PGREP_STATUS"
+  fi
+  [ -e "${BREWMDM_TEST_LATE_WRITER_SIGNAL:?}" ] || return 1
+  late_writer_pid=${BREWMDM_TEST_LATE_WRITER_PID:-}
+  [ -n "$late_writer_pid" ] || return 1
+  kill -0 "$late_writer_pid" >/dev/null 2>&1
+}
+
+fake_sleep() {
+  if [ "${BREWMDM_TEST_FAST_SLEEP:-}" = 1 ]; then return 0; fi
+  /bin/sleep "$@"
+}
+
+logged_rm() { printf 'rm %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rm "$@"; }
+logged_rmdir() { printf 'rmdir %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rmdir "$@"; }
+EOF
+
+# A package receipt database: pkg-info exits 1 for an unknown identifier, as
+# the real tool does, and a test can force any other status.
+cat > "$fake_pkgutil" <<'EOF'
 #!/bin/sh
 set -eu
-state=${BREWMDM_TEST_SERVICE_STATE:?}
 events=${BREWMDM_TEST_EVENTS:?}
-command=$1
-shift
-case "$command" in
-  print)
-    target=$1
-    if [ "${BREWMDM_TEST_PRINT_FAILURE:-}" = "$target" ]; then
-      exit "${BREWMDM_TEST_PRINT_STATUS:-70}"
-    fi
-    grep -Fx "$target" "$state" >/dev/null || exit 113
+receipts=${BREWMDM_TEST_RECEIPTS:?}
+case "$1" in
+  --pkg-info)
+    printf 'pkgutil --pkg-info %s\n' "$2" >> "$events"
+    if [ -n "${BREWMDM_TEST_PKGUTIL_INFO_STATUS:-}" ]; then exit "$BREWMDM_TEST_PKGUTIL_INFO_STATUS"; fi
+    grep -Fx "$2" "$receipts" >/dev/null || exit 1
     ;;
-  bootout)
-    target=$1
-    printf 'bootout %s\n' "$target" >> "$events"
-    if [ "${BREWMDM_TEST_BOOTOUT_FAILURE:-}" = "$target" ]; then exit 71; fi
-    grep -Fxv "$target" "$state" > "$state.next" || true
-    mv "$state.next" "$state"
-    if [ "$target" = "system/app.brewmdm.daemon" ] && [ -n "${BREWMDM_TEST_LATE_WRITER_SIGNAL:-}" ]; then
-      : > "$BREWMDM_TEST_LATE_WRITER_SIGNAL"
-    fi
+  --forget)
+    printf 'pkgutil --forget %s\n' "$2" >> "$events"
+    grep -Fx "$2" "$receipts" >/dev/null || exit 1
+    grep -Fxv "$2" "$receipts" > "$receipts.next" || true
+    mv "$receipts.next" "$receipts"
     ;;
   *) exit 64 ;;
 esac
 EOF
-chmod 700 "$fake_launchctl"
+chmod 700 "$fake_pkgutil"
 
-cat > "$fake_pgrep" <<'EOF'
-#!/bin/sh
-set -eu
-test "$1" = -f
-test "$2" = "${BREWMDM_TEST_EXPECTED_PGREP_PATTERN:?}"
-if [ -n "${BREWMDM_TEST_PGREP_STATUS:-}" ]; then
-  exit "$BREWMDM_TEST_PGREP_STATUS"
-fi
-test -e "${BREWMDM_TEST_LATE_WRITER_SIGNAL:?}"
-late_writer_pid=${BREWMDM_TEST_LATE_WRITER_PID:-}
-test -n "$late_writer_pid"
-/bin/kill -0 "$late_writer_pid" >/dev/null 2>&1
+# One path map serves the uninstaller and the manifest, so a manifest row and
+# the uninstaller line for it land on the same fake path.
+cat > "$pathmap" <<EOF
+s|__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__|$identifier_prefix|g
+s|/Library/Application Support/BrewMDM|$temporary_root/library|g
+s|/Library/LaunchDaemons|$temporary_root/launchdaemons|g
+s|/Library/LaunchAgents|$temporary_root/launchagents|g
+s|/Library/PrivilegedHelperTools|$temporary_root/helpers|g
+s|/Applications|$temporary_root/applications|g
+s|/usr/local/bin|$temporary_root/bin|g
+s|/private/var/db|$temporary_root/db|g
+s|/private/etc|$temporary_root/etc|g
+s|^/opt/|$temporary_root/opt/|g
 EOF
-chmod 700 "$fake_pgrep"
 
-cat > "$fake_sleep" <<'EOF'
-#!/bin/sh
-set -eu
-if [ "${BREWMDM_TEST_FAST_SLEEP:-}" = 1 ]; then exit 0; fi
-exec /bin/sleep "$@"
-EOF
-chmod 700 "$fake_sleep"
-
-cat > "$fake_rm" <<'EOF'
-#!/bin/sh
-set -eu
-printf 'rm %s\n' "$*" >> "${BREWMDM_TEST_EVENTS:?}"
-exec /bin/rm "$@"
-EOF
-chmod 700 "$fake_rm"
+map_path() {
+  printf '%s\n' "$1" | sed -f "$pathmap"
+}
 
 transform_uninstaller() {
   output=$1
   sed \
-    -e "s|/bin/launchctl|$fake_launchctl|g" \
-    -e "s|/usr/bin/pgrep|$fake_pgrep|g" \
-    -e "s|/bin/sleep|$fake_sleep|g" \
-    -e "s|/bin/rm|$fake_rm|g" \
+    -e "s|/bin/launchctl|fake_launchctl|g" \
+    -e "s|/usr/bin/pgrep|fake_pgrep|g" \
+    -e "s|/bin/sleep|fake_sleep|g" \
+    -e "s|/bin/rmdir|logged_rmdir|g" \
+    -e "s|/bin/rm|logged_rm|g" \
+    -e "s|/usr/sbin/pkgutil|$fake_pkgutil|g" \
     -e "s|/usr/bin/id -u|printf 0|g" \
     -e "s|/usr/bin/stat -f '%u' /dev/console|printf 501|g" \
-    -e "s|/Library/Application Support/BrewMDM/brewmdm-install-lifecycle|$lifecycle|g" \
-    -e "s|__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__|$identifier_prefix|g" \
-    -e "s|/Library/Application Support/BrewMDM|$temporary_root/library|g" \
-    -e "s|/Library/LaunchDaemons|$temporary_root/launchdaemons|g" \
-    -e "s|/Library/LaunchAgents|$temporary_root/launchagents|g" \
-    -e "s|/Library/PrivilegedHelperTools|$temporary_root/helpers|g" \
-    -e "s|/Applications|$temporary_root/applications|g" \
-    -e "s|/usr/local/bin|$temporary_root/bin|g" \
-    -e "s|/private/var/db|$temporary_root/db|g" \
-    "$repo_root/Installer/brewmdm-uninstall" > "$output"
+    -f "$pathmap" \
+    "$repo_root/Installer/brewmdm-uninstall" > "$output.body"
+  { printf '#!/bin/sh\n'; cat "$prelude"; tail -n +2 "$output.body"; } > "$output"
   chmod 700 "$output"
 }
 
@@ -122,40 +162,112 @@ make_directories() {
   /bin/mkdir -p "$temporary_root/library" "$temporary_root/launchdaemons" \
     "$temporary_root/launchagents" "$temporary_root/helpers" \
     "$temporary_root/applications" "$temporary_root/bin" \
+    "$temporary_root/etc" "$temporary_root/opt" \
     "$temporary_root/db/brewmdm-installer" "$temporary_root/db/brewmdm"
+  xargs -0 /bin/mkdir -p < "$temporary_root/parents0"
 }
 
+# The manifest is the one description of the owned set. Rows come out as
+# "path<TAB>kind<TAB>origin<TAB>remover".
+manifest_rows() {
+  grep -v -e '^#' -e '^$' "$manifest"
+}
+
+# Each row once more with its path mapped, so no case forks sed per row:
+# "path<TAB>kind<TAB>origin<TAB>remover<TAB>mapped path".
+manifest_rows > "$temporary_root/rows-original"
+sed -f "$pathmap" "$temporary_root/rows-original" | cut -f 1 > "$temporary_root/rows-mapped"
+paste "$temporary_root/rows-original" "$temporary_root/rows-mapped" > "$temporary_root/rows"
+
+paths_for() {
+  # paths_for <remover> [kind]: absolute manifest paths, one per line
+  awk -F '\t' -v remover="$1" -v kind="${2:-}" \
+    '$4 == remover && (kind == "" || $2 == kind) { print $1 }' "$temporary_root/rows"
+}
+
+mapped_for() {
+  # mapped_for <remover> [kind]: the same rows as fake paths
+  awk -F '\t' -v remover="$1" -v kind="${2:-}" \
+    '$4 == remover && (kind == "" || $2 == kind) { print $5 }' "$temporary_root/rows"
+}
+
+# Every directory a manifest row sits in, created once per case.
+sed 's|/[^/]*$||' "$temporary_root/rows-mapped" | LC_ALL=C sort -u | tr '\n' '\0' > "$temporary_root/parents0"
+
+write_lifecycle_standin() {
+  printf '#!/bin/sh\nprintf "lifecycle uninstall\\n" >> "%s"\n/bin/rm -f -- "%s" "%s"\nexit "${BREWMDM_TEST_LIFECYCLE_STATUS:-0}"\n' \
+    "$events" "$late_writer_artifact" "$install_state_file" > "$1"
+  chmod 700 "$1"
+}
+
+# plant_row <manifest path> <mapped path> <kind> <protected|owned>
+plant_row() {
+  mapped=$2
+  case "$3" in
+    directory|directory-if-empty|bundle)
+      /bin/mkdir -p "$mapped"
+      if [ "$3" != directory-if-empty ]; then
+        if [ "$4" = protected ]; then printf 'protected:%s\n' "$1" > "$mapped/marker"; else : > "$mapped/marker"; fi
+      fi
+      ;;
+    prefix-glob)
+      : > "${mapped%\*}planted-by-the-harness"
+      ;;
+    receipt)
+      printf '%s\n' "$mapped" >> "$receipts"
+      ;;
+    file)
+      if [ "$mapped" = "$lifecycle" ]; then
+        write_lifecycle_standin "$mapped"
+      elif [ "$4" = protected ]; then
+        printf 'protected:%s\n' "$1" > "$mapped"
+      else
+        : > "$mapped"
+      fi
+      ;;
+    *) echo "unknown manifest kind $3" >&2; return 1 ;;
+  esac
+}
+
+# The fake install is built from every manifest row the shell must remove, plus
+# the install-state record the lifecycle owns.
 make_assets() {
   make_directories
-  /bin/mkdir -p "$temporary_root/applications/BrewMDM.app"
-  for suffix in root-helper daemon containment apply; do
-    : > "$temporary_root/launchdaemons/$identifier_prefix.$suffix.plist"
-  done
-  : > "$temporary_root/launchagents/$identifier_prefix.user-agent.plist"
-  : > "$temporary_root/helpers/$identifier_prefix.root-helper"
-  : > "$temporary_root/applications/BrewMDM.app/marker"
-  : > "$temporary_root/library/brewmdm-uninstall"
-  : > "$temporary_root/library/brewmdm-user-agent"
-  : > "$temporary_root/library/brewmdm-endpoint-apply"
-  : > "$temporary_root/library/BrewMDMDaemon.app"
-  : > "$temporary_root/library/BrewMDMContainment.app"
-  : > "$temporary_root/bin/brewmdm"
-  : > "$temporary_root/db/brewmdm-installer/endpoint-update-apply-v1.pkg"
-  : > "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-v1.lock"
-  : > "$temporary_root/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json"
-  : > "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.json.tmp"
-  : > "$temporary_root/db/brewmdm/endpoint-update-apply-failure-v1.json"
-  : > "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.lock"
-  : > "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp"
+  : > "$receipts"
+  awk -F '\t' '$4 == "shell" { print $1 "\t" $5 "\t" $2 }' "$temporary_root/rows" > "$temporary_root/plant-owned"
+  while IFS="$tab" read -r planted_path planted_mapped planted_kind; do
+    plant_row "$planted_path" "$planted_mapped" "$planted_kind" owned
+  done < "$temporary_root/plant-owned"
+  : > "$install_state_file"
+}
+
+# Everything the uninstaller must leave alone, with content to compare.
+plant_protected() {
+  awk -F '\t' '$4 == "kept" || $4 == "never" { print $1 "\t" $5 "\t" $2 }' "$temporary_root/rows" > "$temporary_root/plant-protected"
+  while IFS="$tab" read -r planted_path planted_mapped planted_kind; do
+    plant_row "$planted_path" "$planted_mapped" "$planted_kind" protected
+  done < "$temporary_root/plant-protected"
+  # The other variant's receipt is not this package's to forget.
+  printf '%s\n' "uk.brewmdm.agent.test" >> "$receipts"
+}
+
+assert_protected_intact() {
+  while IFS="$tab" read -r planted_path mapped planted_kind; do
+    case "$planted_kind" in
+      directory) target="$mapped/marker" ;;
+      *) target=$mapped ;;
+    esac
+    [ "$(cat "$target" 2>/dev/null)" = "protected:$planted_path" ] || { echo "protected path changed: $planted_path" >&2; return 1; }
+  done < "$temporary_root/plant-protected"
+  grep -Fx 'uk.brewmdm.agent.test' "$receipts" >/dev/null || { echo 'the other variant receipt was forgotten' >&2; return 1; }
+  ! grep -Fx 'pkgutil --forget uk.brewmdm.agent.test' "$events" >/dev/null || return 1
 }
 
 run_uninstaller() {
   script=$1
   lifecycle_status=$2
-  printf '#!/bin/sh\nprintf "lifecycle uninstall\\n" >> "%s"\n/bin/rm -f -- "%s"\nexit %s\n' \
-    "$events" "$late_writer_artifact" "$lifecycle_status" > "$lifecycle"
-  chmod 700 "$lifecycle"
-  BREWMDM_TEST_SERVICE_STATE="$state" BREWMDM_TEST_EVENTS="$events" \
+  BREWMDM_TEST_LIFECYCLE_STATUS="$lifecycle_status" \
+    BREWMDM_TEST_SERVICE_STATE="$state" BREWMDM_TEST_EVENTS="$events" \
     BREWMDM_TEST_LATE_WRITER_PID="${late_writer_pid:-}" \
     BREWMDM_TEST_LATE_WRITER_SIGNAL="$late_writer_signal" \
     BREWMDM_TEST_EXPECTED_PGREP_PATTERN="^$temporary_root/library/BrewMDMDaemon\\.app/Contents/MacOS/brewmdmd([[:space:]]|$)" \
@@ -313,61 +425,73 @@ test -e "$temporary_root/launchdaemons/$identifier_prefix.containment.plist"
 # Interrupted state. An uninstall can be killed or fail part way, so a re-run
 # must converge from any half-removed state: it removes what remains, treats
 # what is already gone as done, exits 0, and leaves no owned path behind. It
-# must not touch anything it does not own.
+# must not touch anything it does not own. The fake install, the expected
+# removals and the protected paths all come from Installer/uninstall-owned-set.v1.tsv.
 sentinel_name=unrelated-keep
-owned_paths() {
-  for suffix in root-helper daemon containment apply; do
-    printf '%s\n' "$temporary_root/launchdaemons/$identifier_prefix.$suffix.plist"
-  done
-  printf '%s\n' \
-    "$temporary_root/launchagents/$identifier_prefix.user-agent.plist" \
-    "$temporary_root/helpers/$identifier_prefix.root-helper" \
-    "$temporary_root/library/BrewMDMDaemon.app" \
-    "$temporary_root/library/BrewMDMContainment.app" \
-    "$temporary_root/applications/BrewMDM.app" \
-    "$temporary_root/library/brewmdm-user-agent" \
-    "$temporary_root/library/brewmdm-endpoint-apply" \
-    "$temporary_root/library/brewmdm-uninstall" \
-    "$temporary_root/bin/brewmdm" \
-    "$temporary_root/db/brewmdm-installer/endpoint-update-apply-v1.pkg" \
-    "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-v1.lock" \
-    "$temporary_root/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json" \
-    "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.json.tmp" \
-    "$temporary_root/db/brewmdm/endpoint-update-apply-failure-v1.json" \
-    "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.lock" \
-    "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp" \
-    "$temporary_root/db/brewmdm/endpoint-log-stream.v1.json" \
-    "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.lock" \
-    "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.tmp"
-}
 
 reset_interrupted_case() {
   : > "$events"
+  : > "$receipts"
+  : > "$temporary_root/plant-protected"
   rm -f -- "$late_writer_signal" "$late_writer_artifact"
   rm -rf -- "${temporary_root:?}/library" "${temporary_root:?}/launchdaemons" \
     "${temporary_root:?}/launchagents" "${temporary_root:?}/helpers" \
-    "${temporary_root:?}/applications" "${temporary_root:?}/bin" "${temporary_root:?}/db"
+    "${temporary_root:?}/applications" "${temporary_root:?}/bin" \
+    "${temporary_root:?}/etc" "${temporary_root:?}/opt" "${temporary_root:?}/db"
   make_directories
-  : > "$temporary_root/library/$sentinel_name"
-  : > "$temporary_root/db/brewmdm-installer/$sentinel_name"
+  if [ "${plant_sentinels:-1}" = 1 ]; then
+    : > "$temporary_root/library/$sentinel_name"
+    : > "$temporary_root/db/brewmdm-installer/$sentinel_name"
+  fi
 }
 
 assert_nothing_owned_remains() {
   [ ! -s "$state" ] || { echo 'a service is still loaded' >&2; return 1; }
-  owned_paths > "$temporary_root/owned"
+  for owned_kind in file bundle; do
+    mapped_for shell "$owned_kind" > "$temporary_root/owned"
+    while IFS= read -r owned; do
+      mapped=$owned
+      if [ -e "$mapped" ] || [ -L "$mapped" ]; then
+        echo "owned path remains: $owned" >&2
+        return 1
+      fi
+    done < "$temporary_root/owned"
+  done
+  mapped_for shell prefix-glob > "$temporary_root/owned"
   while IFS= read -r owned; do
-    if [ -e "$owned" ] || [ -L "$owned" ]; then
+    mapped=$owned
+    if [ -e "${mapped%\*}planted-by-the-harness" ]; then
       echo "owned path remains: $owned" >&2
       return 1
     fi
   done < "$temporary_root/owned"
-  leftovers=$(find "$temporary_root/library" "$temporary_root/launchdaemons" \
-    "$temporary_root/launchagents" "$temporary_root/helpers" \
-    "$temporary_root/applications" "$temporary_root/bin" \
-    "$temporary_root/db" -mindepth 1 ! -type d ! -name "$sentinel_name")
+  mapped_for shell receipt > "$temporary_root/owned"
+  while IFS= read -r owned; do
+    mapped=$owned
+    if grep -Fx "$mapped" "$receipts" >/dev/null; then
+      echo "package receipt remains: $owned" >&2
+      return 1
+    fi
+  done < "$temporary_root/owned"
+  # Anything left that is neither a sentinel nor a kept or never row is unowned.
+  : > "$temporary_root/allowed"
+  while IFS="$tab" read -r protected_path mapped protected_kind; do
+    case "$protected_kind" in
+      directory) printf '%s\n' "$mapped/marker" >> "$temporary_root/allowed" ;;
+      *) printf '%s\n' "$mapped" >> "$temporary_root/allowed" ;;
+    esac
+  done < "$temporary_root/plant-protected"
+  roots=
+  for root in library launchdaemons launchagents helpers applications bin etc opt db; do
+    [ -d "$temporary_root/$root" ] && roots="$roots $temporary_root/$root"
+  done
+  # shellcheck disable=SC2086
+  leftovers=$(find $roots -mindepth 1 ! -type d ! -name "$sentinel_name" | grep -vxF -f "$temporary_root/allowed" || true)
   [ -z "$leftovers" ] || { echo "unowned leftovers: $leftovers" >&2; return 1; }
-  test -e "$temporary_root/library/$sentinel_name" || return 1
-  test -e "$temporary_root/db/brewmdm-installer/$sentinel_name" || return 1
+  if [ "${plant_sentinels:-1}" = 1 ]; then
+    test -e "$temporary_root/library/$sentinel_name" || return 1
+    test -e "$temporary_root/db/brewmdm-installer/$sentinel_name" || return 1
+  fi
 }
 
 # Runs the uninstaller against whatever state the caller left on disk and
@@ -382,18 +506,105 @@ assert_converges() {
   assert_nothing_owned_remains
 }
 
+# The order an interruption can cut into: launchd plists first so nothing loads
+# again at boot, then payload and state, the receipt, the lifecycle, the
+# installer directory, the uninstaller itself and last the Application Support
+# directory, which holds the uninstaller until then.
+assert_removal_order() {
+  installer_directory=$(map_path /private/var/db/brewmdm-installer)
+  library_directory=$(map_path '/Library/Application Support/BrewMDM')
+  awk -v dd="$temporary_root/launchdaemons/" -v la="$temporary_root/launchagents/" \
+    -v lc="$lifecycle" -v un="$temporary_root/library/brewmdm-uninstall" \
+    -v inst="$installer_directory" -v lib="$library_directory" '
+    /^bootout / { lastbootout = NR }
+    /^lifecycle uninstall/ { lifecycle_line = NR }
+    /^pkgutil --forget / { forget = NR }
+    /^rmdir / { if ($NF == inst) rmdir_inst = NR; if ($NF == lib) rmdir_lib = NR }
+    /^rm / {
+      target = $NF
+      if (!firstrm) firstrm = NR
+      if (index(target, dd) == 1 || index(target, la) == 1) { lastplist = NR }
+      else {
+        if (!firstother) firstother = NR
+        if (target == lc) lc_line = NR
+        else if (target == un) un_line = NR
+        else maxstate = NR
+      }
+    }
+    END {
+      if (!lastbootout || !lifecycle_line || !firstrm || !lastplist || !firstother || !maxstate || !forget || !lc_line || !rmdir_inst || !un_line || !rmdir_lib) exit 1
+      if (!(lastbootout < lifecycle_line && lifecycle_line < firstrm)) exit 1
+      if (!(lastplist < firstother)) exit 1
+      if (!(maxstate < forget && forget < lc_line && lc_line < rmdir_inst && rmdir_inst < un_line && un_line < rmdir_lib)) exit 1
+    }' "$events" || { echo 'removal order is wrong' >&2; return 1; }
+}
+
+# M1: a full run removes exactly the manifest's shell rows, forgets exactly its
+# receipt, prunes exactly its directories, and leaves every kept and never row
+# byte for byte as it was.
+assert_full_run_matches_manifest() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  plant_protected
+  reset_services
+  set +e
+  run_uninstaller "$script" 0
+  full_status=$?
+  set -e
+  [ "$full_status" -eq 0 ] || { echo "full run exited $full_status" >&2; return 1; }
+  sed -n -e 's/^rm -rf -- //p' -e 's/^rm -f -- //p' "$events" | LC_ALL=C sort -u > "$temporary_root/actual-rm"
+  {
+    mapped_for shell file
+    mapped_for shell bundle
+    mapped_for shell prefix-glob | while IFS= read -r mapped; do printf '%s\n' "${mapped%\*}planted-by-the-harness"; done
+  } | LC_ALL=C sort -u > "$temporary_root/expected-rm"
+  diff "$temporary_root/expected-rm" "$temporary_root/actual-rm" >&2 || { echo 'removed paths differ from the manifest shell rows' >&2; return 1; }
+  sed -n 's/^rmdir -- //p' "$events" | LC_ALL=C sort -u > "$temporary_root/actual-rmdir"
+  mapped_for shell directory-if-empty | LC_ALL=C sort -u > "$temporary_root/expected-rmdir"
+  diff "$temporary_root/expected-rmdir" "$temporary_root/actual-rmdir" >&2 || { echo 'pruned directories differ from the manifest' >&2; return 1; }
+  grep '^pkgutil --forget ' "$events" | LC_ALL=C sort > "$temporary_root/actual-forget"
+  mapped_for shell receipt | while IFS= read -r mapped; do printf 'pkgutil --forget %s\n' "$mapped"; done | LC_ALL=C sort > "$temporary_root/expected-forget"
+  diff "$temporary_root/expected-forget" "$temporary_root/actual-forget" >&2 || { echo 'forgotten receipts differ from the manifest' >&2; return 1; }
+  assert_protected_intact || return 1
+  assert_nothing_owned_remains || return 1
+  assert_removal_order || return 1
+}
+
+# D6: with nothing else in them, the package directories go; with anything else
+# in them (the sentinels in every other case) they stay.
+assert_empty_directories_are_pruned() {
+  script=$1
+  plant_sentinels=0
+  reset_interrupted_case
+  make_assets
+  reset_services
+  set +e
+  run_uninstaller "$script" 0
+  prune_status=$?
+  set -e
+  [ "$prune_status" -eq 0 ] || { unset plant_sentinels; return 1; }
+  mapped_for shell directory-if-empty > "$temporary_root/owned"
+  prune_result=0
+  while IFS= read -r owned; do
+    mapped=$owned
+    if [ -e "$mapped" ]; then echo "empty directory remains: $owned" >&2; prune_result=1; fi
+  done < "$temporary_root/owned"
+  unset plant_sentinels
+  return "$prune_result"
+}
+
 # A killed run: the daemons are already booted out and part of the payload is
 # gone, but the remainder, including a lock and a temporary file, is not.
 assert_half_removed_state_converges() {
   script=$1
   reset_interrupted_case
   make_assets
-  : > "$temporary_root/db/brewmdm/endpoint-log-stream.v1.json"
-  : > "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.lock"
   rm -f -- "$temporary_root"/launchdaemons/*.plist "$temporary_root/helpers/$identifier_prefix.root-helper" \
-    "$temporary_root/library/BrewMDMDaemon.app" "$temporary_root/bin/brewmdm" \
+    "$temporary_root/library/BrewMDMDaemon.app/marker" "$temporary_root/bin/brewmdm" \
     "$temporary_root/db/brewmdm-installer/endpoint-update-apply-v1.pkg" \
     "$temporary_root/db/brewmdm/endpoint-update-apply-failure-v1.json"
+  rm -rf -- "$temporary_root/library/BrewMDMDaemon.app"
   printf '%s\n' "gui/501/$identifier_prefix.user-agent" > "$state"
   assert_converges "$script"
 }
@@ -408,19 +619,91 @@ assert_one_payload_file_absent_converges() {
   assert_converges "$script"
 }
 
-# Everything else is gone and only a lock remains.
-assert_lone_lock_converges() {
+# M2: everything else is gone and only one owned row remains, for every row.
+# With the lifecycle gone and no install state, the run must skip the lifecycle.
+assert_lone_row_converges() {
   script=$1
-  for lock in \
-    "$temporary_root/db/brewmdm/.endpoint-update-apply-failure-v1.lock" \
-    "$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.lock" \
-    "$temporary_root/db/brewmdm-installer/.endpoint-update-apply-v1.lock"
-  do
+  awk -F '\t' '$4 == "shell" { print $1 "\t" $5 "\t" $2 }' "$temporary_root/rows" > "$temporary_root/lone-rows"
+  while IFS="$tab" read -r lone_path lone_mapped lone_kind; do
+    # A mutant check narrows this to the one row it deleted.
+    case "$lone_mapped" in *"${lone_filter:-}"*) ;; *) continue ;; esac
     reset_interrupted_case
     : > "$state"
-    : > "$lock"
-    assert_converges "$script" || return 1
+    plant_row "$lone_path" "$lone_mapped" "$lone_kind" owned || return 1
+    assert_converges "$script" || { echo "a lone row did not converge: $lone_path" >&2; return 1; }
+  done < "$temporary_root/lone-rows"
+}
+
+# M2: every prefix of the order the uninstaller removes things in is a state a
+# killed run can leave. The order is read from a full run's own event log.
+assert_every_prefix_converges() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  reset_services
+  set +e
+  run_uninstaller "$script" 0
+  order_status=$?
+  set -e
+  [ "$order_status" -eq 0 ] || return 1
+  sed -n -e 's/^rm -rf -- /R /p' -e 's/^rm -f -- /R /p' -e 's/^pkgutil --forget /F /p' "$events" > "$temporary_root/removal-order"
+  total=$(wc -l < "$temporary_root/removal-order" | tr -d ' ')
+  prefix_length=0
+  while [ "$prefix_length" -le "$total" ]; do
+    reset_interrupted_case
+    make_assets
+    : > "$state"
+    head -n "$prefix_length" "$temporary_root/removal-order" > "$temporary_root/removal-prefix"
+    while IFS= read -r item; do
+      case "$item" in
+        'R '*) rm -rf -- "${item#R }" ;;
+        'F '*) grep -Fxv "${item#F }" "$receipts" > "$receipts.next" || true; mv "$receipts.next" "$receipts" ;;
+      esac
+    done < "$temporary_root/removal-prefix"
+    # The lifecycle runs before anything is removed, so once it is gone the
+    # install state it removes is gone too.
+    if [ ! -e "$lifecycle" ]; then rm -f -- "$install_state_file"; fi
+    assert_converges "$script" || { echo "a run cut after $prefix_length removals did not converge" >&2; return 1; }
+    prefix_length=$((prefix_length + 1))
   done
+}
+
+# Lifecycle finished earlier, so its install state is gone while it is still
+# on disk. The stand-in succeeds here as the lifecycle will once it treats a
+# finished uninstall as complete (design slice 3).
+assert_lifecycle_finished_rerun_converges() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  : > "$state"
+  rm -f -- "$install_state_file"
+  assert_converges "$script"
+}
+
+assert_lifecycle_absent_rerun_converges() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  : > "$state"
+  rm -f -- "$install_state_file" "$lifecycle"
+  assert_converges "$script"
+}
+
+# Ownership cannot be restored without the lifecycle while its install state
+# exists, so nothing may be removed.
+assert_missing_lifecycle_with_state_refuses() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  : > "$state"
+  rm -f -- "$lifecycle"
+  set +e
+  run_uninstaller "$script" 0
+  missing_status=$?
+  set -e
+  [ "$missing_status" -eq 69 ] || return 1
+  ! grep -q '^rm ' "$events" || return 1
+  test -e "$temporary_root/launchdaemons/$identifier_prefix.apply.plist"
 }
 
 # A completed run followed by another: nothing is loaded, nothing is left, and
@@ -436,25 +719,290 @@ assert_rerun_after_completion_converges() {
   ! grep -q '^bootout ' "$events" || return 1
 }
 
+# An unexpected receipt status must stop the run before the lifecycle and the
+# uninstaller are removed, so it can be finished by running it again.
+assert_unexpected_receipt_status_stops() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  : > "$state"
+  set +e
+  BREWMDM_TEST_PKGUTIL_INFO_STATUS=2 run_uninstaller "$script" 0
+  receipt_status=$?
+  set -e
+  [ "$receipt_status" -eq 70 ] || return 1
+  ! grep -q '^pkgutil --forget' "$events" || return 1
+  test -e "$lifecycle" || return 1
+  test -e "$temporary_root/library/brewmdm-uninstall"
+}
+
+# The test variant forgets its own receipt and never the production one.
+assert_variant_receipt_is_own() {
+  # The same script with the test variant's prefix, as staging would substitute it.
+  variant_script="$temporary_root/brewmdm-uninstall-test-variant"
+  sed 's|^identifier_prefix="app.brewmdm"$|identifier_prefix="uk.brewmdm"|' "$1" > "$variant_script"
+  chmod 700 "$variant_script"
+  cmp -s "$variant_script" "$1" && return 1
+  reset_interrupted_case
+  : > "$state"
+  printf '%s\n' uk.brewmdm.agent.test app.brewmdm.agent.production > "$receipts"
+  set +e
+  run_uninstaller "$variant_script" 0
+  variant_status=$?
+  set -e
+  [ "$variant_status" -eq 0 ] || return 1
+  grep -Fx 'app.brewmdm.agent.production' "$receipts" >/dev/null || return 1
+  ! grep -Fx 'uk.brewmdm.agent.test' "$receipts" >/dev/null || return 1
+  ! grep -Fx 'pkgutil --forget app.brewmdm.agent.production' "$events" >/dev/null || return 1
+}
+
+# M3: the uninstaller text must not reach enrolment or configuration profiles.
+assert_uninstaller_text_clean() {
+  ! grep -iE -e '/usr/bin/profiles' -e '(^|[[:space:];|&(])profiles([[:space:]]|$)' \
+    -e 'mdmclient' -e '/etc/brewmdm' -e 'brewmdm-bootstrap' -e 'ConfigurationProfiles' \
+    -e 'Managed Preferences' -e 'enrollment' -e 'enrolment' "$1" >/dev/null
+}
+
+# M4: every fixed file name a store or the lifecycle declares has a manifest
+# row, and every store row still names a literal in Sources. The names are
+# collected once and compared as sets.
+m4_collect() {
+  sources=$1
+  {
+    grep -rhoE '(static )?let [A-Za-z]*Name[A-Za-z]*( *: *String)? *= *"[^"\\]+"' "$sources" || true
+    grep -rhoE 'let [A-Za-z]*Prefix *= *"\.[^"\\]+"' "$sources" || true
+    grep -rhoE 'at: "Library/Application Support/BrewMDM/[^"\\]+"' "$sources" || true
+    grep -rhoE '(path|filename): (String = )?"[^"\\]+"' "$sources" || true
+    grep -rhoE '\.regular\("[^"\\]+"' "$sources" || true
+  } | sed -e 's/.*"\([^"]*\)"$/\1/' -e 's|.*/||' \
+    | grep -E -e '\.v[0-9]' -e '-v[0-9]' -e '\.json$' -e '\.pkg$' -e '\.lock$' -e '\.tmp$' \
+    | grep -v '[(]' | sed 's/\.$/.*/' | LC_ALL=C sort -u > "$temporary_root/m4-declared"
+  grep -rhoE '"[^"\\]+"' "$sources" | sed -e 's/^"//' -e 's/"$//' -e 's|.*/||' | LC_ALL=C sort -u > "$temporary_root/m4-literals"
+}
+
+check_manifest_against_sources() {
+  awk -F '\t' '!/^#/ && NF { n = split($1, parts, "/"); print parts[n] }' "$1" | LC_ALL=C sort -u > "$temporary_root/m4-names"
+  m4_status=0
+  missing=$(LC_ALL=C comm -23 "$temporary_root/m4-declared" "$temporary_root/m4-names")
+  if [ -n "$missing" ]; then
+    printf 'no manifest row for a declared name: %s\n' $missing >&2
+    m4_status=1
+  fi
+  awk -F '\t' '!/^#/ && NF && $3 == "store" { n = split($1, parts, "/"); print parts[n] }' "$1" > "$temporary_root/m4-store"
+  # A temporary name derived at run time has its lock sibling declared.
+  awk 'NR == FNR { literal[$0] = 1; next }
+    {
+      name = $0; sub(/\*$/, "", name)
+      bare = name; sub(/\.lock$/, "", bare); sub(/\.tmp$/, "", bare)
+      sibling = name; sub(/\.tmp$/, ".lock", sibling)
+      if (!(name in literal) && !(bare in literal) && !(sibling in literal)) {
+        print "a store row names no literal in Sources: " $0 > "/dev/stderr"
+        bad = 1
+      }
+    }
+    END { exit bad }' "$temporary_root/m4-literals" "$temporary_root/m4-store" || m4_status=1
+  return "$m4_status"
+}
+
+# The interrupted matrix, narrowed to the rows whose fake path contains $2.
+assert_lone_row_converges_for() {
+  lone_filter=$2
+  lone_result=0
+  assert_lone_row_converges "$1" || lone_result=1
+  lone_filter=
+  return "$lone_result"
+}
+
+# D6: a directory the uninstaller prunes may hold something unowned (the
+# sentinels). A full run must leave every sentinel in place.
+assert_directory_sentinels_survive() {
+  script=$1
+  reset_interrupted_case
+  make_assets
+  reset_services
+  set +e
+  run_uninstaller "$script" 0
+  sentinel_status=$?
+  set -e
+  [ "$sentinel_status" -eq 0 ] || return 1
+  test -e "$temporary_root/library/$sentinel_name" || { echo 'a pruned directory lost its sentinel (library)' >&2; return 1; }
+  test -e "$temporary_root/db/brewmdm-installer/$sentinel_name" || { echo 'a pruned directory lost its sentinel (installer)' >&2; return 1; }
+}
+
+# A mutant is rejected only when a defined checker runs and returns a plain
+# failure. Exit 126 or 127 means the checker never ran (not executable, not
+# found), and any status above 125 is the shell, not the checker: a harness
+# error, never a rejection. The checker's output is kept for that report.
+assert_mutant_rejected() {
+  mutant_name=$1
+  mutant_script=$2
+  shift 2
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "harness error: checker $1 for mutant $mutant_name is not defined" >&2
+    exit 1
+  fi
+  mutant_status=0
+  "$@" "$mutant_script" >"$temporary_root/mutant-checker.out" 2>&1 || mutant_status=$?
+  case "$mutant_status" in
+    0)
+      echo "uninstaller mutant unexpectedly passed: $mutant_name" >&2
+      exit 1
+      ;;
+    126|127|12[89]|1[3-9][0-9]|2[0-9][0-9])
+      echo "harness error: checker for mutant $mutant_name exited $mutant_status, so it did not run to a verdict" >&2
+      tail -n 5 "$temporary_root/mutant-checker.out" >&2
+      exit 1
+      ;;
+  esac
+}
+
 # Deliberate mutant: an uninstaller that forgets one lock must be rejected by
-# the lone-lock case, so that case is shown to fail before production passes.
+# the lone-row case, so that case is shown to fail before production passes.
 lock_mutant="$temporary_root/brewmdm-uninstall-lock-mutant"
 sed '/endpoint-update-apply-failure-v1\.lock/d' "$uninstaller" > "$lock_mutant"
 chmod 700 "$lock_mutant"
-if assert_lone_lock_converges "$lock_mutant" 2>/dev/null; then
-  echo 'uninstaller forgotten-lock mutant unexpectedly passed' >&2
-  exit 1
-fi
-if assert_half_removed_state_converges "$lock_mutant" 2>/dev/null; then
-  echo 'uninstaller forgotten-lock mutant passed the half-removed case' >&2
-  exit 1
-fi
+assert_lone_lock_row_converges() {
+  assert_lone_row_converges_for "$1" endpoint-update-apply-failure-v1.lock
+}
+assert_mutant_rejected forgotten-lock-lone-row "$lock_mutant" assert_lone_lock_row_converges
+assert_mutant_rejected forgotten-lock-half-removed "$lock_mutant" assert_half_removed_state_converges
 echo 'red: uninstaller forgotten-lock mutant was rejected'
 
 assert_half_removed_state_converges "$uninstaller" || { echo 'half-removed state did not converge' >&2; exit 1; }
 assert_one_payload_file_absent_converges "$uninstaller" || { echo 'one absent payload file did not converge' >&2; exit 1; }
-assert_lone_lock_converges "$uninstaller" || { echo 'a lone lock did not converge' >&2; exit 1; }
 assert_rerun_after_completion_converges "$uninstaller" || { echo 'a re-run after completion did not converge' >&2; exit 1; }
 echo 'green: interrupted uninstall states converge to nothing owned'
+
+# One deleted row per mutant. Each must fail the full-run comparison (M1), and
+# one row per directory must also fail the interrupted matrix (M2).
+mutant_index=0
+make_row_mutant() {
+  mutant_index=$((mutant_index + 1))
+  row_mutant="$temporary_root/brewmdm-uninstall-row-mutant-$mutant_index"
+  grep -vFx -- "$1" "$uninstaller" > "$row_mutant"
+  chmod 700 "$row_mutant"
+  cmp -s "$row_mutant" "$uninstaller" && { echo "row mutant removed nothing: $1" >&2; exit 1; }
+  return 0
+}
+grep -E '^(remove_and_prove_absent "|remove_[a-z]+_bundle_and_prove_absent$|prune_empty_directory ")' "$uninstaller" > "$temporary_root/row-lines"
+for loop_line in '    remove_and_prove_absent "'"$temporary_root"'/launchdaemons/$identifier_prefix.$suffix.plist"'; do
+  echo "$loop_line" >> "$temporary_root/row-lines"
+done
+row_count=$(wc -l < "$temporary_root/row-lines" | tr -d ' ')
+# One uninstaller line per file or bundle row, except that the four launchd
+# plists share a loop, plus one line per directory pruned.
+shell_file_rows=$({ paths_for shell file; paths_for shell bundle; } | wc -l | tr -d ' ')
+shell_directory_rows=$(paths_for shell directory-if-empty | wc -l | tr -d ' ')
+expected_row_lines=$((shell_file_rows - 4 + 1 + shell_directory_rows))
+[ "$row_count" -eq "$expected_row_lines" ] || { echo "the uninstaller has $row_count removal lines, the manifest implies $expected_row_lines" >&2; exit 1; }
+while IFS= read -r row_line; do
+  make_row_mutant "$row_line"
+  assert_mutant_rejected "$row_line" "$row_mutant" assert_full_run_matches_manifest
+done < "$temporary_root/row-lines"
+echo "red: $row_count single-row mutants were rejected by the manifest comparison"
+
+# The receipt, the pattern match and the empty-directory rule have no single
+# line; each gets its own mutant.
+sed '/pkgutil --forget/d' "$uninstaller" > "$temporary_root/mutant-no-forget"
+sed 's|receipt_variant=production|receipt_variant=test|' "$uninstaller" > "$temporary_root/mutant-wrong-receipt"
+sed '/^for stale_snapshot in/,/^done$/d' "$uninstaller" > "$temporary_root/mutant-no-glob"
+sed 's|logged_rmdir -- "$directory"|logged_rm -rf -- "$directory"|' "$uninstaller" > "$temporary_root/mutant-rm-rf-directory"
+sed 's|lifecycle=/usr/bin/true|exit 69|' "$uninstaller" > "$temporary_root/mutant-lifecycle-required"
+sed 's|^        exit 69$|        :|' "$uninstaller" > "$temporary_root/mutant-missing-lifecycle-ignored"
+sed 's|\*) exit 70 ;;|*) ;;|' "$uninstaller" > "$temporary_root/mutant-receipt-status-ignored"
+for mutant_file in no-forget wrong-receipt no-glob rm-rf-directory lifecycle-required missing-lifecycle-ignored receipt-status-ignored; do
+  cmp -s "$temporary_root/mutant-$mutant_file" "$uninstaller" && { echo "mutant $mutant_file changed nothing" >&2; exit 1; }
+  chmod 700 "$temporary_root/mutant-$mutant_file"
+done
+assert_mutant_rejected no-forget "$temporary_root/mutant-no-forget" assert_full_run_matches_manifest
+assert_mutant_rejected wrong-receipt "$temporary_root/mutant-wrong-receipt" assert_full_run_matches_manifest
+assert_mutant_rejected no-glob "$temporary_root/mutant-no-glob" assert_full_run_matches_manifest
+assert_mutant_rejected rm-rf-directory-sentinel "$temporary_root/mutant-rm-rf-directory" assert_directory_sentinels_survive
+assert_mutant_rejected lifecycle-required "$temporary_root/mutant-lifecycle-required" assert_lifecycle_absent_rerun_converges
+assert_mutant_rejected missing-lifecycle-ignored "$temporary_root/mutant-missing-lifecycle-ignored" assert_missing_lifecycle_with_state_refuses
+assert_mutant_rejected receipt-status-ignored "$temporary_root/mutant-receipt-status-ignored" assert_unexpected_receipt_status_stops
+sed 's|receipt_variant=test|receipt_variant=production|' "$uninstaller" > "$temporary_root/mutant-wrong-test-receipt"
+chmod 700 "$temporary_root/mutant-wrong-test-receipt"
+assert_mutant_rejected wrong-test-receipt "$temporary_root/mutant-wrong-test-receipt" assert_variant_receipt_is_own
+echo 'red: receipt, glob, directory and lifecycle mutants were rejected'
+
+# The interrupted matrix, narrowed to the row $directory_row of the current mutant.
+assert_lone_directory_row_converges() {
+  assert_lone_row_converges_for "$1" "$directory_row"
+}
+
+# One row per directory must also fail the interrupted matrix. Each line is the
+# uninstaller text to delete and the fake path of the row it removed.
+while IFS="$tab" read -r directory_pattern directory_row; do
+  grep -vF -- "$directory_pattern" "$uninstaller" > "$temporary_root/mutant-directory"
+  cmp -s "$temporary_root/mutant-directory" "$uninstaller" && { echo "directory mutant changed nothing: $directory_pattern" >&2; exit 1; }
+  chmod 700 "$temporary_root/mutant-directory"
+  assert_mutant_rejected "$directory_pattern" "$temporary_root/mutant-directory" assert_lone_directory_row_converges
+done <<EOF
+launchdaemons/$tab$temporary_root/launchdaemons/$identifier_prefix.root-helper
+helpers/\$identifier_prefix.root-helper$tab$temporary_root/helpers/
+library/brewmdm-user-agent$tab$temporary_root/library/brewmdm-user-agent
+brewmdm-installer/.endpoint-update-apply-attempts-v1.lock$tab$temporary_root/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.lock
+brewmdm-installer/.install-state.v1.lock$tab$temporary_root/db/brewmdm-installer/.install-state.v1.lock
+db/brewmdm/.endpoint-log-stream.v1.json.tmp$tab$temporary_root/db/brewmdm/.endpoint-log-stream.v1.json.tmp
+library/brew-command-path-shim-state.v1$tab$temporary_root/library/brew-command-path-shim-state.v1
+bin/brewmdm$tab$temporary_root/bin/brewmdm
+EOF
+echo 'red: one deleted row per directory was rejected by the interrupted matrix'
+
+# Full-run, interrupted-matrix and lifecycle cases on the real uninstaller.
+assert_full_run_matches_manifest "$uninstaller" || { echo 'the full run does not match the manifest' >&2; exit 1; }
+assert_directory_sentinels_survive "$uninstaller" || { echo 'a pruned directory lost an unowned file' >&2; exit 1; }
+assert_empty_directories_are_pruned "$uninstaller" || { echo 'empty package directories were not pruned' >&2; exit 1; }
+assert_lone_row_converges "$uninstaller" || { echo 'a lone row did not converge' >&2; exit 1; }
+assert_every_prefix_converges "$uninstaller" || { echo 'a cut run did not converge' >&2; exit 1; }
+assert_lifecycle_finished_rerun_converges "$uninstaller" || { echo 'a re-run after the lifecycle finished did not converge' >&2; exit 1; }
+assert_lifecycle_absent_rerun_converges "$uninstaller" || { echo 'a re-run with the lifecycle gone did not converge' >&2; exit 1; }
+assert_missing_lifecycle_with_state_refuses "$uninstaller" || { echo 'a missing lifecycle with install state did not refuse' >&2; exit 1; }
+assert_unexpected_receipt_status_stops "$uninstaller" || { echo 'an unexpected receipt status did not stop the run' >&2; exit 1; }
+assert_variant_receipt_is_own "$uninstaller" || { echo 'the variant receipt rule is wrong' >&2; exit 1; }
+echo 'green: the owned set, order, receipt, directories and interrupted states match the manifest'
+
+# M3: kept and never rows survive (the full run planted and compared them), the
+# uninstaller text stays clear of enrolment and profile tooling, and a mutant
+# that reaches any of them is rejected.
+assert_uninstaller_text_clean "$repo_root/Installer/brewmdm-uninstall" || { echo 'the uninstaller text reaches enrolment or profile tooling' >&2; exit 1; }
+for text_mutant in 'profiles remove -all' '# mdmclient' 'x=/private/etc/brewmdm' 'x=brewmdm-bootstrap' 'x=ConfigurationProfiles' 'x="Managed Preferences"' 'x=enrollment'; do
+  { cat "$repo_root/Installer/brewmdm-uninstall"; printf '%s\n' "$text_mutant"; } > "$temporary_root/mutant-text"
+  if assert_uninstaller_text_clean "$temporary_root/mutant-text"; then
+    echo "text mutant unexpectedly passed: $text_mutant" >&2
+    exit 1
+  fi
+done
+manifest_rows | awk -F '\t' '$4 == "kept" || $4 == "never" { print $1 }' > "$temporary_root/protected-paths"
+while IFS= read -r protected; do
+  mapped=$(map_path "$protected")
+  { cat "$uninstaller"; printf 'rm -rf -- "%s"\n' "$mapped"; } > "$temporary_root/mutant-protected"
+  chmod 700 "$temporary_root/mutant-protected"
+  assert_mutant_rejected "$protected" "$temporary_root/mutant-protected" assert_full_run_matches_manifest
+done < "$temporary_root/protected-paths"
+echo 'green: kept and never rows survive; red: removing any of them was rejected'
+
+# M4: the manifest and Sources agree, and a missing row or a stale row is rejected.
+m4_collect "$repo_root/Sources"
+check_manifest_against_sources "$manifest" || { echo 'the manifest and Sources disagree' >&2; exit 1; }
+declared_count=$(wc -l < "$temporary_root/m4-declared" | tr -d ' ')
+[ "$declared_count" -ge 40 ] || { echo "the source scan found only $declared_count declared names" >&2; exit 1; }
+while IFS= read -r declared_name; do
+  case "$declared_name" in
+    *'*') grep -vF -- "$declared_name" "$manifest" > "$temporary_root/mutant-manifest" ;;
+    *) awk -F '\t' -v name="$declared_name" '/^#/ || !NF { print; next } { n = split($1, parts, "/"); if (parts[n] != name) print }' "$manifest" > "$temporary_root/mutant-manifest" ;;
+  esac
+  if check_manifest_against_sources "$temporary_root/mutant-manifest" 2>/dev/null; then
+    echo "a manifest without a row for a declared name unexpectedly passed: $declared_name" >&2
+    exit 1
+  fi
+done < "$temporary_root/m4-declared"
+{ cat "$manifest"; printf '%s\tfile\tstore\thome\n' '/private/var/db/brewmdm/stale-row-without-a-writer.v1'; } > "$temporary_root/mutant-manifest"
+if check_manifest_against_sources "$temporary_root/mutant-manifest" 2>/dev/null; then
+  echo 'a stale manifest row unexpectedly passed' >&2
+  exit 1
+fi
+echo 'green: every declared store name has a manifest row; red: a missing and a stale row were rejected'
 
 echo 'uninstaller full lifecycle harness passed'

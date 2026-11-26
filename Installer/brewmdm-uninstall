@@ -65,8 +65,15 @@ if [ "$console_uid" -ne 0 ] && /bin/launchctl print "gui/$console_uid/$identifie
 fi
 
 lifecycle="/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
+install_state="/private/var/db/brewmdm-installer/install-state.v1"
 if [ ! -x "$lifecycle" ]; then
-    exit 69
+    # Without the lifecycle the Homebrew ownership snapshot cannot be restored,
+    # so a surviving install state is refused. With no install state a finished
+    # run removed the lifecycle already and only the remaining rows are left.
+    if [ -e "$install_state" ] || [ -L "$install_state" ]; then
+        exit 69
+    fi
+    lifecycle=/usr/bin/true
 fi
 "$lifecycle" uninstall
 
@@ -102,6 +109,18 @@ remove_app_bundle_and_prove_absent() {
     fi
 }
 
+# Removal order, so that a run cut short at any point leaves a state this
+# script finishes when it is run again: launchd jobs first so nothing loads at
+# boot, then payload and state, the package receipt, the lifecycle, the
+# installer directory, this script and last the directory that holds it.
+prune_empty_directory() {
+    directory=$1
+    if [ -d "$directory" ] && [ ! -L "$directory" ]; then
+        # Only an empty directory goes; anything else in it is not ours.
+        /bin/rmdir -- "$directory" 2>/dev/null || true
+    fi
+}
+
 for suffix in root-helper daemon containment apply
 do
     remove_and_prove_absent "/Library/LaunchDaemons/$identifier_prefix.$suffix.plist"
@@ -112,17 +131,57 @@ remove_daemon_bundle_and_prove_absent
 remove_containment_bundle_and_prove_absent
 remove_app_bundle_and_prove_absent
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"
-remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
 remove_and_prove_absent "/usr/local/bin/brewmdm"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-endpoint-apply"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-command-observer"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brew-command-launcher"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brew-command-tombstone"
 remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg"
 remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-v1.lock"
 remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json"
 remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.json.tmp"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-attempts-v1.lock"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-rollback-floor-v1"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-rollback-floor-v1.tmp"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-rollback-floor-v1.lock"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.install-state.v1.tmp"
+remove_and_prove_absent "/private/var/db/brewmdm-installer/.install-state.v1.lock"
 remove_and_prove_absent "/private/var/db/brewmdm/endpoint-update-apply-failure-v1.json"
 remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.lock"
 remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-update-apply-failure-v1.json.tmp"
 remove_and_prove_absent "/private/var/db/brewmdm/endpoint-log-stream.v1.json"
 remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.lock"
 remove_and_prove_absent "/private/var/db/brewmdm/.endpoint-log-stream.v1.json.tmp"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brew-command-path-shim-state.v1"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/configuration-profiles.v1.json"
+# The snapshot writer names its temporaries with a random suffix, so the one
+# fixed prefix is matched, for regular files in this one root-owned directory.
+for stale_snapshot in "/Library/Application Support/BrewMDM"/.configuration-profiles.v1.*
+do
+    if [ -f "$stale_snapshot" ] && [ ! -L "$stale_snapshot" ]; then
+        remove_and_prove_absent "$stale_snapshot"
+    fi
+done
+
+# Forget only this variant's own package receipt, read the way preinstall reads
+# the other variant's: present is forgotten, absent is done, anything else stops.
+case "$identifier_prefix" in
+    app.brewmdm) receipt_variant=production ;;
+    uk'.brewmdm') receipt_variant=test ;;
+    *) exit 64 ;;
+esac
+receipt_identifier="$identifier_prefix.agent.$receipt_variant"
+set +e
+/usr/sbin/pkgutil --pkg-info "$receipt_identifier" >/dev/null 2>&1
+receipt_status=$?
+set -e
+case "$receipt_status" in
+    0) /usr/sbin/pkgutil --forget "$receipt_identifier" >/dev/null ;;
+    1) ;;
+    *) exit 70 ;;
+esac
+
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
+prune_empty_directory "/private/var/db/brewmdm-installer"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"
+prune_empty_directory "/Library/Application Support/BrewMDM"
