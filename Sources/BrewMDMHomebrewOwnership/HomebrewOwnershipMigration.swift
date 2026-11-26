@@ -7,7 +7,7 @@ package enum HomebrewOwnershipEntryKind: Equatable, Sendable {
     case other
 }
 
-package struct HomebrewOwnershipStableIdentity: Equatable, Sendable {
+package struct HomebrewOwnershipStableIdentity: Hashable, Sendable {
     package let deviceID: UInt64
     package let inode: UInt64
 

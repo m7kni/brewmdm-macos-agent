@@ -322,6 +322,28 @@ struct HomebrewOwnershipFileSafetyTests {
         try fixture.expectLeaf(mode: 0o644, links: 3)
     }
 
+    @Test("a link moved between prefix directories during inspection is not counted twice")
+    func inspectionRefusesLinkMovedDuringTraversal() throws {
+        let fixture = try OwnershipPrefixFixture()
+        let first = try fixture.directory("first")
+        let second = try fixture.directory("second")
+        try fixture.link(fixture.leaf, to: fixture.outsideAlias)
+        #expect(rename(fixture.leaf.path, first.appending(path: "tool").path) == 0)
+        let mover = OwnershipLinkMover(directories: [first, second])
+        let system = fixture.system(inspectionProbe: { try mover.step($0) })
+
+        // The only link inside the prefix is read in the first directory the
+        // traversal visits, then moved into the second before that is read, so
+        // the traversal sees two links for an inode that also has one outside.
+        // It is then moved to each path just before that path is re-checked.
+        #expect(throws: HomebrewOwnershipMigrationError.preflightFailed) {
+            try system.inspectBoundHomebrewOwnership()
+        }
+        #expect(mover.sightings.count == 2)
+        #expect(Set(mover.sightings).count == 2)
+        try fixture.expectLink(at: mover.currentLink, links: 2)
+    }
+
     @Test("apply and restore change a shared inode once and read back the same snapshot")
     func applyAndRestoreChangeSharedInodeOnce() throws {
         let fixture = try OwnershipPrefixFixture()
@@ -447,13 +469,15 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
     }
 
     func system(
-        afterRegularFileValidation: @escaping @Sendable (String) throws -> Void = { _ in }
+        afterRegularFileValidation: @escaping @Sendable (String) throws -> Void = { _ in },
+        inspectionProbe: (@Sendable (HomebrewOwnershipInspectionProbe) throws -> Void)? = nil
     ) -> DarwinHomebrewOwnershipMigrationSystem {
         DarwinHomebrewOwnershipMigrationSystem(
             testPrefixPath: prefix.path,
             testUserID: geteuid(),
             testGroupID: getegid(),
-            afterRegularFileValidation: afterRegularFileValidation
+            afterRegularFileValidation: afterRegularFileValidation,
+            inspectionProbe: inspectionProbe
         )
     }
 
@@ -496,6 +520,14 @@ private final class OwnershipPrefixFixture: @unchecked Sendable {
         }
     }
 
+    func expectLink(at link: URL, links: nlink_t) throws {
+        var status = stat()
+        #expect(lstat(link.path, &status) == 0)
+        #expect(status.st_nlink == links)
+        #expect(status.st_uid == geteuid())
+        #expect(try Data(contentsOf: link) == Data("regular".utf8))
+    }
+
     func expectLeaf(mode: mode_t, links: nlink_t) throws {
         var status = stat()
         #expect(lstat(leaf.path, &status) == 0)
@@ -522,5 +554,46 @@ private final class OwnershipMutationRecorder: @unchecked Sendable {
 
     func record(_ path: String) {
         lock.withLock { recorded.append(path) }
+    }
+}
+
+/// Moves the one inside-prefix link of a file between two directories while
+/// the traversal runs: into whichever directory is visited first, before it
+/// is read, then into the other once the first has been read. During the
+/// final check it moves the link to each path just before that path is checked.
+private final class OwnershipLinkMover: @unchecked Sendable {
+    private let lock = NSLock()
+    private let directories: [URL]
+    private var link: URL
+    private var seen: [String] = []
+
+    init(directories: [URL]) {
+        self.directories = directories
+        link = directories[0].appending(path: "tool")
+    }
+
+    var sightings: [String] { lock.withLock { seen } }
+    var currentLink: URL { lock.withLock { link } }
+
+    func step(_ step: HomebrewOwnershipInspectionProbe) throws {
+        try lock.withLock {
+            switch step {
+            case .recorded(let path) where path.hasSuffix("/tool"):
+                seen.append(path)
+            case .recorded(let path):
+                guard let directory = directories.first(where: { $0.path == path }) else { return }
+                try move(to: directory.appending(path: "tool"))
+            case .verifyingHardLink(let path):
+                try move(to: URL(filePath: path))
+            }
+        }
+    }
+
+    private func move(to target: URL) throws {
+        guard target.path != link.path else { return }
+        guard rename(link.path, target.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        link = target
     }
 }

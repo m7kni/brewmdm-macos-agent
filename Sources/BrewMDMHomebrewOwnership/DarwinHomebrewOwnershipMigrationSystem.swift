@@ -17,15 +17,72 @@ package enum HomebrewOwnershipDirectoryEntryReader {
     }
 }
 
+/// A traversal step a test can race. `recorded` follows each entry the
+/// traversal records, before a directory's own entries are read;
+/// `verifyingHardLink` precedes the final check of one hard link.
+enum HomebrewOwnershipInspectionProbe: Equatable, Sendable {
+    case recorded(String)
+    case verifyingHardLink(String)
+}
+
 /// Descriptor-relative implementation for the one fixed Homebrew prefix.
 ///
 /// The only pathname passed to `open` is the fixed prefix root. Every child
 /// operation uses an already-validated directory descriptor and a single
 /// directory-entry name with no-follow semantics.
+///
+/// A regular file with several hard links is accepted only when the traversal
+/// saw every one of its links inside the prefix, and saw them all at once:
+/// each directory holding a link, and the inode itself, must be unchanged from
+/// before it was read until after the whole traversal. Apply and restore then
+/// change such an inode through its first path and only re-verify the others.
 package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
     private struct VolumeAttributes {
         var length: UInt32 = 0
         var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    }
+
+    /// The directory a traversal is reading, as it was before its first entry was read.
+    private struct DirectoryReading {
+        let identity: HomebrewOwnershipStableIdentity
+        let change: timespec
+    }
+
+    /// One link of a regular file whose link count is above one.
+    private struct HardLinkSighting {
+        let path: String
+        let directory: DirectoryReading
+        let name: String
+        let links: nlink_t
+        let change: timespec
+    }
+
+    private struct HardLinkName: Hashable {
+        let directory: HomebrewOwnershipStableIdentity
+        let name: String
+    }
+
+    /// What one traversal has recorded so far.
+    private struct Traversal {
+        var entries: [HomebrewOwnershipEntry] = []
+        var hardLinks: [HomebrewOwnershipStableIdentity: [HardLinkSighting]] = [:]
+    }
+
+    /// The journal for one apply or restore pass, and the shared inodes it has
+    /// already changed.
+    private struct MutationPass {
+        let journal: [String: HomebrewOwnershipEntry]
+        let linkCounts: [HomebrewOwnershipStableIdentity: Int]
+        var changedInodes = Set<HomebrewOwnershipStableIdentity>()
+
+        /// The link count `entry`'s inode must have, and whether an earlier
+        /// path in this pass already changed it.
+        mutating func links(for entry: HomebrewOwnershipEntry) -> (expected: Int, alreadyChanged: Bool) {
+            guard entry.kind == .regularFile, let identity = entry.stableIdentity else {
+                return (1, false)
+            }
+            return (linkCounts[identity] ?? 1, !changedInodes.insert(identity).inserted)
+        }
     }
 
     private static let fixedPrefixPath = "/opt/homebrew"
@@ -36,22 +93,30 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     private let prefixPath: String
     private let fixedAccountIDs: (userID: uid_t, groupID: gid_t)?
     private let afterRegularFileValidation: (@Sendable (String) throws -> Void)?
+    private let inspectionProbe: (@Sendable (HomebrewOwnershipInspectionProbe) throws -> Void)?
 
     package init() {
         prefixPath = Self.fixedPrefixPath
         fixedAccountIDs = nil
         afterRegularFileValidation = nil
+        inspectionProbe = nil
     }
 
+    /// Test seam. `afterRegularFileValidation` runs for each regular file the
+    /// mutation path is about to re-own, after its pathname checks and before
+    /// it is opened; `inspectionProbe` sees each traversal step that a
+    /// concurrent change could race.
     init(
         testPrefixPath: String,
         testUserID: uid_t,
         testGroupID: gid_t,
-        afterRegularFileValidation: @escaping @Sendable (String) throws -> Void
+        afterRegularFileValidation: @escaping @Sendable (String) throws -> Void,
+        inspectionProbe: (@Sendable (HomebrewOwnershipInspectionProbe) throws -> Void)? = nil
     ) {
         prefixPath = testPrefixPath
         fixedAccountIDs = (testUserID, testGroupID)
         self.afterRegularFileValidation = afterRegularFileValidation
+        self.inspectionProbe = inspectionProbe
     }
 
     package func inspectHomebrewOwnership() throws -> HomebrewOwnershipSnapshot {
@@ -61,22 +126,23 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     package func inspectBoundHomebrewOwnership() throws -> HomebrewOwnershipInspection {
         try withOpenPrefix { rootDescriptor, rootStatus in
             let identity = try prefixIdentity(descriptor: rootDescriptor, status: rootStatus)
-            var entries: [HomebrewOwnershipEntry] = []
+            var traversal = Traversal()
             try appendEntry(
                 path: prefixPath,
                 status: rootStatus,
                 expectedDevice: rootStatus.st_dev,
-                into: &entries
+                into: &traversal.entries
             )
             try enumerate(
                 directoryDescriptor: rootDescriptor,
                 displayPath: prefixPath,
                 expectedDevice: rootStatus.st_dev,
                 depth: 0,
-                into: &entries
+                into: &traversal
             )
+            try verifyHardLinksStayInsidePrefix(traversal, rootDescriptor: rootDescriptor)
             return HomebrewOwnershipInspection(
-                snapshot: HomebrewOwnershipSnapshot(entries: entries),
+                snapshot: HomebrewOwnershipSnapshot(entries: traversal.entries),
                 prefixIdentity: identity
             )
         }
@@ -99,12 +165,15 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 status: rootStatus,
                 expected: expectedPrefixIdentity
             )
-            let journal = try journalIndex(snapshot, rootStatus: rootStatus)
+            var pass = try MutationPass(
+                journal: journalIndex(snapshot, rootStatus: rootStatus),
+                linkCounts: regularFileLinkCounts(snapshot)
+            )
             for entry in snapshot.entries {
                 try update(
                     entry: entry,
                     rootDescriptor: rootDescriptor,
-                    journal: journal,
+                    pass: &pass,
                     ownerID: account.userID,
                     groupID: account.groupID
                 )
@@ -128,7 +197,10 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 status: rootStatus,
                 expected: expectedPrefixIdentity
             )
-            let journal = try journalIndex(snapshot, rootStatus: rootStatus)
+            var pass = try MutationPass(
+                journal: journalIndex(snapshot, rootStatus: rootStatus),
+                linkCounts: regularFileLinkCounts(snapshot)
+            )
             for entry in snapshot.entries {
                 guard let ownerID = entry.ownerID, let groupID = entry.groupID else {
                     throw HomebrewOwnershipMigrationError.rollbackFailed
@@ -136,7 +208,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 try update(
                     entry: entry,
                     rootDescriptor: rootDescriptor,
-                    journal: journal,
+                    pass: &pass,
                     ownerID: uid_t(ownerID),
                     groupID: gid_t(groupID)
                 )
@@ -198,11 +270,25 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         displayPath: String,
         expectedDevice: dev_t,
         depth: Int,
-        into entries: inout [HomebrewOwnershipEntry]
+        into traversal: inout Traversal
     ) throws {
         guard depth < Self.maximumTraversalDepth else {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
+
+        // Read the directory's change time before its first entry, so a link
+        // moved into or out of it while it is read is detected afterwards.
+        var directoryStatus = stat()
+        guard fstat(directoryDescriptor, &directoryStatus) == 0,
+              fileKind(directoryStatus) == .directory,
+              directoryStatus.st_dev == expectedDevice
+        else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+        let reading = DirectoryReading(
+            identity: stableIdentity(directoryStatus),
+            change: directoryStatus.st_ctimespec
+        )
 
         let duplicate = fcntl(directoryDescriptor, F_DUPFD_CLOEXEC, 3)
         guard duplicate >= 0, let directory = fdopendir(duplicate) else {
@@ -219,7 +305,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 if name == "." || name == ".." { continue }
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }
-            guard entries.count < Self.maximumTraversalEntries else {
+            guard traversal.entries.count < Self.maximumTraversalEntries else {
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }
 
@@ -235,8 +321,18 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 path: childPath,
                 status: status,
                 expectedDevice: expectedDevice,
-                into: &entries
+                into: &traversal.entries
             )
+            if fileKind(status) == .regularFile, status.st_nlink > 1 {
+                traversal.hardLinks[stableIdentity(status), default: []].append(HardLinkSighting(
+                    path: childPath,
+                    directory: reading,
+                    name: name,
+                    links: status.st_nlink,
+                    change: status.st_ctimespec
+                ))
+            }
+            try probe(.recorded(childPath))
             if fileKind(status) == .directory {
                 let childDescriptor = name.withCString {
                     openat(
@@ -262,7 +358,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                     displayPath: childPath,
                     expectedDevice: expectedDevice,
                     depth: depth + 1,
-                    into: &entries
+                    into: &traversal
                 )
             }
         }
@@ -277,11 +373,6 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         guard status.st_dev == expectedDevice,
               let kind = fileKind(status)
         else {
-            throw HomebrewOwnershipMigrationError.preflightFailed
-        }
-        // A hard-linked regular file may be another owner's inode: refuse it
-        // before any ownership change.
-        guard kind != .regularFile || status.st_nlink == 1 else {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
         entries.append(
@@ -299,6 +390,91 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 stableIdentity: stableIdentity(status)
             )
         )
+    }
+
+    /// Refuses any regular file with a link the traversal did not see.
+    ///
+    /// Counting links is only sound if they were all present at one moment: a
+    /// link renamed from a directory already read into one not yet read would
+    /// otherwise be counted twice while the inode keeps a link outside the
+    /// prefix. Every directory holding a link, and the inode, must therefore
+    /// be unchanged from before it was read until this check, which runs after
+    /// the whole traversal, so each link existed at the traversal's end.
+    private func verifyHardLinksStayInsidePrefix(
+        _ traversal: Traversal,
+        rootDescriptor: Int32
+    ) throws {
+        guard !traversal.hardLinks.isEmpty else { return }
+        var directories: [String: HomebrewOwnershipEntry] = [:]
+        for entry in traversal.entries where entry.kind == .directory {
+            directories[entry.path] = entry
+        }
+        for (identity, sightings) in traversal.hardLinks {
+            guard let first = sightings.first,
+                  sightings.count == Int(first.links),
+                  Set(sightings.map {
+                      HardLinkName(directory: $0.directory.identity, name: $0.name)
+                  }).count == sightings.count
+            else {
+                throw HomebrewOwnershipMigrationError.preflightFailed
+            }
+            for sighting in sightings {
+                guard sighting.links == first.links,
+                      sameInstant(sighting.change, first.change),
+                      let components = try? relativeComponents(for: sighting.path),
+                      components.last == sighting.name
+                else {
+                    throw HomebrewOwnershipMigrationError.preflightFailed
+                }
+                try probe(.verifyingHardLink(sighting.path))
+                try withParentDescriptor(
+                    rootDescriptor: rootDescriptor,
+                    components: components,
+                    journal: directories,
+                    failure: .preflightFailed
+                ) { parentDescriptor, leaf in
+                    var directoryStatus = stat()
+                    var leafStatus = stat()
+                    guard fstat(parentDescriptor, &directoryStatus) == 0,
+                          stableIdentity(directoryStatus) == sighting.directory.identity,
+                          sameInstant(directoryStatus.st_ctimespec, sighting.directory.change),
+                          leaf.withCString({
+                              fstatat(parentDescriptor, $0, &leafStatus, AT_SYMLINK_NOFOLLOW)
+                          }) == 0,
+                          stableIdentity(leafStatus) == identity,
+                          fileKind(leafStatus) == .regularFile,
+                          leafStatus.st_nlink == first.links,
+                          sameInstant(leafStatus.st_ctimespec, first.change)
+                    else {
+                        throw HomebrewOwnershipMigrationError.preflightFailed
+                    }
+                }
+            }
+        }
+    }
+
+    /// The number of snapshot paths naming each regular-file inode. Inspection
+    /// recorded every link of a shared inode, so this is its expected link
+    /// count. Every path of one inode must carry one target owner and group.
+    private func regularFileLinkCounts(
+        _ snapshot: HomebrewOwnershipSnapshot
+    ) throws -> [HomebrewOwnershipStableIdentity: Int] {
+        var counts: [HomebrewOwnershipStableIdentity: Int] = [:]
+        var owners: [HomebrewOwnershipStableIdentity: (UInt32?, UInt32?)] = [:]
+        for entry in snapshot.entries where entry.kind == .regularFile {
+            guard let identity = entry.stableIdentity else {
+                throw HomebrewOwnershipMigrationError.preflightFailed
+            }
+            if let owner = owners[identity] {
+                guard owner.0 == entry.ownerID, owner.1 == entry.groupID else {
+                    throw HomebrewOwnershipMigrationError.preflightFailed
+                }
+            } else {
+                owners[identity] = (entry.ownerID, entry.groupID)
+            }
+            counts[identity, default: 0] += 1
+        }
+        return counts
     }
 
     private func journalIndex(
@@ -324,10 +500,11 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     private func update(
         entry: HomebrewOwnershipEntry,
         rootDescriptor: Int32,
-        journal: [String: HomebrewOwnershipEntry],
+        pass: inout MutationPass,
         ownerID: uid_t,
         groupID: gid_t
     ) throws {
+        let (expectedLinks, alreadyChanged) = pass.links(for: entry)
         let components = try relativeComponents(for: entry.path)
         if components.isEmpty {
             try verifyRoot(entry, descriptor: rootDescriptor)
@@ -341,7 +518,8 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         try withParentDescriptor(
             rootDescriptor: rootDescriptor,
             components: components,
-            journal: journal
+            journal: pass.journal,
+            failure: .applyFailed
         ) { parentDescriptor, leaf in
             var before = stat()
             guard leaf.withCString({ fstatat(parentDescriptor, $0, &before, AT_SYMLINK_NOFOLLOW) }) == 0,
@@ -350,7 +528,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             else {
                 throw HomebrewOwnershipMigrationError.applyFailed
             }
-            if entry.kind == .regularFile {
+            if entry.kind == .regularFile, !alreadyChanged {
                 do {
                     try afterRegularFileValidation?(entry.path)
                 } catch {
@@ -370,9 +548,21 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             guard fstat(leafDescriptor, &opened) == 0,
                   stableIdentity(opened) == entry.stableIdentity,
                   fileKind(opened) == entry.kind,
-                  entry.kind != .regularFile || opened.st_nlink == 1
+                  entry.kind != .regularFile || Int(opened.st_nlink) == expectedLinks
             else {
                 throw HomebrewOwnershipMigrationError.applyFailed
+            }
+            if alreadyChanged {
+                // This inode was re-owned through an earlier path in this pass.
+                // Prove this path names it, in its target state, and change
+                // nothing.
+                guard opened.st_uid == ownerID,
+                      opened.st_gid == groupID,
+                      opened.st_mode & setIDBits == 0
+                else {
+                    throw HomebrewOwnershipMigrationError.applyFailed
+                }
+                return
             }
             if entry.kind == .regularFile, opened.st_mode & setIDBits != 0 {
                 // Clear set-id on the same descriptor before the file changes owner.
@@ -405,6 +595,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         rootDescriptor: Int32,
         components: [String],
         journal: [String: HomebrewOwnershipEntry],
+        failure: HomebrewOwnershipMigrationError,
         _ body: (Int32, String) throws -> Result
     ) throws -> Result {
         precondition(!components.isEmpty)
@@ -416,14 +607,14 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         for component in components.dropLast() {
             displayPath += "/" + component
             guard let expected = journal[displayPath], expected.kind == .directory else {
-                throw HomebrewOwnershipMigrationError.applyFailed
+                throw failure
             }
             var before = stat()
             guard component.withCString({ fstatat(currentDescriptor, $0, &before, AT_SYMLINK_NOFOLLOW) }) == 0,
                   stableIdentity(before) == expected.stableIdentity,
                   fileKind(before) == .directory
             else {
-                throw HomebrewOwnershipMigrationError.applyFailed
+                throw failure
             }
             let childDescriptor = component.withCString {
                 openat(
@@ -433,14 +624,14 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
                 )
             }
             guard childDescriptor >= 0 else {
-                throw HomebrewOwnershipMigrationError.applyFailed
+                throw failure
             }
             descriptorsToClose.append(childDescriptor)
             var reopened = stat()
             guard fstat(childDescriptor, &reopened) == 0,
                   stableIdentity(reopened) == expected.stableIdentity
             else {
-                throw HomebrewOwnershipMigrationError.applyFailed
+                throw failure
             }
             currentDescriptor = childDescriptor
         }
@@ -522,6 +713,18 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         default:
             nil
         }
+    }
+
+    private func probe(_ step: HomebrewOwnershipInspectionProbe) throws {
+        do {
+            try inspectionProbe?(step)
+        } catch {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+    }
+
+    private func sameInstant(_ left: timespec, _ right: timespec) -> Bool {
+        left.tv_sec == right.tv_sec && left.tv_nsec == right.tv_nsec
     }
 
     private func stableIdentity(_ status: stat) -> HomebrewOwnershipStableIdentity {
