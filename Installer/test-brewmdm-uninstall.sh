@@ -109,11 +109,16 @@ case "$1" in
   --pkg-info)
     printf 'pkgutil --pkg-info %s\n' "$2" >> "$events"
     if [ -n "${BREWMDM_TEST_PKGUTIL_INFO_STATUS:-}" ]; then exit "$BREWMDM_TEST_PKGUTIL_INFO_STATUS"; fi
+    if [ "${BREWMDM_TEST_PKGUTIL_FORGET_MODE:-}" = readback-error ] &&
+      grep -Fx "pkgutil --forget $2" "$events" >/dev/null; then
+      exit 2
+    fi
     grep -Fx "$2" "$receipts" >/dev/null || exit 1
     ;;
   --forget)
     printf 'pkgutil --forget %s\n' "$2" >> "$events"
     grep -Fx "$2" "$receipts" >/dev/null || exit 1
+    if [ "${BREWMDM_TEST_PKGUTIL_FORGET_MODE:-}" = stays-present ]; then exit 0; fi
     grep -Fxv "$2" "$receipts" > "$receipts.next" || true
     mv "$receipts.next" "$receipts"
     ;;
@@ -191,8 +196,8 @@ mapped_for() {
     '$4 == remover && (kind == "" || $2 == kind) { print $5 }' "$temporary_root/rows"
 }
 
-# Every directory a manifest row sits in, created once per case.
-sed 's|/[^/]*$||' "$temporary_root/rows-mapped" | LC_ALL=C sort -u | tr '\n' '\0' > "$temporary_root/parents0"
+# Only filesystem rows have parent directories; receipt IDs are not paths.
+sed -n 's|/[^/]*$||p' "$temporary_root/rows-mapped" | LC_ALL=C sort -u | tr '\n' '\0' > "$temporary_root/parents0"
 
 write_lifecycle_standin() {
   printf '#!/bin/sh\nprintf "lifecycle uninstall\\n" >> "%s"\n/bin/rm -f -- "%s" "%s"\nexit "${BREWMDM_TEST_LIFECYCLE_STATUS:-0}"\n' \
@@ -736,6 +741,28 @@ assert_unexpected_receipt_status_stops() {
   test -e "$temporary_root/library/brewmdm-uninstall"
 }
 
+# A successful --forget is not evidence of absence. A still-present receipt
+# and a failed readback must both preserve the remaining uninstall tools.
+assert_forget_requires_absence() {
+  script=$1
+  own_receipt="$identifier_prefix.agent.production"
+  for forget_mode in stays-present readback-error; do
+    reset_interrupted_case
+    make_assets
+    plant_protected
+    : > "$state"
+    receipt_status=0
+    BREWMDM_TEST_PKGUTIL_FORGET_MODE="$forget_mode" run_uninstaller "$script" 0 || receipt_status=$?
+    [ "$receipt_status" -eq 70 ] || {
+      echo "receipt readback ($forget_mode): expected exit 70, got $receipt_status" >&2
+      return 1
+    }
+    grep -Fx "pkgutil --forget $own_receipt" "$events" >/dev/null || return 1
+    [ -x "$lifecycle" ] && [ -f "$temporary_root/library/brewmdm-uninstall" ] || return 1
+    assert_protected_intact || return 1
+  done
+}
+
 # The test variant forgets its own receipt and never the production one.
 assert_variant_receipt_is_own() {
   # The same script with the test variant's prefix, as staging would substitute it.
@@ -754,6 +781,26 @@ assert_variant_receipt_is_own() {
   grep -Fx 'app.brewmdm.agent.production' "$receipts" >/dev/null || return 1
   ! grep -Fx 'uk.brewmdm.agent.test' "$receipts" >/dev/null || return 1
   ! grep -Fx 'pkgutil --forget app.brewmdm.agent.production' "$events" >/dev/null || return 1
+}
+
+# A malformed staged variant must be rejected before the shell or lifecycle
+# touches the shared payload or services, not just before receipt cleanup.
+assert_unknown_variant_refuses_before_teardown() {
+  unknown_script="$temporary_root/brewmdm-uninstall-unknown-variant"
+  sed 's|^identifier_prefix="app.brewmdm"$|identifier_prefix="unknown.variant"|' "$1" > "$unknown_script"
+  chmod 700 "$unknown_script"
+  cmp -s "$unknown_script" "$1" && return 1
+  reset_interrupted_case
+  make_assets
+  plant_protected
+  reset_services
+  unknown_status=0
+  run_uninstaller "$unknown_script" 0 || unknown_status=$?
+  [ "$unknown_status" -eq 64 ] || return 1
+  [ ! -s "$events" ] || { echo 'unknown variant reached teardown' >&2; return 1; }
+  [ -f "$install_state_file" ] && [ -d "$temporary_root/applications/BrewMDM.app" ] || return 1
+  grep -Fx 'app.brewmdm.agent.production' "$receipts" >/dev/null || return 1
+  assert_protected_intact
 }
 
 # M3: the uninstaller text must not reach enrolment or configuration profiles.
@@ -960,7 +1007,9 @@ assert_lifecycle_finished_rerun_converges "$uninstaller" || { echo 'a re-run aft
 assert_lifecycle_absent_rerun_converges "$uninstaller" || { echo 'a re-run with the lifecycle gone did not converge' >&2; exit 1; }
 assert_missing_lifecycle_with_state_refuses "$uninstaller" || { echo 'a missing lifecycle with install state did not refuse' >&2; exit 1; }
 assert_unexpected_receipt_status_stops "$uninstaller" || { echo 'an unexpected receipt status did not stop the run' >&2; exit 1; }
+assert_forget_requires_absence "$uninstaller" || { echo 'forget did not prove receipt absence' >&2; exit 1; }
 assert_variant_receipt_is_own "$uninstaller" || { echo 'the variant receipt rule is wrong' >&2; exit 1; }
+assert_unknown_variant_refuses_before_teardown "$uninstaller" || { echo 'an unknown variant did not fail closed' >&2; exit 1; }
 echo 'green: the owned set, order, receipt, directories and interrupted states match the manifest'
 
 # M3: kept and never rows survive (the full run planted and compared them), the
