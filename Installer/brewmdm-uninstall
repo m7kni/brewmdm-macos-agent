@@ -9,6 +9,12 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
 fi
 
 identifier_prefix="__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__"
+case "$identifier_prefix" in
+    app.brewmdm) receipt_variant=production ;;
+    uk'.brewmdm') receipt_variant=test ;;
+    *) exit 64 ;;
+esac
+receipt_identifier="$identifier_prefix.agent.$receipt_variant"
 daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'
 
 wait_for_daemon_exit() {
@@ -165,21 +171,24 @@ done
 
 # Forget only this variant's own package receipt, read the way preinstall reads
 # the other variant's: present is forgotten, absent is done, anything else stops.
-case "$identifier_prefix" in
-    app.brewmdm) receipt_variant=production ;;
-    uk'.brewmdm') receipt_variant=test ;;
-    *) exit 64 ;;
-esac
-receipt_identifier="$identifier_prefix.agent.$receipt_variant"
-set +e
-/usr/sbin/pkgutil --pkg-info "$receipt_identifier" >/dev/null 2>&1
-receipt_status=$?
-set -e
-case "$receipt_status" in
-    0) /usr/sbin/pkgutil --forget "$receipt_identifier" >/dev/null ;;
-    1) ;;
-    *) exit 70 ;;
-esac
+receipt_is_present() {
+    if /usr/sbin/pkgutil --pkg-info "$receipt_identifier" >/dev/null 2>&1; then
+        return 0
+    else
+        case "$?" in
+            1) return 1 ;;
+            *) exit 70 ;;
+        esac
+    fi
+}
+
+if receipt_is_present; then
+    /usr/sbin/pkgutil --forget "$receipt_identifier" >/dev/null
+    # Do not remove the remaining uninstall tools until absence is read back.
+    if receipt_is_present; then
+        exit 70
+    fi
+fi
 
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"
 prune_empty_directory "/private/var/db/brewmdm-installer"
