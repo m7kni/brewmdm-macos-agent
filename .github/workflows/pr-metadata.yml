@@ -30,7 +30,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: rknightion/.github/.github/workflows/ac-evidence.yml@a6e7f83c8fd233841120fc14c0412124a445c306 # v1.35.0
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@8ee9be1be539d2bd30aa56cf311fc844743a1608 # v1.35.4
     with:
       enforce-all-prs: true
       runs-on: ci-fleet-x64-small
@@ -69,7 +69,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@a6e7f83c8fd233841120fc14c0412124a445c306 # v1.35.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@8ee9be1be539d2bd30aa56cf311fc844743a1608 # v1.35.4
     with:
       enforce: true
       runs-on: ci-fleet-x64-small
