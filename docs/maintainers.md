@@ -12,8 +12,9 @@ the queue.
   three of those jobs run on the `macos-pool` runners, so nothing merges while the pool is offline.
   The signing job lives only in `release-package.yml` and is not part of `ci-success`. `pr-metadata-success` covers `ac-evidence`,
   `backlog-freeze` and `zizmor`, which live in `.github/workflows/pr-metadata.yml`.
-- A pull request title or body edit re-runs only `pr-metadata.yml`, because the evidence check
-  reads the body live. `ci.yml` does not listen for `edited`.
+- Neither `pr-metadata.yml` nor `ci.yml` listens for `edited`: a changed pull request title or body
+  is checked on the next push, or by re-running `pr-metadata.yml`, because the evidence check
+  reads the body live.
 - Each dispatch of `release-package.yml` is appended by hand to the ledger in
   `docs/endpoint-update-release.md`; that append is now a pull request like any other change.
 - The Renovate Dependency Dashboard (#70) stays open. Never queue, tick, close or edit it.

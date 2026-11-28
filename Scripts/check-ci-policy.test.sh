@@ -427,14 +427,14 @@ cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.y
 perl -0pi -e 's/^  pull_request:/  pull_request_target:/m' "$temporary_root/pr-metadata.yml"
 expect_failure metadata-privileged-pull-request-trigger "$temporary_root/pr-metadata.yml"
 
-# The inverse of the old trigger assertion: ci.yml must not list `edited`, pr-metadata.yml must.
+# Neither ci.yml nor pr-metadata.yml may list `edited`.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/types: \[opened, reopened, synchronize, ready_for_review\]/types: [opened, edited, reopened, synchronize, ready_for_review]/' "$temporary_root/ci.yml"
 expect_failure ci-lists-edited-trigger "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/types: \[opened, edited, reopened, synchronize, ready_for_review\]/types: [opened, reopened, synchronize, ready_for_review]/' "$temporary_root/pr-metadata.yml"
-expect_failure metadata-dropped-edited-trigger "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/types: \[opened, reopened, synchronize, ready_for_review\]/types: [opened, edited, reopened, synchronize, ready_for_review]/' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-lists-edited-trigger "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/    types: \[opened, reopened, synchronize, ready_for_review\]\n//' "$temporary_root/ci.yml"
