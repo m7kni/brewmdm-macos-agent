@@ -2,8 +2,30 @@
 
 ## Status and boundary
 
-This is the host/full-VM evidence specification required before the paired
-BMP-0010 and BMP-0012 protocol cut can resume.  It does not define a Linux
+**Historical.** This is the August 2026 host and full-VM evidence specification
+for the paired BMP-0010 and BMP-0012 protocol cut. It is kept as a record. None
+of it is a current gate: not the eight-cell matrix, the ban on
+container-backed evidence cells, the per-cell evidence bundle, the separate
+signer or the resume condition in section 6.
+
+Current implementers start elsewhere:
+
+- The protocol repository owns the Linux contract. Its Linux custody and
+  security-facts batch document is
+  [`docs/protocol-batch-2026-11-26-linux-custody-and-security-facts.md`](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-11-26-linux-custody-and-security-facts.md).
+  [Protocol #61](https://github.com/m7kni/brewmdm-protocol/issues/61) (custody)
+  and [protocol #60](https://github.com/m7kni/brewmdm-protocol/issues/60)
+  (security facts) hold the current acceptance criteria.
+- The Linux agent owns the proof:
+  [Linux #5](https://github.com/m7kni/brewmdm-linux-agent/issues/5) (observe),
+  [Linux #59](https://github.com/m7kni/brewmdm-linux-agent/issues/59)
+  (packages and service unit) and
+  [Linux #61](https://github.com/m7kni/brewmdm-linux-agent/issues/61)
+  (enrol and report inventory).
+
+The rest of this document is the original text.
+
+It does not define a Linux
 wire-security vocabulary, a Linux `deviceIdentityCustody` literal, a protocol
 revision, a Linux agent implementation, or a provisioning mechanism.
 
@@ -247,10 +269,7 @@ unproven cell blocks assigning the Linux custody identifier altogether.  It
 cannot be solved by defaulting the macOS value, picking a representative cell,
 or generating a fallback identity.
 
-BMP-0010 and BMP-0012 resume together only when all eight accepted bundles
-exist, a fresh SECURITY review approves the implemented Linux custody path and
-its literal identifier, and a successor immutable protocol-batch document
-freezes the actual Linux security fields, types, closed values and custody
-pair.  If either the union or custody condition is incomplete, the protocol
-remains parked and Linux enrollment remains refused before challenge allocation
-or managed-endpoint mutation.
+This document originally made the paired protocol cut wait for all eight
+accepted bundles and a fresh security review. That condition no longer applies.
+The protocol issues named under "Status and boundary" now set when the cut
+happens.
