@@ -19,11 +19,27 @@ BrewMDM-<version>-<variant>.pkg
 Do not substitute one variant for the other. Their package receipt identifiers,
 code identifiers, and endpoint-update trust roots are intentionally different.
 
-Formula installation and formula removal both completed on a lab Mac with no
-BrewMDM PPPC payload, no TCC prompt or denial, and no matching TCC database row.
-Cask installation and upgrades use the exact-daemon profile documented in
-[Daemon privacy grants](daemon-privacy-grants.md). Deploy only the profile that
-matches the package variant. Do not create or deploy a broader grant.
+## Homebrew and privacy prerequisites
+
+The current installer requires an existing Homebrew prefix at `/opt/homebrew`
+on macOS 27 or later. It refuses to install when that prefix or its `brew`
+executable is missing or is a symbolic link.
+
+Formula operations run through the containment coordinator as the `brewmdm`
+service account. Formula installation and formula removal both completed on a
+lab Mac with no BrewMDM PPPC payload, no TCC prompt or denial, and no matching
+TCC database row.
+
+Cask installation is refused. For casks, the containment coordinator runs only
+an uninstall or a policy-admitted upgrade of an already installed, outdated
+cask. A privacy profile cannot enable cask installation.
+
+The exact-daemon profile documented in
+[Daemon privacy grants](daemon-privacy-grants.md) applies only to cask
+upgrades. Without it, Homebrew can fall back to removing and reinstalling the
+app, which loses settings such as its Dock position and login items. Deploy
+only the profile that matches the package variant. Do not create or deploy a
+broader grant.
 
 ## Before deployment
 
@@ -38,7 +54,7 @@ matches the package variant. Do not create or deploy a broader grant.
 
 3. For a test package, use only a disposable lab group. A test package has
    prefix `uk.brewmdm`; a production package has prefix `app.brewmdm`.
-4. For a cask package or cask upgrade, deploy the matching exact-daemon PPPC
+4. If the Mac will receive cask upgrades, deploy the matching exact-daemon PPPC
    profile from [Daemon privacy grants](daemon-privacy-grants.md). Formula-only
    deployments need no profile.
 
@@ -84,14 +100,16 @@ proves that the same package can be applied again.
 
 ## Enrolment
 
-The package does not carry an unattended or pre-authorised enrolment path.
-A pre-authorisation file staged on the device is ignored.
-After installation, use the normal interactive BrewMDM enrolment flow and have
-an authorised owner approve the request in the control plane. Unattended
-enrolment through package deployment waits on BMC-0117, which is under a security
-BLOCK. Do not put an enrolment
-credential, approval code, or private key in a device-management profile,
-package script, custom attribute, or command.
+Current installs use interactive claim approval. The package does not carry an
+unattended or pre-authorised enrolment path, and a pre-authorisation file
+staged on the device is ignored. After installation, use the normal interactive
+BrewMDM enrolment flow and have an authorised owner approve the request in the
+control plane.
+
+When reusable enrolment tokens ship, a managed preference or deployment-tool
+file may deliver that token. Keep all other credentials outside the profile:
+never put an approval code, private key or other secret in a device-management
+profile, package script, custom attribute or command.
 
 ## Removal and replacement
 
