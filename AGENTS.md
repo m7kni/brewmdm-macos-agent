@@ -121,6 +121,12 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
 - After any dependency-path change, dispatch the manual workflows too: `release-package.yml` is rarely
   run and rots silently.
 
+## Design practice
+
+Design new agent features the way established MDM products do, following the rule in control-plane
+`AGENTS.md` "Standing product constraints": their public documentation steers the design heavily, and
+you ask Rob when you disagree with it or want assurance. The privilege boundaries below still win.
+
 ## Privilege boundaries (refuse proposals that cross them)
 
 - The root helper signs and does nothing else: no command execution, no Homebrew mutation.
