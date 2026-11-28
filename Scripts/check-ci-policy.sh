@@ -19,11 +19,11 @@ case "$(sed -n 1p "$workflow")" in
   'name: PR metadata')
     test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 5 || fail
     test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
-    # Pull request is the only trigger, and it lists `edited`: this workflow exists to rerun on a
-    # title or body edit. The jobs below carry no event guard, so a second trigger would run them
-    # on events the acceptance-evidence reusable refuses.
+    # Pull request is the only trigger, and it does not list `edited`: a changed body is checked on
+    # the next push or a manual re-run. The jobs below carry no event guard, so a second trigger
+    # would run them on events the acceptance-evidence reusable refuses.
     test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '    types: [opened, edited, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    types: [opened, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
     test "$(sed -n '/^on:/,/^permissions:/p' "$workflow" | grep -Ec '^  [A-Za-z_]+:')" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]+(if|branches|paths|paths-ignore):' "$workflow")" -eq 1 || fail
     # The acceptance-evidence and zizmor reusables are pinned by release SHA. Renovate bumps both
