@@ -26,7 +26,7 @@ public struct HomebrewConfigurationSynchronizer: Sendable {
         guard let effective = try store.effective() else {
             throw HomebrewConfigurationStoreError.persistenceFailure
         }
-        let canonical = try BrewConfigurationProtocolV1.encode(effective)
+        let canonical = try HomebrewConfigurationCodec.encode(effective)
         let digest = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
         try await acknowledge(effective.revision, digest)
         try await reportEffective(effective)

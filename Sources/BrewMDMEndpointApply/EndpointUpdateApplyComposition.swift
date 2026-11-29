@@ -103,9 +103,7 @@ package struct EndpointUpdateApplyComposition<
                     cause: .signatureMismatch
                 )
             }
-            guard staged.manifest.expiresAt > now() else {
-                return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
-            }
+            guard staged.manifest.expiresAt > now() else { return try recordExpiry(for: staged) }
             guard staged.packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
                   UInt64(staged.packageData.count) == staged.manifest.packageSizeBytes,
                   DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
@@ -238,6 +236,31 @@ package struct EndpointUpdateApplyComposition<
 
     /// Lifts this manifest's hold once its install is complete. A terminal
     /// refusal, or a hold for another manifest, is not this job's to clear.
+    /// Expiry ends an unfinished install, never a completed one: when the daemon
+    /// stayed offline after a successful install, the staged package is still
+    /// here and the release already matches. An expiry drop would turn that
+    /// success into a failure.
+    private func recordExpiry(
+        for staged: EndpointUpdateStagedPackage
+    ) throws -> EndpointUpdateApplyRunOutcome {
+        if installCompleted(for: staged) {
+            releaseHeldInstall(for: staged)
+            return .alreadyInstalled
+        }
+        return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
+    }
+
+    /// True only when the installed release equals the staged one and no
+    /// consumed attempt is waiting for a retry. Any read error counts as not
+    /// completed, so the caller keeps its failure path.
+    private func installCompleted(for staged: EndpointUpdateStagedPackage) -> Bool {
+        guard let installed = try? system.installedReleaseVersion(),
+              installed == staged.manifest.releaseVersion,
+              let failedPending = try? attempts.hasFailedAttempt(manifestID: staged.manifest.manifestId)
+        else { return false }
+        return !failedPending
+    }
+
     private func releaseHeldInstall(for staged: EndpointUpdateStagedPackage) {
         guard let held = try? failureStore.read(),
               held.retryPending,

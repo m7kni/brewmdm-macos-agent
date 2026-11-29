@@ -89,7 +89,10 @@ brewmdm doctor
 The receipt must name the selected package identifier. The daemon must be
 running, `brewmdm status` must report the current enrolment state, and every
 `brewmdm doctor` check must pass after interactive enrolment is complete. A fresh
-installation cannot pass enrolment-dependent checks before that step. Preserve the package digest, receipt version,
+installation cannot pass enrolment-dependent checks before that step. Doctor reports the last
+successful check-in with its age, and a `NOTE control-plane-reachability: not tested` line: it never
+probes the control plane, so a recorded check-in is not proof the Mac is reachable now. `brewmdm doctor --json`
+prints the same results as JSON. Preserve the package digest, receipt version,
 and these command results with the deployment record.
 
 To verify idempotence, send the same package a second time after the first

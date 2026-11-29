@@ -320,7 +320,29 @@ struct EndpointUpdateApplyCompositionTests {
             stage: .apply,
             cause: .manifestExpired
         ))
-        #expect(boundaries.events == ["lock", "read", "verify", "unlock"])
+        // The release read decides whether the install had already completed.
+        #expect(boundaries.events == ["lock", "read", "verify", "version", "unlock"])
+    }
+
+    @Test("expiry after a completed install keeps the success and writes no expiry drop")
+    func expiryAfterCompletedInstallIsNotAFailure() throws {
+        let boundaries = ApplyBoundaryRecorder()
+        let fixture = try applyFixture()
+        let failureStore = InMemoryEndpointUpdateApplyFailureStore()
+        let composition = applyComposition(
+            system: RecordingApplySystem(
+                userID: 0,
+                boundaries: boundaries,
+                installedVersion: fixture.manifest.releaseVersion
+            ),
+            reader: RecordingApplyReader(boundaries: boundaries, staged: fixture.staged),
+            verifier: RecordingApplyVerifier(boundaries: boundaries, accepted: fixture.manifest),
+            failureStore: failureStore,
+            now: fixture.manifest.expiresAt
+        )
+
+        #expect(try composition.runOnce() == .alreadyInstalled)
+        #expect(try failureStore.read() == nil)
     }
 
     @Test("expiry reached during assessment is rechecked before installer spawn")

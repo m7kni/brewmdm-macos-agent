@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 import Testing
 @testable import BrewMDMMacOSProcess
@@ -154,6 +155,39 @@ func configurationSynchronizerAcknowledgesAndReportsEffectiveState() async throw
     #expect(acknowledgements.first?.0 == configuration.revision)
     #expect(acknowledgements.first?.1.count == 64)
     #expect(effective == [configuration])
+}
+
+@Test("a v2 attestation document is persisted, projected into the child environment and reported as v2")
+func v2AttestationDocumentSurvivesStoreAndSynchronizer() async throws {
+    let directory = try makeConfigurationDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let document = BrewConfigurationV2(
+        hashRevision: BrewConfigurationV2Constants.hashRevision,
+        revision: 11,
+        issuedAt: "2026-11-28T12:00:00Z",
+        settings: [.init(name: "HOMEBREW_VERIFY_ATTESTATIONS", value: .bool(true))]
+    )
+    let bytes = try BrewConfigurationProtocolV2.encode(document)
+    let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    let recorder = ConfigurationSyncRecorder()
+
+    try await HomebrewConfigurationSynchronizer(store: store).synchronize(
+        fetch: { bytes },
+        acknowledge: { revision, digest in await recorder.acknowledge(revision, digest) },
+        reportEffective: { await recorder.report($0) }
+    )
+
+    let effective = await recorder.effective
+    #expect(effective.count == 1)
+    #expect(effective.first?.hashRevision == BrewConfigurationV2Constants.hashRevision)
+    #expect(try HomebrewConfigurationCodec.decode(bytes) == effective.first)
+    let acknowledgements = await recorder.acknowledgements
+    #expect(acknowledgements.first?.0 == 11)
+    let canonical = try HomebrewConfigurationCodec.encode(try #require(effective.first))
+    #expect(try BrewConfigurationProtocolV2.decode(canonical).revision == 11)
+    #expect(acknowledgements.first?.1 == SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined())
+    let restarted = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    #expect(try restarted.environment(over: ["PATH": "/usr/bin"])["HOMEBREW_VERIFY_ATTESTATIONS"] == "1")
 }
 
 private func makeConfigurationDirectory() throws -> URL {

@@ -52,6 +52,8 @@ enum BrewMDMCLIExecutable {
                 return await BrewMDMEnrollmentStatusCLI(client: client).run()
             case .doctor:
                 return await BrewMDMDoctorCLI(client: client).run()
+            case .doctorJSON:
+                return await BrewMDMDoctorCLI(client: client, json: true).run()
             case .exportDiagnostics:
                 return await BrewMDMDiagnosticsBundleCLI(client: client).run()
             }
