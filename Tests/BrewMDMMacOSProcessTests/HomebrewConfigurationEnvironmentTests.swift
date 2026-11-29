@@ -167,7 +167,11 @@ func v2AttestationDocumentSurvivesStoreAndSynchronizer() async throws {
         issuedAt: "2026-11-28T12:00:00Z",
         settings: [.init(name: "HOMEBREW_VERIFY_ATTESTATIONS", value: .bool(true))]
     )
-    let bytes = try BrewConfigurationProtocolV2.encode(document)
+    // The exact bytes the control plane stores and digests (Go encoder order).
+    let canonicalText = #"{"hashRevision":"brewmdm.brew-configuration/v2","revision":11,"#
+        + #""issuedAt":"2026-11-28T12:00:00Z","settings":[{"name":"HOMEBREW_VERIFY_ATTESTATIONS","value":true}]}"#
+    let bytes = Data(canonicalText.utf8)
+    #expect(try BrewConfigurationProtocolV2.decode(bytes) == document)
     let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
     let recorder = ConfigurationSyncRecorder()
 
@@ -183,9 +187,11 @@ func v2AttestationDocumentSurvivesStoreAndSynchronizer() async throws {
     #expect(try HomebrewConfigurationCodec.decode(bytes) == effective.first)
     let acknowledgements = await recorder.acknowledgements
     #expect(acknowledgements.first?.0 == 11)
+    // Deterministic: the digest is over the control plane's canonical bytes, not over
+    // whatever key order a Swift encoder happened to produce.
     let canonical = try HomebrewConfigurationCodec.encode(try #require(effective.first))
-    #expect(try BrewConfigurationProtocolV2.decode(canonical).revision == 11)
-    #expect(acknowledgements.first?.1 == SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined())
+    #expect(canonical == bytes)
+    #expect(acknowledgements.first?.1 == SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
     let restarted = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
     #expect(try restarted.environment(over: ["PATH": "/usr/bin"])["HOMEBREW_VERIFY_ATTESTATIONS"] == "1")
 }

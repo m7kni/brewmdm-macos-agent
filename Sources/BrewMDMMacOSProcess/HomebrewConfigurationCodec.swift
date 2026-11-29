@@ -19,15 +19,43 @@ public enum HomebrewConfigurationCodec {
         )
     }
 
+    /// Validates through the protocol encoder, then writes the compact form with
+    /// the member order the control plane stores and digests (hashRevision,
+    /// revision, issuedAt, settings; name then value). `JSONEncoder` leaves key
+    /// order unspecified and `.sortedKeys` would put issuedAt before revision, so
+    /// neither can give the acknowledgement digest the control plane verifies.
     public static func encode(_ document: BrewConfigurationV1) throws -> Data {
-        guard document.hashRevision == BrewConfigurationV2Constants.hashRevision else {
-            return try BrewConfigurationProtocolV1.encode(document)
+        if document.hashRevision == BrewConfigurationV2Constants.hashRevision {
+            _ = try BrewConfigurationProtocolV2.encode(BrewConfigurationV2(
+                hashRevision: document.hashRevision,
+                revision: document.revision,
+                issuedAt: document.issuedAt,
+                settings: document.settings
+            ))
+        } else {
+            _ = try BrewConfigurationProtocolV1.encode(document)
         }
-        return try BrewConfigurationProtocolV2.encode(BrewConfigurationV2(
-            hashRevision: document.hashRevision,
-            revision: document.revision,
-            issuedAt: document.issuedAt,
-            settings: document.settings
-        ))
+        return Data(canonicalJSON(document).utf8)
+    }
+
+    private static func canonicalJSON(_ document: BrewConfigurationV1) -> String {
+        let settings = document.settings.map { setting -> String in
+            let value: String
+            switch setting.value {
+            case .bool(let flag): value = flag ? "true" : "false"
+            case .integer(let number): value = String(number)
+            }
+            return "{\"name\":\(quoted(setting.name)),\"value\":\(value)}"
+        }.joined(separator: ",")
+        return "{\"hashRevision\":\(quoted(document.hashRevision)),\"revision\":\(document.revision),"
+            + "\"issuedAt\":\(quoted(document.issuedAt)),\"settings\":[\(settings)]}"
+    }
+
+    /// The validated strings are closed vocabulary and RFC 3339 characters, so
+    /// only the two JSON metacharacters need guarding.
+    private static func quoted(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"" + escaped + "\""
     }
 }
