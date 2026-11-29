@@ -6,12 +6,14 @@ import Foundation
 public enum BrewMDMCLICommand: Equatable, Sendable {
     case status
     case doctor
+    case doctorJSON
     case exportDiagnostics
 
     public static func parse(arguments: [String]) throws -> Self {
         switch arguments {
         case ["status"]: .status
         case ["doctor"]: .doctor
+        case ["doctor", "--json"]: .doctorJSON
         case ["export-diagnostics"]: .exportDiagnostics
         default: throw BrewMDMCLIError.invalidInvocation
         }
@@ -22,19 +24,39 @@ public struct BrewMDMDoctorCheck: Equatable, Sendable {
     public let name: String
     public let passed: Bool
     public let detail: String
+    /// False for a check doctor did not run: it reports a NOTE and never
+    /// counts toward the exit status, so an untested question is never a pass.
+    public let tested: Bool
+
+    public init(name: String, passed: Bool, detail: String, tested: Bool = true) {
+        self.name = name
+        self.passed = passed
+        self.detail = detail
+        self.tested = tested
+    }
+
+    public var status: String {
+        tested ? (passed ? "pass" : "fail") : "not-tested"
+    }
 }
 
 public struct BrewMDMDoctorCLI: Sendable {
     private let client: any BrewMDMDaemonStatusRequesting
     private let isExecutable: @Sendable (String) -> Bool
+    private let now: @Sendable () -> UInt64
+    private let json: Bool
 
     public init(
         client: any BrewMDMDaemonStatusRequesting,
+        json: Bool = false,
+        now: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) },
         isExecutable: @escaping @Sendable (String) -> Bool = {
             FileManager.default.isExecutableFile(atPath: $0)
         }
     ) {
         self.client = client
+        self.json = json
+        self.now = now
         self.isExecutable = isExecutable
     }
 
@@ -51,23 +73,73 @@ public struct BrewMDMDoctorCLI: Sendable {
             homebrewReachable: [
                 "/opt/homebrew/bin/brew",
                 "/usr/local/bin/brew",
-            ].contains(where: isExecutable)
+            ].contains(where: isExecutable),
+            now: now()
         )
-        let output = checks.map {
-            "\($0.passed ? "PASS" : "FAIL") \($0.name): \($0.detail)"
-        }.joined(separator: "\n") + "\n"
+        let exitStatus = checks.allSatisfy { !$0.tested || $0.passed } ? EXIT_SUCCESS : EXIT_FAILURE
         return BrewMDMEnrollmentStatusCLIResult(
-            standardOutput: output,
-            exitStatus: checks.allSatisfy(\.passed) ? EXIT_SUCCESS : EXIT_FAILURE
+            standardOutput: json ? Self.jsonOutput(checks, snapshot: snapshot, now: now()) : Self.humanOutput(checks),
+            exitStatus: exitStatus
         )
+    }
+
+    static func humanOutput(_ checks: [BrewMDMDoctorCheck]) -> String {
+        checks.map {
+            let label = $0.tested ? ($0.passed ? "PASS" : "FAIL") : "NOTE"
+            return "\(label) \($0.name): \($0.detail)"
+        }.joined(separator: "\n") + "\n"
+    }
+
+    static func jsonOutput(
+        _ checks: [BrewMDMDoctorCheck],
+        snapshot: BrewMDMDaemonStatusSnapshot?,
+        now: UInt64
+    ) -> String {
+        var lastCheckIn: Any = NSNull()
+        if let at = snapshot?.lastCheckInAt {
+            lastCheckIn = ["at": at, "ageSeconds": now > at ? now - at : 0]
+        }
+        let object: [String: Any] = [
+            "checks": checks.map { ["name": $0.name, "status": $0.status, "detail": $0.detail] },
+            "lastCheckIn": lastCheckIn,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}\n" }
+        return text + "\n"
+    }
+
+    static func age(of seconds: UInt64) -> String {
+        switch seconds {
+        case ..<60: "\(seconds)s"
+        case ..<3_600: "\(seconds / 60)m"
+        case ..<86_400: "\(seconds / 3_600)h"
+        default: "\(seconds / 86_400)d"
+        }
     }
 
     public static func checks(
         snapshot: BrewMDMDaemonStatusSnapshot?,
         containmentLaunchable: Bool,
         pathShimIntact: Bool,
-        homebrewReachable: Bool
+        homebrewReachable: Bool,
+        now: UInt64
     ) -> [BrewMDMDoctorCheck] {
+        // The doctor runs as the invoking user and has no authenticated path to
+        // the control plane, so it cannot probe current reachability. The
+        // daemon's last successful check-in is reported as exactly that.
+        let checkIn: BrewMDMDoctorCheck
+        if let at = snapshot?.lastCheckInAt {
+            checkIn = .init(
+                name: "last-successful-check-in", passed: true,
+                detail: "at \(at) (unix seconds), \(age(of: now > at ? now - at : 0)) ago"
+            )
+        } else {
+            checkIn = .init(
+                name: "last-successful-check-in", passed: false,
+                detail: "no successful check-in is reported"
+            )
+        }
         let enrolled = snapshot?.state == .enrolled
         let policyTrust = snapshot?.state == .enrolled
             && snapshot?.blockingReason != .policyTrustUnavailable
@@ -83,8 +155,10 @@ public struct BrewMDMDoctorCLI: Sendable {
                   detail: pathShimIntact ? "package-owned shim exists" : "package-owned shim is unavailable"),
             .init(name: "homebrew-reachable", passed: homebrewReachable,
                   detail: homebrewReachable ? "fixed Homebrew executable exists" : "Homebrew executable is unavailable"),
-            .init(name: "control-plane-reachable", passed: snapshot?.lastCheckInAt != nil,
-                  detail: snapshot?.lastCheckInAt != nil ? "daemon reports a successful check-in" : "no successful check-in is reported"),
+            checkIn,
+            .init(name: "control-plane-reachability", passed: false,
+                  detail: "not tested: doctor does not contact the control plane; the check-in above may be old",
+                  tested: false),
         ]
     }
 }

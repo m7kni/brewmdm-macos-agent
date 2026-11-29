@@ -79,6 +79,7 @@ struct BrewMDMCLITests {
     func parsesFixedCommands() throws {
         #expect(try BrewMDMCLICommand.parse(arguments: ["status"]) == .status)
         #expect(try BrewMDMCLICommand.parse(arguments: ["doctor"]) == .doctor)
+        #expect(try BrewMDMCLICommand.parse(arguments: ["doctor", "--json"]) == .doctorJSON)
         #expect(
             try BrewMDMCLICommand.parse(arguments: ["export-diagnostics"])
                 == .exportDiagnostics
@@ -148,10 +149,13 @@ struct BrewMDMCLITests {
         for name in [
             "daemon-running-and-enrolled", "policy-trust-state-present",
             "containment-executor-launchable", "path-shim-intact",
-            "homebrew-reachable", "control-plane-reachable",
+            "homebrew-reachable", "last-successful-check-in",
         ] {
             #expect(passing.standardOutput.contains("PASS \(name):"))
         }
+        // Reachability is never claimed: doctor says plainly it did not test it.
+        #expect(passing.standardOutput.contains("NOTE control-plane-reachability: not tested"))
+        #expect(!passing.standardOutput.contains("PASS control-plane-reachab"))
 
         let intelHomebrew = await BrewMDMDoctorCLI(
             client: DaemonStatusClientFixture(snapshot),
@@ -164,7 +168,53 @@ struct BrewMDMCLITests {
             isExecutable: { _ in false }
         ).run()
         #expect(failing.exitStatus == 1)
-        #expect(failing.standardOutput.split(separator: "\n").allSatisfy { $0.hasPrefix("FAIL ") })
+        let failingLines = failing.standardOutput.split(separator: "\n")
+        #expect(failingLines.filter { !$0.hasPrefix("FAIL ") }.allSatisfy {
+            $0.hasPrefix("NOTE control-plane-reachability:")
+        })
+        #expect(failingLines.filter { $0.hasPrefix("FAIL ") }.count == 6)
+    }
+
+    @Test("an old check-in is reported with its age and never as current reachability")
+    func doctorOldCheckInIsNotReachability() async throws {
+        let checkedIn: UInt64 = 1_785_751_800
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: checkedIn,
+            compliance: .compliant,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let threeDaysLater = checkedIn + 3 * 86_400 + 5
+        let human = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            now: { threeDaysLater },
+            isExecutable: { _ in true }
+        ).run()
+        #expect(human.standardOutput.contains(
+            "PASS last-successful-check-in: at \(checkedIn) (unix seconds), 3d ago"
+        ))
+        #expect(!human.standardOutput.contains("control-plane-reachable"))
+        #expect(human.standardOutput.contains("NOTE control-plane-reachability: not tested"))
+        // Daemon and Homebrew checks stay separate results.
+        #expect(human.standardOutput.contains("PASS daemon-running-and-enrolled:"))
+        #expect(human.standardOutput.contains("PASS homebrew-reachable:"))
+
+        let json = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            json: true,
+            now: { threeDaysLater },
+            isExecutable: { _ in true }
+        ).run()
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: Data(json.standardOutput.utf8)) as? [String: Any]
+        )
+        let lastCheckIn = try #require(object["lastCheckIn"] as? [String: Any])
+        #expect((lastCheckIn["at"] as? NSNumber)?.uint64Value == checkedIn)
+        #expect((lastCheckIn["ageSeconds"] as? NSNumber)?.uint64Value == 3 * 86_400 + 5)
+        let checks = try #require(object["checks"] as? [[String: String]])
+        let reachability = try #require(checks.first { $0["name"] == "control-plane-reachability" })
+        #expect(reachability["status"] == "not-tested")
+        #expect(!checks.contains { $0["name"] == "control-plane-reachable" })
     }
 
     @Test("the CLI does not interpret a denied helper reply")
