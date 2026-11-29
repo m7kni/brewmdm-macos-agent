@@ -157,7 +157,10 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
   lifecycle's `brew --version` probe are outside it. Merging the overlay last does not stop another
   `HOMEBREW_` name moving brew off the mirror (`HOMEBREW_NO_INSTALL_FROM_API` clones homebrew/core
   over Git), so `HomebrewMirrorNetworkBoundary.confines` checks each child's merged environment
-  against closed allowlists; add a name to them only with Homebrew source evidence.
+  against closed allowlists; add a name to them only with Homebrew source evidence. bin/brew also loads
+  brew.env files after the environment (`/etc/homebrew`, the prefix, the user config home) whose
+  `HOMEBREW_` lines override it, so `HomebrewMirrorBrewEnvironment` reads them before every run and
+  refuses on any line that is not `NAME=value` with a permitted name the agent does not set.
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
 - Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in
