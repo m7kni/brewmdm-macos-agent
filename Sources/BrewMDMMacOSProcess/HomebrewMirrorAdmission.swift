@@ -133,6 +133,11 @@ package protocol HomebrewMirrorAdmitting: Sendable {
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
     ) async -> Bool
+    /// The network boundary every brew child of an operation must run under,
+    /// read from durable state. A remote operation converges the device's
+    /// assignment first (`converging`), so its prediction already runs under
+    /// a newly assigned mirror rather than the public API.
+    func networkBoundary(converging: Bool) async -> HomebrewNetworkBoundary
 }
 
 /// The admission used where no mirror plumbing is wired: nothing changes.
@@ -143,6 +148,7 @@ package struct NoHomebrewMirrorAdmission: HomebrewMirrorAdmitting {
         operation _: HomebrewPolicyOperationV1,
         target _: HomebrewPackageReferenceV1
     ) async -> Bool { true }
+    package func networkBoundary(converging _: Bool) async -> HomebrewNetworkBoundary { .publicDefault }
 }
 
 /// Homebrew's bottle tag for this Mac, from a closed table of Homebrew's
@@ -195,6 +201,10 @@ package struct HomebrewMirrorLocalGuard: HomebrewMirrorAdmitting {
         Self.permitted(store: store, operation: operation, target: target)
     }
 
+    package func networkBoundary(converging _: Bool) async -> HomebrewNetworkBoundary {
+        StoredHomebrewNetworkBoundary(store: store).resolve()
+    }
+
     /// True unless a formula install or upgrade would run while a mirror
     /// assignment is retained. Unreadable state fails closed; no stored state
     /// means no mirror.
@@ -217,9 +227,9 @@ package struct HomebrewMirrorLocalGuard: HomebrewMirrorAdmitting {
 /// changes. With one, the operation runs only after the control plane
 /// admitted the exact object, and only with the mirror environment.
 package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
-    package static let apiDomainName = "HOMEBREW_API_DOMAIN"
-    package static let artifactDomainName = "HOMEBREW_ARTIFACT_DOMAIN"
-    package static let artifactDomainNoFallbackName = "HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK"
+    package static let apiDomainName = HomebrewMirrorNetworkBoundary.apiDomainName
+    package static let artifactDomainName = HomebrewMirrorNetworkBoundary.artifactDomainName
+    package static let artifactDomainNoFallbackName = HomebrewMirrorNetworkBoundary.artifactDomainNoFallbackName
 
     private let transport: any HomebrewMirrorAdmissionTransporting
     private let store: any HomebrewMirrorAssignmentPersisting
@@ -310,11 +320,9 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         } catch {
             return .unavailable
         }
-        return .admitted(environment: [
-            Self.apiDomainName: configuration.apiBaseURL,
-            Self.artifactDomainName: configuration.artifactBaseURL,
-            Self.artifactDomainNoFallbackName: "1",
-        ])
+        // The same projection every brew child of the operation runs under.
+        guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }
+        return .admitted(environment: boundary.admissionEnvironment)
     }
 
     package func localOperationPermitted(
@@ -322,6 +330,16 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         target: HomebrewPackageReferenceV1
     ) async -> Bool {
         HomebrewMirrorLocalGuard.permitted(store: store, operation: operation, target: target)
+    }
+
+    package func networkBoundary(converging: Bool) async -> HomebrewNetworkBoundary {
+        // Convergence is best effort here: without an answer the durable state
+        // still decides, and admission later refuses a formula install it
+        // cannot confirm.
+        if converging, let endpoint = try? await identity() {
+            _ = await converge(endpoint)
+        }
+        return StoredHomebrewNetworkBoundary(store: store).resolve()
     }
 
     // MARK: Assignment convergence

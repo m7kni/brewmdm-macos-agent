@@ -1971,6 +1971,38 @@ package actor HomebrewContainmentCoordinator:
                 outcome: .policyUnavailableOrCorrupt
             )
         }
+        // The operation network boundary (owner decision P6). While a customer
+        // mirror assignment is retained, every brew run of this operation (the
+        // state reads, prediction, re-prediction, licence evidence and the
+        // launch) is confined to the mirror by the process runner. Establish
+        // it before the first of them, so a remote operation refuses with a
+        // named reason rather than failing somewhere inside one of those runs.
+        let networkBoundary = await mirrorAdmission.networkBoundary(
+            converging: activeRemoteOperation != nil
+        )
+        // The mirror is formula-bottle-only: a cask install or upgrade cannot
+        // be served by it and is refused atomically (protocol batch
+        // 2026-08-17 section 4).
+        let mirrorRefusesTarget: Bool
+        if case .mirror = networkBoundary {
+            mirrorRefusesTarget = target.kind == .cask && (operation == .install || operation == .upgrade)
+        } else {
+            mirrorRefusesTarget = false
+        }
+        if activeRemoteOperation != nil {
+            if networkBoundary == .unavailable {
+                return try await persistRemotePrelaunchFailure(
+                    .mirrorAdmissionUnavailable,
+                    outcome: .containmentUnknown
+                )
+            }
+            if mirrorRefusesTarget {
+                return try await persistRemotePrelaunchFailure(
+                    .mirrorAdmissionRefused,
+                    outcome: .targetDenied
+                )
+            }
+        }
         let preState: HomebrewAuthoritativePackageState
         do {
             preState = try await stateCollector.collect()
@@ -2026,6 +2058,17 @@ package actor HomebrewContainmentCoordinator:
         {
             return try await record(
                 outcome: .targetDenied,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: targetOnlyPlanDigest,
+                preState: preState
+            )
+        }
+        if activeRemoteOperation == nil, networkBoundary == .unavailable || mirrorRefusesTarget {
+            return try await record(
+                outcome: mirrorRefusesTarget ? .targetDenied : .containmentUnknown,
                 executionID: executionID,
                 operation: operation,
                 target: target,
@@ -2208,6 +2251,17 @@ package actor HomebrewContainmentCoordinator:
             case .noMirror:
                 break
             case .admitted(let environment):
+                // Prediction ran under the boundary established above. An
+                // admission for any other mirror, or under none, means the
+                // assignment moved mid-operation: nothing launches.
+                guard case .mirror(let boundary) = networkBoundary,
+                      boundary.admissionEnvironment == environment
+                else {
+                    return try await persistRemotePrelaunchFailure(
+                        .mirrorAdmissionUnavailable,
+                        outcome: .containmentUnknown
+                    )
+                }
                 mirrorEnvironment = environment
             case .refused:
                 return try await persistRemotePrelaunchFailure(

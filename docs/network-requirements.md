@@ -32,9 +32,35 @@ Homebrew owns its download paths. The normal defaults include:
 Consequently, a fixed FQDN allowlist can cover the BrewMDM control plane and the common Homebrew
 services, but it cannot cover all possible formula and cask artifacts. Organisations needing closed
 egress should restrict the managed catalogue to content reachable under their network policy.
-Homebrew's own mirror controls are not available through BrewMDM managed configuration. Where
-`HOMEBREW_ARTIFACT_DOMAIN` is set independently, use `HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK` to prevent
-fallback to alternate artifact URLs. `HOMEBREW_BOTTLE_DOMAIN` covers bottles only.
+Homebrew's own mirror controls are not available as managed Homebrew settings; a customer mirror is
+assigned instead (below). Where `HOMEBREW_ARTIFACT_DOMAIN` is set independently, use
+`HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK` to prevent fallback to alternate artifact URLs.
+`HOMEBREW_BOTTLE_DOMAIN` covers bottles only.
+
+## Customer mirror assignments
+
+While the endpoint holds a customer mirror assignment from the control plane, every package brew run
+the agent starts runs inside a network boundary: inventory, formula metadata, dependency prediction
+and re-prediction, licence evidence, read-only remote commands and the operation itself.
+
+- `HOMEBREW_API_DOMAIN` and `HOMEBREW_ARTIFACT_DOMAIN` carry the mirror's exact API and artefact base
+  URLs, with `HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK=1`.
+- `HOMEBREW_CACHE` points at a cache scoped to that assignment, under `homebrew-mirror` in the
+  service-account home. Metadata fetched from the public API before the assignment, or under an
+  earlier materialisation plan, is never read under it.
+- `HOMEBREW_CURLRC` points at a curl configuration that lets curl connect directly to the two mirror
+  hosts only, and over HTTPS only. Every other destination, a redirect target included, is sent to a
+  proxy socket that does not exist, so it cannot connect.
+
+The curl configuration is what stops Homebrew's own fallback. When a request to `HOMEBREW_API_DOMAIN`
+fails, Homebrew retries the public `formulae.brew.sh` API, and no Homebrew setting turns that retry
+off. Under the boundary the retry cannot connect, so the brew run fails instead of reading public
+metadata. The mirror hosts must therefore be reachable directly, not only through a proxy.
+
+The mirror serves formula bottles only, so a cask install or upgrade is refused before any brew run.
+A remote operation whose boundary cannot be set up, for example because the stored assignment cannot
+be read, is refused with the reason `mirror-admission-unavailable` before any brew run. Tap
+operations clone over Git and are not covered by this boundary.
 
 BrewMDM starts Homebrew with a bounded environment. It does not pass ambient proxy variables
 (such as `https_proxy` or `no_proxy`) from the service or the signed-in user's shell. Public tap

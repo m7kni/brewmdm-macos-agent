@@ -2177,7 +2177,11 @@ struct HomebrewContainmentCoordinatorTests {
             "HOMEBREW_ARTIFACT_DOMAIN": "https://10.20.30.40/homebrew/v2",
             "HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK": "1",
         ]
-        let admission = RecordingMirrorAdmission(decision: .admitted(environment: environment))
+        // Admission is only valid under the boundary prediction ran in.
+        let admission = RecordingMirrorAdmission(
+            decision: .admitted(environment: environment),
+            networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+        )
         let committer = RecordingRemoteCommitter()
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
@@ -2201,6 +2205,138 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(requests.first?.operationID == "10000000-0000-4000-8000-000000000284")
         #expect(requests.first?.offerDigest == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(remoteOfferDigest))
         #expect(requests.first?.target == target)
+        #expect(await admission.boundaryRequests == [true])
+    }
+
+    @Test("a remote operation whose mirror boundary cannot be established refuses before any brew run")
+    func unavailableMirrorBoundaryRefusesRemoteOperationBeforeAnyBrewRun() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter()
+        let predictor = PlanPredictor(plan: .init(operation: .install, target: target, references: [target]))
+        let stateCollector = StateCollector(states: [before, before, before, before])
+        let admission = RecordingMirrorAdmission(
+            decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+            networkBoundary: .unavailable
+        )
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: predictor,
+            stateCollector: stateCollector,
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: admission
+        )
+
+        _ = try await coordinator.executeRemote(
+            remoteOperation(id: "10000000-0000-4000-8000-000000000290", target: target, policy: policy),
+            committer: committer
+        )
+
+        #expect(await committer.prelaunchFailures == [.mirrorAdmissionUnavailable])
+        #expect(await committer.startCount == 0)
+        // Neither the state reads nor prediction ran a brew child.
+        #expect(await stateCollector.collectionCount == 0)
+        #expect(await predictor.predictionCount == 0)
+        #expect(await admission.requests.isEmpty)
+        #expect(await admission.boundaryRequests == [true])
+        #expect(await executor.environments.isEmpty)
+    }
+
+    @Test("a mirror-assigned Mac refuses a remote cask install before any brew run")
+    func mirrorBoundaryRefusesRemoteCaskInstall() async throws {
+        let target = reference(.cask, "homebrew/cask/firefox")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter()
+        let stateCollector = StateCollector(states: [before, before, before, before])
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: stateCollector,
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: RecordingMirrorAdmission(
+                decision: .noMirror,
+                networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+            )
+        )
+
+        _ = try await coordinator.executeRemote(
+            remoteOperation(id: "10000000-0000-4000-8000-000000000291", target: target, policy: policy),
+            committer: committer
+        )
+
+        #expect(await committer.prelaunchFailures == [.mirrorAdmissionRefused])
+        #expect(await committer.startCount == 0)
+        #expect(await stateCollector.collectionCount == 0)
+        #expect(await executor.environments.isEmpty)
+    }
+
+    @Test("an admission that does not match the boundary prediction ran under never launches")
+    func admissionOutsideThePredictionBoundaryNeverLaunches() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let other = try MirrorBoundaryFixture.boundary(apiBaseURL: "https://other.internal.example/homebrew/api")
+        for boundary in [HomebrewNetworkBoundary.publicDefault, .mirror(other)] {
+            let executor = MirrorEnvironmentRecordingExecutor()
+            let committer = RecordingRemoteCommitter()
+            let coordinator = HomebrewContainmentCoordinator(
+                policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+                predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+                stateCollector: StateCollector(states: [before, before, before, before]),
+                executor: executor,
+                reportSink: ReportSink(),
+                mirrorAdmission: RecordingMirrorAdmission(
+                    decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+                    networkBoundary: boundary
+                )
+            )
+
+            _ = try await coordinator.executeRemote(
+                remoteOperation(id: "10000000-0000-4000-8000-000000000292", target: target, policy: policy),
+                committer: committer
+            )
+
+            #expect(await committer.prelaunchFailures == [.mirrorAdmissionUnavailable])
+            #expect(await committer.startCount == 0)
+            #expect(await executor.environments.isEmpty)
+        }
+    }
+
+    @Test("a local operation whose mirror boundary cannot be established runs no brew prediction")
+    func unavailableMirrorBoundaryRefusesLocalOperation() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let predictor = PlanPredictor(plan: .init(operation: .install, target: target, references: [target]))
+        let admission = RecordingMirrorAdmission(decision: .noMirror, networkBoundary: .unavailable)
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: predictor,
+            stateCollector: StateCollector(states: [before, before, before, before]),
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: admission
+        )
+
+        let result = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000293")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(await predictor.predictionCount == 0)
+        #expect(await executor.environments.isEmpty)
+        #expect(await executor.plainCalls == 0)
+        // A local run has no operation to converge for: durable state only.
+        #expect(await admission.boundaryRequests == [false])
     }
 
     @Test("refused or unreachable mirror admission ends a remote formula install before start")
@@ -4020,11 +4156,24 @@ private final class LockedFlag: @unchecked Sendable {
 private actor RecordingMirrorAdmission: HomebrewMirrorAdmitting {
     private let decision: HomebrewMirrorAdmissionDecision
     private let localPermitted: Bool
+    private let boundary: HomebrewNetworkBoundary
     private(set) var requests: [HomebrewMirrorAdmissionRequest] = []
+    /// The `converging` argument of each boundary request, in order.
+    private(set) var boundaryRequests: [Bool] = []
 
-    init(decision: HomebrewMirrorAdmissionDecision, localPermitted: Bool = true) {
+    init(
+        decision: HomebrewMirrorAdmissionDecision,
+        localPermitted: Bool = true,
+        networkBoundary: HomebrewNetworkBoundary = .publicDefault
+    ) {
         self.decision = decision
         self.localPermitted = localPermitted
+        boundary = networkBoundary
+    }
+
+    func networkBoundary(converging: Bool) -> HomebrewNetworkBoundary {
+        boundaryRequests.append(converging)
+        return boundary
     }
 
     func admit(_ request: HomebrewMirrorAdmissionRequest) -> HomebrewMirrorAdmissionDecision {

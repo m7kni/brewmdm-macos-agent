@@ -149,6 +149,12 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
 
 - **There is no general brew wrapper.** `HomebrewContainmentInvocationGate` is a lease and mutex;
   `HomebrewContainmentLocalInvocation` maps only `install` and `uninstall`.
+- **The mirror network boundary lives in `MacOSHomebrewProcessRunner`.** While a customer mirror
+  assignment is retained, every package brew child it builds gets the mirror environment, an
+  assignment-scoped `HOMEBREW_CACHE` and `HOMEBREW_CURLRC` (`HomebrewMirrorNetworkBoundary.swift`).
+  The curl configuration is the only thing that stops Homebrew retrying the public API when
+  `HOMEBREW_API_DOMAIN` fails: Homebrew has no switch for it. Taps (`runTap`, Git) and the install
+  lifecycle's `brew --version` probe are outside it.
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
 - Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in
