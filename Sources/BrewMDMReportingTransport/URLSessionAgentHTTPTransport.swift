@@ -64,6 +64,10 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let operationPollPath = "/agent/v1/operations/poll"
   private static let commandOfferPath = "/api/v1/agent/commands"
   private static let endpointSecretsPath = "/api/v1/agent/endpoint-secrets"
+  private static let mirrorAssignmentPath = "/agent/v1/homebrew-mirror-assignment/effective"
+  private static let mirrorAssignmentReceiptsPath = "/agent/v1/homebrew-mirror-assignment/receipts"
+  private static let mirrorArtefactOffersPath = "/agent/v1/homebrew-mirror-artefact-offers"
+  private static let mirrorArtefactAdmissionsPath = "/agent/v1/homebrew-mirror-artefact-admissions"
   private static let candidateLicenceEvidencePath =
     "/api/v1/agent/install-candidate-licence-evidence"
   private static let operationStreamPath = "/agent/v1/operations/stream"
@@ -453,6 +457,108 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       return response.body
     case 204 where response.body.isEmpty:
       return nil
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  /// The device's current mirror assignment, or nil when it has none (204).
+  package func mirrorAssignment(credential: DeviceSessionCredential) async throws -> Data? {
+    let response = try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Int(HomebrewMirrorAssignmentLimitsV1.assignmentIngressBytes),
+      path: Self.mirrorAssignmentPath,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    guard response.contentEncoding == nil else { throw AgentHTTPTransportError.invalidResponse }
+    switch response.statusCode {
+    case 200 where response.contentType == "application/json":
+      _ = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(response.body)
+      return response.body
+    case 204 where response.body.isEmpty:
+      return nil
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  /// Posts a retention receipt (receipt: true) or an effective-state report.
+  package func mirrorAssignmentEvent(
+    _ body: Data,
+    receipt: Bool,
+    credential: DeviceSessionCredential
+  ) async throws {
+    let response = try await send(
+      body: body,
+      bodyLimit: Int(HomebrewMirrorAssignmentLimitsV1.reportIngressBytes),
+      path: receipt ? Self.mirrorAssignmentReceiptsPath : Self.mirrorAssignmentPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    switch response.statusCode {
+    case 204:
+      return
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  /// The admission record for a remote formula operation, or nil when the
+  /// control plane refused (409).
+  package func mirrorArtefactOffer(
+    _ body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Data? {
+    _ = try HomebrewMirrorArtefactAdmissionProtocolV1.decodeOfferRequest(body)
+    let response = try await send(
+      body: body,
+      bodyLimit: Int(HomebrewMirrorArtefactAdmissionLimitsV1.ingressBytes),
+      responseBodyLimit: Int(HomebrewMirrorArtefactAdmissionLimitsV1.ingressBytes),
+      path: Self.mirrorArtefactOffersPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    switch response.statusCode {
+    case 200 where response.contentType == "application/json" && response.contentEncoding == nil && response.cacheControl == "no-store":
+      _ = try HomebrewMirrorArtefactAdmissionProtocolV1.decodeAdmission(response.body)
+      return response.body
+    case 409:
+      return nil
+    case 401:
+      throw AgentOperationAuthenticationError.unauthorized
+    default:
+      throw AgentHTTPTransportError.invalidResponse
+    }
+  }
+
+  /// True when admitted (204), false when refused (409).
+  package func mirrorArtefactAdmission(
+    _ body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> Bool {
+    _ = try HomebrewMirrorArtefactAdmissionProtocolV1.decodeAdmission(body)
+    let response = try await send(
+      body: body,
+      bodyLimit: Int(HomebrewMirrorArtefactAdmissionLimitsV1.ingressBytes),
+      path: Self.mirrorArtefactAdmissionsPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    switch response.statusCode {
+    case 204:
+      return true
+    case 409:
+      return false
     case 401:
       throw AgentOperationAuthenticationError.unauthorized
     default:

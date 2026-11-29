@@ -643,7 +643,8 @@ private final class RemoteJournalFixture {
                         Issue.record("could not read the latch during report delivery")
                     }
                 },
-                reportLatch: latch
+                reportLatch: latch,
+                mirrorAdmission: NoHomebrewMirrorAdmission()
             ),
             committer: recoveryCommitter
         )

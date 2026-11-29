@@ -987,7 +987,8 @@ private final class ProductionTapJournalMatrixFixture: @unchecked Sendable {
             executor: ProductionMatrixFixedExecutor(),
             tapExecutor: TapOperationExecutor(launcher: launcher),
             reportSink: reports,
-            reportLatch: directory.latch()
+            reportLatch: directory.latch(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
     }
 

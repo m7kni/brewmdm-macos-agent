@@ -1824,6 +1824,8 @@ package final class HomebrewRemoteOperationJournalCommitter:
     case .policyRefreshUnavailable: "policy-refresh-unavailable"
     case .policyChanged, .policyUnavailableOrChanged: "policy-changed"
     case .authoritativeStateUnavailable: "authoritative-state-unavailable"
+    case .mirrorAdmissionRefused: "mirror-admission-refused"
+    case .mirrorAdmissionUnavailable: "mirror-admission-unavailable"
     }
   }
   private func failure(_ x: HomebrewContainmentRemoteTerminalFailure) -> String {

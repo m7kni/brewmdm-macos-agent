@@ -360,6 +360,13 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             )
             return (content, greedyOutdated)
         })
+        // Formula operations are admitted against the device's customer mirror
+        // assignment before they start (macos-agent #284).
+        let mirrorAdmission = Self.makeMirrorAdmission(
+            transport: authenticatedTransport,
+            bindingStore: bindingStore,
+            keyProvider: keyProvider
+        )
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
             predictor: MacOSHomebrewDependencyPlanPredictor(),
@@ -376,7 +383,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 now: { Date() }
             ),
             licenceEvidenceReporter: authenticatedTransport,
-            reportLatch: reportLatch
+            reportLatch: reportLatch,
+            mirrorAdmission: mirrorAdmission
         )
         let policyRefresher = HomebrewRemotePolicyRefresher(
             custodian: custodian,
@@ -479,6 +487,26 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 return
             }
         }
+    }
+
+    private static func makeMirrorAdmission(
+        transport: HomebrewRemoteAuthenticatedTransport,
+        bindingStore: any BrewMDMEnrollmentBindingStoring,
+        keyProvider: any DeviceIdentityKeyProvider
+    ) -> HomebrewMirrorAdmissionGate {
+        HomebrewMirrorAdmissionGate(
+            transport: transport,
+            store: DarwinHomebrewMirrorAssignmentStore(),
+            identity: {
+                let signingKey = try await keyProvider.loadOrCreateSigningKey()
+                let publicKey = try await signingKey.publicKeyX963()
+                let binding = try bindingStore.read(verifyingWith: publicKey)
+                return HomebrewMirrorEndpointIdentity(
+                    instanceID: binding.instanceID,
+                    deviceID: binding.deviceID
+                )
+            }
+        )
     }
 
     private static func unixSeconds() -> UInt64 {
@@ -788,6 +816,41 @@ extension HomebrewRemoteAuthenticatedTransport: HomebrewEndpointSecretProviding 
             throw HomebrewRemoteOperationCompositionError.unavailable
         }
         return context
+    }
+}
+
+extension HomebrewRemoteAuthenticatedTransport: HomebrewMirrorAdmissionTransporting {
+    package func fetchMirrorAssignment() async throws -> HomebrewMirrorAssignmentFetch {
+        let bytes = try await authenticatedRequest { transport, credential in
+            try await transport.mirrorAssignment(credential: credential)
+        }
+        return bytes.map { .assignment($0) } ?? .none
+    }
+
+    package func sendMirrorAssignmentReceipt(_ body: Data) async throws {
+        try await authenticatedRequest { transport, credential in
+            try await transport.mirrorAssignmentEvent(body, receipt: true, credential: credential)
+        }
+    }
+
+    package func sendMirrorEffectiveReport(_ body: Data) async throws {
+        try await authenticatedRequest { transport, credential in
+            try await transport.mirrorAssignmentEvent(body, receipt: false, credential: credential)
+        }
+    }
+
+    package func requestMirrorArtefactOffer(_ body: Data) async throws -> HomebrewMirrorOfferAnswer {
+        let offer = try await authenticatedRequest { transport, credential in
+            try await transport.mirrorArtefactOffer(body, credential: credential)
+        }
+        return offer.map { .offer($0) } ?? .refused
+    }
+
+    package func requestMirrorArtefactAdmission(_ body: Data) async throws -> HomebrewMirrorAdmissionAnswer {
+        let admitted = try await authenticatedRequest { transport, credential in
+            try await transport.mirrorArtefactAdmission(body, credential: credential)
+        }
+        return admitted ? .admitted : .refused
     }
 }
 

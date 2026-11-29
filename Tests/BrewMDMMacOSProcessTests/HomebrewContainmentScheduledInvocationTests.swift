@@ -67,7 +67,8 @@ struct HomebrewContainmentScheduledInvocationTests {
             stateCollector: collector,
             executor: ScheduledFixedExecutor(),
             reportSink: sink,
-            reportLatch: directory.latch()
+            reportLatch: directory.latch(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         ).execute(
             executionID: UUID(uuidString: "20000000-0000-4000-8000-000000000101")!,
             operation: .install,
@@ -90,7 +91,8 @@ struct HomebrewContainmentScheduledInvocationTests {
                 try await sink.submit(report)
             },
             reportLatch: directory.latch(),
-            invocationGate: gate
+            invocationGate: gate,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let competingLease = try gate.acquire()
@@ -142,7 +144,8 @@ struct HomebrewContainmentScheduledInvocationTests {
             executor: ScheduledFixedExecutor(),
             reportSink: sink,
             reportLatch: directory.latch(),
-            invocationGate: directory.gate()
+            invocationGate: directory.gate(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         ).run()
 
         #expect(result == .reportDeliveryPending)

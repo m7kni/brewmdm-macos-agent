@@ -111,7 +111,8 @@ package struct HomebrewContainmentScheduledInvocationRunner: Sendable {
             VolatileHomebrewContainmentReportLatch(),
         invocationGate: any HomebrewContainmentInvocationGating =
             DarwinHomebrewContainmentInvocationGate(),
-        executionID: @escaping @Sendable () async -> UUID = { UUID() }
+        executionID: @escaping @Sendable () async -> UUID = { UUID() },
+        mirrorAdmission: any HomebrewMirrorAdmitting
     ) {
         policyEvaluator = HomebrewContainmentScheduledPolicyEvaluator(
             provider: policyProvider
@@ -123,7 +124,8 @@ package struct HomebrewContainmentScheduledInvocationRunner: Sendable {
             stateCollector: stateCollector,
             executor: executor,
             reportSink: reportSink,
-            reportLatch: reportLatch
+            reportLatch: reportLatch,
+            mirrorAdmission: mirrorAdmission
         )
         self.invocationGate = invocationGate
         self.executionID = executionID

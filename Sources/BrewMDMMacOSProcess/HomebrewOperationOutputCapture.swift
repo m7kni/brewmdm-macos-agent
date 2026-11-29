@@ -57,6 +57,24 @@ package struct HomebrewEndpointSecretContext: Sendable,
     )
   }
 
+  /// Adds the mirror admission environment (HOMEBREW_API_DOMAIN and the
+  /// artefact domain variables). The variables carry no secret, so nothing is
+  /// added to redaction; a secret binding that names one of them is refused
+  /// rather than silently overridden.
+  package func addingMirrorEnvironment(
+    _ mirror: [String: String]
+  ) throws -> HomebrewEndpointSecretContext {
+    guard !mirror.isEmpty else { return self }
+    guard Set(mirror.keys).isDisjoint(with: environment.keys) else {
+      throw HomebrewEndpointSecretContextError.invalidDelivery
+    }
+    return HomebrewEndpointSecretContext(
+      environment: environment.merging(mirror) { current, _ in current },
+      redactionValues: redactionValues,
+      receipt: receipt
+    )
+  }
+
   package var description: String { "HomebrewEndpointSecretContext(<redacted>)" }
   package var debugDescription: String { description }
   package var customMirror: Mirror {

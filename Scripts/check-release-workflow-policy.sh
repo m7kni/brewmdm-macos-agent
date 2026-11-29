@@ -14,8 +14,8 @@ test -f "$workflow" || fail
 test -f "$packager" || fail
 test -f "$preinstall" || fail
 
-protocol_revision='5d115c5d38a3296ca2517bf48610fb8021d3cded'
-core_revision='a4abe5bcc7ecac142b5b9ff21262becd675cbe77'
+protocol_revision='2dcfb282f3658d2d9ebbad4c9bf0a5cb04cdd243'
+core_revision='92438843aaa74e04612aa7a992c162ccd2ecbd4e'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
