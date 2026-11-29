@@ -210,6 +210,49 @@ struct EndpointUpdateTerminalOutcomeCompositionTests {
         ))
     }
 
+    @Test("a manifest expiry that replaces a held retry reports failed although the replaced bundle matches")
+    func manifestExpiryEndingHeldRetryStaysFailed() throws {
+        let fixture = try terminalFixture()
+        let store = InMemoryEndpointUpdateApplyFailureStore(
+            EndpointUpdateApplyFailureDrop(
+                manifestID: fixture.manifest.manifestId,
+                stage: .apply,
+                cause: .installerFailed,
+                retryPending: true
+            )
+        )
+        let composition = EndpointUpdateTerminalOutcomeComposition(
+            stager: fixture.stager,
+            failureStore: store,
+            installedReleaseVersion: { fixture.manifest.releaseVersion }
+        )
+        #expect(try composition.compose() == nil)
+
+        // The endpoint stays offline until expiry: the root job replaces the hold.
+        try store.write(EndpointUpdateApplyFailureDrop(
+            manifestID: fixture.manifest.manifestId,
+            stage: .apply,
+            cause: .manifestExpired
+        ))
+        #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: fixture.manifest.manifestId,
+            outcome: .failed,
+            failure: EndpointUpdateFailureV1(stage: .apply, cause: .manifestExpired)
+        ))
+
+        // An expiry drop for another manifest does not turn a real success into a failure.
+        try store.write(EndpointUpdateApplyFailureDrop(
+            manifestID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+            stage: .apply,
+            cause: .manifestExpired
+        ))
+        #expect(try composition.compose() == EndpointUpdateTerminalOutcomeCandidate(
+            manifestID: fixture.manifest.manifestId,
+            outcome: .applied,
+            failure: nil
+        ))
+    }
+
     @Test("a retry hold is never reported as a terminal failure")
     func retryHoldIsNotATerminalFailure() throws {
         let fixture = try terminalFixture(corruptPackage: true)

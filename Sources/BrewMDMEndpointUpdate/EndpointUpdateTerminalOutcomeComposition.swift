@@ -404,10 +404,13 @@ package struct EndpointUpdateTerminalOutcomeComposition<
         // An exhausted retry budget leaves the replaced bundle on disk, so the
         // installed version still equals the staged one: the root job's own
         // terminal installer verdict for this manifest outranks that equality.
-        // Only these two causes are final; no later run can complete the
-        // install once the attempt budget is spent.
+        // Only these causes are final; no later run can complete the install
+        // once the attempt budget is spent or the manifest has expired between
+        // attempts (the expiry drop replaces the retry hold, so the replaced
+        // bundle's version equality must not read as success).
         if let drop, drop.manifestID == staged.manifestID,
-           drop.cause == .installerFailed || drop.cause == .applyAttemptsExhausted {
+           drop.cause == .installerFailed || drop.cause == .applyAttemptsExhausted
+            || drop.cause == .manifestExpired {
             return failedCandidate(for: drop)
         }
         if try installedReleaseVersion() == staged.releaseVersion {
