@@ -103,17 +103,7 @@ package struct EndpointUpdateApplyComposition<
                     cause: .signatureMismatch
                 )
             }
-            guard staged.manifest.expiresAt > now() else {
-                // Expiry ends an unfinished install, never a completed one: when
-                // the daemon stayed offline after a successful install, the
-                // staged package is still here and the release already matches.
-                // Recording an expiry drop would turn that success into a failure.
-                if installCompleted(for: staged) {
-                    releaseHeldInstall(for: staged)
-                    return .alreadyInstalled
-                }
-                return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
-            }
+            guard staged.manifest.expiresAt > now() else { return try recordExpiry(for: staged) }
             guard staged.packageData.count <= EndpointUpdateLimitsV1.maximumPackageSizeBytes,
                   UInt64(staged.packageData.count) == staged.manifest.packageSizeBytes,
                   DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
@@ -246,6 +236,20 @@ package struct EndpointUpdateApplyComposition<
 
     /// Lifts this manifest's hold once its install is complete. A terminal
     /// refusal, or a hold for another manifest, is not this job's to clear.
+    /// Expiry ends an unfinished install, never a completed one: when the daemon
+    /// stayed offline after a successful install, the staged package is still
+    /// here and the release already matches. An expiry drop would turn that
+    /// success into a failure.
+    private func recordExpiry(
+        for staged: EndpointUpdateStagedPackage
+    ) throws -> EndpointUpdateApplyRunOutcome {
+        if installCompleted(for: staged) {
+            releaseHeldInstall(for: staged)
+            return .alreadyInstalled
+        }
+        return try recordFailure(for: staged, stage: .apply, cause: .manifestExpired)
+    }
+
     /// True only when the installed release equals the staged one and no
     /// consumed attempt is waiting for a retry. Any read error counts as not
     /// completed, so the caller keeps its failure path.
