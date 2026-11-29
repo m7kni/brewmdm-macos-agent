@@ -51,7 +51,7 @@ perl -0pi -e 's/a4abe5bcc7ecac142b5b9ff21262becd675cbe77/aaaaaaaaaaaaaaaaaaaaaaa
 expect_failure stale-agent-core-revision "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
-perl -0pi -e 's/5d115c5d38a3296ca2517bf48610fb8021d3cded/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
+perl -0pi -e 's/fec9408d5dad346997433a7f037a37396448dfda/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
 expect_failure changed-manifest-revision "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
@@ -92,7 +92,7 @@ perl -0pi -e 's/revision: protocolRevision/from: "0.1.0"/' "$temporary_root/Pack
 expect_failure mutable-semantic-range "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
-perl -0pi -e 's/5d115c5d38a3296ca2517bf48610fb8021d3cded/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$temporary_root/Package.resolved"
+perl -0pi -e 's/fec9408d5dad346997433a7f037a37396448dfda/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$temporary_root/Package.resolved"
 expect_failure changed-resolution "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"

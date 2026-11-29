@@ -62,7 +62,7 @@ struct BrewMDMEndpointLogTests {
     @Test("process identity records have fixed event shapes and info severity")
     func processIdentityRecordShapes() {
         let records: [(BrewMDMEndpointLogRecord, String)] = [
-            (.init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "5d115c5d38a3296ca2517bf48610fb8021d3cded"), "event=compiled-protocol-revision protocol-revision=5d115c5d38a3296ca2517bf48610fb8021d3cded"),
+            (.init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "fec9408d5dad346997433a7f037a37396448dfda"), "event=compiled-protocol-revision protocol-revision=fec9408d5dad346997433a7f037a37396448dfda"),
             (.init(component: .daemon, event: .enrollmentIdentityProvider, enrollmentOrigin: .managedConfiguration, keyProvider: .rootHelper), "event=enrollment-identity-provider enrollment-origin=managed-configuration key-provider=root-helper"),
             (.init(component: .daemon, event: .policyTrustRoots, policyTrustRoots: .pinnedPolicyRoot), "event=policy-trust-roots policy-trust-roots=pinned-policy-root"),
             (.init(component: .daemon, event: .endpointUpdateAssessor, gatekeeper: .darwinSecurityAssessment, metadataReader: .xar), "event=endpoint-update-assessor gatekeeper=darwin-security-assessment metadata-reader=xar"),

@@ -136,6 +136,10 @@ package enum HomebrewContainmentRemotePrelaunchFailure: Equatable, Sendable {
     case policyChanged
     case policyUnavailableOrChanged
     case authoritativeStateUnavailable
+    /// The control plane refused mirror admission (protocol batch 2026-11-29).
+    case mirrorAdmissionRefused
+    /// No mirror admission answer could be obtained.
+    case mirrorAdmissionUnavailable
 }
 
 package enum HomebrewContainmentRemoteTerminalFailure: Equatable, Sendable {

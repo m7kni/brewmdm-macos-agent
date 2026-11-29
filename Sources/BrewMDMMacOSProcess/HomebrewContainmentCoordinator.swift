@@ -1473,6 +1473,7 @@ package actor HomebrewContainmentCoordinator:
     private let endpointSecrets: any HomebrewEndpointSecretProviding
     private let licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector?
     private let licenceEvidenceReporter: any HomebrewCandidateLicenceEvidenceReporting
+    private let mirrorAdmission: any HomebrewMirrorAdmitting
 
     package init(
         policyProvider: any HomebrewPolicyEnforcementContextProviding,
@@ -1490,7 +1491,8 @@ package actor HomebrewContainmentCoordinator:
         licenceEvidenceReporter: any HomebrewCandidateLicenceEvidenceReporting =
             NoCandidateLicenceEvidenceReporter(),
         reportLatch: any HomebrewContainmentReportLatching =
-            VolatileHomebrewContainmentReportLatch()
+            VolatileHomebrewContainmentReportLatch(),
+        mirrorAdmission: any HomebrewMirrorAdmitting = NoHomebrewMirrorAdmission()
     ) {
         self.policyProvider = policyProvider
         self.predictor = predictor
@@ -1504,6 +1506,7 @@ package actor HomebrewContainmentCoordinator:
         self.licenceEvidenceCollector = licenceEvidenceCollector
         self.licenceEvidenceReporter = licenceEvidenceReporter
         self.reportLatch = reportLatch
+        self.mirrorAdmission = mirrorAdmission
     }
 
     // The tap branch is local to the agent but deliberately lives in this
@@ -2013,6 +2016,22 @@ package actor HomebrewContainmentCoordinator:
                 preState: preState
             )
         }
+        // A scheduled or local install has no operation tuple the control
+        // plane could admit, so a selected customer mirror refuses it rather
+        // than letting Homebrew fetch upstream (macos-agent #284).
+        if activeRemoteOperation == nil,
+           !(await mirrorAdmission.localOperationPermitted(operation: operation, target: target))
+        {
+            return try await record(
+                outcome: .targetDenied,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: targetOnlyPlanDigest,
+                preState: preState
+            )
+        }
 
         let plan: HomebrewDependencyPlanV2
         do {
@@ -2166,6 +2185,37 @@ package actor HomebrewContainmentCoordinator:
                     policy: policy,
                     planDigest: planDigest,
                     preState: preState
+                )
+            }
+        }
+
+        // Mirror admission is the last prelaunch decision: the control plane
+        // records it against this exact delivery attempt before the start
+        // request, and a refused or unreachable answer never launches.
+        var mirrorEnvironment: [String: String] = [:]
+        if let remoteOperation = activeRemoteOperation {
+            switch await mirrorAdmission.admit(HomebrewMirrorAdmissionRequest(
+                operationID: remoteOperation.operationID.uuidString.lowercased(),
+                deliveryAttemptID: remoteOperation.deliveryAttemptID.uuidString.lowercased(),
+                offerDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                    remoteOperation.canonicalOfferDigest
+                ),
+                operation: operation,
+                target: target
+            )) {
+            case .noMirror:
+                break
+            case .admitted(let environment):
+                mirrorEnvironment = environment
+            case .refused:
+                return try await persistRemotePrelaunchFailure(
+                    .mirrorAdmissionRefused,
+                    outcome: .targetDenied
+                )
+            case .unavailable:
+                return try await persistRemotePrelaunchFailure(
+                    .mirrorAdmissionUnavailable,
+                    outcome: .containmentUnknown
                 )
             }
         }
@@ -2416,6 +2466,7 @@ package actor HomebrewContainmentCoordinator:
             if let remoteOperation = activeRemoteOperation {
                 do {
                     secretContext = try await endpointSecrets.stage(for: remoteOperation)
+                        .addingMirrorEnvironment(mirrorEnvironment)
                 } catch {
                     return try await record(
                         outcome: .containmentUnknown,

@@ -2127,6 +2127,101 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await stateCollector.lastCollectedState == after)
     }
 
+    @Test("admitted remote formula install launches with the mirror environment after admission")
+    func admittedRemoteFormulaInstallLaunchesWithTheMirrorEnvironment() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let environment = [
+            "HOMEBREW_API_DOMAIN": "https://mirror.internal.example:8443/homebrew/api",
+            "HOMEBREW_ARTIFACT_DOMAIN": "https://10.20.30.40/homebrew/v2",
+            "HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK": "1",
+        ]
+        let admission = RecordingMirrorAdmission(decision: .admitted(environment: environment))
+        let committer = RecordingRemoteCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: StateCollector(states: [before, before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: admission
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(id: "10000000-0000-4000-8000-000000000284", target: target, policy: policy),
+            committer: committer
+        )
+
+        #expect(result.outcome == .executedContained)
+        #expect(await executor.environments == [environment])
+        #expect(await committer.startCount == 1)
+        let requests = await admission.requests
+        #expect(requests.count == 1)
+        #expect(requests.first?.operationID == "10000000-0000-4000-8000-000000000284")
+        #expect(requests.first?.offerDigest == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(remoteOfferDigest))
+        #expect(requests.first?.target == target)
+    }
+
+    @Test("refused or unreachable mirror admission ends a remote formula install before start")
+    func refusedOrUnreachableMirrorAdmissionEndsRemoteInstallBeforeStart() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        for (decision, failure) in [
+            (HomebrewMirrorAdmissionDecision.refused, HomebrewContainmentRemotePrelaunchFailure.mirrorAdmissionRefused),
+            (.unavailable, .mirrorAdmissionUnavailable),
+        ] {
+            let executor = MirrorEnvironmentRecordingExecutor()
+            let committer = RecordingRemoteCommitter()
+            let coordinator = HomebrewContainmentCoordinator(
+                policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+                predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+                stateCollector: StateCollector(states: [before, before, before, before]),
+                executor: executor,
+                reportSink: ReportSink(),
+                mirrorAdmission: RecordingMirrorAdmission(decision: decision)
+            )
+
+            _ = try await coordinator.executeRemote(
+                remoteOperation(id: "10000000-0000-4000-8000-000000000285", target: target, policy: policy),
+                committer: committer
+            )
+
+            #expect(await committer.prelaunchFailures == [failure])
+            #expect(await committer.startCount == 0)
+            #expect(await executor.environments.isEmpty)
+        }
+    }
+
+    @Test("a selected mirror refuses a local formula install that has no operation to admit")
+    func selectedMirrorRefusesLocalFormulaInstall() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: StateCollector(states: [before, before, before, before]),
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: RecordingMirrorAdmission(decision: .noMirror, localPermitted: false)
+        )
+
+        let result = try await coordinator.execute(
+            executionID: UUID(uuidString: "10000000-0000-4000-8000-000000000286")!,
+            operation: .install,
+            target: target
+        )
+
+        #expect(result.outcome == .targetDenied)
+        #expect(await executor.environments.isEmpty)
+        #expect(await executor.plainCalls == 0)
+    }
+
     @Test("legacy executor is invoked but cannot claim launch-bound evidence")
     func legacyExecutorIsInvokedButCannotClaimLaunchBoundEvidence() async throws {
         let target = reference(.cask, "homebrew/cask/latest")
@@ -3846,6 +3941,55 @@ private final class LockedFlag: @unchecked Sendable {
     private var storage = false
     var value: Bool { lock.withLock { storage } }
     func set() { lock.withLock { storage = true } }
+}
+
+private actor RecordingMirrorAdmission: HomebrewMirrorAdmitting {
+    private let decision: HomebrewMirrorAdmissionDecision
+    private let localPermitted: Bool
+    private(set) var requests: [HomebrewMirrorAdmissionRequest] = []
+
+    init(decision: HomebrewMirrorAdmissionDecision, localPermitted: Bool = true) {
+        self.decision = decision
+        self.localPermitted = localPermitted
+    }
+
+    func admit(_ request: HomebrewMirrorAdmissionRequest) -> HomebrewMirrorAdmissionDecision {
+        requests.append(request)
+        return decision
+    }
+
+    func localOperationPermitted(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) -> Bool { localPermitted }
+}
+
+private actor MirrorEnvironmentRecordingExecutor: HomebrewLaunchBoundFixedOperationCapturing {
+    private(set) var environments: [[String: String]] = []
+    private(set) var plainCalls = 0
+
+    func execute(operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1) { plainCalls += 1 }
+    func execute(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?
+    ) { plainCalls += 1 }
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) -> HomebrewOperationOutputCapture { successfulCapture() }
+
+    func executeCapturing(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?,
+        secretContext: HomebrewEndpointSecretContext,
+        launchObservation _: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+    ) -> HomebrewFixedOperationCaptureResult {
+        environments.append(secretContext.environment)
+        return .init(capture: successfulCapture(), greedyCaskArtifactWitness: .notRequired)
+    }
 }
 
 private actor ChangedWitnessExecutor: HomebrewLaunchBoundFixedOperationCapturing {
