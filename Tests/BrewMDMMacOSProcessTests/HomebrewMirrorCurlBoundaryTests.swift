@@ -173,9 +173,10 @@ private final class DeniedProxyProbe: @unchecked Sendable {
             // CONNECT: version, command, reserved, address type 3 (name).
             guard let head = Self.read(connection, 5), head[0] == 5, head[1] == 1, head[3] == 3,
                   let name = Self.read(connection, Int(head[4])),
-                  let port = Self.read(connection, 2)
+                  let port = Self.read(connection, 2),
+                  let host = String(bytes: name, encoding: .utf8)
             else { return destination.finish("unparsed") }
-            destination.finish(String(decoding: name, as: UTF8.self) + ":" + String(Int(port[0]) << 8 | Int(port[1])))
+            destination.finish(host + ":" + String(Int(port[0]) << 8 | Int(port[1])))
         }
         return destination
     }

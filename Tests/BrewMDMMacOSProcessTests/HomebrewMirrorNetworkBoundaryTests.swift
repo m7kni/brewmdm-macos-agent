@@ -134,7 +134,7 @@ struct HomebrewMirrorNetworkBoundaryTests {
     func curlConfigurationAllowsOnlyTheMirrorHosts() throws {
         let boundary = try MirrorBoundaryFixture.boundary()
         let configuration = try #require(boundary.curlConfiguration(scopeDirectory: "/private/var/db/brewmdm/homebrew-mirror/s"))
-        #expect(String(decoding: configuration, as: UTF8.self) == """
+        #expect(String(bytes: configuration, encoding: .utf8) == """
             # BrewMDM customer mirror boundary. Generated for every brew run; do not edit.
             proxy = "socks5h://localhost/private/var/db/brewmdm/homebrew-mirror/s/deny.sock"
             noproxy = "mirror.internal.example,10.20.30.40"
@@ -178,5 +178,58 @@ struct HomebrewMirrorNetworkBoundaryTests {
         var partial = admitted
         partial["HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK"] = nil
         #expect(!HomebrewMirrorNetworkBoundary.launchEnvironment(partial, agreesWith: .mirror(boundary)))
+    }
+
+    @Test("a secret binding may carry only a Homebrew credential under a mirror")
+    func secretBindingsMayCarryOnlyHomebrewCredentials() {
+        // Homebrew 7.0.17 env_config.rb: either makes Homebrew clone
+        // homebrew/core over Git, which the curl configuration cannot see.
+        for name in [
+            "HOMEBREW_NO_INSTALL_FROM_API", "HOMEBREW_CORE_GIT_REMOTE", "HOMEBREW_API_DOMAIN",
+            "HOMEBREW_CURLRC", "HOMEBREW_VERIFY_ATTESTATIONS", "homebrew_no_install_from_api",
+        ] {
+            #expect(HomebrewMirrorNetworkBoundary.refusal(secretBindingNames: ["NPM_TOKEN", name]) == .unpermittedName)
+        }
+        #expect(HomebrewMirrorNetworkBoundary.refusal(secretBindingNames: [
+            "HOMEBREW_GITHUB_API_TOKEN", "HOMEBREW_DOCKER_REGISTRY_TOKEN",
+            "HOMEBREW_DOCKER_REGISTRY_BASIC_AUTH_TOKEN", "NPM_TOKEN",
+        ]) == nil)
+        #expect(HomebrewMirrorNetworkBoundary.refusal(secretBindingNames: [String]()) == nil)
+    }
+
+    @Test("a managed configuration that demands attestations or names another Homebrew setting is refused")
+    func managedConfigurationUnderAMirror() {
+        let permitted = ["HOMEBREW_NO_INSTALL_UPGRADE": "1", "HOMEBREW_DOWNLOAD_CONCURRENCY": "4", "HOMEBREW_VERBOSE": "0"]
+        for operation in [HomebrewPolicyOperationV1.install, .upgrade, .uninstall] {
+            #expect(HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: permitted, operation: operation) == nil)
+        }
+        var attested = permitted
+        attested["HOMEBREW_VERIFY_ATTESTATIONS"] = "1"
+        #expect(HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: attested, operation: .install)
+            == .attestationsDemanded)
+        #expect(HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: attested, operation: .upgrade)
+            == .attestationsDemanded)
+        // An uninstall, or a run that fetches no bottle, verifies nothing.
+        #expect(HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: attested, operation: .uninstall) == nil)
+        #expect(HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: attested, operation: nil) == nil)
+        #expect(HomebrewMirrorNetworkBoundary.refusal(
+            managedConfiguration: ["HOMEBREW_NO_INSTALL_FROM_API": "1"], operation: .uninstall
+        ) == .unpermittedName)
+    }
+
+    @Test("a brew child's merged environment stays inside the boundary or nothing spawns")
+    func mergedChildEnvironmentIsConfined() {
+        let protected: Set<String> = ["HOME", "PATH", "HOMEBREW_NO_AUTO_UPDATE", "HOMEBREW_CACHE", "HOMEBREW_LOGS"]
+        var child = [
+            "HOME": "/h", "PATH": "/usr/bin", "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_CACHE": "/c",
+            "HOMEBREW_LOGS": "/l", "HOMEBREW_GITHUB_API_TOKEN": "t", "HOMEBREW_NO_EMOJI": "1", "NPM_TOKEN": "n",
+        ].merging(MirrorBoundaryFixture.admissionEnvironment) { current, _ in current }
+        #expect(HomebrewMirrorNetworkBoundary.confines(childEnvironment: child, protectedNames: protected, operation: .install))
+        child["HOMEBREW_VERIFY_ATTESTATIONS"] = "1"
+        #expect(HomebrewMirrorNetworkBoundary.confines(childEnvironment: child, protectedNames: protected, operation: nil))
+        #expect(!HomebrewMirrorNetworkBoundary.confines(childEnvironment: child, protectedNames: protected, operation: .install))
+        child["HOMEBREW_VERIFY_ATTESTATIONS"] = nil
+        child["HOMEBREW_CORE_GIT_REMOTE"] = "https://git.invalid/core"
+        #expect(!HomebrewMirrorNetworkBoundary.confines(childEnvironment: child, protectedNames: protected, operation: nil))
     }
 }

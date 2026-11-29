@@ -385,13 +385,13 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
     }
 
     func testUnreachableControlPlaneLeavesTheDurableStateInCharge() async throws {
-        // Nothing stored and no answer: the device cannot know a mirror
-        // applies, so brew runs as before; admission still refuses a formula
-        // install it cannot confirm.
+        // Nothing stored and no answer: the device cannot know whether a
+        // mirror applies, so no brew run may start (the state reads and
+        // prediction would reach the public API), and admission refuses too.
         let empty = MemoryMirrorStore()
         let down = FakeMirrorTransport(fetch: .failure(FakeMirrorTransport.Down()))
         let unknown = await gate(down, empty).networkBoundary(converging: true)
-        XCTAssertEqual(unknown, .publicDefault)
+        XCTAssertEqual(unknown, .unavailable)
         let decision = await gate(down, empty).admit(Self.request)
         XCTAssertEqual(decision, .unavailable)
 
@@ -407,6 +407,40 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         unreadable.loadFails = true
         let failed = await gate(down, unreadable).networkBoundary(converging: true)
         XCTAssertEqual(failed, .unavailable)
+    }
+
+    func testOnlyAConfirmedNoAssignmentLeavesARemoteOperationPublic() async throws {
+        let confirmed = await gate(FakeMirrorTransport(fetch: .success(.none)), MemoryMirrorStore())
+            .networkBoundary(converging: true)
+        XCTAssertEqual(confirmed, .publicDefault)
+
+        // No identity: the assignment cannot be asked for. With nothing
+        // retained no brew run may start; a retained assignment still confines.
+        struct NoIdentity: Error {}
+        let raw = try Self.assignment()
+        let retained = MemoryMirrorStore()
+        try retained.save(HomebrewMirrorAssignmentRecord(highestRevisions: [Self.instanceID: 42], assignment: raw))
+        for (store, expected) in [
+            (MemoryMirrorStore(), HomebrewNetworkBoundary.unavailable),
+            (retained, .mirror(try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw)))),
+        ] {
+            let transport = FakeMirrorTransport(fetch: .success(.none))
+            let anonymous = HomebrewMirrorAdmissionGate(
+                transport: transport,
+                store: store,
+                identity: { throw NoIdentity() }
+            )
+            let boundary = await anonymous.networkBoundary(converging: true)
+            XCTAssertEqual(boundary, expected)
+            let calls = await transport.calls
+            XCTAssertEqual(calls, [])
+        }
+
+        // An assignment for another instance is refused, not treated as "none".
+        let foreign = try Self.assignment(instanceID: "ffeeddcc-bbaa-9988-7766-554433221100")
+        let refused = await gate(FakeMirrorTransport(fetch: .success(.assignment(foreign))), MemoryMirrorStore())
+            .networkBoundary(converging: true)
+        XCTAssertEqual(refused, .unavailable)
     }
 
     func testAdmittedEnvironmentIsTheBoundaryProjection() async throws {

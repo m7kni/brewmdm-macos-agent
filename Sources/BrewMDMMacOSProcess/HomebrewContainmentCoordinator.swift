@@ -1474,6 +1474,7 @@ package actor HomebrewContainmentCoordinator:
     private let licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector?
     private let licenceEvidenceReporter: any HomebrewCandidateLicenceEvidenceReporting
     private let mirrorAdmission: any HomebrewMirrorAdmitting
+    private let managedConfiguration: any HomebrewManagedConfigurationReading
 
     package init(
         policyProvider: any HomebrewPolicyEnforcementContextProviding,
@@ -1494,7 +1495,9 @@ package actor HomebrewContainmentCoordinator:
             VolatileHomebrewContainmentReportLatch(),
         // Required: every composition chooses its mirror admission, so no
         // production coordinator can silently run without one.
-        mirrorAdmission: any HomebrewMirrorAdmitting
+        mirrorAdmission: any HomebrewMirrorAdmitting,
+        // The store the process runner projects into every brew child.
+        managedConfiguration: any HomebrewManagedConfigurationReading = DarwinHomebrewConfigurationStore()
     ) {
         self.policyProvider = policyProvider
         self.predictor = predictor
@@ -1509,6 +1512,7 @@ package actor HomebrewContainmentCoordinator:
         self.licenceEvidenceReporter = licenceEvidenceReporter
         self.reportLatch = reportLatch
         self.mirrorAdmission = mirrorAdmission
+        self.managedConfiguration = managedConfiguration
     }
 
     // The tap branch is local to the agent but deliberately lives in this
@@ -1982,10 +1986,13 @@ package actor HomebrewContainmentCoordinator:
         )
         // The mirror is formula-bottle-only: a cask install or upgrade cannot
         // be served by it and is refused atomically (protocol batch
-        // 2026-08-17 section 4).
+        // 2026-08-17 section 4). A managed configuration that would take
+        // Homebrew off the mirror, or demands attestation verification the
+        // boundary cannot carry, is refused the same way.
         let mirrorRefusesTarget: Bool
         if case .mirror = networkBoundary {
-            mirrorRefusesTarget = target.kind == .cask && (operation == .install || operation == .upgrade)
+            mirrorRefusesTarget = (target.kind == .cask && (operation == .install || operation == .upgrade))
+                || !managedConfigurationRunsUnderMirror(operation)
         } else {
             mirrorRefusesTarget = false
         }
@@ -2520,9 +2527,27 @@ package actor HomebrewContainmentCoordinator:
             }
             let secretContext: HomebrewEndpointSecretContext
             if let remoteOperation = activeRemoteOperation {
+                // Secrets are delivered only after the start, so a binding
+                // that would take Homebrew off the mirror ends the operation
+                // here as a denial, and nothing launches.
+                let staged = try? await endpointSecrets.stage(for: remoteOperation)
+                if case .mirror = networkBoundary, let staged,
+                   HomebrewMirrorNetworkBoundary.refusal(secretBindingNames: staged.environment.keys) != nil
+                {
+                    return try await record(
+                        outcome: .targetDenied,
+                        executionID: executionID,
+                        operation: operation,
+                        target: target,
+                        policy: policy,
+                        planDigest: planDigest,
+                        preState: preState,
+                        reservedReport: reservedReport
+                    )
+                }
                 do {
-                    secretContext = try await endpointSecrets.stage(for: remoteOperation)
-                        .addingMirrorEnvironment(mirrorEnvironment)
+                    guard let staged else { throw HomebrewEndpointSecretContextError.invalidDelivery }
+                    secretContext = try staged.addingMirrorEnvironment(mirrorEnvironment)
                 } catch {
                     return try await record(
                         outcome: .containmentUnknown,
@@ -3091,6 +3116,14 @@ package actor HomebrewContainmentCoordinator:
             )
         )
         return HomebrewContainmentExecutionResult(outcome: outcome, report: nil)
+    }
+
+    /// Whether the managed Homebrew configuration can run this operation
+    /// under a mirror boundary. A configuration that cannot be read is not
+    /// assumed safe.
+    private func managedConfigurationRunsUnderMirror(_ operation: HomebrewPolicyOperationV1) -> Bool {
+        guard let environment = try? managedConfiguration.managedEnvironment() else { return false }
+        return HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: environment, operation: operation) == nil
     }
 
     private func remotePolicyMatches(_ policy: PolicyEnforcementContext) -> Bool {

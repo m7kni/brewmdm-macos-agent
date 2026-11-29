@@ -154,7 +154,10 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
   assignment-scoped `HOMEBREW_CACHE` and `HOMEBREW_CURLRC` (`HomebrewMirrorNetworkBoundary.swift`).
   The curl configuration is the only thing that stops Homebrew retrying the public API when
   `HOMEBREW_API_DOMAIN` fails: Homebrew has no switch for it. Taps (`runTap`, Git) and the install
-  lifecycle's `brew --version` probe are outside it.
+  lifecycle's `brew --version` probe are outside it. Merging the overlay last does not stop another
+  `HOMEBREW_` name moving brew off the mirror (`HOMEBREW_NO_INSTALL_FROM_API` clones homebrew/core
+  over Git), so `HomebrewMirrorNetworkBoundary.confines` checks each child's merged environment
+  against closed allowlists; add a name to them only with Homebrew source evidence.
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
 - Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in

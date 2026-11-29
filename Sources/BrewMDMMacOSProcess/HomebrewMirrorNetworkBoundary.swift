@@ -121,6 +121,98 @@ package struct HomebrewMirrorNetworkBoundary: Equatable, Sendable {
         return carried == mirror.admissionEnvironment
     }
 
+    // MARK: Names that may reach Homebrew under the boundary
+
+    /// Managed Homebrew settings that select no host, no transport and no
+    /// verification path, so they may run under a mirror boundary. They are
+    /// the protocol's closed configuration vocabulary minus
+    /// HOMEBREW_VERIFY_ATTESTATIONS (see `attestationsName`).
+    package static let permittedManagedSettingNames: Set<String> = [
+        "HOMEBREW_AUTO_UPDATE_SECS", "HOMEBREW_BAT", "HOMEBREW_CLEANUP_MAX_AGE_DAYS",
+        "HOMEBREW_DISPLAY_INSTALL_TIMES", "HOMEBREW_DOWNLOAD_CONCURRENCY", "HOMEBREW_NO_ANALYTICS",
+        "HOMEBREW_NO_AUTO_UPDATE", "HOMEBREW_NO_COLOR", "HOMEBREW_NO_EMOJI", "HOMEBREW_NO_ENV_HINTS",
+        "HOMEBREW_NO_INSTALL_CLEANUP", "HOMEBREW_NO_INSTALL_UPGRADE", "HOMEBREW_VERBOSE",
+    ]
+    /// The Homebrew names a secret binding may carry under a mirror boundary:
+    /// credentials only. Every other HOMEBREW_ name can move Homebrew off the
+    /// mirror (HOMEBREW_NO_INSTALL_FROM_API or HOMEBREW_CORE_GIT_REMOTE make
+    /// it clone homebrew/core over Git, which the curl configuration cannot
+    /// see) or replace a boundary value, so a secret binding naming one is
+    /// refused rather than merged.
+    package static let permittedSecretBindingNames: Set<String> = [
+        "HOMEBREW_DOCKER_REGISTRY_BASIC_AUTH_TOKEN", "HOMEBREW_DOCKER_REGISTRY_TOKEN", "HOMEBREW_GITHUB_API_TOKEN",
+    ]
+    /// Attestation verification runs `gh attestation verify` (Homebrew
+    /// 7.0.17 attestation.rb check_attestation), which talks to GitHub
+    /// without Homebrew's curl configuration, and the mirror serves no
+    /// attestations. Under a mirror boundary a policy that demands it is
+    /// refused rather than silently relaxed.
+    package static let attestationsName = "HOMEBREW_VERIFY_ATTESTATIONS"
+
+    /// Why a managed configuration or a secret binding cannot run under a
+    /// mirror boundary.
+    package enum EnvironmentRefusal: Equatable, Sendable {
+        /// A Homebrew name outside the permitted set.
+        case unpermittedName
+        /// An install or upgrade whose policy demands attestation verification.
+        case attestationsDemanded
+    }
+
+    /// Nil when the managed Homebrew configuration (its child environment
+    /// projected over nothing) may run `operation` under a mirror boundary.
+    /// Attestation verification matters only to an install or upgrade launch;
+    /// nil `operation` is a run that fetches no bottle.
+    package static func refusal(
+        managedConfiguration environment: [String: String],
+        operation: HomebrewPolicyOperationV1?
+    ) -> EnvironmentRefusal? {
+        let unpermitted = environment.keys.contains {
+            isHomebrewName($0) && $0 != attestationsName && !permittedManagedSettingNames.contains($0)
+        }
+        if unpermitted { return .unpermittedName }
+        if environment[attestationsName] != nil, operation == .install || operation == .upgrade {
+            return .attestationsDemanded
+        }
+        return nil
+    }
+
+    /// Nil when every secret binding name may be merged into a brew child
+    /// under a mirror boundary.
+    package static func refusal(secretBindingNames names: some Sequence<String>) -> EnvironmentRefusal? {
+        names.contains { isHomebrewName($0) && !permittedSecretBindingNames.contains($0) } ? .unpermittedName : nil
+    }
+
+    /// Whether a brew child's environment, before the boundary overlay, stays
+    /// inside the boundary: every Homebrew name in it is the runner's
+    /// protected baseline, a boundary coordinate, a permitted managed setting
+    /// or a permitted credential, and an install or upgrade carries no
+    /// attestation demand. The runner checks the merged environment rather
+    /// than each source, so it covers all the agent passes to the child. It
+    /// cannot see the brew.env files bin/brew loads afterwards
+    /// (/etc/homebrew and the prefix), which override the environment.
+    package static func confines(
+        childEnvironment environment: [String: String],
+        protectedNames: Set<String>,
+        operation: HomebrewPolicyOperationV1?
+    ) -> Bool {
+        let overlay: Set<String> = [
+            apiDomainName, artifactDomainName, artifactDomainNoFallbackName, cacheName, curlConfigurationName,
+        ]
+        let permitted = protectedNames.union(overlay).union(permittedManagedSettingNames)
+            .union(permittedSecretBindingNames).union([attestationsName])
+        guard !environment.keys.contains(where: { isHomebrewName($0) && !permitted.contains($0) }) else {
+            return false
+        }
+        return environment[attestationsName] == nil || !(operation == .install || operation == .upgrade)
+    }
+
+    /// Homebrew reads its configuration from HOMEBREW_ names (bin/brew passes
+    /// `${!HOMEBREW_@}` through its environment filter). Matched without
+    /// regard to case so a near miss is refused, not ignored.
+    static func isHomebrewName(_ name: String) -> Bool {
+        name.uppercased().hasPrefix("HOMEBREW_")
+    }
+
     /// The host of a canonical coordinate (`https://host[:port][/path]`),
     /// with an IPv6 literal unbracketed as curl's no-proxy list needs it.
     static func host(of url: String) -> String? {
@@ -165,6 +257,18 @@ package enum HomebrewNetworkBoundary: Equatable, Sendable {
     case mirror(HomebrewMirrorNetworkBoundary)
     /// The retained state cannot be read or used: no brew child may run.
     case unavailable
+}
+
+/// The managed Homebrew configuration as the child environment it projects
+/// over nothing. Throws when the effective configuration cannot be projected.
+package protocol HomebrewManagedConfigurationReading: Sendable {
+    func managedEnvironment() throws -> [String: String]
+}
+
+/// No managed configuration (package-local test compositions).
+package struct NoHomebrewManagedConfiguration: HomebrewManagedConfigurationReading {
+    package init() {}
+    package func managedEnvironment() throws -> [String: String] { [:] }
 }
 
 package protocol HomebrewNetworkBoundaryResolving: Sendable {

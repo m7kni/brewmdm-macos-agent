@@ -333,13 +333,22 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     }
 
     package func networkBoundary(converging: Bool) async -> HomebrewNetworkBoundary {
-        // Convergence is best effort here: without an answer the durable state
-        // still decides, and admission later refuses a formula install it
-        // cannot confirm.
-        if converging, let endpoint = try? await identity() {
-            _ = await converge(endpoint)
+        guard converging else { return StoredHomebrewNetworkBoundary(store: store).resolve() }
+        // A remote operation runs public Homebrew only on a confirmed "no
+        // assignment" answer. When the device cannot tell (its identity or
+        // the assignment route is unavailable, or the answer is refused) it
+        // stays confined to the assignment it retains, and with none retained
+        // no brew run may start: the state reads and prediction would
+        // otherwise reach the public API before admission could refuse.
+        let converged: Convergence
+        if let endpoint = try? await identity() {
+            converged = await converge(endpoint)
+        } else {
+            converged = .unavailable
         }
-        return StoredHomebrewNetworkBoundary(store: store).resolve()
+        if case .none = converged { return .publicDefault }
+        let retained = StoredHomebrewNetworkBoundary(store: store).resolve()
+        return retained == .publicDefault ? .unavailable : retained
     }
 
     // MARK: Assignment convergence

@@ -57,6 +57,11 @@ public final class DarwinHomebrewConfigurationStore: @unchecked Sendable {
         return try HomebrewConfigurationEnvironment.applying(bytes, to: baseline)
     }
 
+    /// The managed settings alone, as they reach a brew child.
+    package func managedEnvironment() throws -> [String: String] {
+        try environment(over: [:])
+    }
+
     private func persist(_ bytes: Data) throws {
         let directoryFD = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard directoryFD >= 0 else { throw HomebrewConfigurationStoreError.persistenceFailure }
@@ -117,6 +122,8 @@ public final class DarwinHomebrewConfigurationStore: @unchecked Sendable {
         return bytes
     }
 }
+
+extension DarwinHomebrewConfigurationStore: HomebrewManagedConfigurationReading {}
 
 public enum HomebrewConfigurationStoreError: Error, Equatable, Sendable {
     case rejected

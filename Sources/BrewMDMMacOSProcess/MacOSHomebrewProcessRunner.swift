@@ -1010,10 +1010,18 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
 
     /// The boundary for one brew child and the overlay that establishes it.
     /// The overlay is merged last, over the managed configuration, any secret
-    /// binding and the protected baseline, so none of them can widen it. An
-    /// unusable boundary throws, and the child is never spawned.
+    /// binding and the protected baseline, so none of them can replace a
+    /// boundary value. Merging last cannot stop a Homebrew name the overlay
+    /// does not set from moving Homebrew off the mirror, so under a mirror the
+    /// child's environment before the overlay (`childEnvironment`) must also
+    /// carry only permitted Homebrew names, and an install or upgrade no
+    /// attestation demand. An unusable boundary throws, and the child is
+    /// never spawned.
     func networkBoundaryEnvironment(
-        serviceHomeDirectory: String
+        serviceHomeDirectory: String,
+        childEnvironment: [String: String],
+        protectedNames: Set<String>,
+        operation: HomebrewPolicyOperationV1? = nil
     ) throws -> (boundary: HomebrewNetworkBoundary, environment: [String: String]) {
         let boundary = networkBoundary.resolve()
         switch boundary {
@@ -1022,6 +1030,9 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         case .unavailable:
             throw MacOSHomebrewProcessError.launchFailed
         case .mirror(let mirror):
+            guard HomebrewMirrorNetworkBoundary.confines(
+                childEnvironment: childEnvironment, protectedNames: protectedNames, operation: operation
+            ) else { throw MacOSHomebrewProcessError.launchFailed }
             let root = mirrorBoundaryRoot
                 ?? serviceHomeDirectory + "/" + HomebrewMirrorBoundaryDirectory.defaultName
             return (boundary, try HomebrewMirrorBoundaryDirectory(rootPath: root).establish(mirror))
@@ -1078,7 +1089,11 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         var environment = try DarwinHomebrewConfigurationStore().environment(over: protectedEnvironment)
         environment.merge(protectedEnvironment) { _, protected in protected }
         environment.merge(
-            try networkBoundaryEnvironment(serviceHomeDirectory: context.homeDirectory).environment
+            try networkBoundaryEnvironment(
+                serviceHomeDirectory: context.homeDirectory,
+                childEnvironment: environment,
+                protectedNames: Set(protectedEnvironment.keys)
+            ).environment
         ) { _, boundary in boundary }
         try executionHome.validateImmediatelyBeforeSpawn()
         return try await executor.execute(
@@ -1224,7 +1239,8 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
       environment.merge(secretContext.environment) { _, secret in secret }
       environment.merge(protectedEnvironment) { _, protected in protected }
       try environment.merge(runner.launchBoundaryEnvironment(
-        serviceHomeDirectory: context.homeDirectory, secretContext: secretContext
+        serviceHomeDirectory: context.homeDirectory, secretContext: secretContext,
+        childEnvironment: environment, protectedNames: Set(protectedEnvironment.keys), operation: operation
       )) { _, boundary in boundary }
       try executionHome.validateImmediatelyBeforeSpawn()
       guard let capturing = runner.outputCapturingExecutor else {
@@ -1277,7 +1293,8 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
       environment.merge(secretContext.environment) { _, secret in secret }
       environment.merge(protectedEnvironment) { _, protected in protected }
       try environment.merge(runner.launchBoundaryEnvironment(
-        serviceHomeDirectory: context.homeDirectory, secretContext: secretContext
+        serviceHomeDirectory: context.homeDirectory, secretContext: secretContext,
+        childEnvironment: environment, protectedNames: Set(protectedEnvironment.keys), operation: operation
       )) { _, boundary in boundary }
       try executionHome.validateImmediatelyBeforeSpawn()
       guard let capturing = runner.launchBoundOutputCapturingExecutor else {
@@ -1330,7 +1347,11 @@ package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExec
       )
       var environment = try DarwinHomebrewConfigurationStore().environment(over: baseline)
       environment.merge(
-        try runner.networkBoundaryEnvironment(serviceHomeDirectory: context.homeDirectory).environment
+        try runner.networkBoundaryEnvironment(
+          serviceHomeDirectory: context.homeDirectory,
+          childEnvironment: environment,
+          protectedNames: Set(baseline.keys)
+        ).environment
       ) { _, boundary in boundary }
       guard let capturing = runner.readOnlyCommandCapturingExecutor else {
         var output = HomebrewSafeOutputAccumulator()
@@ -1360,9 +1381,17 @@ extension MacOSHomebrewProcessRunner {
   /// under another, or under none.
   fileprivate func launchBoundaryEnvironment(
     serviceHomeDirectory: String,
-    secretContext: HomebrewEndpointSecretContext
+    secretContext: HomebrewEndpointSecretContext,
+    childEnvironment: [String: String],
+    protectedNames: Set<String>,
+    operation: HomebrewPolicyOperationV1
   ) throws -> [String: String] {
-    let resolved = try networkBoundaryEnvironment(serviceHomeDirectory: serviceHomeDirectory)
+    let resolved = try networkBoundaryEnvironment(
+      serviceHomeDirectory: serviceHomeDirectory,
+      childEnvironment: childEnvironment,
+      protectedNames: protectedNames,
+      operation: operation
+    )
     guard HomebrewMirrorNetworkBoundary.launchEnvironment(
       secretContext.environment, agreesWith: resolved.boundary
     ) else { throw MacOSHomebrewProcessError.launchFailed }

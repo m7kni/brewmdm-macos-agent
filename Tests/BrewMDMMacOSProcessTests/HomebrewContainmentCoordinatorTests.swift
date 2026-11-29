@@ -2189,7 +2189,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, before, after]),
             executor: executor,
             reportSink: ReportSink(),
-            mirrorAdmission: admission
+            mirrorAdmission: admission,
+            managedConfiguration: NoHomebrewManagedConfiguration()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2294,7 +2295,8 @@ struct HomebrewContainmentCoordinatorTests {
                 mirrorAdmission: RecordingMirrorAdmission(
                     decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
                     networkBoundary: boundary
-                )
+                ),
+                managedConfiguration: NoHomebrewManagedConfiguration()
             )
 
             _ = try await coordinator.executeRemote(
@@ -2337,6 +2339,89 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await executor.plainCalls == 0)
         // A local run has no operation to converge for: durable state only.
         #expect(await admission.boundaryRequests == [false])
+    }
+
+    @Test("under a mirror, a managed configuration that demands attestations refuses a remote install before any brew run")
+    func mirrorBoundaryRefusesAManagedAttestationDemand() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        for configuration in [
+            ["HOMEBREW_VERIFY_ATTESTATIONS": "1"],
+            // A Homebrew setting outside the permitted vocabulary.
+            ["HOMEBREW_NO_INSTALL_FROM_API": "1"],
+        ] {
+            let executor = MirrorEnvironmentRecordingExecutor()
+            let committer = RecordingRemoteCommitter()
+            let stateCollector = StateCollector(states: [before, before, before, before])
+            let admission = RecordingMirrorAdmission(
+                decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+                networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+            )
+            let coordinator = HomebrewContainmentCoordinator(
+                policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+                predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+                stateCollector: stateCollector,
+                executor: executor,
+                reportSink: ReportSink(),
+                mirrorAdmission: admission,
+                managedConfiguration: FixedManagedConfiguration(environment: configuration)
+            )
+
+            _ = try await coordinator.executeRemote(
+                remoteOperation(id: "10000000-0000-4000-8000-000000000294", target: target, policy: policy),
+                committer: committer
+            )
+
+            #expect(await committer.prelaunchFailures == [.mirrorAdmissionRefused])
+            #expect(await committer.startCount == 0)
+            #expect(await stateCollector.collectionCount == 0)
+            #expect(await admission.requests.isEmpty)
+            #expect(await executor.environments.isEmpty)
+        }
+    }
+
+    @Test("under a mirror, a secret binding that names another Homebrew setting is denied and nothing launches")
+    func mirrorBoundaryDeniesAWideningSecretBinding() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        for (name, launches) in [("HOMEBREW_NO_INSTALL_FROM_API", false), ("HOMEBREW_GITHUB_API_TOKEN", true)] {
+            let executor = MirrorEnvironmentRecordingExecutor()
+            let committer = RecordingRemoteCommitter()
+            let coordinator = HomebrewContainmentCoordinator(
+                policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+                predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+                stateCollector: StateCollector(states: [before, before, before, before, after]),
+                executor: executor,
+                reportSink: ReportSink(),
+                endpointSecrets: FixedEndpointSecrets(context: try MirrorSecretFixture.context(binding: name)),
+                mirrorAdmission: RecordingMirrorAdmission(
+                    decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+                    networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+                ),
+                managedConfiguration: NoHomebrewManagedConfiguration()
+            )
+
+            let result = try await coordinator.executeRemote(
+                remoteOperation(id: "10000000-0000-4000-8000-000000000295", target: target, policy: policy),
+                committer: committer
+            )
+
+            // Secrets arrive only after the start, so the denial is a report.
+            #expect(await committer.startCount == 1)
+            if launches {
+                #expect(result.outcome == .executedContained)
+                let environments = await executor.environments
+                #expect(environments.count == 1)
+                #expect(environments.first?[name] == MirrorSecretFixture.value)
+                #expect(environments.first?["HOMEBREW_API_DOMAIN"] == MirrorBoundaryFixture.apiBaseURL)
+            } else {
+                #expect(result.outcome == .targetDenied)
+                #expect(await executor.environments.isEmpty)
+            }
+        }
     }
 
     @Test("refused or unreachable mirror admission ends a remote formula install before start")
@@ -4151,6 +4236,16 @@ private final class LockedFlag: @unchecked Sendable {
     private var storage = false
     var value: Bool { lock.withLock { storage } }
     func set() { lock.withLock { storage = true } }
+}
+
+private struct FixedManagedConfiguration: HomebrewManagedConfigurationReading {
+    let environment: [String: String]
+    func managedEnvironment() throws -> [String: String] { environment }
+}
+
+private struct FixedEndpointSecrets: HomebrewEndpointSecretProviding {
+    let context: HomebrewEndpointSecretContext
+    func stage(for _: HomebrewContainmentRemoteOperation) async throws -> HomebrewEndpointSecretContext { context }
 }
 
 private actor RecordingMirrorAdmission: HomebrewMirrorAdmitting {

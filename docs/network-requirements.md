@@ -57,10 +57,42 @@ fails, Homebrew retries the public `formulae.brew.sh` API, and no Homebrew setti
 off. Under the boundary the retry cannot connect, so the brew run fails instead of reading public
 metadata. The mirror hosts must therefore be reachable directly, not only through a proxy.
 
+The curl configuration covers curl only. Homebrew also reads its own `HOMEBREW_` settings, and some
+of them move it off the mirror by a path curl never sees: `HOMEBREW_NO_INSTALL_FROM_API` or
+`HOMEBREW_CORE_GIT_REMOTE` makes it clone `homebrew/core` over Git, which ignores the curl
+configuration. So under a mirror assignment:
+
+- A secret binding may name only a Homebrew credential (`HOMEBREW_GITHUB_API_TOKEN`,
+  `HOMEBREW_DOCKER_REGISTRY_TOKEN`, `HOMEBREW_DOCKER_REGISTRY_BASIC_AUTH_TOKEN`) among `HOMEBREW_`
+  names. A binding for any other `HOMEBREW_` name ends the operation as `target-denied` after the
+  start and before Homebrew launches. Secret bindings that are not `HOMEBREW_` names are unaffected.
+- A managed Homebrew configuration may use any of its settings except
+  `HOMEBREW_VERIFY_ATTESTATIONS`. Attestation verification runs `gh attestation verify`, which talks
+  to GitHub directly, and the mirror serves no attestations, so a policy that demands it cannot be met
+  under the mirror. An install or upgrade under that policy is refused with the reason
+  `mirror-admission-refused` before any brew run. Attestations are not switched off silently.
+- The agent checks the environment it passes to every brew child just before it starts it, and
+  refuses to start a child carrying any other `HOMEBREW_` name.
+
+The check does not cover Homebrew's own `brew.env` files. Homebrew loads `/etc/homebrew/brew.env` and
+`etc/homebrew/brew.env` under its prefix after that check, and they override the environment, the
+boundary's values included. An account that can write them can also replace Homebrew itself. On a
+mirror-assigned Mac, keep API, artefact, Git remote, curl and attestation settings out of both files.
+
+Proxy variables cannot widen the boundary: the curl configuration's `proxy` and `noproxy` options
+take precedence over `https_proxy`, `all_proxy` and `no_proxy`.
+
+The `noproxy` list is matched as curl matches it: a listed host also lets its subdomains connect
+directly. A mirror at `mirror.example.internal` therefore also lets curl reach
+`any.mirror.example.internal` directly, for example after a redirect. Those names are in the mirror
+owner's DNS zone; use a mirror host name with no other hosts beneath it.
+
 The mirror serves formula bottles only, so a cask install or upgrade is refused before any brew run.
-A remote operation whose boundary cannot be set up, for example because the stored assignment cannot
-be read, is refused with the reason `mirror-admission-unavailable` before any brew run. Tap
-operations clone over Git and are not covered by this boundary.
+A remote operation runs public Homebrew only after the control plane answers that the device has no
+mirror assignment. When the endpoint cannot tell, because it cannot identify itself or reach the
+assignment route and holds no assignment, or when the boundary cannot be set up, the operation is
+refused with the reason `mirror-admission-unavailable` before any brew run. Tap operations clone over
+Git and are not covered by this boundary.
 
 BrewMDM starts Homebrew with a bounded environment. It does not pass ambient proxy variables
 (such as `https_proxy` or `no_proxy`) from the service or the signed-in user's shell. Public tap

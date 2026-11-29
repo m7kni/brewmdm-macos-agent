@@ -151,6 +151,40 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(spawner.environments.count == 1)
     }
 
+    @Test("a launch whose secret binding names another Homebrew setting never spawns under a mirror")
+    func wideningSecretBindingNeverSpawns() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let raw = try MirrorBoundaryFixture.assignment()
+        let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
+        let spawner = EnvironmentRecordingSpawner()
+        let executor = MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner),
+            store: MirrorBoundaryMemoryStore(assignment: raw)
+        ))
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+
+        // Homebrew 7.0.17: either name makes brew clone homebrew/core over Git.
+        for name in ["HOMEBREW_NO_INSTALL_FROM_API", "HOMEBREW_CORE_GIT_REMOTE"] {
+            let secrets = try MirrorSecretFixture.context(binding: name)
+                .addingMirrorEnvironment(boundary.admissionEnvironment)
+            let refused = await executor.executeCapturing(
+                operation: .install, target: target, caskUpgradePolicy: nil, secretContext: secrets
+            )
+            #expect(!refused.succeeded)
+        }
+        #expect(spawner.environments.isEmpty)
+
+        // A Homebrew credential is permitted and reaches the child.
+        let credential = try MirrorSecretFixture.context(binding: "HOMEBREW_GITHUB_API_TOKEN")
+            .addingMirrorEnvironment(boundary.admissionEnvironment)
+        let launched = await executor.executeCapturing(
+            operation: .install, target: target, caskUpgradePolicy: nil, secretContext: credential
+        )
+        #expect(launched.succeeded)
+        #expect(spawner.environments.first?["HOMEBREW_GITHUB_API_TOKEN"] == MirrorSecretFixture.value)
+    }
+
     @Test("a read-only remote command runs under the boundary")
     func readOnlyCommandRunsUnderTheBoundary() async throws {
         let root = try BoundaryRoot()
@@ -170,6 +204,34 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let environment = try #require(spawner.environments.first)
         #expect(environment["HOMEBREW_API_DOMAIN"] == boundary.apiBaseURL)
         #expect(environment["HOMEBREW_CURLRC"] == root.path + "/" + boundary.scope + "/curlrc")
+    }
+}
+
+/// An endpoint secret context holding one synthetic binding.
+enum MirrorSecretFixture {
+    static let value = "__BREWMDM_SYNTHETIC_MIRROR_SECRET__"
+
+    static func context(binding name: String) throws -> HomebrewEndpointSecretContext {
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x42, count: Int(CommandLimitsV1.digestBytes))
+        )
+        return try HomebrewEndpointSecretContext(
+            delivery: EndpointSecretDeliveryV1(
+                operationId: "10000000-0000-4000-8000-000000000001",
+                deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+                offerDigest: digest,
+                deliveryId: "30000000-0000-4000-8000-000000000001",
+                bindings: [
+                    .init(
+                        secretId: "40000000-0000-4000-8000-000000000001",
+                        revisionId: "50000000-0000-4000-8000-000000000001",
+                        environmentVariableName: name,
+                        wrappedValue: value
+                    ),
+                ]
+            ),
+            acceptedAt: 10
+        )
     }
 }
 
