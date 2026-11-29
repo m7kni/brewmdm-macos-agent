@@ -86,3 +86,65 @@ func codecRoundTripsTheRevision() throws {
     #expect(try BrewConfigurationProtocolV1.decode(v1Bytes) == v1)
     #expect(try HomebrewConfigurationCodec.decode(v1Bytes) == v1)
 }
+
+// Byte-for-byte the strings the protocol's Go encoder produces (the shared v2
+// conformance vectors, plus a v1 document in the same member order). The control
+// plane digests these bytes when it verifies an acknowledgement, so the agent
+// must emit exactly them whatever order the Swift encoder would pick.
+private func setting(_ name: String, _ value: String) -> String {
+    #"{"name":"\#(name)","value":\#(value)}"#
+}
+
+private func canonicalDocument(
+    revision: String,
+    issuedAt: String,
+    settings: [String],
+    version: String = "v2"
+) -> String {
+    #"{"hashRevision":"brewmdm.brew-configuration/\#(version)","revision":\#(revision),"#
+        + #""issuedAt":"\#(issuedAt)","settings":[\#(settings.joined(separator: ","))]}"#
+}
+
+private let attestationOffDocument = canonicalDocument(
+    revision: "8",
+    issuedAt: "2026-11-26T10:20:00Z",
+    settings: [setting("HOMEBREW_VERIFY_ATTESTATIONS", "false")]
+)
+
+private let goCanonicalDocuments = [
+    canonicalDocument(
+        revision: "9007199254740991",
+        issuedAt: "2028-02-29T10:20:00.0123+01:30",
+        settings: [
+            setting("HOMEBREW_VERIFY_ATTESTATIONS", "true"), setting("HOMEBREW_NO_ANALYTICS", "true"),
+            setting("HOMEBREW_NO_AUTO_UPDATE", "true"), setting("HOMEBREW_NO_INSTALL_CLEANUP", "false"),
+            setting("HOMEBREW_NO_INSTALL_UPGRADE", "false"), setting("HOMEBREW_NO_ENV_HINTS", "true"),
+            setting("HOMEBREW_DISPLAY_INSTALL_TIMES", "false"), setting("HOMEBREW_VERBOSE", "false"),
+            setting("HOMEBREW_BAT", "true"), setting("HOMEBREW_NO_COLOR", "true"),
+            setting("HOMEBREW_NO_EMOJI", "true"), setting("HOMEBREW_AUTO_UPDATE_SECS", "604800"),
+            setting("HOMEBREW_CLEANUP_MAX_AGE_DAYS", "0"), setting("HOMEBREW_DOWNLOAD_CONCURRENCY", "16"),
+        ]
+    ),
+    attestationOffDocument,
+    canonicalDocument(
+        revision: "4",
+        issuedAt: "2026-11-28T12:00:00Z",
+        settings: [setting("HOMEBREW_VERBOSE", "true"), setting("HOMEBREW_AUTO_UPDATE_SECS", "3600")],
+        version: "v1"
+    ),
+]
+
+@Test("the codec emits the control plane's canonical bytes, whatever order the input used")
+func codecEmitsGoCanonicalBytes() throws {
+    for canonical in goCanonicalDocuments {
+        let decoded = try HomebrewConfigurationCodec.decode(Data(canonical.utf8))
+        let encoded = try #require(String(bytes: try HomebrewConfigurationCodec.encode(decoded), encoding: .utf8))
+        #expect(encoded == canonical)
+    }
+    // Reordered members decode to the same document and re-encode to the same bytes.
+    let reordered = #"{"settings":[{"value":false,"name":"HOMEBREW_VERIFY_ATTESTATIONS"}],"#
+        + #""issuedAt":"2026-11-26T10:20:00Z","revision":8,"hashRevision":"brewmdm.brew-configuration/v2"}"#
+    let decoded = try HomebrewConfigurationCodec.decode(Data(reordered.utf8))
+    let encoded = try #require(String(bytes: try HomebrewConfigurationCodec.encode(decoded), encoding: .utf8))
+    #expect(encoded == attestationOffDocument)
+}
