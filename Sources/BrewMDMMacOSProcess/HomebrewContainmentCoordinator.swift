@@ -1492,7 +1492,9 @@ package actor HomebrewContainmentCoordinator:
             NoCandidateLicenceEvidenceReporter(),
         reportLatch: any HomebrewContainmentReportLatching =
             VolatileHomebrewContainmentReportLatch(),
-        mirrorAdmission: any HomebrewMirrorAdmitting = NoHomebrewMirrorAdmission()
+        // Required: every composition chooses its mirror admission, so no
+        // production coordinator can silently run without one.
+        mirrorAdmission: any HomebrewMirrorAdmitting
     ) {
         self.policyProvider = policyProvider
         self.predictor = predictor

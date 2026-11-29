@@ -64,7 +64,8 @@ struct HomebrewContainmentLocalInvocationTests {
             stateCollector: collector,
             executor: executor,
             reportSink: sink,
-            invocationGate: PermissiveLocalInvocationGate()
+            invocationGate: PermissiveLocalInvocationGate(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await runner.run(

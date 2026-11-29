@@ -76,7 +76,8 @@ package struct HomebrewContainmentLocalInvocationRunner: Sendable {
         reportLatch: any HomebrewContainmentReportLatching =
             VolatileHomebrewContainmentReportLatch(),
         invocationGate: any HomebrewContainmentInvocationGating =
-            DarwinHomebrewContainmentInvocationGate()
+            DarwinHomebrewContainmentInvocationGate(),
+        mirrorAdmission: any HomebrewMirrorAdmitting
     ) {
         coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
@@ -84,7 +85,8 @@ package struct HomebrewContainmentLocalInvocationRunner: Sendable {
             stateCollector: stateCollector,
             executor: executor,
             reportSink: reportSink,
-            reportLatch: reportLatch
+            reportLatch: reportLatch,
+            mirrorAdmission: mirrorAdmission
         )
         self.invocationGate = invocationGate
     }

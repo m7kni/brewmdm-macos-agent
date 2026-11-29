@@ -78,7 +78,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [accepted, accepted, changed, changed]),
             executor: FixedExecutor(),
             tapExecutor: TapOperationExecutor(launcher: launcher),
-            reportSink: ReportSink(), reportLatch: latchDirectory.latch()
+            reportSink: ReportSink(), reportLatch: latchDirectory.latch(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
             Data(repeating: 0x11, count: 32)
@@ -343,7 +344,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: []),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -376,7 +378,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: []),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -405,7 +408,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: []),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -439,7 +443,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state]),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -473,7 +478,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state, state]),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -511,7 +517,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state, state]),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -554,7 +561,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
-            reportSink: sink
+            reportSink: sink,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -593,7 +601,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: StateCollector(states: [initial, changed]),
             executor: executor,
-            reportSink: sink
+            reportSink: sink,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -633,7 +642,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [preState, preState, postState]),
             executor: executor,
-            reportSink: sink
+            reportSink: sink,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -678,7 +688,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [preState, preState, postState]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -721,7 +732,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [installed, installed, absent]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeScheduled(
@@ -762,7 +774,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [absent, absent]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeScheduled(
@@ -800,7 +813,8 @@ struct HomebrewContainmentCoordinatorTests {
                 metadataRunner: runner,
                 dependencyRunner: runner,
                 now: { Date(timeIntervalSince1970: 1_786_499_323) }
-            )
+            ),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeScheduled(
@@ -833,7 +847,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [absent]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeScheduled(
@@ -864,7 +879,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: [outdated]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeScheduled(
@@ -897,7 +913,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [preState, preState]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -932,7 +949,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -959,7 +977,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: [try authoritativeState([])]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -991,7 +1010,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [try authoritativeState([])]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1024,7 +1044,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: StateCollector(states: [preState, preState, postState]),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1061,7 +1082,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [preState, preState, postState]),
             executor: executor,
             reportSink: UnavailableReportSink(),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1099,7 +1121,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [state, state, state]),
             executor: executor,
             reportSink: UnavailableReportSink(),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let first = try await coordinator.execute(
@@ -1141,7 +1164,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [state, state, state, state, state, state]),
             executor: executor,
             reportSink: sink,
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let first = try await coordinator.execute(
@@ -1185,7 +1209,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [preState, preState, postState]),
             executor: executor,
             reportSink: ReportSink(),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1221,7 +1246,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             stateCollector: collector,
             executor: FixedExecutor(failing: true),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1252,7 +1278,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1291,7 +1318,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: collector,
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1333,7 +1361,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: StateCollector(states: [state, state, state, state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let first = try await coordinator.execute(
@@ -1380,7 +1409,8 @@ struct HomebrewContainmentCoordinatorTests {
                 try authoritativeState([]), try authoritativeState([]),
             ]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.execute(
@@ -1419,7 +1449,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [before, before, before, after]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000211")!,
@@ -1502,7 +1533,8 @@ struct HomebrewContainmentCoordinatorTests {
             ),
             executor: executor,
             greedyCaskArtifactObserver: ChangedGreedyCaskArtifactObserver(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000212")!,
@@ -1553,7 +1585,8 @@ struct HomebrewContainmentCoordinatorTests {
             executor: executor,
             greedyCaskArtifactObserver: DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root),
             greedyCaskArtifactDiagnosticEmitter: diagnostics,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -1592,7 +1625,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [state, state, state, state, state, state, state]),
             executor: executor,
             greedyCaskArtifactObserver: ChangedGreedyCaskArtifactObserver(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -1632,7 +1666,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [state, state, state, state]),
             executor: FixedExecutor(),
             greedyCaskArtifactObserver: DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -1664,7 +1699,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [state, state, state, state]),
             executor: FixedExecutor(),
             greedyCaskArtifactObserver: UnavailableGreedyCaskArtifactObserver(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2074,7 +2110,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
             stateCollector: stateCollector,
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2109,7 +2146,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
             stateCollector: stateCollector,
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2202,13 +2240,25 @@ struct HomebrewContainmentCoordinatorTests {
         let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
         let before = try authoritativeState([])
         let executor = MirrorEnvironmentRecordingExecutor()
+        // The production pieces the containment executor composes: the
+        // durable-state guard over the Darwin store, holding a selected
+        // assignment the daemon retained.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("brewmdm-mirror-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DarwinHomebrewMirrorAssignmentStore(directory: directory.path)
+        try store.save(HomebrewMirrorAssignmentRecord(
+            highestRevisions: ["00112233-4455-6677-8899-aabbccddeeff": 42],
+            assignment: Data("retained-assignment".utf8)
+        ))
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
             predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
             stateCollector: StateCollector(states: [before, before, before, before]),
             executor: executor,
             reportSink: ReportSink(),
-            mirrorAdmission: RecordingMirrorAdmission(decision: .noMirror, localPermitted: false)
+            mirrorAdmission: HomebrewMirrorLocalGuard(store: store)
         )
 
         let result = try await coordinator.execute(
@@ -2235,7 +2285,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
             stateCollector: StateCollector(states: [state, state, state, state, state, state, state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2269,7 +2320,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [before, before, before, before, try authoritativeState([])]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2308,7 +2360,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [before, before, before, after]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2346,7 +2399,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: StateCollector(states: [before]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000213")!,
@@ -2403,7 +2457,8 @@ struct HomebrewContainmentCoordinatorTests {
                 metadataRunner: runner,
                 dependencyRunner: runner,
                 now: { Date(timeIntervalSince1970: 1_786_499_323) }
-            )
+            ),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000213")!,
@@ -2445,7 +2500,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: StateCollector(states: [outdated]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000214")!,
@@ -2494,7 +2550,8 @@ struct HomebrewContainmentCoordinatorTests {
                 installed, installed, installed, installed, absent,
             ]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000212")!,
@@ -2541,7 +2598,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, after]),
             executor: FixedExecutor(),
             reportSink: OrderingReportSink(events: events),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2581,7 +2639,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, after]),
             executor: FixedExecutor(),
             reportSink: OrderingReportSink(events: events),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2621,7 +2680,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, after]),
             executor: FixedExecutor(),
             reportSink: OrderingReportSink(events: events, failing: true),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2653,7 +2713,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: []),
             executor: FixedExecutor(),
             reportSink: OrderingReportSink(events: events),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.flushPendingReport(
@@ -2680,7 +2741,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(failing: true),
             stateCollector: StateCollector(states: [after]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = remoteOperation(
             id: "10000000-0000-4000-8000-000000000244",
@@ -2718,7 +2780,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: []),
             executor: FixedExecutor(),
             reportSink: OrderingReportSink(events: events),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.flushPendingReport(
@@ -2749,7 +2812,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: []),
             executor: FixedExecutor(),
             reportSink: OrderingReportSink(events: events),
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
 
         let result = try await coordinator.flushPendingReport()
@@ -2782,7 +2846,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: StateCollector(states: [state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000212")!,
@@ -2831,7 +2896,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state, state, state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000213")!,
@@ -2872,7 +2938,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state, state, state, state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000219")!,
@@ -2916,7 +2983,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [before, before, changed]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000214")!,
@@ -2960,7 +3028,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state, state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000216")!,
@@ -3004,7 +3073,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [state, state, state]),
             executor: FixedExecutor(),
             reportSink: ReportSink(),
-            reportLatch: RetainFailingReportLatch()
+            reportLatch: RetainFailingReportLatch(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000217")!,
@@ -3048,7 +3118,8 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [state, state, state]),
             executor: FixedExecutor(),
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000218")!,
@@ -3093,7 +3164,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, after]),
             executor: FixedExecutor(),
             reportSink: sink,
-            reportLatch: fixture.latch()
+            reportLatch: fixture.latch(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let operation = HomebrewContainmentRemoteOperation(
             operationID: UUID(uuidString: "10000000-0000-4000-8000-000000000215")!,
@@ -3144,7 +3216,8 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: predictor,
             stateCollector: StateCollector(states: [state, state, state]),
             executor: executor,
-            reportSink: ReportSink()
+            reportSink: ReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         let first = Task {
             try await coordinator.execute(
@@ -3379,7 +3452,8 @@ private final class ProductionTapCompositionFixture: @unchecked Sendable {
             executor: FixedExecutor(),
             tapExecutor: TapOperationExecutor(launcher: launcher),
             reportSink: reportSink,
-            reportLatch: latch
+            reportLatch: latch,
+            mirrorAdmission: NoHomebrewMirrorAdmission()
         )
         return HomebrewRemoteOperationComposition.makeTapWorker(
             journalStore: DarwinTapOperationJournal(testDirectory: directory.path),

@@ -362,18 +362,10 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         })
         // Formula operations are admitted against the device's customer mirror
         // assignment before they start (macos-agent #284).
-        let mirrorAdmission = HomebrewMirrorAdmissionGate(
+        let mirrorAdmission = Self.makeMirrorAdmission(
             transport: authenticatedTransport,
-            store: DarwinHomebrewMirrorAssignmentStore(),
-            identity: {
-                let signingKey = try await keyProvider.loadOrCreateSigningKey()
-                let publicKey = try await signingKey.publicKeyX963()
-                let binding = try bindingStore.read(verifyingWith: publicKey)
-                return HomebrewMirrorEndpointIdentity(
-                    instanceID: binding.instanceID,
-                    deviceID: binding.deviceID
-                )
-            }
+            bindingStore: bindingStore,
+            keyProvider: keyProvider
         )
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
@@ -495,6 +487,26 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 return
             }
         }
+    }
+
+    private static func makeMirrorAdmission(
+        transport: HomebrewRemoteAuthenticatedTransport,
+        bindingStore: any BrewMDMEnrollmentBindingStoring,
+        keyProvider: any DeviceIdentityKeyProvider
+    ) -> HomebrewMirrorAdmissionGate {
+        HomebrewMirrorAdmissionGate(
+            transport: transport,
+            store: DarwinHomebrewMirrorAssignmentStore(),
+            identity: {
+                let signingKey = try await keyProvider.loadOrCreateSigningKey()
+                let publicKey = try await signingKey.publicKeyX963()
+                let binding = try bindingStore.read(verifyingWith: publicKey)
+                return HomebrewMirrorEndpointIdentity(
+                    instanceID: binding.instanceID,
+                    deviceID: binding.deviceID
+                )
+            }
+        )
     }
 
     private static func unixSeconds() -> UInt64 {

@@ -124,7 +124,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         XCTAssertEqual(selected.effectiveState, .selected)
         let record = try XCTUnwrap(store.record)
         XCTAssertEqual(record.assignment, raw)
-        XCTAssertEqual(record.highestRevision, 42)
+        XCTAssertEqual(record.highestRevisions, [Self.instanceID: 42])
         XCTAssertTrue(record.receiptDelivered && record.selectedDelivered)
         // A selected mirror blocks local and scheduled formula installs, which
         // have no operation tuple to admit, but not uninstalls or casks.
@@ -218,17 +218,20 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         guard case .admitted = enforced else { return XCTFail("decision = \(enforced)") }
         let calls = await down.calls
         XCTAssertEqual(calls, ["fetch", "offer", "admission"])
-        // With nothing retained, an unreachable route changes nothing.
+        // With nothing retained the device cannot know whether a mirror
+        // applies: only an explicit 204 means no mirror, so it fails closed.
         let fresh = FakeMirrorTransport(fetch: .failure(FakeMirrorTransport.Down()))
-        let unchanged = await gate(fresh, MemoryMirrorStore()).admit(Self.request)
-        XCTAssertEqual(unchanged, .noMirror)
+        let unknown = await gate(fresh, MemoryMirrorStore()).admit(Self.request)
+        XCTAssertEqual(unknown, .unavailable)
+        let freshCalls = await fresh.calls
+        XCTAssertEqual(freshCalls, ["fetch"])
     }
 
     func testRevisionsOnlyAdvanceAndOtherInstancesAreRefused() async throws {
         let store = MemoryMirrorStore()
         let higher = try Self.assignment(revision: 43)
         _ = await gate(FakeMirrorTransport(fetch: .success(.assignment(higher)), offer: .success(.refused)), store).admit(Self.request)
-        XCTAssertEqual(store.record?.highestRevision, 43)
+        XCTAssertEqual(store.record?.highestRevisions[Self.instanceID], 43)
         let lower = FakeMirrorTransport(fetch: .success(.assignment(try Self.assignment(revision: 42))))
         let stale = await gate(lower, store).admit(Self.request)
         XCTAssertEqual(stale, .unavailable)
@@ -241,6 +244,22 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         XCTAssertEqual(refused, .unavailable)
     }
 
+    func testTheRevisionWatermarkIsKeptPerInstance() async throws {
+        let store = MemoryMirrorStore()
+        let first = try Self.assignment(revision: 43)
+        _ = await gate(FakeMirrorTransport(fetch: .success(.assignment(first)), offer: .success(.refused)), store).admit(Self.request)
+        // Re-enrolled into another instance, whose revisions start low.
+        let otherInstance = "99999999-9999-4999-8999-999999999999"
+        let second = try Self.assignment(revision: 5, instanceID: otherInstance)
+        let transport = FakeMirrorTransport(fetch: .success(.assignment(second)), offer: .success(.refused))
+        let decision = await gate(transport, store, instanceID: otherInstance).admit(Self.request)
+        XCTAssertEqual(decision, .refused)
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["fetch", "receipt", "effective", "offer"])
+        XCTAssertEqual(store.record?.assignment, second)
+        XCTAssertEqual(store.record?.highestRevisions, [Self.instanceID: 43, otherInstance: 5])
+    }
+
     func testWithdrawnAssignmentIsClearedReportedAndStopsApplying() async throws {
         let raw = try Self.assignment()
         let store = MemoryMirrorStore()
@@ -251,7 +270,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         let cleared = try HomebrewMirrorAssignmentProtocolV1.decodeEffectiveReport(try await withdrawn.firstBody("effectiveBodies"))
         XCTAssertEqual(cleared.effectiveState, .cleared)
         XCTAssertNil(store.record?.assignment)
-        XCTAssertEqual(store.record?.highestRevision, 42)
+        XCTAssertEqual(store.record?.highestRevisions[Self.instanceID], 42)
         let permitted = await gate(withdrawn, store).localOperationPermitted(operation: .install, target: Self.target)
         XCTAssertTrue(permitted)
     }
@@ -290,7 +309,51 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         XCTAssertEqual(HomebrewBottleTag.tag(macOSMajorVersion: 26, arm64: true), "arm64_tahoe")
         XCTAssertEqual(HomebrewBottleTag.tag(macOSMajorVersion: 15, arm64: true), "arm64_sequoia")
         XCTAssertEqual(HomebrewBottleTag.tag(macOSMajorVersion: 14, arm64: false), "sonoma")
-        XCTAssertNil(HomebrewBottleTag.tag(macOSMajorVersion: 27, arm64: true))
+        // macOS 27 is the minimum supported host; Homebrew names it golden_gate.
+        XCTAssertEqual(HomebrewBottleTag.tag(macOSMajorVersion: 27, arm64: true), "arm64_golden_gate")
+        XCTAssertEqual(HomebrewBottleTag.tag(macOSMajorVersion: 27, arm64: false), "golden_gate")
+        XCTAssertNil(HomebrewBottleTag.tag(macOSMajorVersion: 28, arm64: true))
+    }
+
+    #if canImport(Darwin)
+    /// The production provider must name a tag on every host the agent
+    /// supports, or every mirrored formula operation would be unavailable.
+    func testProductionBottleTagCoversTheSupportedRuntime() throws {
+        XCTAssertNoThrow(try MacOSHostSupport.validate(effectiveUserID: 501, architecture: "arm64", operatingSystemMajor: 27))
+        XCTAssertThrowsError(try MacOSHostSupport.validate(effectiveUserID: 501, architecture: "arm64", operatingSystemMajor: 26))
+        XCTAssertNotNil(HomebrewBottleTag.tag(macOSMajorVersion: 27, arm64: true))
+        XCTAssertNotNil(HomebrewBottleTag.current())
+    }
+    #endif
+
+    func testLocalGuardRefusesFormulaInstallsOnlyWhileAMirrorIsRetained() async throws {
+        let empty = MemoryMirrorStore()
+        let unguarded = HomebrewMirrorLocalGuard(store: empty)
+        let emptyInstall = await unguarded.localOperationPermitted(operation: .install, target: Self.target)
+        let emptyAdmit = await unguarded.admit(Self.request)
+        XCTAssertTrue(emptyInstall)
+        XCTAssertEqual(emptyAdmit, .noMirror)
+
+        let retained = MemoryMirrorStore()
+        try retained.save(HomebrewMirrorAssignmentRecord(highestRevisions: [Self.instanceID: 42], assignment: try Self.assignment()))
+        let guarded = HomebrewMirrorLocalGuard(store: retained)
+        let install = await guarded.localOperationPermitted(operation: .install, target: Self.target)
+        let upgrade = await guarded.localOperationPermitted(operation: .upgrade, target: Self.target)
+        let uninstall = await guarded.localOperationPermitted(operation: .uninstall, target: Self.target)
+        let cask = await guarded.localOperationPermitted(
+            operation: .install, target: HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/firefox")
+        )
+        let remote = await guarded.admit(Self.request)
+        XCTAssertFalse(install)
+        XCTAssertFalse(upgrade)
+        XCTAssertTrue(uninstall)
+        XCTAssertTrue(cask)
+        XCTAssertEqual(remote, .unavailable)
+
+        let unreadable = MemoryMirrorStore()
+        unreadable.loadFails = true
+        let failed = await HomebrewMirrorLocalGuard(store: unreadable).localOperationPermitted(operation: .install, target: Self.target)
+        XCTAssertFalse(failed)
     }
 }
 

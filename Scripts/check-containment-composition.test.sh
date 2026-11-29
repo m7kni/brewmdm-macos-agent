@@ -17,4 +17,13 @@ fi
 test ! -s "$temporary_root/stdout"
 test "$(cat "$temporary_root/stderr")" = 'containment composition policy failed'
 
+awk '!dropped && /mirrorAdmission: mirrorGuard/ { dropped = 1; next } { print }' \
+    "$source_file" > "$temporary_root/unguarded.swift"
+if "$checker" "$temporary_root/unguarded.swift" > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
+    echo 'composition policy accepted a runner without the mirror guard' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/stdout"
+test "$(cat "$temporary_root/stderr")" = 'containment composition policy failed'
+
 echo 'containment composition policy tests passed'

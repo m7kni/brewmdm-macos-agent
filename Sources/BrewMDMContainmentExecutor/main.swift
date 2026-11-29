@@ -109,6 +109,10 @@ enum BrewMDMContainmentExecutorMain {
                 executionID: report.executionId
             )
         }
+        // Scheduled and local runs have no operation the control plane could
+        // admit, so a selected customer mirror refuses their formula installs
+        // and upgrades (macos-agent #284). The guard reads stored state only.
+        let mirrorGuard = HomebrewMirrorLocalGuard(store: DarwinHomebrewMirrorAssignmentStore())
         let commandArguments = Array(CommandLine.arguments.dropFirst())
         if commandArguments.isEmpty {
             let result = try await HomebrewContainmentScheduledInvocationRunner(
@@ -117,7 +121,8 @@ enum BrewMDMContainmentExecutorMain {
                 stateCollector: stateCollector,
                 executor: MacOSHomebrewFixedOperationExecutor(),
                 reportSink: reportSink,
-                reportLatch: DarwinHomebrewContainmentReportLatch()
+                reportLatch: DarwinHomebrewContainmentReportLatch(),
+                mirrorAdmission: mirrorGuard
             ).run()
             let presentation = HomebrewContainmentScheduledPresentation(result: result)
             logger.record(BrewMDMEndpointLogRecord(
@@ -139,7 +144,8 @@ enum BrewMDMContainmentExecutorMain {
             stateCollector: stateCollector,
             executor: MacOSHomebrewFixedOperationExecutor(),
             reportSink: reportSink,
-            reportLatch: DarwinHomebrewContainmentReportLatch()
+            reportLatch: DarwinHomebrewContainmentReportLatch(),
+            mirrorAdmission: mirrorGuard
         ).run(commandArguments: commandArguments, executionID: UUID())
         // Recording is deliberately after the containment execution and is
         // best-effort. Its failure cannot alter the brew mutation result.

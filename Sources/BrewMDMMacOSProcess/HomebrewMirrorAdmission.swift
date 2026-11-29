@@ -50,8 +50,10 @@ package struct HomebrewMirrorEndpointIdentity: Equatable, Sendable {
 /// The durable mirror assignment state. Event bodies are kept so a retry
 /// resends byte-identical bodies with the same event UUIDs.
 package struct HomebrewMirrorAssignmentRecord: Codable, Equatable, Sendable {
-    /// The highest assignment revision ever accepted; never lowered.
-    package var highestRevision: UInt64
+    /// The highest assignment revision ever accepted, per control-plane
+    /// instance; never lowered. A device enrolled into another instance starts
+    /// a new watermark rather than inheriting the old one.
+    package var highestRevisions: [String: UInt64]
     /// The exact bytes of the retained, selected assignment, or nil.
     package var assignment: Data?
     package var receiptBody: Data?
@@ -63,7 +65,7 @@ package struct HomebrewMirrorAssignmentRecord: Codable, Equatable, Sendable {
     package var clearedDelivered: Bool
 
     package init(
-        highestRevision: UInt64 = 0,
+        highestRevisions: [String: UInt64] = [:],
         assignment: Data? = nil,
         receiptBody: Data? = nil,
         receiptDelivered: Bool = false,
@@ -72,7 +74,7 @@ package struct HomebrewMirrorAssignmentRecord: Codable, Equatable, Sendable {
         clearedBody: Data? = nil,
         clearedDelivered: Bool = false
     ) {
-        self.highestRevision = highestRevision
+        self.highestRevisions = highestRevisions
         self.assignment = assignment
         self.receiptBody = receiptBody
         self.receiptDelivered = receiptDelivered
@@ -143,12 +145,13 @@ package struct NoHomebrewMirrorAdmission: HomebrewMirrorAdmitting {
     ) async -> Bool { true }
 }
 
-/// Homebrew's bottle tag for this Mac, from a closed table. An unknown macOS
-/// release has no tag, which makes mirror admission unavailable rather than
-/// guessing an object.
+/// Homebrew's bottle tag for this Mac, from a closed table of Homebrew's
+/// macOS release symbols (`MacOSVersion::RELEASES`, macOS 27 is
+/// `golden_gate`). An unknown macOS release has no tag, which makes mirror
+/// admission unavailable rather than guessing an object.
 package enum HomebrewBottleTag {
     private static let releaseNames: [Int: String] = [
-        13: "ventura", 14: "sonoma", 15: "sequoia", 26: "tahoe",
+        13: "ventura", 14: "sonoma", 15: "sequoia", 26: "tahoe", 27: "golden_gate",
     ]
 
     package static func tag(macOSMajorVersion: Int, arm64: Bool) -> String? {
@@ -163,6 +166,49 @@ package enum HomebrewBottleTag {
         let arm64 = false
         #endif
         return tag(macOSMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion, arm64: arm64)
+    }
+}
+
+/// The durable-state mirror guard for scheduled and local runs. Those runs
+/// have no operation tuple the control plane could admit, so while a mirror
+/// assignment is selected they refuse formula installs and upgrades instead
+/// of letting Homebrew fetch upstream. It reads the daemon's stored state
+/// only and makes no network call.
+package struct HomebrewMirrorLocalGuard: HomebrewMirrorAdmitting {
+    private let store: any HomebrewMirrorAssignmentPersisting
+
+    package init(store: any HomebrewMirrorAssignmentPersisting) {
+        self.store = store
+    }
+
+    package func admit(_ request: HomebrewMirrorAdmissionRequest) async -> HomebrewMirrorAdmissionDecision {
+        // A remote operation never reaches this guard; refuse rather than
+        // launch without admission if one ever does.
+        Self.permitted(store: store, operation: request.operation, target: request.target)
+            ? .noMirror : .unavailable
+    }
+
+    package func localOperationPermitted(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) async -> Bool {
+        Self.permitted(store: store, operation: operation, target: target)
+    }
+
+    /// True unless a formula install or upgrade would run while a mirror
+    /// assignment is retained. Unreadable state fails closed; no stored state
+    /// means no mirror.
+    static func permitted(
+        store: any HomebrewMirrorAssignmentPersisting,
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1
+    ) -> Bool {
+        guard target.kind == .formula, operation == .install || operation == .upgrade else { return true }
+        do {
+            return try store.load()?.assignment == nil
+        } catch {
+            return false
+        }
     }
 }
 
@@ -275,13 +321,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         operation: HomebrewPolicyOperationV1,
         target: HomebrewPackageReferenceV1
     ) async -> Bool {
-        guard target.kind == .formula, operation == .install || operation == .upgrade else { return true }
-        do {
-            // Unreadable state fails closed; no stored state means no mirror.
-            return try store.load()?.assignment == nil
-        } catch {
-            return false
-        }
+        HomebrewMirrorLocalGuard.permitted(store: store, operation: operation, target: target)
     }
 
     // MARK: Assignment convergence
@@ -294,8 +334,10 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         switch fetched {
         case nil:
             // No answer: keep the last durable state. A selected assignment
-            // still requires admission, so this never falls back upstream.
-            break
+            // still requires admission. With none stored the device cannot
+            // know whether a mirror applies, and only an explicit 204 means
+            // "no mirror", so it fails closed rather than fetching upstream.
+            guard record.assignment != nil else { return .unavailable }
         case .some(.none):
             if record.assignment != nil {
                 do { record = try clear(record, endpoint) } catch { return .unavailable }
@@ -327,11 +369,12 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     ) throws -> HomebrewMirrorAssignmentRecord {
         let assignment = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(raw)
         guard assignment.instanceId == endpoint.instanceID else { throw ConvergenceError.refused }
-        if assignment.assignmentRevision == record.highestRevision {
+        let watermark = record.highestRevisions[endpoint.instanceID] ?? 0
+        if assignment.assignmentRevision == watermark {
             guard let current = record.assignment, current == raw else { throw ConvergenceError.refused }
             return record
         }
-        guard assignment.assignmentRevision > record.highestRevision else { throw ConvergenceError.refused }
+        guard assignment.assignmentRevision > watermark else { throw ConvergenceError.refused }
         let digest = HomebrewMirrorAssignmentProtocolV1.assignmentDigest(raw)
         let timestamp = Self.timestamp(now())
         let receipt = HomebrewMirrorAssignmentReceiptV1(
@@ -362,7 +405,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
             transitionedAt: timestamp
         )
         var next = record
-        next.highestRevision = assignment.assignmentRevision
+        next.highestRevisions[endpoint.instanceID] = assignment.assignmentRevision
         next.assignment = raw
         next.receiptBody = try HomebrewMirrorAssignmentProtocolV1.encodeReceipt(receipt)
         next.receiptDelivered = false
