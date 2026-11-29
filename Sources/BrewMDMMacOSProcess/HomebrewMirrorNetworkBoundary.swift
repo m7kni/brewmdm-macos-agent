@@ -188,8 +188,8 @@ package struct HomebrewMirrorNetworkBoundary: Equatable, Sendable {
     /// or a permitted credential, and an install or upgrade carries no
     /// attestation demand. The runner checks the merged environment rather
     /// than each source, so it covers all the agent passes to the child. It
-    /// cannot see the brew.env files bin/brew loads afterwards
-    /// (/etc/homebrew and the prefix), which override the environment.
+    /// cannot see the brew.env files bin/brew loads afterwards, which override
+    /// the environment: `HomebrewMirrorBrewEnvironment` reads those.
     package static func confines(
         childEnvironment environment: [String: String],
         protectedNames: Set<String>,

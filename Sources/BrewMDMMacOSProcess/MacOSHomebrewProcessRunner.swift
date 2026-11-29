@@ -393,6 +393,25 @@ enum HomebrewProcessEnvironment {
     }
 }
 
+/// The brew.env check against the service-account home, the baseline the
+/// read-only runs use. Package runs are checked again in the runner against
+/// their own isolated execution home, which is where their user file lives.
+package struct DarwinHomebrewBrewEnvironmentFileChecker: HomebrewBrewEnvironmentFileChecking {
+    package init() {}
+
+    package func refusal(managedEnvironment: [String: String]) -> HomebrewMirrorBrewEnvironment.Refusal? {
+        guard let context = try? CurrentMacOSHost.context() else { return .unreadable }
+        let baseline = HomebrewProcessEnvironment.make(
+            accountName: context.accountName,
+            homeDirectory: context.homeDirectory,
+            temporaryDirectory: context.temporaryDirectory
+        )
+        return HomebrewMirrorBrewEnvironment.refusal(
+            childEnvironment: managedEnvironment.merging(baseline) { _, protected in protected }
+        )
+    }
+}
+
 // A tap never inherits the service account's Home. Both descriptors remain
 // open through spawn so a pathname swap cannot turn this into ambient config.
 package final class TapExecutionHome: @unchecked Sendable {
@@ -975,6 +994,9 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     /// The directory holding mirror boundary scopes; nil means
     /// `homebrew-mirror` under the service-account home.
     private let mirrorBoundaryRoot: String?
+    /// The brew.env files Homebrew loads before the user's own, which a
+    /// mirror boundary checks before every brew run.
+    private let brewEnvironmentSystemPaths: [String]
 
     public init() {
         executor = POSIXHomebrewProcessExecutor()
@@ -986,6 +1008,9 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         // assignment is retained.
         networkBoundary = StoredHomebrewNetworkBoundary(store: DarwinHomebrewMirrorAssignmentStore())
         mirrorBoundaryRoot = nil
+        brewEnvironmentSystemPaths = [
+            HomebrewMirrorBrewEnvironment.systemFilePath, HomebrewMirrorBrewEnvironment.prefixFilePath,
+        ]
     }
 
     init(
@@ -998,7 +1023,10 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
             try HomebrewPackageExecutionHome()
         },
         networkBoundary: any HomebrewNetworkBoundaryResolving = NoHomebrewMirrorNetworkBoundary(),
-        mirrorBoundaryRoot: String? = nil
+        mirrorBoundaryRoot: String? = nil,
+        brewEnvironmentSystemPaths: [String] = [
+            HomebrewMirrorBrewEnvironment.systemFilePath, HomebrewMirrorBrewEnvironment.prefixFilePath,
+        ]
     ) {
         self.executor = executor
         self.tapRepositoryConfiguration = tapRepositoryConfiguration
@@ -1006,6 +1034,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         self.makePackageExecutionHome = makePackageExecutionHome
         self.networkBoundary = networkBoundary
         self.mirrorBoundaryRoot = mirrorBoundaryRoot
+        self.brewEnvironmentSystemPaths = brewEnvironmentSystemPaths
     }
 
     /// The boundary for one brew child and the overlay that establishes it.
@@ -1033,6 +1062,11 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
             guard HomebrewMirrorNetworkBoundary.confines(
                 childEnvironment: childEnvironment, protectedNames: protectedNames, operation: operation
             ) else { throw MacOSHomebrewProcessError.launchFailed }
+            // bin/brew loads brew.env files after the environment, so a HOMEBREW_
+            // line in one would replace the boundary: read them before launch.
+            guard HomebrewMirrorBrewEnvironment.refusal(
+                childEnvironment: childEnvironment, systemPaths: brewEnvironmentSystemPaths
+            ) == nil else { throw MacOSHomebrewProcessError.launchFailed }
             let root = mirrorBoundaryRoot
                 ?? serviceHomeDirectory + "/" + HomebrewMirrorBoundaryDirectory.defaultName
             return (boundary, try HomebrewMirrorBoundaryDirectory(rootPath: root).establish(mirror))

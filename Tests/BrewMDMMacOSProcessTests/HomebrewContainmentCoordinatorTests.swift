@@ -2381,6 +2381,41 @@ struct HomebrewContainmentCoordinatorTests {
         }
     }
 
+    @Test("under a mirror, a brew.env that would replace the boundary refuses a remote install before any brew run")
+    func mirrorBoundaryRefusesABrewEnvironmentThatLeavesTheBoundary() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter()
+        let stateCollector = StateCollector(states: [before, before, before, before])
+        let admission = RecordingMirrorAdmission(
+            decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+            networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+        )
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: stateCollector,
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: admission,
+            managedConfiguration: NoHomebrewManagedConfiguration(),
+            brewEnvironmentFiles: FixedBrewEnvironmentFiles(result: .unpermittedLine)
+        )
+
+        _ = try await coordinator.executeRemote(
+            remoteOperation(id: "10000000-0000-4000-8000-000000000296", target: target, policy: policy),
+            committer: committer
+        )
+
+        #expect(await committer.prelaunchFailures == [.mirrorAdmissionRefused])
+        #expect(await committer.startCount == 0)
+        #expect(await stateCollector.collectionCount == 0)
+        #expect(await admission.requests.isEmpty)
+        #expect(await executor.environments.isEmpty)
+    }
+
     @Test("under a mirror, a secret binding that names another Homebrew setting is denied and nothing launches")
     func mirrorBoundaryDeniesAWideningSecretBinding() async throws {
         let target = reference(.formula, "homebrew/core/wget")
@@ -4241,6 +4276,11 @@ private final class LockedFlag: @unchecked Sendable {
 private struct FixedManagedConfiguration: HomebrewManagedConfigurationReading {
     let environment: [String: String]
     func managedEnvironment() throws -> [String: String] { environment }
+}
+
+private struct FixedBrewEnvironmentFiles: HomebrewBrewEnvironmentFileChecking {
+    let result: HomebrewMirrorBrewEnvironment.Refusal?
+    func refusal(managedEnvironment _: [String: String]) -> HomebrewMirrorBrewEnvironment.Refusal? { result }
 }
 
 private struct FixedEndpointSecrets: HomebrewEndpointSecretProviding {
