@@ -110,6 +110,7 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm/.enrollment-response-trust.v1.lock	file	store	home
 /private/var/db/brewmdm/package-homes	directory	store	home
 /private/var/db/brewmdm/tap-homes	directory	store	home
+/private/var/db/brewmdm/homebrew-mirror	directory	store	home
 /private/etc/brewmdm/enrollment.v1.json	file	external	never
 /private/var/db/brewmdm-bootstrap	directory	external	never
 /private/var/db/ConfigurationProfiles/Settings/.profilesAreInstalled	file	external	never
