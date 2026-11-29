@@ -352,7 +352,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
     func reportEffectiveBrewConfiguration(_ document: BrewConfigurationV1) async throws {
         try await postBrewConfiguration(
             path: "/agent/v1/brew-configuration/effective",
-            body: try BrewConfigurationProtocolV1.encode(document)
+            body: try HomebrewConfigurationCodec.encode(document)
         )
     }
 

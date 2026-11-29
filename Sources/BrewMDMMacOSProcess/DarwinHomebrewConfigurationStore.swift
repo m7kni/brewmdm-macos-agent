@@ -23,14 +23,14 @@ public final class DarwinHomebrewConfigurationStore: @unchecked Sendable {
     public func apply(_ document: Data) throws {
         let configuration: BrewConfigurationV1
         do {
-            configuration = try BrewConfigurationProtocolV1.decode(document)
-            _ = try BrewConfigurationProtocolV1.encode(configuration)
+            configuration = try HomebrewConfigurationCodec.decode(document)
+            _ = try HomebrewConfigurationCodec.encode(configuration)
         } catch {
             throw HomebrewConfigurationStoreError.rejected
         }
         let canonical: Data
         do {
-            canonical = try BrewConfigurationProtocolV1.encode(configuration)
+            canonical = try HomebrewConfigurationCodec.encode(configuration)
         } catch {
             throw HomebrewConfigurationStoreError.rejected
         }
@@ -43,8 +43,8 @@ public final class DarwinHomebrewConfigurationStore: @unchecked Sendable {
     /// Corrupt or absent persisted input is deliberately the default.
     public func effective() throws -> BrewConfigurationV1? {
         guard let bytes = try readBytes() else { return nil }
-        guard let configuration = try? BrewConfigurationProtocolV1.decode(bytes),
-              (try? BrewConfigurationProtocolV1.encode(configuration)) != nil
+        guard let configuration = try? HomebrewConfigurationCodec.decode(bytes),
+              (try? HomebrewConfigurationCodec.encode(configuration)) != nil
         else { return nil }
         return configuration
     }
@@ -53,7 +53,7 @@ public final class DarwinHomebrewConfigurationStore: @unchecked Sendable {
     /// environment. No persisted configuration means the supplied baseline.
     public func environment(over baseline: [String: String]) throws -> [String: String] {
         guard let configuration = try effective() else { return baseline }
-        let bytes = try BrewConfigurationProtocolV1.encode(configuration)
+        let bytes = try HomebrewConfigurationCodec.encode(configuration)
         return try HomebrewConfigurationEnvironment.applying(bytes, to: baseline)
     }
 

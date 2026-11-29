@@ -6,6 +6,8 @@ import Foundation
 /// together so an invalid bundle can never produce a partially updated
 /// environment.
 public enum HomebrewConfigurationEnvironment {
+    static let verifyAttestationsName = "HOMEBREW_VERIFY_ATTESTATIONS"
+
     public enum Error: Swift.Error, Equatable, Sendable {
         case rejected
     }
@@ -19,10 +21,10 @@ public enum HomebrewConfigurationEnvironment {
     ) throws -> [String: String] {
         let configuration: BrewConfigurationV1
         do {
-            configuration = try BrewConfigurationProtocolV1.decode(document)
+            configuration = try HomebrewConfigurationCodec.decode(document)
             // Encode once more so this boundary cannot accidentally start
             // accepting a decoded value outside the compiled vocabulary.
-            _ = try BrewConfigurationProtocolV1.encode(configuration)
+            _ = try HomebrewConfigurationCodec.encode(configuration)
         } catch {
             throw Error.rejected
         }
@@ -32,6 +34,17 @@ public enum HomebrewConfigurationEnvironment {
         // only explicit settings replace a baseline value.
         var successor = environment
         for setting in configuration.settings {
+            if setting.name == verifyAttestationsName {
+                // Presence enables the upstream boolean, so `0` or `false`
+                // would opt in. An explicit false requests no managed opt-in:
+                // the variable is absent from the child environment.
+                if case .bool(true) = setting.value {
+                    successor[setting.name] = "1"
+                } else {
+                    successor[setting.name] = nil
+                }
+                continue
+            }
             switch setting.value {
             case .bool(let value):
                 successor[setting.name] = value ? "1" : "0"
