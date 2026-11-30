@@ -2190,7 +2190,8 @@ struct HomebrewContainmentCoordinatorTests {
             executor: executor,
             reportSink: ReportSink(),
             mirrorAdmission: admission,
-            managedConfiguration: NoHomebrewManagedConfiguration()
+            managedConfiguration: NoHomebrewManagedConfiguration(),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
         )
 
         let result = try await coordinator.executeRemote(
@@ -2228,7 +2229,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: stateCollector,
             executor: executor,
             reportSink: ReportSink(),
-            mirrorAdmission: admission
+            mirrorAdmission: admission,
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
         )
 
         _ = try await coordinator.executeRemote(
@@ -2263,7 +2265,8 @@ struct HomebrewContainmentCoordinatorTests {
             mirrorAdmission: RecordingMirrorAdmission(
                 decision: .noMirror,
                 networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
-            )
+            ),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
         )
 
         _ = try await coordinator.executeRemote(
@@ -2296,7 +2299,8 @@ struct HomebrewContainmentCoordinatorTests {
                     decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
                     networkBoundary: boundary
                 ),
-                managedConfiguration: NoHomebrewManagedConfiguration()
+                managedConfiguration: NoHomebrewManagedConfiguration(),
+                brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
             _ = try await coordinator.executeRemote(
@@ -2324,7 +2328,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, before]),
             executor: executor,
             reportSink: ReportSink(),
-            mirrorAdmission: admission
+            mirrorAdmission: admission,
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
         )
 
         let result = try await coordinator.execute(
@@ -2365,7 +2370,8 @@ struct HomebrewContainmentCoordinatorTests {
                 executor: executor,
                 reportSink: ReportSink(),
                 mirrorAdmission: admission,
-                managedConfiguration: FixedManagedConfiguration(environment: configuration)
+                managedConfiguration: FixedManagedConfiguration(environment: configuration),
+                brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
             _ = try await coordinator.executeRemote(
@@ -2401,7 +2407,7 @@ struct HomebrewContainmentCoordinatorTests {
             reportSink: ReportSink(),
             mirrorAdmission: admission,
             managedConfiguration: NoHomebrewManagedConfiguration(),
-            brewEnvironmentFiles: FixedBrewEnvironmentFiles(result: .unpermittedLine)
+            brewEnvironmentFiles: FixedBrewEnvironmentFiles(result: .init(file: .prefix, reason: .unpermittedLine))
         )
 
         _ = try await coordinator.executeRemote(
@@ -2436,7 +2442,8 @@ struct HomebrewContainmentCoordinatorTests {
                     decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
                     networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
                 ),
-                managedConfiguration: NoHomebrewManagedConfiguration()
+                managedConfiguration: NoHomebrewManagedConfiguration(),
+                brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
             let result = try await coordinator.executeRemote(
@@ -2476,7 +2483,8 @@ struct HomebrewContainmentCoordinatorTests {
                 stateCollector: StateCollector(states: [before, before, before, before]),
                 executor: executor,
                 reportSink: ReportSink(),
-                mirrorAdmission: RecordingMirrorAdmission(decision: decision)
+                mirrorAdmission: RecordingMirrorAdmission(decision: decision),
+                brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
             _ = try await coordinator.executeRemote(
@@ -2514,7 +2522,8 @@ struct HomebrewContainmentCoordinatorTests {
             stateCollector: StateCollector(states: [before, before, before, before]),
             executor: executor,
             reportSink: ReportSink(),
-            mirrorAdmission: HomebrewMirrorLocalGuard(store: store)
+            mirrorAdmission: HomebrewMirrorLocalGuard(store: store),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
         )
 
         let result = try await coordinator.execute(

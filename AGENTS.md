@@ -160,7 +160,10 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
   against closed allowlists; add a name to them only with Homebrew source evidence. bin/brew also loads
   brew.env files after the environment (`/etc/homebrew`, the prefix, the user config home) whose
   `HOMEBREW_` lines override it, so `HomebrewMirrorBrewEnvironment` reads them before every run and
-  refuses on any line that is not `NAME=value` with a permitted name the agent does not set.
+  refuses on any line that is not `NAME=value` with a permitted name the agent does not set, or the
+  agent's own value for a setting or baseline name. The prefix is bin/brew's choice, not the agent's: a
+  `/usr/local/bin/brew` link into the `/opt/homebrew` repository switches it to `/usr/local`, so that
+  refuses too.
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
 - Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in

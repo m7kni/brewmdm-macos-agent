@@ -96,15 +96,17 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let raw = try MirrorBoundaryFixture.assignment()
         let store = MirrorBoundaryMemoryStore(assignment: raw)
         let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
-        for (index, text) in [
+        let (system, prefix) = (root.locations.systemFile, root.locations.prefixFile)
+        for (path, text) in [
             // Homebrew would load this curl configuration after the boundary's.
-            (0, "HOMEBREW_CURLRC=/dev/null\n"),
-            (1, "HOMEBREW_NO_AUTO_UPDATE=\n"),
-            (0, "HOMEBREW_NO_INSTALL_FROM_API=1\n"),
+            (system, "HOMEBREW_CURLRC=/dev/null\n"),
+            (prefix, "HOMEBREW_NO_AUTO_UPDATE=\n"),
+            (system, "HOMEBREW_NO_INSTALL_FROM_API=1\n"),
         ] {
-            try root.writeBrewEnvironment(text, index: index)
+            try root.write(text, to: path)
             let executor = BoundaryRecordingExecutor()
-            let runner = root.runner(executor: executor, store: store)
+            let refusals = RecordingBrewEnvironmentRefusals()
+            let runner = root.runner(executor: executor, store: store, refusals: refusals)
             await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.run(.inventory) }
             await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.collectGreedyOutdated() }
             await #expect(throws: (any Error).self) {
@@ -117,7 +119,39 @@ struct HomebrewMirrorBoundaryRunnerTests {
             )
             #expect(!launched.succeeded)
             #expect(await executor.arguments.isEmpty)
+            // Every refused run is reported, by file and reason only.
+            #expect(refusals.refusals.count == 4)
+            #expect(refusals.refusals.allSatisfy {
+                $0 == .init(file: path == system ? .system : .prefix, reason: .unpermittedLine)
+            })
+            try FileManager.default.removeItem(atPath: path)
         }
+    }
+
+    @Test("a /usr/local/bin/brew link into the agent's Homebrew spawns no brew child")
+    func usrLocalPrefixSwitchRefusesEveryRun() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let raw = try MirrorBoundaryFixture.assignment()
+        let store = MirrorBoundaryMemoryStore(assignment: raw)
+        let executor = BoundaryRecordingExecutor()
+        let refusals = RecordingBrewEnvironmentRefusals()
+        let runner = root.runner(executor: executor, store: store, refusals: refusals)
+        try root.write("#!/bin/bash\n", to: root.locations.prefix + "/bin/brew")
+        _ = try await runner.run(.inventory)
+        #expect(await executor.arguments.count == 1)
+
+        // bin/brew would load usr-local/etc/homebrew/brew.env from here on.
+        let link = root.locations.usrLocalBrew
+        try FileManager.default.createDirectory(
+            atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: link, withDestinationPath: root.locations.prefix + "/bin/brew"
+        )
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.run(.inventory) }
+        #expect(await executor.arguments.count == 1)
+        #expect(refusals.refusals == [.init(file: .usrLocalBrew, reason: .prefixSwitch)])
     }
 
     @Test("a harmless brew.env runs, and without a mirror the files are not read")
@@ -125,12 +159,15 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let root = try BoundaryRoot()
         defer { root.remove() }
         let raw = try MirrorBoundaryFixture.assignment()
-        try root.writeBrewEnvironment("# managed elsewhere\nHOMEBREW_AUTO_UPDATE_SECS=300\n", index: 0)
+        // The last line repeats the baseline's own value.
+        try root.write(
+            "# managed elsewhere\nHOMEBREW_AUTO_UPDATE_SECS=300\nHOMEBREW_NO_ASK=1\n", to: root.locations.systemFile
+        )
         let allowed = BoundaryRecordingExecutor()
         _ = try await root.runner(executor: allowed, store: MirrorBoundaryMemoryStore(assignment: raw)).run(.inventory)
         #expect(await allowed.arguments.count == 1)
 
-        try root.writeBrewEnvironment("HOMEBREW_CURLRC=/dev/null\n", index: 1)
+        try root.write("HOMEBREW_CURLRC=/dev/null\n", to: root.locations.prefixFile)
         let publicRun = BoundaryRecordingExecutor()
         _ = try await root.runner(executor: publicRun, store: MirrorBoundaryMemoryStore()).run(.inventory)
         #expect(await publicRun.arguments.count == 1)
@@ -239,16 +276,30 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let raw = try MirrorBoundaryFixture.assignment()
         let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
         let spawner = EnvironmentRecordingSpawner()
-        let executor = MacOSHomebrewReadOnlyCommandExecutor(runner: root.runner(
-            executor: POSIXHomebrewProcessExecutor(spawner: spawner),
-            store: MirrorBoundaryMemoryStore(assignment: raw)
-        ))
+        let refusals = RecordingBrewEnvironmentRefusals()
+        let executor = MacOSHomebrewReadOnlyCommandExecutor(
+            runner: root.runner(
+                executor: POSIXHomebrewProcessExecutor(spawner: spawner),
+                store: MirrorBoundaryMemoryStore(assignment: raw),
+                refusals: refusals
+            ),
+            homeDirectory: root.home
+        )
         let command = try HomebrewReadOnlyCommand(offer: unverifiedCommandOffer(subcommand: "config", target: nil))
 
+        // The user file bin/brew loads for a read-only run is under its home.
+        try root.write("HOMEBREW_CURLRC=/dev/null\n", to: root.userFile)
+        let refused = await executor.executeCapturing(command)
+        #expect(refused.exitStatus == nil)
+        #expect(spawner.environments.isEmpty)
+        #expect(refusals.refusals == [.init(file: .userHome, reason: .unpermittedLine)])
+
+        try root.write("HOMEBREW_NO_ANALYTICS=1\n", to: root.userFile)
         let execution = await executor.executeCapturing(command)
 
         #expect(execution.exitStatus == 0)
         let environment = try #require(spawner.environments.first)
+        #expect(environment["HOME"] == root.home)
         #expect(environment["HOMEBREW_API_DOMAIN"] == boundary.apiBaseURL)
         #expect(environment["HOMEBREW_CURLRC"] == root.path + "/" + boundary.scope + "/curlrc")
     }
@@ -290,24 +341,35 @@ private struct BoundaryRoot {
 
     func runner(
         executor: any HomebrewProcessExecuting,
-        store: any HomebrewMirrorAssignmentPersisting
+        store: any HomebrewMirrorAssignmentPersisting,
+        refusals: RecordingBrewEnvironmentRefusals = RecordingBrewEnvironmentRefusals()
     ) -> MacOSHomebrewProcessRunner {
-        // The host's own brew.env files are not part of these tests.
+        // The host's own Homebrew and brew.env files are not part of these tests.
         MacOSHomebrewProcessRunner(
             executor: executor,
             makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) },
             networkBoundary: StoredHomebrewNetworkBoundary(store: store),
             mirrorBoundaryRoot: path,
-            brewEnvironmentSystemPaths: brewEnvironmentSystemPaths
+            brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(locations: locations, reporter: refusals)
         )
     }
 
-    /// Where the system and prefix brew.env files are for these tests.
-    var brewEnvironmentSystemPaths: [String] { [path + "-brewenv/etc.env", path + "-brewenv/prefix.env"] }
+    /// A synthetic Homebrew and the system brew.env file for these tests.
+    var locations: HomebrewMirrorBrewEnvironment.Locations {
+        .init(
+            systemFile: path + "-brewenv/etc.env", prefix: path + "-brewenv/prefix",
+            usrLocalBrew: path + "-brewenv/usr-local/bin/brew"
+        )
+    }
 
-    func writeBrewEnvironment(_ text: String, index: Int) throws {
-        try FileManager.default.createDirectory(atPath: path + "-brewenv", withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: URL(fileURLWithPath: brewEnvironmentSystemPaths[index]))
+    /// The read-only runs' home for these tests.
+    var home: String { path + "-brewenv/home" }
+    var userFile: String { home + "/.homebrew/brew.env" }
+
+    func write(_ text: String, to file: String) throws {
+        let url = URL(fileURLWithPath: file)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
     }
 
     func remove() {
