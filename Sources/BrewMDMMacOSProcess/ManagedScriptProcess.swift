@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import Foundation
+import os
 
 struct ManagedScriptLaunch: Sendable {
     let executablePath: String
@@ -51,15 +52,29 @@ enum ManagedScriptProcess {
             return unlaunched(.refused(.launchFailed))
         }
         var run = ManagedScriptProcessRun(spawned: spawned, outputBytes: limits.outputBytes)
-        let outcome = run.waitForEnd(deadline: deadline)
+        let end = run.waitForEnd(deadline: deadline)
         let duration = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-        run.endEverything()
+        let waitStatus = run.endEverything()
         return ManagedScriptExecution(
-            outcome: outcome,
+            outcome: outcome(of: end, waitStatus: waitStatus),
             standardOutput: run.standardOutput.finish(),
             standardError: run.standardError.finish(),
             durationMilliseconds: duration
         )
+    }
+
+    private static func outcome(of end: ManagedScriptProcessEnd, waitStatus: Int32?) -> ManagedScriptOutcome {
+        switch end {
+        case .timedOut: return .timedOut
+        case .cancelled: return .cancelled
+        case .outputUnavailable: return .outputUnavailable
+        case .exited:
+            guard let waitStatus else { return .outputUnavailable }
+            let signal = waitStatus & 0x7f
+            return signal == 0
+                ? .exited(status: (waitStatus >> 8) & 0xff)
+                : .signalled(signal: signal)
+        }
     }
 
     private static func unlaunched(_ outcome: ManagedScriptOutcome) -> ManagedScriptExecution {
@@ -90,13 +105,22 @@ enum ManagedScriptProcess {
         var processIdentifier: pid_t = 0
         let environment = launch.environment.map { "\($0.key)=\($0.value)" }.sorted()
         let spawnResult: Int32 = try HomebrewSpawnAttributes.withConfigured { attributes in
-            // A signal the daemon ignores would otherwise be ignored by the script.
+            // The child inherits the spawning thread's signal mask, and a worker
+            // thread blocks most signals, so without an empty mask SIGTERM would
+            // never reach the script. A signal the daemon ignores would be ignored
+            // by the script too.
             var defaults = sigset_t()
             sigemptyset(&defaults)
             for signal in [SIGHUP, SIGINT, SIGTERM, SIGPIPE, SIGCHLD] { sigaddset(&defaults, signal) }
-            let flags = Int16(POSIX_SPAWN_SETPGROUP) | Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
-                | Int16(POSIX_SPAWN_SETSIGDEF)
+            var unblocked = sigset_t()
+            sigemptyset(&unblocked)
+            // A new session, so a job the script moves to its own process group
+            // still belongs to it. This replaces the process-group flag: a session
+            // leader is already the leader of a group of its own.
+            let flags = Int16(POSIX_SPAWN_SETSID) | Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
+                | Int16(POSIX_SPAWN_SETSIGDEF) | Int16(POSIX_SPAWN_SETSIGMASK)
             guard posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
+                  posix_spawnattr_setsigmask(&attributes, &unblocked) == 0,
                   posix_spawnattr_setflags(&attributes, flags) == 0
             else { return EINVAL }
             return withCStrings([launch.executablePath] + launch.arguments) { arguments in
@@ -135,6 +159,15 @@ enum ManagedScriptProcess {
     }
 }
 
+private enum ManagedScriptProcessEnd {
+    case exited
+    case timedOut
+    case cancelled
+    case outputUnavailable
+}
+
+/// The script is reaped last, after everything it started has been ended. Until
+/// then its identifier, and the group and session named after it, stay its own.
 private struct ManagedScriptProcessRun {
     /// Enough reads to empty a full pipe once the script has exited, and no
     /// more, so a process it left writing cannot hold the run open.
@@ -143,7 +176,6 @@ private struct ManagedScriptProcessRun {
     private static let treeIntervalNanoseconds: UInt64 = 100_000_000
 
     private let leader: pid_t
-    private var leaderReaped = false
     private var standardOutputRead: Int32
     private var standardErrorRead: Int32
     private var readFailed = false
@@ -160,7 +192,7 @@ private struct ManagedScriptProcessRun {
         standardError = ManagedScriptOutputCapture(limit: outputBytes)
     }
 
-    mutating func waitForEnd(deadline: HomebrewProcessDeadline) -> ManagedScriptOutcome {
+    mutating func waitForEnd(deadline: HomebrewProcessDeadline) -> ManagedScriptProcessEnd {
         var nextObservation: UInt64 = 0
         while true {
             if Task.isCancelled { return .cancelled }
@@ -171,64 +203,56 @@ private struct ManagedScriptProcessRun {
                 tree.observe()
                 nextObservation = now + Self.treeIntervalNanoseconds
             }
-            if let status = reapLeader() {
+            if leaderHasExited {
                 drainBoth(reads: Self.finalReads)
-                if readFailed { return .outputUnavailable }
-                let signal = status & 0x7f
-                return signal == 0
-                    ? .exited(status: (status >> 8) & 0xff)
-                    : .signalled(signal: signal)
+                return readFailed ? .outputUnavailable : .exited
             }
             if deadline.hasExpired(nowNanoseconds: now) { return .timedOut }
             waitForOutput()
         }
     }
 
-    /// Ends the script, its process group and every descendant seen while it
-    /// ran, and closes the pipes. Safe whatever state the run ended in.
-    mutating func endEverything() {
-        if !leaderReaped { tree.observe() }
-        signalGroup(SIGTERM)
+    /// Ends the script and everything it left running, closes the pipes and
+    /// returns the script's wait status.
+    mutating func endEverything() -> Int32? {
         let graceDeadline = DispatchTime.now().uptimeNanoseconds
             + ManagedScriptProcess.terminationGraceNanoseconds
+        var signalled: Set<pid_t> = []
         while DispatchTime.now().uptimeNanoseconds < graceDeadline {
             discardOutput()
-            _ = reapLeader()
-            if leaderReaped, !groupExists { break }
+            if let alive = tree.observe() {
+                if alive.isEmpty { break }
+                // Each process is asked once, so a script's own SIGTERM handler
+                // runs once. One that starts during the grace is asked as well.
+                for process in alive where signalled.insert(process).inserted { _ = kill(process, SIGTERM) }
+            } else if signalled.insert(leader).inserted {
+                // The process table is unreadable: the group is all that is known.
+                _ = kill(-leader, SIGTERM)
+            }
             waitForOutput()
-        }
-        if !leaderReaped || groupExists { signalGroup(SIGKILL) }
-        if !leaderReaped {
-            var status: Int32 = 0
-            while waitpid(leader, &status, 0) < 0, errno == EINTR {}
-            leaderReaped = true
         }
         tree.killSurvivors()
         Self.close(&standardOutputRead)
         Self.close(&standardErrorRead)
+        return reapLeader()
     }
 
-    private var groupExists: Bool {
-        errno = 0
-        return kill(-leader, 0) == 0 || errno == EPERM
+    /// True once the script has exited. It is left unreaped.
+    private var leaderHasExited: Bool {
+        while true {
+            var information = siginfo_t()
+            let result = waitid(P_PID, id_t(leader), &information, WEXITED | WNOHANG | WNOWAIT)
+            if result == 0 { return information.si_pid == leader }
+            // Not this process's child any more: there is nothing left to wait for.
+            if errno != EINTR { return true }
+        }
     }
 
-    /// The leader is signalled by its own identifier too, because a script can
-    /// move itself to another process group. Once reaped it is never signalled.
-    private func signalGroup(_ signal: Int32) {
-        _ = kill(-leader, signal)
-        if !leaderReaped { _ = kill(leader, signal) }
-    }
-
-    private mutating func reapLeader() -> Int32? {
-        guard !leaderReaped else { return nil }
+    private func reapLeader() -> Int32? {
         var status: Int32 = 0
         while true {
-            let result = waitpid(leader, &status, WNOHANG)
-            if result == leader {
-                leaderReaped = true
-                return status
-            }
+            let result = waitpid(leader, &status, 0)
+            if result == leader { return status }
             if result < 0, errno == EINTR { continue }
             return nil
         }
@@ -290,10 +314,10 @@ private struct ManagedScriptProcessRun {
     }
 }
 
-/// The descendants of a script, found by parentage while it runs. A job the
-/// script moved to its own process group escapes a group signal; this still
-/// ends it. A process that was started and orphaned between two observations
-/// is outside it.
+/// The processes a script is responsible for: its session, its process group
+/// and every descendant seen while it ran. A process belongs to one of these
+/// unless the script made it leave the session, the group and its parent within
+/// one observation interval.
 struct ManagedScriptProcessTree {
     private struct Member: Hashable {
         let processIdentifier: pid_t
@@ -304,6 +328,9 @@ struct ManagedScriptProcessTree {
     private struct Entry {
         let member: Member
         let parent: pid_t
+        let group: pid_t
+        let session: pid_t
+        let isZombie: Bool
     }
 
     private let leader: pid_t
@@ -313,64 +340,87 @@ struct ManagedScriptProcessTree {
         self.leader = leader
     }
 
-    /// Call only while the leader is unreaped, so its identifier is still its own.
-    mutating func observe() {
-        extend(from: Self.processTable(), roots: [leader])
+    /// The live processes of the script, or nil when the process table could
+    /// not be read. Call only while the leader is unreaped, so its identifier
+    /// still names its own group and session.
+    @discardableResult
+    mutating func observe() -> [pid_t]? {
+        guard let table = Self.processTable() else { return nil }
+        extend(from: table)
+        return table.filter { !$0.isZombie && owns($0) }.map(\.member.processIdentifier)
+    }
+
+    /// Kills until nothing of the script is alive. An unreadable process table
+    /// never counts as nothing alive.
+    mutating func killSurvivors() {
+        for _ in 0..<20 {
+            _ = kill(-leader, SIGKILL)
+            _ = kill(leader, SIGKILL)
+            if let alive = observe() {
+                if alive.isEmpty { return }
+                for process in alive { _ = kill(process, SIGKILL) }
+            }
+            usleep(10_000)
+        }
+        Logger(subsystem: "app.brewmdm", category: "containment").error("managed-script-processes-remain")
     }
 
     /// Members are matched by start time as well as identifier, so a reused
-    /// identifier is never signalled.
-    mutating func killSurvivors() {
-        for _ in 0..<3 {
-            let table = Self.processTable()
-            extend(from: table, roots: [])
-            let alive = table.map(\.member).filter { members.contains($0) }
-            if alive.isEmpty { return }
-            for member in alive { _ = kill(member.processIdentifier, SIGKILL) }
-            usleep(10_000)
-        }
+    /// identifier is never taken for one.
+    private func owns(_ entry: Entry) -> Bool {
+        entry.member.processIdentifier == leader || entry.group == leader || entry.session == leader
+            || members.contains(entry.member)
     }
 
-    private mutating func extend(from table: [Entry], roots: Set<pid_t>) {
-        var parents = roots
-        for entry in table where members.contains(entry.member) {
-            parents.insert(entry.member.processIdentifier)
-        }
+    private mutating func extend(from table: [Entry]) {
+        var parents: Set<pid_t> = [leader]
+        for entry in table where owns(entry) { parents.insert(entry.member.processIdentifier) }
         var grew = true
         while grew {
             grew = false
             for entry in table where parents.contains(entry.parent) {
-                guard entry.member.processIdentifier != leader,
-                      members.insert(entry.member).inserted
-                else { continue }
+                guard members.insert(entry.member).inserted else { continue }
                 parents.insert(entry.member.processIdentifier)
                 grew = true
             }
         }
     }
 
-    /// Every process of this account. Descendants cannot change account,
-    /// because the account is not root.
-    private static func processTable() -> [Entry] {
-        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(bitPattern: geteuid())]
+    /// Every process whose real user is this account, or nil when the table
+    /// cannot be read. A set-user-identifier program keeps its real user, so it
+    /// is included unless it changes that as well, which needs root.
+    private static func processTable() -> [Entry]? {
+        for _ in 0..<5 {
+            if let table = readProcessTable() { return table }
+        }
+        return nil
+    }
+
+    private static func readProcessTable() -> [Entry]? {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_RUID, Int32(bitPattern: getuid())]
         let nameCount = u_int(name.count)
         var length = 0
-        guard sysctl(&name, nameCount, nil, &length, nil, 0) == 0, length > 0 else { return [] }
+        // This process is in the table, so an empty one is a failed read.
+        guard sysctl(&name, nameCount, nil, &length, nil, 0) == 0, length > 0 else { return nil }
         let stride = MemoryLayout<kinfo_proc>.stride
         // Room for processes that start between the two calls.
         let capacity = length / stride + 64
         var table = [kinfo_proc](repeating: kinfo_proc(), count: capacity)
         length = capacity * stride
-        guard sysctl(&name, nameCount, &table, &length, nil, 0) == 0 else { return [] }
+        guard sysctl(&name, nameCount, &table, &length, nil, 0) == 0, length >= stride else { return nil }
         return table.prefix(length / stride).map { process in
             let started = process.kp_proc.p_un.__p_starttime
+            let identifier = process.kp_proc.p_pid
             return Entry(
                 member: Member(
-                    processIdentifier: process.kp_proc.p_pid,
+                    processIdentifier: identifier,
                     startedSeconds: started.tv_sec,
                     startedMicroseconds: started.tv_usec
                 ),
-                parent: process.kp_eproc.e_ppid
+                parent: process.kp_eproc.e_ppid,
+                group: process.kp_eproc.e_pgid,
+                session: getsid(identifier),
+                isZombie: Int32(process.kp_proc.p_stat) == SZOMB
             )
         }
     }

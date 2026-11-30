@@ -1,8 +1,13 @@
 import Darwin
+import Dispatch
 import Foundation
 import Testing
 
 @testable import BrewMDMMacOSProcess
+
+/// A child that stops on SIGTERM ends inside this. Two seconds below the grace, so
+/// a child that never got the signal and was killed at the grace fails it.
+private let withinGraceNanoseconds = ManagedScriptProcess.terminationGraceNanoseconds - 2_000_000_000
 
 @Suite("managed script runner")
 struct ManagedScriptRunnerTests {
@@ -145,12 +150,82 @@ struct ManagedScriptRunnerTests {
         try FileManager.default.createDirectory(
             atPath: root.path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
-        try FileManager.default.createDirectory(atPath: root.path + "/stale/home", withIntermediateDirectories: true)
+        let stale = root.path + "/" + UUID().uuidString.lowercased()
+        try FileManager.default.createDirectory(atPath: stale + "/home", withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: URL(filePath: stale + "/script"))
+        let outside = root.parent + "/outside"
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: false)
+        try Data("x".utf8).write(to: URL(filePath: outside + "/file"))
 
-        let result = try await root.run(makeScript("touch \"$HOME/file\" \"$TMPDIR/file\""))
+        // A directory the account cannot read, and a link out of the workspace.
+        let result = try await root.run(makeScript("""
+        touch "$TMPDIR/file" && mkdir "$HOME/locked" && touch "$HOME/locked/file" && chmod 000 "$HOME/locked"
+        ln -s '\(outside)' "$HOME/link"
+        """))
 
         #expect(result.outcome == .exited(status: 0))
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: outside + "/file"))
+    }
+
+    @Test("the clean-up touches only run directories")
+    func cleanUpTouchesOnlyRunDirectories() async throws {
+        let root = try WorkspaceRoot()
+        try FileManager.default.createDirectory(
+            atPath: root.path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        let names = [
+            UUID().uuidString.lowercased(), UUID().uuidString.uppercased(), "kept", "kept-file",
+        ]
+        try Data("x".utf8).write(to: URL(filePath: root.path + "/" + names[0]))
+        try FileManager.default.createDirectory(atPath: root.path + "/" + names[1], withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(atPath: root.path + "/" + names[2], withIntermediateDirectories: false)
+        try Data("x".utf8).write(to: URL(filePath: root.path + "/" + names[3]))
+
+        let result = try await root.run(makeScript("exit 0"))
+
+        #expect(result.outcome == .exited(status: 0))
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: root.path)) == Set(names))
+    }
+
+    @Test("a script that stops on SIGTERM gets the signal and ends well inside the grace", .timeLimit(.minutes(1)))
+    func terminationSignalReachesScript() async throws {
+        let root = try WorkspaceRoot()
+        let ready = root.parent + "/ready"
+        let marker = root.parent + "/marker"
+        let bounds = try limits(timeoutSeconds: 45)
+        let body = """
+        trap "echo trapped >> '\(marker)'; exit 0" TERM
+        echo ready > '\(ready)'
+        while :; do sleep 0.1; done
+        """
+        let task = Task { try await root.run(makeScript(body), limits: bounds) }
+        try await waitForFile(ready)
+        let cancelled = DispatchTime.now().uptimeNanoseconds
+        task.cancel()
+
+        let result = try await task.value
+        #expect(result.outcome == .cancelled)
+        #expect(DispatchTime.now().uptimeNanoseconds - cancelled < withinGraceNanoseconds)
+        #expect(try String(contentsOfFile: marker, encoding: .utf8) == "trapped\n")
+    }
+
+    @Test("a job in its own group is ended when the script exits at once", .timeLimit(.minutes(1)))
+    func jobOfAnAlreadyExitedScriptIsEnded() async throws {
+        let root = try WorkspaceRoot()
+        let pids = root.parent + "/pids"
+        // The job is orphaned before a parentage observation can see it, and is
+        // outside the script's process group. Only the session still names it.
+        let body = """
+        set -m
+        /bin/sh -c "trap '' TERM; while :; do sleep 1; done" > /dev/null 2>&1 &
+        echo $! > '\(pids)'
+        """
+
+        let result = try await root.run(makeScript(body))
+
+        #expect(result.outcome == .exited(status: 0))
+        try await expectGone(pidsIn: pids, count: 1)
     }
 
     @Test("a timeout ends the script and every process it started", .timeLimit(.minutes(1)))
@@ -184,6 +259,7 @@ struct ManagedScriptRunnerTests {
         let root = try WorkspaceRoot()
         let pids = root.parent + "/pids"
 
+        let started = DispatchTime.now().uptimeNanoseconds
         let result = try await root.run(
             makeScript("sleep 300 &\necho $! > '\(pids)'\necho done"),
             limits: try limits(timeoutSeconds: 45)
@@ -191,6 +267,7 @@ struct ManagedScriptRunnerTests {
 
         #expect(result.outcome == .exited(status: 0))
         #expect(result.standardOutput.text == "done\n")
+        #expect(DispatchTime.now().uptimeNanoseconds - started < withinGraceNanoseconds)
         try await expectGone(pidsIn: pids, count: 1)
     }
 
@@ -203,37 +280,48 @@ struct ManagedScriptRunnerTests {
             try await root.run(makeScript("echo $$ > '\(pids)'; exec sleep 300"), limits: bounds)
         }
         try await waitForFile(pids)
+        let cancelled = DispatchTime.now().uptimeNanoseconds
         task.cancel()
 
         let result = try await task.value
         #expect(result.outcome == .cancelled)
+        #expect(DispatchTime.now().uptimeNanoseconds - cancelled < withinGraceNanoseconds)
         try await expectGone(pidsIn: pids, count: 1)
     }
 
-    @Test("no privileged or user-facing component names the script runtime")
+    @Test("nothing outside its own library names the script runtime")
     func runtimeStaysInTheContainmentLibrary() throws {
+        // Unmounted: the change that mounts it in the daemon allows exactly the
+        // composition file it adds.
         let sources = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Sources")
+        let targets = try FileManager.default.contentsOfDirectory(atPath: sources.path)
+            .filter { !$0.hasPrefix(".") }
+        for expected in ["BrewMDMDaemon", "BrewMDMContainmentExecutor", "BrewMDMConformanceProbe", "BrewMDMRootHelper"] {
+            #expect(targets.contains(expected))
+        }
         let library = try sourceFiles(in: sources.appending(path: "BrewMDMMacOSProcess"))
-            .filter { try String(contentsOf: $0, encoding: .utf8).contains("ManagedScript") }
+            .filter { try namesRuntime($0) }
         #expect(!library.isEmpty)
-        for component in [
-            "BrewMDMRootHelper", "BrewMDMEndpointApply", "BrewMDMServiceLifecycle", "BrewMDMXPC", "BrewMDMApp",
-            "BrewMDMCLI", "BrewMDMCommandObserver",
-        ] {
-            let files = try sourceFiles(in: sources.appending(path: component))
+        for target in targets where target != "BrewMDMMacOSProcess" {
+            let files = try sourceFiles(in: sources.appending(path: target))
             #expect(!files.isEmpty)
             for file in files {
-                let text = try String(contentsOf: file, encoding: .utf8)
-                #expect(!text.contains("ManagedScript"), "\(file.lastPathComponent) names the script runtime")
+                let names = try namesRuntime(file)
+                #expect(!names, "\(target)/\(file.lastPathComponent) names the script runtime")
             }
         }
     }
 
+    private func namesRuntime(_ file: URL) throws -> Bool {
+        try String(contentsOf: file, encoding: .utf8).contains("ManagedScript")
+    }
+
     private func sourceFiles(in directory: URL) throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "swift" }
+        try FileManager.default.subpathsOfDirectory(atPath: directory.path)
+            .filter { $0.hasSuffix(".swift") }
+            .map { directory.appending(path: $0) }
     }
 }
 

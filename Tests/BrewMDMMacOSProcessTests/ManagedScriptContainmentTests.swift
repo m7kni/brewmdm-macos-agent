@@ -40,7 +40,7 @@ struct ManagedScriptContainmentTests {
             script("b", revision: 1, schedule: .every(seconds: 60)),
             script("c", revision: 5, schedule: .once),
         ])
-        try fixture.ledger.recordStart(of: "c", ManagedScriptRunRecord(revision: 5, startedAt: 1))
+        try fixture.ledger.recordStart(of: "c", ManagedScriptRunRecord(revision: 5, startedAt: 1), current: ["c"])
 
         let identities = try await fixture.runDueScripts().map(\.identity)
 
@@ -138,7 +138,7 @@ struct ManagedScriptContainmentTests {
     func ledgerIsDurableAndStrict() throws {
         let directory = try PrivateDirectory()
         let record = ManagedScriptRunRecord(revision: 7, startedAt: 12)
-        try DarwinManagedScriptRunLedger(directory: directory.path).recordStart(of: "a", record)
+        try DarwinManagedScriptRunLedger(directory: directory.path).recordStart(of: "a", record, current: ["a"])
         #expect(try DarwinManagedScriptRunLedger(directory: directory.path).records() == ["a": record])
 
         let file = directory.path + "/managed-script-runs.v1.json"
@@ -151,6 +151,41 @@ struct ManagedScriptContainmentTests {
         #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) {
             try DarwinManagedScriptRunLedger(directory: directory.path).records()
         }
+    }
+
+    @Test("a withdrawn script that returns does not run again")
+    func returningScriptStaysDone() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .once)])
+        #expect(try await fixture.runDueScripts().count == 1)
+        fixture.authority.replace(with: [script("b", revision: 1, schedule: .once)])
+        #expect(try await fixture.runDueScripts().map(\.identity) == ["b"])
+        fixture.authority.replace(with: [script("a", revision: 1, schedule: .once)])
+        #expect(try await fixture.runDueScripts().isEmpty)
+    }
+
+    @Test("the ledger forgets the oldest withdrawn scripts past its bound and no current one")
+    func ledgerPrunesWithdrawnScripts() throws {
+        let directory = try PrivateDirectory()
+        let ledger = DarwinManagedScriptRunLedger(directory: directory.path)
+        let kept = DarwinManagedScriptRunLedger.withdrawnRecordsKept
+        let earlier = (0...kept).map { "withdrawn-\($0)" }
+        for (offset, identity) in earlier.enumerated() {
+            try ledger.recordStart(
+                of: identity, ManagedScriptRunRecord(revision: 1, startedAt: UInt64(offset + 10)),
+                current: Set(earlier + ["oldest"])
+            )
+        }
+        try ledger.recordStart(
+            of: "oldest", ManagedScriptRunRecord(revision: 1, startedAt: 1), current: Set(earlier + ["oldest"])
+        )
+        #expect(try ledger.records().count == kept + 2)
+
+        try ledger.recordStart(
+            of: "new", ManagedScriptRunRecord(revision: 1, startedAt: 5), current: ["new", "oldest"]
+        )
+
+        let identities = try Set(ledger.records().keys)
+        #expect(identities == Set(earlier.dropFirst() + ["new", "oldest"]))
     }
 
     @Test("a script's description does not carry its body")

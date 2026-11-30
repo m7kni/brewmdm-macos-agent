@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Runs one managed script as the account this process already runs as. It
 /// never raises privilege, uses no helper and refuses to run as root.
@@ -87,29 +88,29 @@ struct ManagedScriptProcessIdentity: Sendable {
 }
 
 /// A private directory for one run, holding the script file, its home and its
-/// temporary directory. The containment lease serialises runs, so anything else
-/// under the root is left over from an interrupted run and is removed first.
+/// temporary directory. The containment lease serialises runs, so any other run
+/// directory under the root is left over from an interrupted run and is removed
+/// first. Nothing else under the root is touched.
 final class ManagedScriptWorkspace: Sendable {
-    let path: String
     let scriptPath: String
     let homePath: String
     let temporaryPath: String
+    private let rootPath: String
+    private let name: String
+    private let ownerUID: uid_t
 
     init(rootPath: String, body: Data, ownerUID: uid_t = geteuid()) throws {
         if mkdir(rootPath, S_IRWXU) != 0, errno != EEXIST { throw ManagedScriptWorkspaceError.unavailable }
-        let rootFD = open(rootPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-        guard rootFD >= 0 else { throw ManagedScriptWorkspaceError.unavailable }
+        let rootFD = try Self.openRoot(rootPath, ownerUID: ownerUID)
         defer { _ = close(rootFD) }
-        var status = stat()
-        guard fstat(rootFD, &status) == 0, (status.st_mode & S_IFMT) == S_IFDIR,
-              status.st_uid == ownerUID, (status.st_mode & 0o7777) == S_IRWXU
-        else { throw ManagedScriptWorkspaceError.unavailable }
-        for leftover in (try? FileManager.default.contentsOfDirectory(atPath: rootPath)) ?? [] {
-            try? FileManager.default.removeItem(atPath: rootPath + "/" + leftover)
+        for leftover in ManagedScriptDirectory.entries(of: rootFD) ?? [] where Self.isRunDirectory(leftover, in: rootFD) {
+            Self.removeRun(leftover, from: rootFD)
         }
 
-        let name = UUID().uuidString.lowercased()
-        path = rootPath + "/" + name
+        name = UUID().uuidString.lowercased()
+        self.rootPath = rootPath
+        self.ownerUID = ownerUID
+        let path = rootPath + "/" + name
         scriptPath = path + "/script"
         homePath = path + "/home"
         temporaryPath = path + "/tmp"
@@ -117,13 +118,47 @@ final class ManagedScriptWorkspace: Sendable {
         do {
             try Self.populate(rootFD: rootFD, name: name, body: body)
         } catch {
-            try? FileManager.default.removeItem(atPath: path)
+            Self.removeRun(name, from: rootFD)
             throw error
         }
     }
 
+    /// A directory that cannot be removed is logged, and the next run tries again.
     func remove() {
-        try? FileManager.default.removeItem(atPath: path)
+        guard let rootFD = try? Self.openRoot(rootPath, ownerUID: ownerUID) else {
+            Self.logRemovalFailure()
+            return
+        }
+        defer { _ = close(rootFD) }
+        Self.removeRun(name, from: rootFD)
+    }
+
+    private static func removeRun(_ name: String, from rootFD: Int32) {
+        if !ManagedScriptDirectory.remove(name, from: rootFD) { logRemovalFailure() }
+    }
+
+    private static func logRemovalFailure() {
+        Logger(subsystem: "app.brewmdm", category: "containment").error("managed-script-workspace-removal-failed")
+    }
+
+    /// Runs are named by a lowercase UUID and are always directories.
+    private static func isRunDirectory(_ name: String, in rootFD: Int32) -> Bool {
+        guard UUID(uuidString: name)?.uuidString.lowercased() == name else { return false }
+        var status = stat()
+        return fstatat(rootFD, name, &status, AT_SYMLINK_NOFOLLOW) == 0 && (status.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    private static func openRoot(_ path: String, ownerUID: uid_t) throws -> Int32 {
+        let rootFD = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard rootFD >= 0 else { throw ManagedScriptWorkspaceError.unavailable }
+        var status = stat()
+        guard fstat(rootFD, &status) == 0, (status.st_mode & S_IFMT) == S_IFDIR,
+              status.st_uid == ownerUID, (status.st_mode & 0o7777) == S_IRWXU
+        else {
+            _ = close(rootFD)
+            throw ManagedScriptWorkspaceError.unavailable
+        }
+        return rootFD
     }
 
     private static func populate(rootFD: Int32, name: String, body: Data) throws {
@@ -147,6 +182,48 @@ final class ManagedScriptWorkspace: Sendable {
                 offset += written
             }
         }
+    }
+}
+
+/// Removal relative to a directory descriptor. No path is resolved and no
+/// symbolic link is followed, so nothing outside the directory is reached.
+enum ManagedScriptDirectory {
+    /// Each level holds a descriptor. A local guard, not a protocol bound.
+    private static let maximumDepth = 64
+
+    static func entries(of directory: Int32) -> [String]? {
+        // A descriptor of its own, so reading does not move a shared offset.
+        let reading = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard reading >= 0, let stream = fdopendir(reading) else {
+            if reading >= 0 { _ = close(reading) }
+            return nil
+        }
+        defer { _ = closedir(stream) }
+        var names: [String] = []
+        while let entry = readdir(stream) {
+            let name = withUnsafePointer(to: entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN)) { String(cString: $0) }
+            }
+            if name != ".", name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    /// True when nothing of that name remains.
+    static func remove(_ name: String, from parent: Int32, depth: Int = 0) -> Bool {
+        var status = stat()
+        guard fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return errno == ENOENT }
+        guard (status.st_mode & S_IFMT) == S_IFDIR else { return unlinkat(parent, name, 0) == 0 }
+        guard depth < maximumDepth else { return false }
+        // A script can leave a directory its own account cannot read.
+        _ = fchmodat(parent, name, S_IRWXU, AT_SYMLINK_NOFOLLOW)
+        let directory = openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard directory >= 0 else { return false }
+        defer { _ = close(directory) }
+        guard let children = entries(of: directory) else { return false }
+        var emptied = true
+        for child in children where !remove(child, from: directory, depth: depth + 1) { emptied = false }
+        return emptied && unlinkat(parent, name, AT_REMOVEDIR) == 0
     }
 }
 

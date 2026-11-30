@@ -6,7 +6,10 @@ import Foundation
 /// durably before launch, so an interrupted run is never repeated by itself.
 package protocol ManagedScriptRunLedger: Sendable {
     func records() throws -> [String: ManagedScriptRunRecord]
-    func recordStart(of identity: String, _ record: ManagedScriptRunRecord) throws
+    /// `current` names the scripts the policy carries. A withdrawn script's
+    /// record is kept for a while, so its return does not repeat a run-once
+    /// script, but the number kept is bounded.
+    func recordStart(of identity: String, _ record: ManagedScriptRunRecord, current: Set<String>) throws
 }
 
 /// What one coordinator step needs to pick and run a due script.
@@ -32,7 +35,8 @@ package struct ManagedScriptRunPlan: Sendable {
     func startNext(in policy: PolicyEnforcementContext, excluding attempted: Set<String>) throws -> ManagedScript? {
         let records = try ledger.records()
         let startedAt = now()
-        let candidate = try authority.scripts(in: policy).first { script in
+        let scripts = try authority.scripts(in: policy)
+        let candidate = scripts.first { script in
             !attempted.contains(script.identity) && script.schedule.isDue(
                 revision: script.revision, lastStart: records[script.identity], now: startedAt
             )
@@ -40,7 +44,8 @@ package struct ManagedScriptRunPlan: Sendable {
         guard let candidate else { return nil }
         try ledger.recordStart(
             of: candidate.identity,
-            ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt)
+            ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt),
+            current: Set(scripts.map(\.identity))
         )
         return candidate
     }
@@ -90,6 +95,9 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     private static let temporaryName = ".managed-script-runs.v1.json.tmp"
     /// A local file cap, not a protocol bound.
     private static let maximumBytes = 1024 * 1024
+    /// Withdrawn scripts whose last start is remembered, newest first. A local
+    /// bound, not a protocol bound.
+    static let withdrawnRecordsKept = 256
     private let directory: String
     private let lock = NSLock()
 
@@ -101,10 +109,16 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         try lock.withLock { try read() }
     }
 
-    package func recordStart(of identity: String, _ record: ManagedScriptRunRecord) throws {
+    package func recordStart(
+        of identity: String, _ record: ManagedScriptRunRecord, current: Set<String>
+    ) throws {
         try lock.withLock {
             var records = try read()
             records[identity] = record
+            let withdrawn = records
+                .filter { $0.key != identity && !current.contains($0.key) }
+                .sorted { ($0.value.startedAt, $0.key) > ($1.value.startedAt, $1.key) }
+            for expired in withdrawn.dropFirst(Self.withdrawnRecordsKept) { records[expired.key] = nil }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let bytes = try encoder.encode(records)
