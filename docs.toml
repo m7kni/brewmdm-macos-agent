@@ -19,6 +19,8 @@ keywords = [
 # the source repository for project work, but are not part of the curated site.
 exclude = [
     "maintainers.md",
+    "release-runbook.md",
+    "endpoint-update-release.md",
     "superpowers/**",
     "linux-device-security-and-custody-cell-specification.md",
     "custom-attribute-script-execution-design.md",
@@ -34,6 +36,13 @@ exclude = [
 Home = "index.md"
 
 [[site.nav]]
+"Set up and diagnose" = [
+    { Setup = "setup.md" },
+    { Diagnostics = "endpoint-diagnostics.md" },
+    { "Command Line Tools" = "command-line-tools.md" },
+]
+
+[[site.nav]]
 "Components and boundaries" = [
     { Architecture = "architecture.md" },
     { "Device identity" = "device-identity.md" },
@@ -44,7 +53,6 @@ Home = "index.md"
 "Identity and reporting" = [
     { Enrollment = "enrollment-transport.md" },
     { "Inventory reporting" = "reporting-transport.md" },
-    { "Command Line Tools" = "command-line-tools.md" },
 ]
 
 [[site.nav]]
@@ -55,15 +63,4 @@ Containment = [
 ]
 
 [[site.nav]]
-Updates = [
-    { "Update flow" = "endpoint-update.md" },
-    { "Release windows and dispatch ledger" = "endpoint-update-release.md" },
-]
-
-[[site.nav]]
-"Diagnostics and logging" = [
-    { Diagnostics = "endpoint-diagnostics.md" },
-]
-
-[[site.nav]]
-Operations = "release-runbook.md"
+Updates = "endpoint-update.md"

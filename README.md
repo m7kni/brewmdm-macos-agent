@@ -15,25 +15,10 @@ The endpoint is a set of cooperating processes with separated authority:
 - a root helper that signs and does nothing else, and a root apply and install
   lifecycle for the installer, uninstaller and self-update;
 - a command-line status tool and a signed companion app, both reaching the
-  daemon over typed, code-signature-pinned XPC.
+  daemon over a local connection that checks the peer's code signature.
 
-### Swift package targets
-
-[Package.swift](Package.swift) is the source of truth for these targets. This
-list excludes tests and the development-only conformance probe.
-
-- **Packaged executables:** `BrewMDMDaemonExecutable`,
-  `BrewMDMContainmentExecutor`, `BrewMDMUserAgent`,
-  `BrewMDMInstallLifecycleExecutable`, `BrewMDMCommandObserver`,
-  `BrewMDMEndpointApply`, `BrewMDMRootHelper`, `BrewMDMCLI` and `BrewMDMApp`.
-- **Libraries linked into the agent:** `BrewMDMDaemon`, `BrewMDMLogging`,
-  `BrewMDMDiagnostics`, `BrewMDMInventoryCollector`, `BrewMDMMacOSProcess`,
-  `BrewMDMDeviceIdentity`, `BrewMDMEndpointLogStreaming`,
-  `BrewMDMReportingTransport`, `BrewMDMEnrollmentTransport`, `BrewMDMPolicy`,
-  `BrewMDMEndpointUpdate`, `BrewMDMServiceLifecycle`,
-  `BrewMDMHomebrewOwnership` and `BrewMDMXPC`.
-
-The inventory parser itself comes from the shared agent-core package.
+[Package.swift](Package.swift) defines the Swift targets. The inventory parser
+comes from the shared agent-core package.
 
 ## Principles
 
@@ -42,20 +27,19 @@ The inventory parser itself comes from the shared agent-core package.
   becomes authority.
 - The device key is held in the System keychain behind the root helper; no
   other process holds private key material.
-- The agent updates itself on a fixed pull clock, deciding trust on the
-  endpoint against compiled-in roots. See
-  [how an endpoint updates itself](docs/endpoint-update.md).
+- The agent polls for updates and decides trust on the endpoint against
+  compiled-in roots. See [how an endpoint updates itself](docs/endpoint-update.md).
 - Everything crossing a trust boundary is bounded and fails closed. See
   [reporting transport](docs/reporting-transport.md),
   [enrollment transport](docs/enrollment-transport.md) and
   [device identity custody](docs/device-identity.md).
-- No real-device acceptance evidence is claimed beyond what the release ledger
-  in [docs/endpoint-update-release.md](docs/endpoint-update-release.md) records.
 
-When an endpoint misbehaves, read
-[reading an endpoint](docs/endpoint-diagnostics.md) before inspecting it: the
-two obvious checks, a package receipt for the build variant and `log show` for
-what happened, both report something other than what they appear to.
+## Setup and support
+
+See [setup](docs/setup.md) for the runtime requirements and enrolment flow, and
+[diagnostics](docs/endpoint-diagnostics.md) for local status and support export.
+The [macOS agent documentation](docs/index.md) explains the source contracts.
+It is not evidence of a distributed package or a live installation.
 
 ## Supported development matrix
 
@@ -78,12 +62,9 @@ Run the complete local gate:
 just check
 ```
 
-The package consumes
-[`m7kni/brewmdm-protocol`](https://github.com/m7kni/brewmdm-protocol) at the
-exact revision pinned in `Package.swift`. Tags, branches and semantic version
-ranges are not dependency authority. While both repositories remain
-private, developers need read access to `m7kni/brewmdm-protocol`; CI uses a
-repository-scoped read-only deploy key and an exact local SwiftPM mirror.
+[Package.swift](Package.swift) declares the protocol and agent-core
+requirements; [Package.resolved](Package.resolved) records the exact revisions
+SwiftPM resolves. Developers need read access to the pinned dependencies.
 
 ## Licence
 
