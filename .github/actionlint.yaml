@@ -4,7 +4,7 @@
 # whatever that commit changes -- which is how it was found.
 #
 #   macos-pool      - general macOS jobs, on the Zoomies job-user runners on
-#                     mbp16 (m7kni/ci-fleet, pools/pools.yaml).
+#                     the signing Mac (m7kni/ci-fleet, pools/pools.yaml).
 #   macos-mbp14     - the historical name of their runner GROUP. No runner
 #                     carries it as a label. Declared even though no workflow
 #                     targets it today.

@@ -57,6 +57,10 @@ shift
 case "$command" in
     find-certificate)
         has find-certificate-broken && exit 1
+        # exec: the alarm must hit sleep itself, or the substitution waits for it.
+        has find-certificate-hang && exec sleep 45
+        # errSecItemNotFound: an empty result, which is an answer, not a failure.
+        has find-certificate-empty && exit 44
         with_pem=no
         target=effective
         for argument do
@@ -68,6 +72,11 @@ case "$command" in
                 *) target=signing ;;
             esac
         done
+        # The System keychain always holds some other certificate, so a check that
+        # matches any certificate, rather than the pinned one, is told yes wrongly.
+        case "$target" in
+            system|effective) printf 'SHA-256 hash: %s\nSHA-1 hash: %s\n' 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF 98 ;;
+        esac
         g2_here=no
         case "$target" in
             signing) g2_here=yes ;;
@@ -201,6 +210,20 @@ test "$status" -eq 0 || fail 'preflight refused an unknown session'
 given find-certificate-broken
 preflight
 test "$status" -eq 0 || fail 'preflight refused on a lookup that did not run'
+says 'g2_in_system_keychain=unknown'
+# An empty result (exit 44) is a real no, so the host is refused; a lookup that
+# hangs is bounded at 20 s by the script (no override exists, so the case takes
+# that long) and then counts as unknown, so the host is not refused.
+given find-certificate-empty
+preflight
+test "$status" -eq 1 || fail 'preflight did not refuse on an empty System keychain lookup (exit 44)'
+says 'g2_in_system_keychain=no'
+given find-certificate-hang
+started=$(date +%s)
+preflight
+elapsed=$(($(date +%s) - started))
+test "$elapsed" -lt 40 || fail "a hanging lookup was not bounded (took ${elapsed}s)"
+test "$status" -eq 0 || fail 'preflight refused on a lookup that hung'
 says 'g2_in_system_keychain=unknown'
 
 # The report names the cause, one at a time, and always exits 0.

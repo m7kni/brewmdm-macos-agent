@@ -28,8 +28,8 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
 
 ## Lab Macs, releases and verification
 
-- `mbp16` is the ADE-enrolled Mac and the owner's own machine: only non-risky deliveries that can be
-  withdrawn, and only with task-local authority. `mbp14` and the lab VMs `macos26` and `macos27` no longer exist. Because
+- The ADE-enrolled Mac is the owner's own machine: only non-risky deliveries that can be
+  withdrawn, and only with task-local authority. The earlier signing host and the lab VMs `macos26` and `macos27` no longer exist. Because
   `log show --start` parses its argument in the host's local time, a UTC stamp can return zero lines
   with exit 0: use `/usr/bin/log show --last 10m`.
 - A `SecurityAgent` admin prompt holds Secure Input, so synthetic keystrokes (paste included) are
@@ -57,7 +57,7 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
   and creates no run. Seven are derivable from `docs/endpoint-update-release.md` (a bare `X.Y.Z` floor
   sorts above every prerelease build of that version); `rollback_floor` is operator-owned and every
   dispatched value is appended to that doc's ledger. The signing pool is the Zoomies job-user runners
-  on `mbp16` (label `brewmdm-signing`; `m7kni/ci-fleet`, `pools/pools.yaml`). A
+  on the signing Mac (label `brewmdm-signing`; `m7kni/ci-fleet`, `pools/pools.yaml`). A
   `curl (7)` to the secret store from a release job is a runner-side tailnet failure until proven
   otherwise. The OpenBao JWT mount is `gha/`, not `jwt/`; the roles bind `workflow_ref` to
   `release-package.yml@refs/heads/main`. A release makes eleven baseline calls to Apple's timestamp
@@ -66,9 +66,11 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
   read `gh api repos/m7kni/<repo>/keys` on the target, not the consumer.
 - Signing host: a job-user runner is started by a root LaunchDaemon, so its jobs are in the system
   security session. There the keychain search list comes from the system domain
-  (`list-keychains -d user` changes nothing that is read) and trust evaluation goes to the system
-  `trustd`, so the G2 intermediate a job imports into its own keychain is not found and
-  `find-identity -v` says 0 valid identities. The host needs the public G2 intermediate in
+  (`list-keychains -d user` changes nothing that is read), and `find-identity` evaluates in process
+  over that list (`SecIdentitySearchCreateWithPolicy`, `SecurityTool/macOS/identity_find.m`,
+  Security-61901.80.25), so the G2 intermediate a job imports into its own keychain is not in
+  the list it searches and `find-identity -v` says 0 valid identities. The system `trustd` is not
+  claimed to be involved. The host needs the public G2 intermediate in
   `/Library/Keychains/System.keychain`, as the earlier signing hosts had:
   `sudo security import Packaging/apple-developer-id-g2-ca.pem -k /Library/Keychains/System.keychain`
   (no trust setting; undo with `sudo security delete-certificate -Z <its SHA-1>

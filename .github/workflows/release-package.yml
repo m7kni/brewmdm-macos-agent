@@ -151,7 +151,7 @@ jobs:
           # A signing runner can inherit a launchd PATH with neither Homebrew
           # prefix on it, so gh is installed but unresolvable and the step died
           # with exit 127 (runs 33383255112 and 33401366895). The Zoomies job
-          # users on mbp16 get both prefixes on PATH; both stay here so a host
+          # users on the signing Mac get both prefixes on PATH; both stay here so a host
           # that does not is covered too.
           # Append rather than prepend: nothing here may shadow the Xcode
           # toolchain that DEVELOPER_DIR pins. The guard converts a bare
@@ -210,7 +210,7 @@ jobs:
           esac
 
       # Before the gate and before OpenBao is read. The signing runners are
-      # Zoomies job users on mbp16, started by a root LaunchDaemon, so a job is in
+      # Zoomies job users on the signing Mac, started by a root LaunchDaemon, so a job is in
       # the system security session: the only intermediates it can chain through
       # are in /Library/Keychains/System.keychain, whatever it imports for itself.
       # A host without the public G2 intermediate there cannot sign, and should

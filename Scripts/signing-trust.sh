@@ -14,11 +14,15 @@
 # whatever account, is in the root security session and the System launchd
 # domain. Security.framework then takes its keychain search list from the SYSTEM
 # preference domain (StorageManager::defaultPreferenceDomain), so the
-# "list-keychains -d user" call in the workflow changes a list nothing reads, and
-# trust evaluation goes to the system trustd, which runs as _trustd
-# (securityd_in_system_context). Neither sees an intermediate that lives only in
-# the job's own keychain. Both see /Library/Keychains/System.keychain. A VM that
-# runs its runner in a logged-in session has none of this.
+# "list-keychains -d user" call in the workflow changes a list nothing reads.
+# find-identity itself runs in process: it searches identities with
+# SecIdentitySearchCreateWithPolicy over the keychain it is given and the
+# session's search list (SecurityTool/macOS/identity_find.m, Security-61901.80.25),
+# so the system trustd is not credited here for the 0 valid identities. What is
+# established is that an intermediate that lives only in the job's own keychain
+# is not in the root session's search list, which does hold
+# /Library/Keychains/System.keychain. A runner in a logged-in session has none of
+# this.
 #
 # Output is counts, dates, yes/no answers, CSSMERR names and versions. It never
 # prints a certificate subject, a serial, a path, key data or an environment.
