@@ -52,12 +52,14 @@ which may need a different origin when the agent API is served on a separate dev
   interactive and the preauthorised form, because a refused preauthorised enrolment falls back to an
   interactive claim.
 - With the key, a claim's verification URI must be exactly
-  `<approvalOrigin>/activate-device?code=<locator>`, compared byte for byte. The API origin is then refused.
+  `<approvalOrigin>/activate-device?code=<locator>`, compared byte for byte. The API origin is then refused, unless it is the same origin.
 - Without the key, the verification URI is checked against the API origin as before.
 - It is local configuration only. It is never sent, signed, stored in the enrollment binding, read from a
   response or used to select transport. The binding, sessions, trust context and bootstrap use `origin`.
-- An agent built before this key refuses a configuration that contains it. Update the agent first, and
-  remove the key before going back to an older agent.
+- An agent built before this key refuses a configuration that contains it, and an enrolled Mac reads this file
+  for every session. So an older agent on a Mac with the key has no session, no policy and no update, and
+  cannot roll itself forward: someone with root has to edit the file there. Update the agent first, never
+  authorise a rollback past this version while the key is present, and remove the key before going back.
 
 ## Interactive retry, cancellation and concurrency
 

@@ -146,7 +146,7 @@ struct EnrollmentApprovalOriginTests {
     }
   }
 
-  @Test("an approval origin changes the presented URI and nothing that is sent or signed")
+  @Test("an approval origin changes the presented URI and not the claim request")
   func approvalOriginStaysLocal() async throws {
     let signingKey = EnrollmentTestSigningKey()
     let bodies = Mutex<[Data]>([])
