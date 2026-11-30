@@ -77,8 +77,8 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # split and the cleanup step limited it. See BMA-0008.
 #
 # Since 2026-11-25 brewmdm-signing is answered by the Zoomies job-user runners on
-# mbp16 (m7kni/ci-fleet, pools/pools.yaml) and by nothing else; mbp14 and macmini
-# no longer exist. Their job accounts are in the system security session, so the
+# mbp16 (m7kni/ci-fleet, pools/pools.yaml) and by nothing else; mbp14 no
+# longer exists. Their job accounts are in the system security session, so the
 # prerequisite below still holds: the Apple G2 intermediate must be in the host's
 # System keychain. Scripts/signing-trust.sh preflight refuses a host without it.
 # The rest of this comment is how the label came about.

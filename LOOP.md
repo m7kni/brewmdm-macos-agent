@@ -70,7 +70,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   concluding a type is absent.
 - Host fence, an allowlist of ssh aliases: the staging host. `mbp16` is the owner's own Mac, the
   ADE-enrolled device and the host of the Zoomies signing runners: touch it only with task-local
-  authority naming it, and never destructively. The earlier lab Macs and VMs no longer exist.
+  authority naming it, and never destructively. `mbp14` and the lab VMs `macos26` and `macos27` no longer exist. `macmini` is the disposable
+  ADE lab host: touch it only with task-local authority naming it.
 - Never remove a configuration profile or MDM enrolment on the enrolled Mac in an unattended run:
   re-enrolment raises a SecurityAgent prompt that only a human keystroke clears.
 - Restart the daemon (`sudo launchctl kickstart -k system/uk.brewmdm.daemon`) before measuring
