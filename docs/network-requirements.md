@@ -139,12 +139,55 @@ operations also exclude user and system Git configuration. The managed Homebrew 
 accept proxy URLs or PAC settings. These restrictions describe what BrewMDM passes to the child,
 not how Homebrew or its download tools resolve proxies on an installed endpoint.
 
+## Homebrew behind a proxy
+
+Homebrew's downloads use `curl` and Git, which take a proxy from environment variables. Do not rely on
+the macOS network settings or a PAC file for them. BrewMDM has no managed proxy setting for Homebrew
+yet. Two routes work today. The names below are those Homebrew 7.0.17 keeps when it filters its own
+environment.
+
+| Name | Meaning to Homebrew |
+|---|---|
+| `https_proxy` | Proxy for HTTPS URLs, which is nearly all Homebrew traffic. |
+| `http_proxy` | Proxy for plain HTTP URLs. |
+| `all_proxy` | Proxy for any scheme without its own variable, usually SOCKS5. |
+| `no_proxy` | Comma-separated hosts and domains reached directly. |
+
+Use the lower-case names: Homebrew drops `HTTP_PROXY` and `NO_PROXY`.
+
+**A proxy without a credential:** put the lines in `/etc/homebrew/brew.env`, or in
+`/opt/homebrew/etc/homebrew/brew.env`, with whatever tool already manages files on the Mac. Homebrew
+loads both on every run, so they cover inventory, metadata, dependency prediction, read-only commands,
+package operations and taps. A line starts with the name and has no quotes or `export`:
+
+```text
+https_proxy=http://proxy.example.com:3128
+no_proxy=localhost,.example.com
+```
+
+Do not use the user file for this. Package runs and taps have an isolated home, so they never load it.
+Do not put a credential in either file: other accounts on the Mac can read them.
+
+**A proxy URL that holds a credential:** create an endpoint secret in the control plane with the
+variable name (for example `https_proxy`) and the whole URL as its value. The agent holds it in memory
+for one remote package operation and passes it only in that Homebrew run's environment. Receipts name
+the variable and never its value, Homebrew output passes through the secret redactor, and only closed
+output categories are reported. It does not reach the steps before the launch (inventory, metadata and
+dependency prediction), read-only commands or taps. A network where those steps also need an
+authenticated proxy is not supported yet.
+
+A `brew.env` line replaces a secret of the same name, because Homebrew loads the files after its
+environment. Set a name in one place only. A customer mirror assignment ignores all four names for
+`curl`: the mirror hosts must be reachable directly, as described above.
+
 ## Proxy verification status
 
 Source tests check that the enrollment and API configuration builders leave the proxy dictionary
 unset. The operation WebSocket uses the API builder in a separate session; endpoint updates use a
 separate transport with the same proxy default. Neither the source nor these tests establish which
-system proxy or PAC result a non-login `launchd` process uses. That still needs evidence on an
-installed endpoint for each path, including Homebrew and its download tools. A successful
+system proxy or PAC result a non-login `launchd` process uses. That still needs one check on an
+installed endpoint: with a direct proxy set by a configuration profile, restart the daemon and read the
+proxy's own log for a `CONNECT` to the control-plane host. A direct connection from the Mac to that
+host while the profile is installed fails the check. A successful
 interactive-user request is not daemon-context evidence, and a successful HTTPS long poll is not
 evidence that a WebSocket upgrade over TLS succeeded.
