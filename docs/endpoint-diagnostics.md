@@ -33,7 +33,7 @@ contract. It excludes:
 
 ```sh
 identifier_prefix=app.brewmdm # production; use uk.brewmdm for test
-ssh macos27 "/usr/bin/log show --predicate 'subsystem == \"$identifier_prefix\"' --last 24h --style compact --info"
+ssh <mac> "/usr/bin/log show --predicate 'subsystem == \"$identifier_prefix\"' --last 24h --style compact --info"
 ```
 
 **Pass `--info`, or you will not see half of what is there.** `log show` displays

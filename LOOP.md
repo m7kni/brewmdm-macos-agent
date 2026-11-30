@@ -68,10 +68,10 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   comparator is in `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
   concluding a type is absent.
-- Host fence, an allowlist of ssh aliases: `macos26`, `macos27`, the staging host and `mbp14` (signing
-  Mac, runner host and the only route to the lab VMs, by `ProxyJump`). `macmini` is the disposable
-  ADE lab host: touch it only with task-local authority naming it.
-- Never remove a configuration profile or MDM enrolment on a lab guest in an unattended run:
+- Host fence, an allowlist of ssh aliases: the staging host. `mbp16` is the owner's own Mac, the
+  ADE-enrolled device and the host of the Zoomies signing runners: touch it only with task-local
+  authority naming it, and never destructively. The earlier lab Macs and VMs no longer exist.
+- Never remove a configuration profile or MDM enrolment on the enrolled Mac in an unattended run:
   re-enrolment raises a SecurityAgent prompt that only a human keystroke clears.
 - Restart the daemon (`sudo launchctl kickstart -k system/uk.brewmdm.daemon`) before measuring
   runtime behaviour, then measure again: inventory is change-triggered, so an empty table soon after
@@ -92,8 +92,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - **SwiftPM builds are a resource mutex, one at a time.** Concurrent lanes run focused tests; one owner
   runs `just check` against the integrated tree.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
-  The signing pool (`mbp14-1`, `mbp14-2`) takes one release at a time.
-- One GUI session at a time per lab guest (peekaboo).
+  The signing pool (the Zoomies runners on `mbp16`, label `brewmdm-signing`) takes one release at a time.
+- One GUI session at a time on the enrolled Mac.
 
 ## Lane brief
 

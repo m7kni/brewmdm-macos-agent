@@ -76,9 +76,16 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # Only the `test` variant
 # split and the cleanup step limited it. See BMA-0008.
 #
+# Since 2026-11-25 brewmdm-signing is answered by the Zoomies job-user runners on
+# mbp16 (m7kni/ci-fleet, pools/pools.yaml) and by nothing else; mbp14 and macmini
+# no longer exist. Their job accounts are in the system security session, so the
+# prerequisite below still holds: the Apple G2 intermediate must be in the host's
+# System keychain. Scripts/signing-trust.sh preflight refuses a host without it.
+# The rest of this comment is how the label came about.
+#
 # brewmdm-signing is a PURPOSE-NAMED label carried only by hosts that actually
 # have the signing prerequisites: the _ghrunner service account and the Apple G2
-# intermediate in the System keychain. On 2026-08-19 that is mbp14 and macmini,
+# intermediate in the System keychain. On 2026-08-19 that was mbp14 and macmini,
 # both verified equivalent -- same uid 470 _ghrunner, same G2 count, byte-identical
 # supervisor.sh. The gfmbp Tart VM has the G2 intermediate but NO _ghrunner account
 # (its runner runs as admin) and is macOS 26.6.1 rather than 27.0, and it is where
@@ -248,6 +255,27 @@ test "$(/usr/bin/openssl x509 -in "$apple_g2_pem" -noout -fingerprint -sha256 | 
 test "$(grep -Fc "$apple_g2_sha256" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          security import Packaging/apple-developer-id-g2-ca.pem -k "$signing_keychain"' "$workflow")" -eq 1 || fail
 
+# The diagnostic must stay a diagnostic. It runs once, with an environment it
+# cannot read a secret from, before the assertions, which stay as they are: the
+# pinned identity must be VALID for codesigning in all three places.
+signing_trust=$(dirname -- "$0")/signing-trust.sh
+test -x "$signing_trust" || fail
+test "$(grep -Fc 'Scripts/signing-trust.sh' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '          env -i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            Scripts/signing-trust.sh report Packaging/apple-developer-id-g2-ca.pem "$signing_keychain" \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          security find-identity -v -p codesigning "$signing_keychain" \' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '            | grep -q "$BREWMDM_SIGNING_IDENTITY"' "$workflow")" -eq 1 || fail
+# A host that cannot chain the pinned identities is refused before it is handed
+# them: the preflight comes after the checkout and before the gate and every
+# OpenBao read, and nothing makes it optional.
+test "$(grep -Fxc '      - name: Check the signing host can chain the pinned identities' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          Scripts/signing-trust.sh preflight Packaging/apple-developer-id-g2-ca.pem' "$workflow")" -eq 1 || fail
+trust_preflight_line=$(grep -nFx '          Scripts/signing-trust.sh preflight Packaging/apple-developer-id-g2-ca.pem' "$workflow" | cut -d: -f1)
+test "$trust_preflight_line" -gt "$(grep -nFx '      - name: Check out repository' "$workflow" | cut -d: -f1)" || fail
+test "$trust_preflight_line" -lt "$(grep -nFx '        run: just check' "$workflow" | cut -d: -f1)" || fail
+test "$trust_preflight_line" -lt "$(grep -nF 'bao-secret@' "$workflow" | head -1 | cut -d: -f1)" || fail
+
 # The signing step must re-unlock the keychain both on entry and after the
 # release build: either boundary can leave this persistent runner in a fresh
 # security session, and a locked keychain reports "no identity found" rather
@@ -264,7 +292,7 @@ test "$(grep -Fxc '      - name: Remove signing material' "$workflow")" -eq 1 ||
 test "$(grep -Fxc '        if: always()' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          security delete-keychain "$signing_keychain" >/dev/null 2>&1 || true' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          rm -rf -- "$RUNNER_TEMP/brewmdm-signing"' "$workflow")" -eq 1 || fail
-# The runner is persistent, so the keychain search list must be captured before
+# A runner account may outlive the job, so the search list must be captured before
 # it is replaced and restored on the way out. Without this a later job on the
 # same machine inherits a search list naming a deleted keychain.
 test "$(grep -Fxc '          security list-keychains -d user | tr -d '"'"'"'"'"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"' "$workflow")" -eq 1 || fail

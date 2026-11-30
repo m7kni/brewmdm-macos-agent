@@ -199,7 +199,7 @@ an `Acceptance criteria` list of `- [ ] ACn` lines.
 - a repin, or any `Package.resolved` or `Scripts/protocol-pinned-revision.sh` change: "Package.resolved
   identity after a repin";
 - adding a module to the Linux compile job: "Linux-neutral Swift source boundary" (the list lives in agent-core);
-- any work on the lab Macs (`macos26`, `macos27`), peekaboo, profile installs, daemon convergence
+- any work on the ADE-enrolled Mac (`mbp16`), profile installs, daemon convergence
   proofs, checking a socket listener, the uninstaller, or dispatching `release-package.yml` or
   diagnosing a release/signing job failure: "Lab Macs, releases and
   verification";
