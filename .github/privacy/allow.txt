@@ -1,0 +1,20 @@
+# D9: the OpenBao host, already the default in the public rknightion/.github actions
+openbao.saga-turtle.ts.net
+# D9: the same host in regex form in Scripts/check-release-workflow-policy.test.sh
+openbao\.saga-turtle\.ts\.net
+# test fixture: synthetic account on the product domain
+user@brewmdm.uk
+# test fixture: synthetic account on the product domain
+password@brewmdm.uk
+# test fixture: a GitHub URL user part, not a mailbox
+user@github.com
+# git SSH remote, not a mailbox
+git@github.com
+# version string, not an address
+2.0.0.0
+# Apple's public Developer ID G2 CA certificate
+-----BEGIN CERTIFICATE-----
+# negative test: credentials in an enrolment URL must be refused
+https://user:password@
+# scrub replacement host (section 5)
+example-tailnet.ts.net

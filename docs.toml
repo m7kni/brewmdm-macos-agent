@@ -18,7 +18,6 @@ keywords = [
 # Zensical builds every Markdown file under docs/. These files are retained in
 # the source repository for project work, but are not part of the curated site.
 exclude = [
-    "history/**",
     "maintainers.md",
     "superpowers/**",
     "linux-device-security-and-custody-cell-specification.md",

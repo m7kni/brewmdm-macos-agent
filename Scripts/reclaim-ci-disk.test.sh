@@ -15,27 +15,27 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 fixture_home="$temporary_root/home"
 fixture_workspace="$temporary_root/workspace"
 mkdir -p \
-    "$fixture_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-3" \
-    "$fixture_home/.brewmdm-swiftpm/isolated-previous-run/gfmbpvm-3" \
-    "$fixture_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4" \
-    "$fixture_home/.brewmdm-swiftpm/unrecognized/gfmbpvm-3" \
+    "$fixture_home/.brewmdm-swiftpm/trusted-main/labvm-3" \
+    "$fixture_home/.brewmdm-swiftpm/isolated-previous-run/labvm-3" \
+    "$fixture_home/.brewmdm-swiftpm/trusted-main/labvm-4" \
+    "$fixture_home/.brewmdm-swiftpm/unrecognized/labvm-3" \
     "$fixture_workspace"
 touch \
-    "$fixture_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-3/product" \
-    "$fixture_home/.brewmdm-swiftpm/isolated-previous-run/gfmbpvm-3/product" \
-    "$fixture_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4/product" \
-    "$fixture_home/.brewmdm-swiftpm/unrecognized/gfmbpvm-3/product"
+    "$fixture_home/.brewmdm-swiftpm/trusted-main/labvm-3/product" \
+    "$fixture_home/.brewmdm-swiftpm/isolated-previous-run/labvm-3/product" \
+    "$fixture_home/.brewmdm-swiftpm/trusted-main/labvm-4/product" \
+    "$fixture_home/.brewmdm-swiftpm/unrecognized/labvm-3/product"
 
 success_output="$temporary_root/success.output"
 HOME="$fixture_home" \
 GITHUB_WORKSPACE="$fixture_workspace" \
-RUNNER_NAME='gfmbpvm-3-123456' \
+RUNNER_NAME='labvm-3-123456' \
     "$reclaimer" >"$success_output"
 
-test ! -e "$fixture_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-3"
-test ! -e "$fixture_home/.brewmdm-swiftpm/isolated-previous-run/gfmbpvm-3"
-test -e "$fixture_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4/product"
-test -e "$fixture_home/.brewmdm-swiftpm/unrecognized/gfmbpvm-3/product"
+test ! -e "$fixture_home/.brewmdm-swiftpm/trusted-main/labvm-3"
+test ! -e "$fixture_home/.brewmdm-swiftpm/isolated-previous-run/labvm-3"
+test -e "$fixture_home/.brewmdm-swiftpm/trusted-main/labvm-4/product"
+test -e "$fixture_home/.brewmdm-swiftpm/unrecognized/labvm-3/product"
 test "$(grep -Fc 'ci_disk stage=before ' "$success_output")" -eq 1
 test "$(grep -Fc 'ci_disk stage=after ' "$success_output")" -eq 1
 test "$(grep -Fc 'ci_disk_capacity: sufficient free space' "$success_output")" -eq 1
@@ -44,14 +44,14 @@ test "$(grep -Fc 'reason=unrecognized-namespace' "$success_output")" -eq 1
 
 failure_home="$temporary_root/failure-home"
 failure_workspace="$temporary_root/failure-workspace"
-mkdir -p "$failure_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-3" "$failure_workspace"
+mkdir -p "$failure_home/.brewmdm-swiftpm/trusted-main/labvm-3" "$failure_workspace"
 failure_stdout="$temporary_root/failure.stdout"
 failure_stderr="$temporary_root/failure.stderr"
 set +e
 BREWMDM_CI_MINIMUM_FREE_KIB=9999999999 \
 HOME="$failure_home" \
 GITHUB_WORKSPACE="$failure_workspace" \
-RUNNER_NAME='gfmbpvm-3-123456' \
+RUNNER_NAME='labvm-3-123456' \
     "$reclaimer" >"$failure_stdout" 2>"$failure_stderr"
 failure_status=$?
 set -e
@@ -65,13 +65,13 @@ test "$(grep -Fc 'ci_disk_capacity: insufficient free space' "$failure_stderr")"
 zoomies_home="$temporary_root/zoomies-home"
 mkdir -p \
     "$zoomies_home/.brewmdm-swiftpm/trusted-main/zoomies-macos-arm64-host" \
-    "$zoomies_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4"
+    "$zoomies_home/.brewmdm-swiftpm/trusted-main/labvm-4"
 HOME="$zoomies_home" \
 GITHUB_WORKSPACE="$fixture_workspace" \
 RUNNER_NAME='zoomies-macos-arm64-host-a3f9qz2m' \
     "$reclaimer" >"$temporary_root/zoomies.output"
 test ! -e "$zoomies_home/.brewmdm-swiftpm/trusted-main/zoomies-macos-arm64-host"
-test -e "$zoomies_home/.brewmdm-swiftpm/trusted-main/gfmbpvm-4"
+test -e "$zoomies_home/.brewmdm-swiftpm/trusted-main/labvm-4"
 
 # Accepting that form must not accept any other name without a numeric tail.
 set +e

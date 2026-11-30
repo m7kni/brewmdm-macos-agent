@@ -1,8 +1,8 @@
 # Maintainer notes: tracking
 
 Work is tracked in this repository's GitHub issues and the m7kni organisation Project (number 2).
-The board history before the move is frozen under `.github/tracker/history/`; `backlog/` is never
-the queue.
+The board history before the move (the frozen board documents are in git history before the Phase 1 scrub commit)
+is not kept here; `backlog/` is never the queue.
 
 - `just tracker --help` lists the tracker commands and `just issue BMA-0001` prints the issue a
   legacy board id became. Only the root, or the interactive main thread, writes issues and the
@@ -18,5 +18,4 @@ the queue.
 - Each dispatch of `release-package.yml` is appended by hand to the ledger in
   `docs/endpoint-update-release.md`; that append is now a pull request like any other change.
 - The Renovate Dependency Dashboard (#70) stays open. Never queue, tick, close or edit it.
-- Issues `#1` to `#68` are the earlier GitHub issues archived under `docs/history/issues/`, which
-  holds tailnet host names and LAN addresses and stays out of the published docs.
+- Issues `#1` to `#68` are the earlier GitHub issues archived (deleted from GitHub before the board move; their text is in git history before the Phase 1 scrub commit).

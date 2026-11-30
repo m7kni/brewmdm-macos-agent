@@ -5,9 +5,6 @@
 #
 #   macos-pool      - general macOS jobs, on the Zoomies job-user runners on
 #                     the signing Mac (m7kni/ci-fleet, pools/pools.yaml).
-#   macos-mbp14     - the historical name of their runner GROUP. No runner
-#                     carries it as a label. Declared even though no workflow
-#                     targets it today.
 #   brewmdm-signing - release signing only. The same Zoomies pool carries it.
 #                     `macos-pool` scheduled release signing onto a VM with no
 #                     signing identity twice on 2026-08-18 (BMA-0039); this
@@ -15,7 +12,6 @@
 self-hosted-runner:
   labels:
     - macos-pool
-    - macos-mbp14
     - brewmdm-signing
     # The fleet's arm64 pool (m7kni/ci-fleet), Ubuntu. No job here uses it today:
     # linux-neutral moved to the x64 pool. Kept so a job that does need arm64 lints.

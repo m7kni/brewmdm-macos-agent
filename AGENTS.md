@@ -93,12 +93,11 @@ This repo pins `protocol` by full 40-character SHA in many files. Count the site
 written number:
 
 ```sh
-rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
+rg --hidden -io -F <sha> . | wc -l
 ```
 
 - `--hidden` is required: most pins are in `.github/workflows/ci.yml` and `release-package.yml`.
   `-i` is required too.
-- Never rewrite `backlog/**` or `docs/history/**`: they record earlier pins.
 - **Never write a full SHA into prose here**: the counter counts it. Cite short prefixes.
 - Acceptance: a search for the old SHA returns nothing and the new count equals the old. A repin
   proves compilation, not that a changed field is read; say which.
@@ -110,7 +109,7 @@ rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l
 
 - `just check` is the complete gate (`brew install just`). SwiftPM builds are a mutex: one at a
   time; concurrent lanes run focused tests and one owner runs the gate.
-- `just setup` installs `.githooks/pre-push`, which runs `just check-fast` (justfile format, actionlint,
+- `just setup` installs `.githooks/pre-push`, which runs `just privacy` and then `just check-fast` (justfile format, actionlint,
   the portable policy suites and the uninstaller check; no Swift build) before every push. It does
   not replace the gate.
 - The packaging checks find the pinned checkouts through `Scripts/resolve-protocol-root.sh` and
@@ -187,8 +186,8 @@ an `Acceptance criteria` list of `- [ ] ACn` lines.
 - Contributors never need the project board or the tracker tooling.
 - Board ids from before the move (`BMA-0001`) stay valid wherever code, commits or docs cite them.
   `just issue <ID>` prints the issue each one became; `.github/tracker/id-map.json` is the map.
-- `#1` to `#68` in commit messages are the GitHub issues archived on 2026-08-14 in
-  `docs/history/issues/`, not live issues. The imported board starts at `#86`.
+- `#1` to `#68` in commit messages are the GitHub issues archived on 2026-08-14
+  (deleted from GitHub before the board move; their text is in git history before the Phase 1 scrub commit), not live issues. The imported board starts at `#86`.
 - Never delete an issue. The Renovate Dependency Dashboard stays open and is never queued or edited.
 - Issue bodies and comments carry no credentials, tokens or inventory contents.
 

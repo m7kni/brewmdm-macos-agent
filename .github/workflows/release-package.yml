@@ -333,7 +333,7 @@ jobs:
         # join-tailnet is false because this runner is already on the tailnet
         # and resolves openbao.saga-turtle.ts.net through ambient DNS.
         #
-        # A failure here is infrastructure - camden down, OpenBao sealed, or the
+        # A failure here is infrastructure - studio down, OpenBao sealed, or the
         # tailnet - not the commit.
         uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
         with:

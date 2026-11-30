@@ -36,9 +36,9 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 ## Traps
 
-- **`#1` to `#68` are archived issues** (`docs/history/issues/`); the board starts at `#86`.
+- **`#1` to `#68` are archived issues** (deleted from GitHub before the board move; their text is in git history before the Phase 1 scrub commit); the board starts at `#86`.
 - **This repo holds the protocol pins, and counting them wrong half-lands a repin.** Count with
-  `just pin-count <sha>` (`rg --hidden -io -F <sha> . -g '!backlog/**' -g '!docs/history/**' | wc -l`):
+  `just pin-count <sha>` (`rg --hidden -io -F <sha> . | wc -l`):
   `--hidden` is required because `.github/workflows/*.yml` holds most pins, `-o` counts occurrences
   rather than lines, and `-i` costs nothing. Acceptance for a repin is
   that a search for the old SHA returns nothing and the new count equals the old. Never write a full

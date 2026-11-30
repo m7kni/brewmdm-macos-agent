@@ -67,10 +67,10 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 #
 # THE LABEL MUST THEREFORE NAME ONE HOST, NOT A POOL. This pin read
 # `macos-pool` until 2026-08-19 and that was wrong in a way a pin cannot catch:
-# pinning the label string does not pin WHICH MACHINES ANSWER IT. Four gfmbp
+# pinning the label string does not pin WHICH MACHINES ANSWER IT. Four labmac3
 # Tart VM slots joined macos-pool on 2026-08-17-18 and two release dispatches
 # then decrypted the Developer ID Application certificate and its private key
-# onto a gfmbp Tart VM before failing at codesign. Those VMs are NOT disposable
+# onto a labmac3 Tart VM before failing at codesign. Those VMs are NOT disposable
 # -- they are persistent macOS runner hosts -- so residue would have survived
 # the job; the cleanup step, not the machine's lifetime, is what limited it.
 # Only the `test` variant
@@ -87,13 +87,13 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # have the signing prerequisites: the _ghrunner service account and the Apple G2
 # intermediate in the System keychain. On 2026-08-19 that was two earlier signing hosts,
 # both verified equivalent -- same uid 470 _ghrunner, same G2 count, byte-identical
-# supervisor.sh. The gfmbp Tart VM has the G2 intermediate but NO _ghrunner account
+# supervisor.sh. The labmac3 Tart VM has the G2 intermediate but NO _ghrunner account
 # (its runner runs as admin) and is macOS 26.6.1 rather than 27.0, and it is where
 # both 2026-08-19 release failures ran.
 #
-# It replaced macos-host-mbp14, which worked but only by accident of the generic
+# It replaced macos-host-labmac, which worked but only by accident of the generic
 # host-labelling scheme and would have gone silently wrong the moment a second host
-# was given it. A purpose-named label cannot drift that way. macos-mbp14 is NOT a
+# was given it. A purpose-named label cannot drift that way. macos-labmac is NOT a
 # substitute for either: despite the name it is a pool label that the lab host answers
 # too, so it says nothing about signing capability.
 test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 1 || fail

@@ -2,6 +2,10 @@
 # The fast local tier: the portable legs of the gate, no Swift build. See `just check-fast`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+if ! just privacy </dev/null; then
+  echo "pre-push: just privacy failed; run 'just privacy </dev/null' to see the findings" >&2
+  exit 1
+fi
 if ! just check-fast </dev/null; then
   echo "pre-push: just check-fast failed; run 'just check-fast </dev/null' to see the failure (git push --no-verify skips this hook)" >&2
   exit 1

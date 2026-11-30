@@ -59,6 +59,11 @@ lint:
 lint-workflows:
     {{ require('actionlint') }} .github/workflows/*.yml
 
+# sweep the lines this branch adds for identifiers that must not be published
+[group('check')]
+privacy:
+    python3 .github/privacy/sweep
+
 # run the platform-portable policy checkers and their mutation suites
 [group('check')]
 policy:
@@ -160,10 +165,10 @@ reclaim-disk:
 xpc-evidence identity:
     Tests/XPCIntegration/run-signed-peer-evidence.sh '{{ identity }}'
 
-# count committed pins of a dependency revision, excluding tracker and archived history
+# count committed pins of a dependency revision
 [group('dev')]
 pin-count revision:
-    { rg --hidden -io -F '{{ revision }}' . -g '!backlog/**' -g '!docs/history/**' || true; } | wc -l
+    { rg --hidden -io -F '{{ revision }}' . || true; } | wc -l
 
 # GitHub issues and the m7kni Project; maintainers only (needs the tracker tools and credentials)
 [group('tracker')]
