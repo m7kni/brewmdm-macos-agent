@@ -97,6 +97,14 @@ struct HomebrewMirrorBrewEnvironmentTests {
         #expect(refusal("HOMEBREW_BAT=1\nHOMEBREW_NO_INSTALL_FROM_API=1") == .unpermittedLine)
     }
 
+    @Test("a HOMEBREW_ name that is not valid UTF-8 is refused, never skipped")
+    func invalidUTF8NameIsRefused() {
+        let invalid = Data("HOMEBREW_".utf8) + Data([0xFF, 0xFE]) + Data("=1\n".utf8)
+        #expect(HomebrewMirrorBrewEnvironment.refusal(contents: invalid, agent: Self.agent) == .unpermittedLine)
+        let afterValid = Data("# ok\nHOMEBREW_NO_ANALYTICS=1\n".utf8) + invalid
+        #expect(HomebrewMirrorBrewEnvironment.refusal(contents: afterValid, agent: Self.agent) == .unpermittedLine)
+    }
+
     @Test("what bash read strips does not hide a line")
     func leadingBlanksAndLineEndingsDoNotHideALine() {
         #expect(refusal("  HOMEBREW_CURLRC=/x\n") == .unpermittedLine)

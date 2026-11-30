@@ -322,7 +322,10 @@ package enum HomebrewMirrorBrewEnvironment {
             else { continue }
             guard let equals = line.firstIndex(of: 0x3D) else { return .unpermittedLine }
             // Trailing blanks belong to the value, never the name.
-            let name = String(decoding: line[line.startIndex..<equals], as: UTF8.self)
+            // A name that is not UTF-8 cannot be compared: refuse, never skip.
+            guard let name = String(bytes: line[line.startIndex..<equals], encoding: .utf8) else {
+                return .unpermittedLine
+            }
             if agent.names.contains(name) {
                 var exported = line[line.index(after: equals)...]
                 // What bash would export: its read drops trailing blanks.
