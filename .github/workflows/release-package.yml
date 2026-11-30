@@ -65,6 +65,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Not guarded by a repository check (privileged job, exception E1): the only
+  # trigger is workflow_dispatch, the if: below restricts it to main and one
+  # named actor, and Scripts/check-release-workflow-policy.sh pins its shape.
   package:
     name: Sign and notarise package
     if: github.ref == 'refs/heads/main' && github.actor == 'rknightion'

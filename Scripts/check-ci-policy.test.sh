@@ -354,15 +354,15 @@ expect_failure dropped-ci-success-need "$temporary_root/ci.yml"
 # The metadata jobs run in pr-metadata.yml under pr-metadata-success: each assertion the checker
 # makes about them has a mutation against a copy of that file.
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, zizmor\]/needs: [ac-evidence, backlog-freeze]/' "$temporary_root/pr-metadata.yml"
-expect_failure dropped-zizmor-need "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, pr-metadata\]/needs: [ac-evidence, backlog-freeze]/' "$temporary_root/pr-metadata.yml"
+expect_failure dropped-metadata-need "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, zizmor\]/needs: [backlog-freeze, zizmor]/' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, pr-metadata\]/needs: [backlog-freeze, pr-metadata]/' "$temporary_root/pr-metadata.yml"
 expect_failure dropped-ac-evidence-need "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, zizmor\]/needs: [ac-evidence, zizmor]/' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/needs: \[ac-evidence, backlog-freeze, pr-metadata\]/needs: [ac-evidence, pr-metadata]/' "$temporary_root/pr-metadata.yml"
 expect_failure dropped-backlog-freeze-need "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
@@ -370,8 +370,8 @@ perl -0pi -e 's/ac-evidence\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/ac-evid
 expect_failure floating-ac-evidence-pin "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/zizmor\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/zizmor.yml\@main/' "$temporary_root/pr-metadata.yml"
-expect_failure floating-zizmor-pin "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/pr-metadata\.yml\@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/pr-metadata.yml\@main/' "$temporary_root/pr-metadata.yml"
+expect_failure floating-metadata-pin "$temporary_root/pr-metadata.yml"
 
 # pr-metadata.yml has no per-job event guard: pull_request is its only trigger and no job is
 # conditional. A job gated off, or a second trigger, lets the sentinel pass without the check.
@@ -384,24 +384,28 @@ perl -0pi -e 's/^  backlog-freeze:\n/  backlog-freeze:\n    if: github.event_nam
 expect_failure backlog-freeze-runs-off-pull-request "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/^  zizmor:\n/  zizmor:\n    if: github.event_name == \x27push\x27\n/m' "$temporary_root/pr-metadata.yml"
-expect_failure zizmor-runs-off-pull-request "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^  pr-metadata:\n/  pr-metadata:\n    if: github.event_name == \x27push\x27\n/m' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-runs-off-pull-request "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
 perl -0pi -e 's/^  pull_request:\n/  push:\n    branches: [main]\n  pull_request:\n/m' "$temporary_root/pr-metadata.yml"
 expect_failure metadata-extra-trigger "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/      enforce: true/      enforce: false/' "$temporary_root/pr-metadata.yml"
-expect_failure advisory-zizmor "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/      check-zizmor: true/      check-zizmor: false/' "$temporary_root/pr-metadata.yml"
+expect_failure zizmor-off "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(      enforce: true\n      runs-on: )ci-fleet-x64-small/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
-expect_failure zizmor-off-the-fleet "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/      check-privacy: true/      check-privacy: false/' "$temporary_root/pr-metadata.yml"
+expect_failure privacy-off "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(      enforce: true\n      runs-on: ci-fleet-x64-small\n      harden: )false/$1true/' "$temporary_root/pr-metadata.yml"
-expect_failure zizmor-hardened-on-self-hosted "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(  pr-metadata:\n(?:.*\n)*?      runs-on: )ci-fleet-x64-small/${1}ubuntu-latest/' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-off-the-fleet "$temporary_root/pr-metadata.yml"
+
+cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(  pr-metadata:\n(?:.*\n)*?      harden: )false/${1}true/' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-hardened-on-self-hosted "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
 perl -0pi -e 's/(  ac-evidence:\n(?:.*\n)*?      runs-on: )ci-fleet-x64-small/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
@@ -420,8 +424,8 @@ perl -0pi -e 's/^(  pr-metadata-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-s
 expect_failure moved-metadata-sentinel-off-ephemeral-runner "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/ \|\| \[ "\$ZIZMOR" != "success" \]//' "$temporary_root/pr-metadata.yml"
-expect_failure metadata-sentinel-ignores-zizmor-result "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/ \|\| \[ "\$METADATA" != "success" \]//' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-sentinel-ignores-metadata-result "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
 perl -0pi -e 's/^  pull_request:/  pull_request_target:/m' "$temporary_root/pr-metadata.yml"

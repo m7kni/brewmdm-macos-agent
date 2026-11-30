@@ -30,7 +30,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: rknightion/.github/.github/workflows/ac-evidence.yml@c2c3d98e29e9f340620d8ef396a8e6dcb45bda68 # v1.37.0
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@da4970f9cf9243b9822be360117e4e6a543ec77f # v1.38.0
     with:
       enforce-all-prs: true
       runs-on: ci-fleet-x64-small
@@ -62,24 +62,31 @@ jobs:
           fi
           echo "No additions or changes under backlog/."
 
-  # zizmor fails a pull request on any finding (enforce). It runs on pull
-  # requests only: a push run uploads SARIF, which needs Code Security.
-  zizmor:
+  # The shared pr-metadata job runs the privacy sweep, actionlint where enabled,
+  # and zizmor (enforce); any finding fails the pull request. This repository's
+  # ci.yml already runs actionlint, so it is off here.
+  pr-metadata:
     permissions:
       contents: read
-      security-events: write
-      actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@c2c3d98e29e9f340620d8ef396a8e6dcb45bda68 # v1.37.0
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/pr-metadata.yml@da4970f9cf9243b9822be360117e4e6a543ec77f # v1.38.0
     with:
-      enforce: true
       runs-on: ci-fleet-x64-small
       harden: false
+      check-backlog: false
+      check-acceptance: false
+      check-privacy: true
+      check-actionlint: false
+      check-zizmor: true
+      skip-docs-only-lint: false
+      strict-addresses: false
 
   # The metadata check a ruleset can require. Every job must succeed; a skipped
   # or cancelled dependency fails it.
   pr-metadata-success:
     name: pr-metadata-success
-    needs: [ac-evidence, backlog-freeze, zizmor]
+    needs: [ac-evidence, backlog-freeze, pr-metadata]
     if: always()
     runs-on: ci-fleet-x64-small
     timeout-minutes: 5
@@ -89,9 +96,9 @@ jobs:
         env:
           EVIDENCE: ${{ needs.ac-evidence.result }}
           FREEZE: ${{ needs.backlog-freeze.result }}
-          ZIZMOR: ${{ needs.zizmor.result }}
+          METADATA: ${{ needs.pr-metadata.result }}
         run: |
-          if [ "$EVIDENCE" != "success" ] || [ "$FREEZE" != "success" ] || [ "$ZIZMOR" != "success" ]; then
-            echo "evidence=$EVIDENCE freeze=$FREEZE zizmor=$ZIZMOR (all must succeed)"
+          if [ "$EVIDENCE" != "success" ] || [ "$FREEZE" != "success" ] || [ "$METADATA" != "success" ]; then
+            echo "evidence=$EVIDENCE freeze=$FREEZE metadata=$METADATA (all must succeed)"
             exit 1
           fi
