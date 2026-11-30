@@ -1019,6 +1019,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     /// The brew.env files and the prefix bin/brew would load them from, which
     /// a mirror boundary checks before every brew run.
     private let brewEnvironment: HomebrewMirrorBrewEnvironmentCheck
+    private let readSystemProxies: @Sendable () -> [String: Any]
 
     public init() {
         executor = POSIXHomebrewProcessExecutor()
@@ -1030,6 +1031,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         // assignment is retained.
         networkBoundary = StoredHomebrewNetworkBoundary(store: DarwinHomebrewMirrorAssignmentStore())
         mirrorBoundaryRoot = nil
+        readSystemProxies = { [:] }
         brewEnvironment = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
         )
@@ -1046,6 +1048,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         },
         networkBoundary: any HomebrewNetworkBoundaryResolving = NoHomebrewMirrorNetworkBoundary(),
         mirrorBoundaryRoot: String? = nil,
+        readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] },
         brewEnvironment: HomebrewMirrorBrewEnvironmentCheck = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
         )
@@ -1056,6 +1059,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         self.makePackageExecutionHome = makePackageExecutionHome
         self.networkBoundary = networkBoundary
         self.mirrorBoundaryRoot = mirrorBoundaryRoot
+        self.readSystemProxies = readSystemProxies
         self.brewEnvironment = brewEnvironment
     }
 

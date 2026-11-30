@@ -68,6 +68,63 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
+    @Test("public Homebrew uses enabled static system proxies, but not alongside explicit proxy settings")
+    func publicDefaultUsesSystemProxyOnlyAsFallback() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let spawner = EnvironmentRecordingSpawner()
+        let runner = root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore(),
+            readSystemProxies: Self.staticProxySettings
+        )
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let packages = MacOSHomebrewFixedOperationExecutor(runner: runner)
+
+        _ = try await runner.run(.inventory)
+        let defaulted = try #require(spawner.environments.last)
+        #expect(defaulted["http_proxy"] == "http://proxy.example:3128")
+        #expect(defaulted["https_proxy"] == "http://[2001:db8::1]:8080")
+        #expect(defaulted["all_proxy"] == nil)
+
+        let secret = try MirrorSecretFixture.context(binding: "https_proxy")
+        let captured = await packages.executeCapturing(operation: .install, target: target, secretContext: secret)
+        #expect(captured.succeeded)
+        let managed = try #require(spawner.environments.last)
+        #expect(managed["https_proxy"] == MirrorSecretFixture.value)
+        #expect(managed["http_proxy"] == nil)
+
+        // An empty assignment is explicit as well. Homebrew loads this after spawn.
+        try root.write("  no_proxy=\n", to: root.locations.systemFile)
+        _ = try await runner.run(.inventory)
+        let fileManaged = try #require(spawner.environments.last)
+        #expect(fileManaged["http_proxy"] == nil)
+        #expect(fileManaged["https_proxy"] == nil)
+    }
+
+    @Test("no system proxy changes the mirror environment")
+    func mirrorNeverUsesSystemProxy() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        let raw = try MirrorBoundaryFixture.assignment()
+        let runner = root.runner(
+            executor: executor, store: MirrorBoundaryMemoryStore(assignment: raw),
+            readSystemProxies: Self.staticProxySettings
+        )
+        _ = try await runner.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["HOMEBREW_CURLRC"] != nil)
+        #expect(environment["http_proxy"] == nil)
+        #expect(environment["https_proxy"] == nil)
+    }
+
+    private static func staticProxySettings() -> [String: Any] {
+        [
+            "HTTPEnable": 1, "HTTPProxy": "proxy.example", "HTTPPort": 3128,
+            "HTTPSEnable": 1, "HTTPSProxy": "2001:db8::1", "HTTPSPort": 8080,
+        ]
+    }
+
     @Test("an unusable boundary spawns no brew child")
     func unavailableBoundarySpawnsNothing() async throws {
         let root = try BoundaryRoot()
@@ -379,7 +436,8 @@ private struct BoundaryRoot {
     func runner(
         executor: any HomebrewProcessExecuting,
         store: any HomebrewMirrorAssignmentPersisting,
-        refusals: RecordingBrewEnvironmentRefusals = RecordingBrewEnvironmentRefusals()
+        refusals: RecordingBrewEnvironmentRefusals = RecordingBrewEnvironmentRefusals(),
+        readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] }
     ) -> MacOSHomebrewProcessRunner {
         // The host's own Homebrew and brew.env files are not part of these tests.
         MacOSHomebrewProcessRunner(
@@ -387,6 +445,7 @@ private struct BoundaryRoot {
             makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) },
             networkBoundary: StoredHomebrewNetworkBoundary(store: store),
             mirrorBoundaryRoot: path,
+            readSystemProxies: readSystemProxies,
             brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(locations: locations, reporter: refusals)
         )
     }
