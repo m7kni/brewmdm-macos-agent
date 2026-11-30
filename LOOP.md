@@ -68,10 +68,10 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   comparator is in `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
   concluding a type is absent.
-- Host fence: the staging host only. The ADE-enrolled Mac (the owner's own Mac and the host of the
-  Zoomies signing runners) and the disposable ADE lab host are outside it: touch either only with
-  task-local authority naming it, and never destructively. One earlier signing host and the lab VMs
-  `macos26` and `macos27` no longer exist.
+- Host fence, an allowlist of ssh aliases: the staging host and the lab VMs `macos27` (latest macOS) and
+  `macos-dev` (latest developer beta), which are VMPal VMs on the ADE-enrolled Mac. That Mac is the
+  owner's own and hosts the Zoomies signing runners: touch it only with task-local authority naming it,
+  and never destructively. The earlier lab hosts no longer exist.
 - Never remove a configuration profile or MDM enrolment on the enrolled Mac in an unattended run:
   re-enrolment raises a SecurityAgent prompt that only a human keystroke clears.
 - Restart the daemon (`sudo launchctl kickstart -k system/uk.brewmdm.daemon`) before measuring
