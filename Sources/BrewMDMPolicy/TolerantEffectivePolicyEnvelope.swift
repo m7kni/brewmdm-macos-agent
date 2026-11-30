@@ -13,6 +13,11 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
   package let protocolVersion: UInt8
   package let versionLockAssignment: VersionLockAssignmentV1?
 
+  private static let knownV2PayloadKeys: Set<String> = [
+    "schemaRevision", "formulae", "casks", "forbiddenLicences",
+    "forbiddenPackages", "allowedTaps", "administratorContact", "upgradeSafety",
+  ]
+
   package init(envelope: EffectivePolicyEnvelopeV2) throws {
     let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(envelope.payload)
     self.envelope = envelope
@@ -46,11 +51,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     guard canonicalPayloadBytes.count <= EffectivePolicyV2Generated.canonicalPayloadBytes else {
       throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
     }
-    let knownKeys = Set([
-      "schemaRevision", "formulae", "casks", "forbiddenLicences",
-      "forbiddenPackages", "allowedTaps", "upgradeSafety",
-    ])
-    let knownPayload = rawPayload.filter { knownKeys.contains($0.key) }
+    let knownPayload = rawPayload.filter { knownV2PayloadKeys.contains($0.key) }
     let knownPayloadBytes = try canonicalJSON(knownPayload)
     let projectedPayload: EffectivePolicyPayloadV2
     do {
@@ -174,16 +175,12 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
   ) throws -> (payload: EffectivePolicyPayloadV2, versionLockAssignment: VersionLockAssignmentV1?) {
     switch protocolVersion {
     case 2:
-    guard let object = try JSONSerialization.jsonObject(with: canonicalBytes) as? [String: Any],
-          try canonicalJSON(object) == canonicalBytes
-    else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
-    let knownKeys = Set([
-      "schemaRevision", "formulae", "casks", "forbiddenLicences",
-      "forbiddenPackages", "allowedTaps", "upgradeSafety",
-    ])
+      guard let object = try JSONSerialization.jsonObject(with: canonicalBytes) as? [String: Any],
+            try canonicalJSON(object) == canonicalBytes
+      else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
       return (
         try EffectivePolicyProtocolV2.decodePayload(
-          from: canonicalJSON(object.filter { knownKeys.contains($0.key) })
+          from: canonicalJSON(object.filter { knownV2PayloadKeys.contains($0.key) })
         ),
         nil
       )
