@@ -79,7 +79,9 @@ final class CustomAttributeRunOutputTests: XCTestCase {
     outputs[ids[0]] = run(.string, shorter)
     outputs[ids[count - 1]] = run(.string, shorter)
 
-    let report = try CustomAttributeDataOnlyValues.collect(definitions, outputs: outputs, collectedAt: "2026-11-30T10:00:00Z")
+    let report = try CustomAttributeDataOnlyValues.collectFromOutputs(
+      definitions, outputs: outputs, collectedAt: "2026-11-30T10:00:00Z"
+    )
 
     XCTAssertEqual(report.values.map(\.definitionId), ids)
     XCTAssertEqual(report.values.first?.value, .string(shorter))
@@ -96,7 +98,7 @@ final class CustomAttributeRunOutputTests: XCTestCase {
   }
 
   func testOutputForAnUndeliveredDefinitionIsDropped() throws {
-    let values = try CustomAttributeDataOnlyValues.collect(
+    let values = try CustomAttributeDataOnlyValues.collectFromOutputs(
       definitions(.string),
       outputs: ["018f3f66-2bd9-7b70-8000-0000000000ff": run(.string, "other")],
       collectedAt: "2026-11-30T10:00:00Z"
@@ -110,7 +112,7 @@ final class CustomAttributeRunOutputTests: XCTestCase {
     let collecting = CustomAttributeRecordingTransport(definitions: body)
     let output = run(.string, "engineering\n")
     let id = definitionId
-    try await CustomAttributeReportClient(
+    try await CustomAttributeReportClient.withOutputs(
       sessionAcquirer: CustomAttributeSessionAcquirer(),
       transport: collecting,
       now: { "2026-11-30T10:00:00Z" },
@@ -145,7 +147,7 @@ final class CustomAttributeRunOutputTests: XCTestCase {
   private func collected(
     _ type: CustomAttributeValueTypeV1, _ output: CustomAttributeRunOutput
   ) throws -> CustomAttributeJSONValueV1? {
-    let values = try CustomAttributeDataOnlyValues.collect(
+    let values = try CustomAttributeDataOnlyValues.collectFromOutputs(
       definitions(type), outputs: [definitionId: output], collectedAt: "2026-11-30T10:00:00Z"
     )
     return values.values.first?.value

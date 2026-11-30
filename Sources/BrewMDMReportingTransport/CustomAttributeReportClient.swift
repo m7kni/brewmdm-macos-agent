@@ -12,11 +12,11 @@ public enum CustomAttributeDataOnlyValues {
     _ definitions: CustomAttributeDefinitionsV1,
     collectedAt: String
   ) throws -> CustomAttributeValuesV1 {
-    try collect(definitions, outputs: [:], collectedAt: collectedAt)
+    try collectFromOutputs(definitions, outputs: [:], collectedAt: collectedAt)
   }
 
   /// Reports usable output for delivered definitions, or an unknown value otherwise.
-  public static func collect(
+  public static func collectFromOutputs(
     _ definitions: CustomAttributeDefinitionsV1,
     outputs: [String: CustomAttributeRunOutput],
     collectedAt: String
@@ -77,8 +77,17 @@ public struct CustomAttributeReportClient: Sendable {
     self.init(sessionAcquirer: sessionAcquirer, transport: transport, now: now, outputs: { [:] })
   }
 
-  /// `outputs` gives the newest run output by definition id.
-  public init(
+  /// Creates a reporter that reads the newest run output by definition id.
+  public static func withOutputs(
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport,
+    now: @escaping @Sendable () -> String,
+    outputs: @escaping @Sendable () async -> [String: CustomAttributeRunOutput]
+  ) -> Self {
+    Self(sessionAcquirer: sessionAcquirer, transport: transport, now: now, outputs: outputs)
+  }
+
+  private init(
     sessionAcquirer: any DeviceSessionAcquiring,
     transport: any AgentHTTPTransport,
     now: @escaping @Sendable () -> String,
@@ -95,7 +104,7 @@ public struct CustomAttributeReportClient: Sendable {
     let definitionsResponse = try await transport.customAttributeDefinitions(credential: credential)
     guard definitionsResponse.statusCode == 200 else { return }
     let definitions = try CustomAttributesProtocolV1.decodeDefinitions(definitionsResponse.body)
-    let values = try CustomAttributeDataOnlyValues.collect(definitions, outputs: await outputs(), collectedAt: now())
+    let values = try CustomAttributeDataOnlyValues.collectFromOutputs(definitions, outputs: await outputs(), collectedAt: now())
     let response = try await transport.customAttributeValues(body: try JSONEncoder().encode(values), credential: credential)
     guard response.statusCode == 200 else { throw AgentHTTPTransportError.invalidResponse }
   }
