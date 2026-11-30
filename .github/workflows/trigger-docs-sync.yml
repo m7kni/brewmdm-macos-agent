@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   trigger-sync:
+    if: github.repository == 'm7kni/brewmdm-macos-agent'
     runs-on: ci-fleet-x64-small
     timeout-minutes: 5
     permissions:

@@ -11,7 +11,7 @@ is not kept here; `backlog/` is never the queue.
   (workflow lint, policy, Linux-neutral, installer, installer uninstall, packaging and Swift tests);
   three of those jobs run on the `macos-pool` runners, so nothing merges while the pool is offline.
   The signing job lives only in `release-package.yml` and is not part of `ci-success`. `pr-metadata-success` covers `ac-evidence`,
-  `backlog-freeze` and `zizmor`, which live in `.github/workflows/pr-metadata.yml`.
+  `backlog-freeze` and `pr-metadata` (the shared privacy sweep and zizmor; actionlint runs in `ci.yml`), which live in `.github/workflows/pr-metadata.yml`.
 - Neither `pr-metadata.yml` nor `ci.yml` listens for `edited`: a changed pull request title or body
   is checked on the next push, or by re-running `pr-metadata.yml`, because the evidence check
   reads the body live.
