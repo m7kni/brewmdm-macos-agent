@@ -27,11 +27,12 @@ final class CustomAttributeRunOutputTests: XCTestCase {
       ("2026-11-30T10:00:00Z\n", .string("2026-11-30T10:00:00Z")),
       ("2026-03-01T00:30:00+01:00", .string("2026-02-28T23:30:00Z")),
       ("2026-11-30T22:00:00-05:30", .string("2026-12-01T03:30:00Z")),
+      ("1583-01-01T00:00:00Z", .string("1583-01-01T00:00:00Z")),
     ])
   }
 
   func testOutputThatIsNotTheDeclaredTypeIsMissing() throws {
-    try expectMissing(.string, ["", " \n\t\n", "a\u{0}b", "a\u{1B}[31mb", "a\u{85}b"])
+    try expectMissing(.string, ["", " \n\t\n", "a\u{0}b", "a\u{1B}[31mb", "a\u{85}b", "a\u{FFFD}b"])
     try expectMissing(.integer, [
       "", "+5", "007", "-0", "1.0", "5 GB", "1\n2", "\u{0661}",
       "9007199254740992", "-9007199254740992", "-9223372036854775808", "9223372036854775808",
@@ -41,7 +42,7 @@ final class CustomAttributeRunOutputTests: XCTestCase {
       "", "2026-11-30", "2026-11-30 10:00:00Z", "2026-11-30T10:00:00", "2026-11-30T10:00:00.5Z",
       "2026-11-30T10:00:00+0000", "2026-02-30T10:00:00Z", "2026-13-01T10:00:00Z", "2026-11-30T24:00:00Z",
       "2026-11-30T10:60:00Z", "2026-11-30T10:00:00+01:60", "2026-11-30T10:00:00+99:00",
-      "9999-12-31T23:30:00-01:00",
+      "9999-12-31T23:30:00-01:00", "1582-12-31T23:59:59Z", "1583-01-01T00:00:00+01:00", "0001-01-01T00:00:00+10:00",
     ])
   }
 
@@ -61,6 +62,32 @@ final class CustomAttributeRunOutputTests: XCTestCase {
     let atLimit = String(repeating: "é", count: limit / 2)
     XCTAssertEqual(try collected(.string, run(.string, atLimit + "\n")), .string(atLimit))
     XCTAssertEqual(try collected(.string, run(.string, atLimit + "a")), .null)
+  }
+
+  func testValuesThatTogetherExceedTheReportBoundAreDroppedLongestFirst() throws {
+    let count = Int(CustomAttributesLimitsV1.maximumDefinitions)
+    let ids = (0..<count).map { String(format: "018f3f66-2bd9-7b70-8000-%012lx", $0) }
+    let records = ids.map { #"{"definitionId":"\#($0)","name":"Attribute","valueType":"string"}"# }.joined(separator: ",")
+    let definitions = try CustomAttributesProtocolV1.decodeDefinitions(Data("""
+    {"hashRevision":"brewmdm.custom-attribute-definitions/v1","revision":1,"issuedAt":"2026-11-30T09:00:00Z",\
+    "definitions":[\(records)]}
+    """.utf8))
+    // Each quotation mark takes two bytes in the report, which puts the whole just over the bound.
+    let long = String(repeating: "\"", count: Int(CustomAttributesLimitsV1.stringValueUtf8Bytes))
+    let shorter = String(long.dropLast())
+    var outputs = Dictionary(uniqueKeysWithValues: ids.map { ($0, run(.string, long)) })
+    outputs[ids[0]] = run(.string, shorter)
+    outputs[ids[count - 1]] = run(.string, shorter)
+
+    let report = try CustomAttributeDataOnlyValues.collect(definitions, outputs: outputs, collectedAt: "2026-11-30T10:00:00Z")
+
+    XCTAssertEqual(report.values.map(\.definitionId), ids)
+    XCTAssertEqual(report.values.first?.value, .string(shorter))
+    XCTAssertEqual(report.values.last?.value, .string(shorter))
+    let missing = report.values.filter { $0.value == .null }.count
+    XCTAssertEqual(missing, 1)
+    XCTAssertEqual(report.values.filter { $0.value == .string(long) }.count, count - 2 - missing)
+    XCTAssertLessThanOrEqual(try JSONEncoder().encode(report).count, Int(CustomAttributesLimitsV1.outerIngressBytes))
   }
 
   func testARunPublishedWithAnotherTypeDoesNotFillTheDefinition() throws {

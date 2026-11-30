@@ -4,21 +4,43 @@ import Foundation
 
 /// Definitions are opaque presentation metadata. Values are deliberately inert: a name is
 /// never evaluated, and a delivered definition with no usable output is reported as null.
-/// Output for a definition that was not delivered is dropped.
+/// Output for a definition that was not delivered is dropped. When the values together
+/// exceed the report bound, the longest are reported as null until the rest fit.
 public enum CustomAttributeDataOnlyValues {
   public static func collect(
     _ definitions: CustomAttributeDefinitionsV1,
     outputs: [String: CustomAttributeRunOutput] = [:],
     collectedAt: String
   ) throws -> CustomAttributeValuesV1 {
-    let values: [[String: Any]] = definitions.definitions.map { definition in
-      let value = outputs[definition.definitionId]?.value(for: definition) ?? .null
-      return ["definitionId": definition.definitionId, "valueType": definition.valueType.rawValue, "value": jsonObject(value)]
+    var values: [CustomAttributeJSONValueV1] = definitions.definitions.map { definition in
+      outputs[definition.definitionId]?.value(for: definition) ?? .null
     }
-    let object: [String: Any] = ["hashRevision": "brewmdm.custom-attribute-values/v1", "collectedAt": collectedAt, "values": values]
-    let data = try JSONSerialization.data(withJSONObject: object)
+    var data = try encoded(definitions, values, collectedAt: collectedAt)
+    while data.count > Int(CustomAttributesLimitsV1.outerIngressBytes), let longest = longestText(values) {
+      values[longest] = .null
+      data = try encoded(definitions, values, collectedAt: collectedAt)
+    }
     let report = try CustomAttributesProtocolV1.decodeValues(data)
     return report
+  }
+
+  private static func encoded(
+    _ definitions: CustomAttributeDefinitionsV1, _ values: [CustomAttributeJSONValueV1], collectedAt: String
+  ) throws -> Data {
+    let records: [[String: Any]] = zip(definitions.definitions, values).map { definition, value in
+      ["definitionId": definition.definitionId, "valueType": definition.valueType.rawValue, "value": jsonObject(value)]
+    }
+    let object: [String: Any] = ["hashRevision": "brewmdm.custom-attribute-values/v1", "collectedAt": collectedAt, "values": records]
+    return try JSONSerialization.data(withJSONObject: object)
+  }
+
+  private static func longestText(_ values: [CustomAttributeJSONValueV1]) -> Int? {
+    values.indices.filter { textBytes(values[$0]) > 0 }.max { textBytes(values[$0]) < textBytes(values[$1]) }
+  }
+
+  private static func textBytes(_ value: CustomAttributeJSONValueV1) -> Int {
+    guard case .string(let text) = value else { return 0 }
+    return text.utf8.count
   }
 
   private static func jsonObject(_ value: CustomAttributeJSONValueV1) -> Any {

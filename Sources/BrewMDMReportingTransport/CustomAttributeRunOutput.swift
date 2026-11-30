@@ -34,13 +34,14 @@ public struct CustomAttributeRunOutput: Equatable, Sendable {
     }
   }
 
-  /// No control character except tab and line feed. The server stores JSON
-  /// text, which cannot hold a NUL.
+  /// No control character except tab and line feed: the server stores JSON
+  /// text, which cannot hold a NUL. No U+FFFD either: it stands for bytes that
+  /// were not UTF-8, so the real output is unknown.
   private static func isPrintable(_ text: String) -> Bool {
     text.unicodeScalars.allSatisfy { scalar in
       switch scalar.value {
       case 0x09, 0x0A: true
-      case 0x00...0x1F, 0x7F...0x9F: false
+      case 0x00...0x1F, 0x7F...0x9F, 0xFFFD: false
       default: true
       }
     }
@@ -65,13 +66,16 @@ public struct CustomAttributeRunOutput: Equatable, Sendable {
 
   /// A whole-second RFC 3339 time with an explicit offset, reported in UTC. The
   /// agent and the server must read the same instant from it, so a date that a
-  /// formatter would roll over or cannot write back is refused.
+  /// formatter would roll over or cannot write back is refused. So is any date
+  /// before 1583, where the two sides' calendars may differ.
   private static func dateTime(_ text: String) -> String? {
     guard isWholeSecondTime(text), let offset = offsetSeconds(text) else { return nil }
     let formatter = ISO8601DateFormatter()
     guard let date = formatter.date(from: text), let zone = TimeZone(secondsFromGMT: offset) else { return nil }
     let canonical = formatter.string(from: date)
-    guard isWholeSecondTime(canonical), formatter.date(from: canonical) == date else { return nil }
+    guard isWholeSecondTime(canonical), canonical.prefix(4) >= "1583", formatter.date(from: canonical) == date else {
+      return nil
+    }
     formatter.timeZone = zone
     guard formatter.string(from: date).prefix(19) == text.prefix(19) else { return nil }
     return canonical
