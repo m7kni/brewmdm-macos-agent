@@ -1,5 +1,5 @@
+import BrewMDMDeviceIdentity
 import BrewMDMProtocol
-import BrewMDMEnrollmentTransport
 import Darwin
 import Dispatch
 import Foundation
@@ -7,6 +7,7 @@ import Testing
 import XCTest
 
 @testable import BrewMDMDaemon
+@testable import BrewMDMEnrollmentTransport
 
 @Suite("daemon enrollment configuration")
 struct BrewMDMEnrollmentConfigurationTests {
@@ -112,6 +113,126 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
             try fixture.reader().read()
         }
+    }
+
+    @Test(
+        "reads an optional approval origin in both forms and leaves the API origin alone",
+        arguments: [
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#,
+            #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+                + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
+                + #", "authorizationId":"22222222-2222-4222-8222-222222222222""#,
+        ]
+    )
+    func readsApprovalOrigin(_ form: String) throws {
+        for approval in ["https://approve.example", "https://approve.example:8443", "https://brewmdm.uk"] {
+            let split = try readConfiguration(form + #","approvalOrigin":"\#(approval)"}"#)
+            let plain = try readConfiguration(form + "}")
+
+            #expect(split.approvalOrigin == (try EnrollmentApprovalOrigin(approval)))
+            #expect(plain.approvalOrigin == nil)
+            #expect(split.origin == plain.origin)
+            #expect(split.origin.url.absoluteString == "https://brewmdm.uk")
+            #expect(split.instanceId == plain.instanceId)
+            #expect(split.authorizationId == plain.authorizationId)
+        }
+    }
+
+    @Test(
+        "rejects an approval origin that is not one bare canonical HTTPS origin string",
+        arguments: [
+            #""http://approve.example""#, #""https://approve.example/""#,
+            #""https://approve.example/activate-device""#, #""https://approve.example?x=1""#,
+            #""https://approve.example#x""#, #""https://user@approve.example""#,
+            #""https://approve.example:443""#, #""https://Approve.example""#,
+            #""https://approve.example\n""#, #""https://approve.example\u0000""#,
+            #""https://approve.example https://other.example""#, #""""#,
+            "null", "true", "1", "{}", #"["https://approve.example"]"#,
+        ]
+    )
+    func rejectsInvalidApprovalOrigin(_ value: String) throws {
+        let contents = #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+            + #","approvalOrigin":\#(value)}"#
+
+        #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+            try readConfiguration(contents)
+        }
+    }
+
+    @Test("an approval origin relaxes no other key")
+    func approvalOriginRelaxesNothing() throws {
+        let valid = [
+            "proposedDeviceName": #""Build Mac""#,
+            "origin": #""https://brewmdm.uk""#,
+            "proposedPlacement": "null",
+            "approvalOrigin": #""https://approve.example""#,
+        ]
+        func document(_ members: [String: String], appending extra: String = "") -> String {
+            "{" + members.sorted { $0.key < $1.key }.map { #""\#($0.key)":\#($0.value)"# }.joined(separator: ",") + extra + "}"
+        }
+        _ = try readConfiguration(document(valid))
+
+        var rejected = [
+            // Duplicates, plain and spelled with an escape.
+            document(valid, appending: #","approvalOrigin":"https://approve.example""#),
+            document(valid, appending: #","approval\u004frigin":"https://other.example""#),
+            // Unknown and near-miss names.
+            document(valid, appending: #","extra":null"#),
+            document(valid, appending: #","approvalorigin":"https://approve.example""#),
+            // Half of the preauthorised coordinate.
+            document(valid, appending: #","instanceId":"11111111-1111-4111-8111-111111111111""#),
+            document(valid, appending: #","authorizationId":"22222222-2222-4222-8222-222222222222""#),
+            // The API origin keeps its own rule.
+            document(valid.merging(["origin": #""http://brewmdm.uk""#]) { $1 }),
+        ]
+        // Every required key is still required.
+        for key in ["origin", "proposedDeviceName", "proposedPlacement"] {
+            rejected.append(document(valid.filter { $0.key != key }))
+        }
+        for contents in rejected {
+            #expect(throws: BrewMDMEnrollmentConfigurationError.invalid, "\(contents)") {
+                try readConfiguration(contents)
+            }
+        }
+    }
+
+    @Test("uses the generated canonical origin byte bound for the approval origin")
+    func usesGeneratedApprovalOriginBound() throws {
+        let labels = "https://" + Array(repeating: String(repeating: "a", count: 63), count: 3)
+            .joined(separator: ".") + "."
+        let longest = labels + String(
+            repeating: "b",
+            count: EffectivePolicyV2Generated.canonicalOriginUtf8Bytes - labels.utf8.count
+        )
+        #expect(longest.utf8.count == EffectivePolicyV2Generated.canonicalOriginUtf8Bytes)
+        let prefix = #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+
+        let accepted = try readConfiguration(prefix + #","approvalOrigin":"\#(longest)"}"#)
+        #expect(try accepted.approvalOrigin == EnrollmentApprovalOrigin(longest))
+
+        #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+            try readConfiguration(prefix + #","approvalOrigin":"\#(longest)b"}"#)
+        }
+    }
+
+    @Test(
+        "the production interactive client takes both origins from the configuration",
+        arguments: [nil, "https://approve.example"] as [String?]
+    )
+    func composesInteractiveClient(_ approval: String?) throws {
+        let approvalOrigin = try approval.map { try EnrollmentApprovalOrigin($0) }
+        let client = ProductionBrewMDMEnrollmentStarter.interactiveClient(
+            configuration: BrewMDMEnrollmentConfiguration(
+                origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+                approvalOrigin: approvalOrigin,
+                proposedDeviceName: "Build Mac",
+                proposedPlacement: nil
+            ),
+            signingKey: UnusedSigningKey()
+        )
+
+        #expect(client.origin.url.absoluteString == "https://brewmdm.uk")
+        #expect(client.approvalOrigin == approvalOrigin)
     }
 
     @Test("uses the generated name and placement byte bounds")
@@ -522,6 +643,22 @@ final class TransitionJournalCrashHelperTests: XCTestCase {
             canonicalPayload: Data(#"{"generation":"new"}"#.utf8)
         ))
         XCTFail("fault boundary returned instead of terminating the helper")
+    }
+}
+
+/// Reads one document through the real reader, holding its file until the read ends.
+@discardableResult
+private func readConfiguration(_ contents: String) throws -> BrewMDMEnrollmentConfiguration {
+    let fixture = try ConfigurationFixture(contents)
+    return try withExtendedLifetime(fixture) { try fixture.reader().read() }
+}
+
+private struct UnusedSigningKey: DeviceIdentitySigningKey {
+    // Omits all custody and signing: the composition test sends and signs nothing.
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+    func publicKeyX963() async throws -> Data { throw DeviceIdentityError.invalidCredential }
+    func sign(_: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
+        throw DeviceIdentityError.invalidCredential
     }
 }
 

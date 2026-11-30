@@ -5,21 +5,27 @@ import CryptoKit
 import Foundation
 
 public struct InteractiveDeviceEnrollmentClient: Sendable {
-  private let origin: EnrollmentOrigin
+  let origin: EnrollmentOrigin
+  let approvalOrigin: EnrollmentApprovalOrigin?
   private let signingKey: any DeviceIdentitySigningKey
   private let transport: any EnrollmentHTTPTransport
   private let platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding
   private let unixSeconds: @Sendable () -> UInt64
   private let idempotencyKey: @Sendable () throws -> String
 
+  /// `approvalOrigin` is the locally configured browser origin for the claim's
+  /// verification URI. Without one the API origin is used. Every request goes to
+  /// `origin` either way.
   public init(
     origin: EnrollmentOrigin,
+    approvalOrigin: EnrollmentApprovalOrigin? = nil,
     signingKey: any DeviceIdentitySigningKey,
     unixSeconds: @escaping @Sendable () -> UInt64,
     idempotencyKey: @escaping @Sendable () throws -> String
   ) {
     self.init(
       origin: origin,
+      approvalOrigin: approvalOrigin,
       signingKey: signingKey,
       transport: URLSessionEnrollmentHTTPTransport(origin: origin),
       platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
@@ -30,6 +36,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
 
   init(
     origin: EnrollmentOrigin,
+    approvalOrigin: EnrollmentApprovalOrigin? = nil,
     signingKey: any DeviceIdentitySigningKey,
     transport: any EnrollmentHTTPTransport,
     platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding,
@@ -37,6 +44,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     idempotencyKey: @escaping @Sendable () throws -> String
   ) {
     self.origin = origin
+    self.approvalOrigin = approvalOrigin
     self.signingKey = signingKey
     self.transport = transport
     self.platformPrefixValidator = platformPrefixValidator
@@ -80,7 +88,8 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       }
       let created = try EnrollmentApplicationModels.decodeCreatedClaim(
         response.body,
-        trustedOrigin: origin
+        trustedOrigin: origin,
+        approvalOrigin: approvalOrigin
       )
       let now = unixSeconds()
       guard created.preapprovalEnvelope.bodyDigest == Self.digest(body),

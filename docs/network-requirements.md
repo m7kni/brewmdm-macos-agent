@@ -11,6 +11,10 @@ No endpoint listener or inbound firewall rule is required.
 | The HTTPS origin written into the endpoint's BrewMDM enrollment configuration | Enrollment, device authentication, policy, inventory, operations, catalogue, diagnostics configuration, endpoint-log delivery and other control-plane API traffic. Operation offers also use secure WebSocket (WSS) on the same host and port, with an HTTPS long-poll fallback for transport failures. |
 | The endpoint-update package route on that same HTTPS origin | Agent-package download. The daemon requests an admitted manifest's package from the configured origin and refuses redirects. No separate agent-package download hostname is needed. |
 
+An optional `approvalOrigin` in that configuration names where the owner's browser approves an interactive
+enrollment ([Enrollment transport](enrollment-transport.md)). The agent shows that address and makes no
+request to it.
+
 The agent's enrollment, API, operation WebSocket and endpoint-update sessions leave proxy selection
 at the Foundation system default. BrewMDM does not supply its own proxy or proxy auto-configuration
 (PAC) settings for these sessions. Ephemeral sessions change cache, cookie and credential persistence,

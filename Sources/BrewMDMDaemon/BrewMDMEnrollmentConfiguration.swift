@@ -5,6 +5,9 @@ import Foundation
 
 package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
     package let origin: EnrollmentOrigin
+    /// The browser origin that approves an interactive claim. Absent means the API
+    /// origin. It is never part of the enrollment binding, trust context or bootstrap.
+    package let approvalOrigin: EnrollmentApprovalOrigin?
     package let proposedDeviceName: String
     package let proposedPlacement: String?
     package let instanceId: String?
@@ -12,12 +15,14 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
 
     package init(
         origin: EnrollmentOrigin,
+        approvalOrigin: EnrollmentApprovalOrigin? = nil,
         proposedDeviceName: String,
         proposedPlacement: String?,
         instanceId: String? = nil,
         authorizationId: String? = nil
     ) {
         self.origin = origin
+        self.approvalOrigin = approvalOrigin
         self.proposedDeviceName = proposedDeviceName
         self.proposedPlacement = proposedPlacement
         self.instanceId = instanceId
@@ -103,7 +108,9 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                 "origin", "proposedDeviceName", "proposedPlacement",
             ]
             let preauthorisedKeys = interactiveKeys.union(["instanceId", "authorizationId"])
-            let keys = Set(fields.keys)
+            // Optional in both forms: a preauthorised claim carries no verification
+            // URI, but its fallback is an interactive claim, which does.
+            let keys = Set(fields.keys).subtracting(["approvalOrigin"])
             guard keys == interactiveKeys || keys == preauthorisedKeys,
                   case let .string(originText)? = fields["origin"],
                   case let .string(proposedDeviceName)? = fields["proposedDeviceName"],
@@ -114,6 +121,16 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                     maximumBytes: DeviceAuthenticationV2Limits.deviceNameUtf8Bytes
                   )
             else {
+                throw BrewMDMEnrollmentConfigurationError.invalid
+            }
+
+            let approvalOrigin: EnrollmentApprovalOrigin?
+            switch fields["approvalOrigin"] {
+            case nil:
+                approvalOrigin = nil
+            case let .string(value):
+                approvalOrigin = try EnrollmentApprovalOrigin(value)
+            case .null:
                 throw BrewMDMEnrollmentConfigurationError.invalid
             }
 
@@ -152,6 +169,7 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
 
             return try BrewMDMEnrollmentConfiguration(
                 origin: EnrollmentOrigin(originURL),
+                approvalOrigin: approvalOrigin,
                 proposedDeviceName: proposedDeviceName,
                 proposedPlacement: proposedPlacement,
                 instanceId: instanceId,
