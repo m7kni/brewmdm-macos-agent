@@ -7,9 +7,18 @@ import Foundation
 /// Output for a definition that was not delivered is dropped. When the values together
 /// exceed the report bound, the longest are reported as null until the rest fit.
 public enum CustomAttributeDataOnlyValues {
+  /// Reports an unknown value for every definition when no run output is available.
   public static func collect(
     _ definitions: CustomAttributeDefinitionsV1,
-    outputs: [String: CustomAttributeRunOutput] = [:],
+    collectedAt: String
+  ) throws -> CustomAttributeValuesV1 {
+    try collect(definitions, outputs: [:], collectedAt: collectedAt)
+  }
+
+  /// Reports usable output for delivered definitions, or an unknown value otherwise.
+  public static func collect(
+    _ definitions: CustomAttributeDefinitionsV1,
+    outputs: [String: CustomAttributeRunOutput],
     collectedAt: String
   ) throws -> CustomAttributeValuesV1 {
     var values: [CustomAttributeJSONValueV1] = definitions.definitions.map { definition in
@@ -59,13 +68,21 @@ public struct CustomAttributeReportClient: Sendable {
   private let now: @Sendable () -> String
   private let outputs: @Sendable () async -> [String: CustomAttributeRunOutput]
 
-  /// `outputs` gives the newest run output by definition id. The daemon passes none:
-  /// nothing collects an attribute, so every value it reports is null.
+  /// Creates a reporter without run output, as used by the daemon today.
+  public init(
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport,
+    now: @escaping @Sendable () -> String
+  ) {
+    self.init(sessionAcquirer: sessionAcquirer, transport: transport, now: now, outputs: { [:] })
+  }
+
+  /// `outputs` gives the newest run output by definition id.
   public init(
     sessionAcquirer: any DeviceSessionAcquiring,
     transport: any AgentHTTPTransport,
     now: @escaping @Sendable () -> String,
-    outputs: @escaping @Sendable () async -> [String: CustomAttributeRunOutput] = { [:] }
+    outputs: @escaping @Sendable () async -> [String: CustomAttributeRunOutput]
   ) {
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport

@@ -73,8 +73,9 @@ the script and every process it started before the result is recorded.
 - Failures are recorded as what they are. A refused run (for example, a script
   that is not in the current verified policy or an interpreter that is not
   present) is reported as refused. A non-zero exit, a timeout and truncated
-  output are each reported as such. Missing or unparseable output is reported
-  as missing. None of these becomes an empty or default value.
+  output are each reported as such. Without a usable value, the values record
+  carries JSON `null` for unknown. None of these outcomes becomes an empty or
+  default value.
 
 ## Current reporter
 
@@ -83,18 +84,16 @@ Today the agent collects no attribute values. The reporter in
 run outputs, but the daemon passes it none. It therefore reports `null` for
 every delivered definition and never evaluates its name, and
 `Tests/BrewMDMReportingTransportTests/CustomAttributeDataOnlyValuesTests.swift`
-pins that. A `null` from this reporter means that no collector exists, not
-that a script ran and produced nothing. That stays true until a collector
-supplies values.
+pins that. JSON `null` means the attribute value is unknown. It does not say
+whether a collector ran or why it has no usable value. In dynamic groups, an
+unknown value matches neither `present` nor `absent` and is not compared as a
+value such as boolean `false`.
 
 `CustomAttributeRunOutput` and the reporter already apply the parsing, type and
 size rules above. They know no script revision, so the revision rule is the
 collector's. They are data only: they hold no script and start no process. These
 must be settled before a collector feeds them:
 
-- The server must treat a reported `null` as no value. Today it stores JSON
-  `null` as a reported value, so group rules match it as present, and a boolean
-  `null` as equal to false.
 - The values record has no room for the reason a value is missing, so the result
   record of the protocol cut must carry it: refused, failed, timed out,
   truncated, unparseable or dropped for size.
