@@ -65,6 +65,7 @@ policy:
     Scripts/check-ci-policy.test.sh
     Scripts/reclaim-ci-disk.test.sh
     Scripts/check-release-workflow-policy.test.sh
+    Scripts/signing-trust.test.sh
     Scripts/check-containment-composition.test.sh
     Scripts/check-preauthorisation-composition.test.sh
     Scripts/check-license.sh

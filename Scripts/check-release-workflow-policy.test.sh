@@ -385,6 +385,65 @@ perl -0pi -e 's/F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A
     "$temporary_root/workflow.yml"
 expect_failure unpinned-apple-g2 "$temporary_root/workflow.yml" "$packager"
 
+# The host check must exist, come before OpenBao is read and be unconditional,
+# and the report must never be able to read a secret or stand in for the gate.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^ +Scripts/signing-trust\.sh preflight .*\n##m' "$temporary_root/workflow.yml"
+expect_failure missing-signing-trust-preflight "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#(Scripts/signing-trust\.sh preflight \S+)#$1 || true#' "$temporary_root/workflow.yml"
+expect_failure tolerated-signing-trust-preflight "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^( +Scripts/signing-trust\.sh preflight \S+\n)##m; my $line = $1; s#(          umask 077\n)#$1$line#' \
+    "$temporary_root/workflow.yml"
+expect_failure late-signing-trust-preflight "$temporary_root/workflow.yml" "$packager"
+
+# The preflight step is one block: nothing may be added to it or around it.
+for mutation in \
+    's#(      - name: Check the signing host can chain the pinned identities\n)#$1        continue-on-error: true\n#' \
+    's#(      - name: Check the signing host can chain the pinned identities\n)#$1        if: always()\n#' \
+    's#(      - name: Check the signing host can chain the pinned identities\n)#$1        if: false\n#' \
+    's#(          set -euo pipefail\n)(          Scripts/signing-trust\.sh preflight)#$1          exit 0\n$2#' \
+    's#(          set -euo pipefail\n)(          Scripts/signing-trust\.sh preflight)#$1          true\n$2#' \
+    's#(Check the signing host can chain the pinned identities\n        timeout-minutes: 1\n        shell: bash\n)#$1        env:\n          X: y\n#' \
+    's#(Check the signing host can chain the pinned identities\n        timeout-minutes: )1\n#$1 5\n#' \
+    's#(Check the signing host can chain the pinned identities\n        timeout-minutes: 1\n)        shell: bash\n#$1        shell: sh\n#'
+do
+    cp "$workflow" "$temporary_root/workflow.yml"
+    perl -0pi -e "$mutation" "$temporary_root/workflow.yml"
+    expect_failure signing-trust-preflight-step-not-pinned "$temporary_root/workflow.yml" "$packager"
+done
+
+# The report call is pinned whole and sits directly above the first gate.
+for mutation in \
+    's#(Scripts/signing-trust\.sh report .*\n.*"\$BREWMDM_SIGNING_IDENTITY") \|\| true#$1#' \
+    's#(Scripts/signing-trust\.sh report .*\n.*"\$BREWMDM_SIGNING_IDENTITY") \|\| true#$1 || exit 0#' \
+    's#("\$BREWMDM_APPLICATION_SIGNING_IDENTITY") ("\$BREWMDM_SIGNING_IDENTITY" \|\| true)#$2#' \
+    's#("\$BREWMDM_APPLICATION_SIGNING_IDENTITY") ("\$BREWMDM_SIGNING_IDENTITY" \|\| true)#$1 $1 $2#' \
+    's#(          env -i PATH="\$PATH" HOME="\$HOME" RUNNER_TEMP="\$RUNNER_TEMP" \\\n.*\n.*\|\| true\n)(          security find-identity -v -p codesigning "\$signing_keychain"\n)#$2          true\n$1#'
+do
+    cp "$workflow" "$temporary_root/workflow.yml"
+    perl -0pi -e "$mutation" "$temporary_root/workflow.yml"
+    expect_failure signing-trust-report-call-not-pinned "$temporary_root/workflow.yml" "$packager"
+done
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/env -i PATH="\$PATH" HOME="\$HOME" RUNNER_TEMP="\$RUNNER_TEMP" \\\n +(Scripts)/$1/' \
+    "$temporary_root/workflow.yml"
+expect_failure signing-trust-report-sees-secrets "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/(security find-identity )-v (-p codesigning "\$signing_keychain" \\\n)/$1$2/' \
+    "$temporary_root/workflow.yml"
+expect_failure accepts-invalid-identity "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^          security find-identity -v -p codesigning "\$signing_keychain" \\\n +\| grep -q "\$BREWMDM_APPLICATION_SIGNING_IDENTITY"\n//m' \
+    "$temporary_root/workflow.yml"
+expect_failure report-replaces-identity-gate "$temporary_root/workflow.yml" "$packager"
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"
 expect_failure conditional-cleanup "$temporary_root/workflow.yml" "$packager"

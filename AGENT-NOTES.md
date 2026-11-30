@@ -28,19 +28,13 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
 
 ## Lab Macs, releases and verification
 
-- `macos26` and `macos27` are the lab guests, reachable only by `ProxyJump mbp14`. They run US Pacific
-  local time and their DHCP addresses move: never pin one, resolve it with `ssh -G <alias>`. Because
-  `log show --start` parses its argument in the host's local time, a UTC stamp returns zero lines with
-  exit 0: use `/usr/bin/log show --last 10m`. macos27 cannot create the protected BAA reference key, so
-  it never gets a push token; macos26 is the MDM lab Mac.
-- GUI work on a guest goes through the peekaboo LaunchAgent daemon `boo.peekaboo.daemon` (a bare
-  `peekaboo` over ssh cannot capture the screen): `ssh macos26 '/usr/local/bin/peekaboo <verb>
-  <args> --bridge-socket <daemon.sock>'`, flags after the leaf command. `type` does not work: paste.
-  Resolve an element and click it from the same snapshot, or the click fails `Snapshot is stale`.
-  After a TCC change, `sudo launchctl kickstart -k gui/501/boo.peekaboo.daemon`.
+- The ADE-enrolled Mac is the owner's own machine: only non-risky deliveries that can be
+  withdrawn, and only with task-local authority. The earlier signing host and the lab VMs `macos26` and `macos27` no longer exist. Because
+  `log show --start` parses its argument in the host's local time, a UTC stamp can return zero lines
+  with exit 0: use `/usr/bin/log show --last 10m`.
 - A `SecurityAgent` admin prompt holds Secure Input, so synthetic keystrokes (paste included) are
   dropped; `sudo profiles install` no longer exists. A configuration profile therefore only goes onto
-  a guest by System Settings plus one human keystroke. An enrolment profile's SCEP challenge is valid
+  a Mac by System Settings plus one human keystroke. An enrolment profile's SCEP challenge is valid
   for 15 minutes: mint it with the human already waiting.
 - Restart the daemon before measuring convergence or any runtime surface: a daemon that failed closed
   at startup keeps polling and never starts its surfaces. Measure again after several minutes;
@@ -62,13 +56,27 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
   `maximum_macos_version`, `channel`, `rollback_floor`, `build_variant`); an empty dispatch returns 422
   and creates no run. Seven are derivable from `docs/endpoint-update-release.md` (a bare `X.Y.Z` floor
   sorts above every prerelease build of that version); `rollback_floor` is operator-owned and every
-  dispatched value is appended to that doc's ledger. The signing pool is `mbp14-1` and `mbp14-2`. A
+  dispatched value is appended to that doc's ledger. The signing pool is the Zoomies job-user runners
+  on the signing Mac (label `brewmdm-signing`; `m7kni/ci-fleet`, `pools/pools.yaml`). A
   `curl (7)` to the secret store from a release job is a runner-side tailnet failure until proven
   otherwise. The OpenBao JWT mount is `gha/`, not `jwt/`; the roles bind `workflow_ref` to
   `release-package.yml@refs/heads/main`. A release makes eleven baseline calls to Apple's timestamp
   server and signs only after the full repository gate, so read the actual error before blaming the
   code. `Permission denied (publickey)` on a private-dependency checkout is an orphaned deploy key:
   read `gh api repos/m7kni/<repo>/keys` on the target, not the consumer.
+- Signing host: a job-user runner is started by a root LaunchDaemon, so its jobs are in the system
+  security session. There the keychain search list comes from the system domain
+  (`list-keychains -d user` changes nothing that is read), and `find-identity` evaluates in process
+  over that list (`SecIdentitySearchCreateWithPolicy`, `SecurityTool/macOS/identity_find.m`,
+  Security-61901.80.25), so the G2 intermediate a job imports into its own keychain is not in
+  the list it searches and `find-identity -v` says 0 valid identities. The system `trustd` is not
+  claimed to be involved. The host needs the public G2 intermediate in
+  `/Library/Keychains/System.keychain`, as the earlier signing hosts had:
+  `sudo security import Packaging/apple-developer-id-g2-ca.pem -k /Library/Keychains/System.keychain`
+  (no trust setting; undo with `sudo security delete-certificate -Z <its SHA-1>
+  /Library/Keychains/System.keychain`). `Scripts/signing-trust.sh preflight` refuses a host without it
+  before OpenBao is read, and `report` prints the cause after an import. A throwaway VM whose runner
+  starts in a logged-in session does not need it.
 - Tests: a double more permissive than its production counterpart passes by construction, and a
   fixture assembled from the fields your code reads never represents a third party's real response.
   Byte equality of two fixtures is not agreement between decoders. Count occurrences with `-o`/`-io`,
