@@ -86,6 +86,10 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(defaulted["https_proxy"] == "http://[2001:db8::1]:8080")
         #expect(defaulted["all_proxy"] == nil)
 
+        let unconfigured = await packages.executeCapturing(operation: .install, target: target)
+        #expect(unconfigured.succeeded)
+        #expect(spawner.environments.last?["https_proxy"] == "http://[2001:db8::1]:8080")
+
         let secret = try MirrorSecretFixture.context(binding: "https_proxy")
         let captured = await packages.executeCapturing(operation: .install, target: target, secretContext: secret)
         #expect(captured.succeeded)
@@ -118,6 +122,31 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(environment["https_proxy"] == nil)
     }
 
+    @Test("unsupported or unsafe system proxy settings are not given to Homebrew", arguments: [
+        "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable", "SOCKSEnable", "ExcludeSimpleHostnames",
+        "ExceptionsList", "HTTPProxy", "HTTPPort",
+    ])
+    func unsupportedSystemProxySettings(_ key: String) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        let runner = root.runner(executor: executor, store: MirrorBoundaryMemoryStore(), readSystemProxies: {
+            var settings = Self.staticProxySettings()
+            switch key {
+            case "ExceptionsList": settings[key] = ["*.example"]
+            case "HTTPProxy": settings[key] = "http://synthetic@proxy.example"
+            case "HTTPPort": settings[key] = 65_536
+            default: settings[key] = 1
+            }
+            return settings
+        })
+        _ = try await runner.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["http_proxy"] == nil)
+        #expect(environment["https_proxy"] == nil)
+        #expect(environment["no_proxy"] == nil)
+    }
+
     private static func staticProxySettings() -> [String: Any] {
         [
             "HTTPEnable": 1, "HTTPProxy": "proxy.example", "HTTPPort": 3128,
@@ -134,7 +163,7 @@ struct HomebrewMirrorBoundaryRunnerTests {
             MirrorBoundaryMemoryStore(assignment: Data("retained-assignment".utf8)),
         ] {
             let executor = BoundaryRecordingExecutor()
-            let runner = root.runner(executor: executor, store: store)
+            let runner = root.runner(executor: executor, store: store, readSystemProxies: Self.staticProxySettings)
             await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.run(.inventory) }
             await #expect(throws: (any Error).self) {
                 try await MacOSHomebrewDependencyPlanPredictor(runner: runner).predict(

@@ -141,10 +141,16 @@ not how Homebrew or its download tools resolve proxies on an installed endpoint.
 
 ## Homebrew behind a proxy
 
-Homebrew's downloads use `curl` and Git, which take a proxy from environment variables. Do not rely on
-the macOS network settings or a PAC file for them. BrewMDM has no managed proxy setting for Homebrew
-yet. Two routes work today. The names below are those Homebrew 7.0.17 keeps when it filters its own
-environment.
+Homebrew's downloads use `curl` and Git, which take a proxy from environment variables.
+For public inventory, metadata, dependency prediction, read-only commands and package operations,
+BrewMDM defaults to the global macOS Web Proxy (HTTP) and Secure Web Proxy (HTTPS) settings when
+neither the child's environment nor a `brew.env` file sets a proxy variable. This default does not
+apply to taps or customer mirrors. It does not use proxy credentials, PAC, auto-discovery, SOCKS or
+proxy exceptions. If macOS has any of those routing rules enabled, or BrewMDM cannot read the
+relevant `brew.env` files safely, BrewMDM does not add a default.
+
+For an explicit proxy, use one of the routes below. The names are those Homebrew 7.0.17 keeps when
+it filters its own environment.
 
 | Name | Meaning to Homebrew |
 |---|---|
