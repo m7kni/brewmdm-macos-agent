@@ -8,8 +8,8 @@ daemon or polling loop.
 
 ## Interactive trust and state flow
 
-1. The caller supplies one exact HTTPS origin, a bounded device name and
-   optional placement, and the same injected P-256 signer whose public key is
+1. The caller supplies one exact HTTPS origin, optionally a separate browser
+   approval origin, a bounded device name and optional placement, and the same injected P-256 signer whose public key is
    proposed to the server.
 2. The client encodes the claim initiation once. A strict application decoder
    validates the created claim and binds its server-minted claim, device and
@@ -31,6 +31,33 @@ daemon or polling loop.
 All signed values use the pinned public protocol codec. The application-owned
 created/completion wrappers reject duplicate, unknown, missing, malformed or
 substituted members before capability state advances.
+
+## Browser approval origin
+
+Every request goes to the configured API origin. The owner approves an interactive claim in a browser,
+which may need a different origin when the agent API is served on a separate device origin. The optional
+`approvalOrigin` key of `/private/etc/brewmdm/enrollment.v1.json` names that browser origin:
+
+```json
+{
+  "origin": "https://device.example.com",
+  "approvalOrigin": "https://console.example.com",
+  "proposedDeviceName": "Build Mac",
+  "proposedPlacement": null
+}
+```
+
+- The value is one bare canonical HTTPS origin, in the protocol's canonical-origin grammar. `null`, any other
+  value, a duplicate or an unknown key refuses the whole configuration. It is accepted in both the
+  interactive and the preauthorised form, because a refused preauthorised enrolment falls back to an
+  interactive claim.
+- With the key, a claim's verification URI must be exactly
+  `<approvalOrigin>/activate-device?code=<locator>`, compared byte for byte. The API origin is then refused.
+- Without the key, the verification URI is checked against the API origin as before.
+- It is local configuration only. It is never sent, signed, stored in the enrollment binding, read from a
+  response or used to select transport. The binding, sessions, trust context and bootstrap use `origin`.
+- An agent built before this key refuses a configuration that contains it. Update the agent first, and
+  remove the key before going back to an older agent.
 
 ## Interactive retry, cancellation and concurrency
 

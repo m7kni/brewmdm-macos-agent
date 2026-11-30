@@ -715,6 +715,83 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(minter.callCount == 2)
     }
 
+    @Test("a configured approval origin never enters the enrollment binding")
+    func bindingKeepsAPIOriginUnderApprovalOrigin() async throws {
+        let bindings = BindingStoreFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(
+                try configuration(approvalOrigin: "https://approve.example")
+            ),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([
+                try PendingEnrollmentFixture(
+                    locatorCode: "01HJKMNP",
+                    completionResults: [.success(try issuedResult())]
+                ),
+            ]),
+            bindingStore: bindings,
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        let stored = try #require(bindings.binding)
+        let reportingOrigin = try await custodian.reportingOrigin()
+        #expect(stored.origin == "https://brewmdm.uk")
+        #expect(reportingOrigin.absoluteString == "https://brewmdm.uk")
+    }
+
+    @Test("an approval origin change neither conflicts with nor moves an enrolled binding")
+    func approvalOriginChangeKeepsBinding() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ChangingConfigurationReaderFixture([
+                try configuration(),
+                try configuration(approvalOrigin: "https://approve.example"),
+                try configuration(approvalOrigin: "https://other.example"),
+            ]),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x55)),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+        _ = try await custodian.acquireSession()
+        let reportingOrigin = try await custodian.reportingOrigin()
+
+        #expect(reportingOrigin.absoluteString == "https://brewmdm.uk")
+        #expect(starter.beginCount == 0)
+    }
+
+    @Test("an approval origin equal to the bound origin does not admit another API origin")
+    func approvalOriginCannotStandInForAPIOrigin() async throws {
+        let signingKey = SigningKeyFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(BrewMDMEnrollmentConfiguration(
+                origin: try EnrollmentOrigin(URL(string: "https://other.example")!),
+                approvalOrigin: try EnrollmentApprovalOrigin("https://brewmdm.uk"),
+                proposedDeviceName: "Build Mac",
+                proposedPlacement: "engineering/macos"
+            )),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x55)),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+
+        await #expect(throws: BrewMDMEnrollmentCustodyError.bindingConflict) {
+            try await custodian.establishSession()
+        }
+    }
+
     @Test("reporting acquisition fails closed if the canonical origin changes")
     func reportingAcquisitionRejectsOriginChange() async throws {
         let signingKey = SigningKeyFixture()
@@ -1262,9 +1339,12 @@ private final class LegacyV2EnrollmentDirectoryFixture {
     }
 }
 
-private func configuration() throws -> BrewMDMEnrollmentConfiguration {
+private func configuration(
+    approvalOrigin: String? = nil
+) throws -> BrewMDMEnrollmentConfiguration {
     BrewMDMEnrollmentConfiguration(
         origin: try EnrollmentOrigin(URL(string: "https://brewmdm.uk")!),
+        approvalOrigin: try approvalOrigin.map { try EnrollmentApprovalOrigin($0) },
         proposedDeviceName: "Build Mac",
         proposedPlacement: "engineering/macos"
     )

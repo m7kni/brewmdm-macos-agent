@@ -38,6 +38,31 @@ public struct EnrollmentOrigin: Equatable, Hashable, Sendable {
   }
 }
 
+/// The browser origin on which an owner approves an interactive claim.
+///
+/// Local configuration is its only source: it is never read from a response and
+/// never selects transport. It is a separate type from `EnrollmentOrigin` so
+/// that neither can stand in for the other.
+public struct EnrollmentApprovalOrigin: Equatable, Sendable {
+  private static let approvalPath = "/activate-device"
+
+  private let origin: String
+
+  public init(_ origin: String) throws {
+    guard EffectivePolicyProtocolV2.isCanonicalHTTPSOrigin(origin) else {
+      throw EnrollmentTransportError.invalidInput
+    }
+    self.origin = origin
+  }
+
+  /// Whether `text` is this origin's approval page for `locatorCode`. The only
+  /// accepted spelling is compared byte for byte, without parsing or decoding:
+  /// `String` equality would also accept canonically equivalent characters.
+  func isVerificationURI(_ text: String, locatorCode: String) -> Bool {
+    text.utf8.elementsEqual("\(origin)\(Self.approvalPath)?code=\(locatorCode)".utf8)
+  }
+}
+
 public struct EnrollmentPresentation: Equatable, Sendable {
   public let verificationURI: URL
   public let locatorCode: String
@@ -295,7 +320,8 @@ enum EnrollmentApplicationModels {
 
   static func decodeCreatedClaim(
     _ data: Data,
-    trustedOrigin: EnrollmentOrigin
+    trustedOrigin: EnrollmentOrigin,
+    approvalOrigin: EnrollmentApprovalOrigin? = nil
   ) throws -> CreatedClaim {
     do {
       let value = try DeviceAuthenticationProtocolV2.decodeEnrollmentTransport(data)
@@ -319,7 +345,13 @@ enum EnrollmentApplicationModels {
       )
       guard let verificationURI = URL(string: verificationText),
         verificationURI.absoluteString == verificationText,
-        isTrustedVerificationURI(verificationURI, origin: trustedOrigin, locatorCode: locatorCode)
+        isTrustedVerification(
+          verificationURI,
+          text: verificationText,
+          locatorCode: locatorCode,
+          trustedOrigin: trustedOrigin,
+          approvalOrigin: approvalOrigin
+        )
       else {
         throw EnrollmentTransportError.terminal
       }
@@ -743,6 +775,21 @@ enum EnrollmentApplicationModels {
 
   private static func isLocatorCode(_ value: String) -> Bool {
     value.range(of: #"^[0-9A-HJKMNP-TV-Z]{8}$"#, options: .regularExpression) != nil
+  }
+
+  /// Exactly one origin is trusted: a configured approval origin replaces the API
+  /// origin, so a URI on the API origin is then refused like any other.
+  private static func isTrustedVerification(
+    _ url: URL,
+    text: String,
+    locatorCode: String,
+    trustedOrigin: EnrollmentOrigin,
+    approvalOrigin: EnrollmentApprovalOrigin?
+  ) -> Bool {
+    if let approvalOrigin {
+      return approvalOrigin.isVerificationURI(text, locatorCode: locatorCode)
+    }
+    return isTrustedVerificationURI(url, origin: trustedOrigin, locatorCode: locatorCode)
   }
 
   private static func isTrustedVerificationURI(

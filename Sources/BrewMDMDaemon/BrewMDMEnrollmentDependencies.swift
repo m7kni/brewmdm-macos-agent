@@ -157,34 +157,32 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
             )
         }
         guard resuming == nil else { throw BrewMDMEnrollmentCustodyError.enrollmentFailed }
-        let client = InteractiveDeviceEnrollmentClient(
-            origin: configuration.origin,
-            signingKey: signingKey,
-            unixSeconds: {
-                let seconds = Date().timeIntervalSince1970
-                return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
-            },
-            idempotencyKey: { UUID().uuidString.lowercased() }
-        )
-        return try await client.begin(
-            proposedDeviceName: configuration.proposedDeviceName,
-            proposedPlacement: configuration.proposedPlacement
-        )
+        return try await beginInteractive(configuration: configuration, signingKey: signingKey)
     }
 
     package func beginInteractive(
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> any BrewMDMPendingEnrollment {
-        let client = InteractiveDeviceEnrollmentClient(
-            origin: configuration.origin,
-            signingKey: signingKey,
-            unixSeconds: Self.now,
-            idempotencyKey: { UUID().uuidString.lowercased() }
-        )
+        let client = Self.interactiveClient(configuration: configuration, signingKey: signingKey)
         return try await client.begin(
             proposedDeviceName: configuration.proposedDeviceName,
             proposedPlacement: configuration.proposedPlacement
+        )
+    }
+
+    /// The only construction of the interactive client, so every interactive start
+    /// carries the configured approval origin.
+    static func interactiveClient(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) -> InteractiveDeviceEnrollmentClient {
+        InteractiveDeviceEnrollmentClient(
+            origin: configuration.origin,
+            approvalOrigin: configuration.approvalOrigin,
+            signingKey: signingKey,
+            unixSeconds: now,
+            idempotencyKey: { UUID().uuidString.lowercased() }
         )
     }
 
