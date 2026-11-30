@@ -119,11 +119,8 @@ final class CustomAttributeRunOutputTests: XCTestCase {
     XCTAssertEqual(try collecting.reported().values.map(\.value), [.string("engineering")])
 
     let without = CustomAttributeRecordingTransport(definitions: body)
-    try await CustomAttributeReportClient(
-      sessionAcquirer: CustomAttributeSessionAcquirer(),
-      transport: without,
-      now: { "2026-11-30T10:00:00Z" }
-    ).report()
+    let makeReporter = CustomAttributeReportClient.init(sessionAcquirer:transport:now:)
+    try await makeReporter(CustomAttributeSessionAcquirer(), without, { "2026-11-30T10:00:00Z" }).report()
     XCTAssertEqual(try without.reported().values.map(\.value), [.null])
   }
 
