@@ -29,7 +29,7 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
 ## Lab Macs, releases and verification
 
 - The ADE-enrolled Mac is the owner's own machine: only non-risky deliveries that can be
-  withdrawn, and only with task-local authority. The earlier signing host and the lab VMs `macos26` and `macos27` no longer exist. Because
+  withdrawn, and only with task-local authority. The lab VMs are `macos27` (latest macOS) and `macos-dev` (latest developer beta), VMPal VMs on that Mac; the earlier lab hosts and `macos26` no longer exist. Because
   `log show --start` parses its argument in the host's local time, a UTC stamp can return zero lines
   with exit 0: use `/usr/bin/log show --last 10m`.
 - A `SecurityAgent` admin prompt holds Secure Input, so synthetic keystrokes (paste included) are
