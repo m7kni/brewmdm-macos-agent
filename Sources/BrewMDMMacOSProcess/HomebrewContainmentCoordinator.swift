@@ -1475,6 +1475,7 @@ package actor HomebrewContainmentCoordinator:
     private let licenceEvidenceReporter: any HomebrewCandidateLicenceEvidenceReporting
     private let mirrorAdmission: any HomebrewMirrorAdmitting
     private let managedConfiguration: any HomebrewManagedConfigurationReading
+    private let brewEnvironmentFiles: any HomebrewBrewEnvironmentFileChecking
 
     package init(
         policyProvider: any HomebrewPolicyEnforcementContextProviding,
@@ -1497,7 +1498,9 @@ package actor HomebrewContainmentCoordinator:
         // production coordinator can silently run without one.
         mirrorAdmission: any HomebrewMirrorAdmitting,
         // The store the process runner projects into every brew child.
-        managedConfiguration: any HomebrewManagedConfigurationReading = DarwinHomebrewConfigurationStore()
+        managedConfiguration: any HomebrewManagedConfigurationReading = DarwinHomebrewConfigurationStore(),
+        // The brew.env files Homebrew loads after the environment.
+        brewEnvironmentFiles: any HomebrewBrewEnvironmentFileChecking = DarwinHomebrewBrewEnvironmentFileChecker()
     ) {
         self.policyProvider = policyProvider
         self.predictor = predictor
@@ -1513,6 +1516,7 @@ package actor HomebrewContainmentCoordinator:
         self.reportLatch = reportLatch
         self.mirrorAdmission = mirrorAdmission
         self.managedConfiguration = managedConfiguration
+        self.brewEnvironmentFiles = brewEnvironmentFiles
     }
 
     // The tap branch is local to the agent but deliberately lives in this
@@ -3124,6 +3128,7 @@ package actor HomebrewContainmentCoordinator:
     private func managedConfigurationRunsUnderMirror(_ operation: HomebrewPolicyOperationV1) -> Bool {
         guard let environment = try? managedConfiguration.managedEnvironment() else { return false }
         return HomebrewMirrorNetworkBoundary.refusal(managedConfiguration: environment, operation: operation) == nil
+            && brewEnvironmentFiles.refusal(managedEnvironment: environment) == nil
     }
 
     private func remotePolicyMatches(_ policy: PolicyEnforcementContext) -> Bool {

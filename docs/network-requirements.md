@@ -74,10 +74,45 @@ configuration. So under a mirror assignment:
 - The agent checks the environment it passes to every brew child just before it starts it, and
   refuses to start a child carrying any other `HOMEBREW_` name.
 
-The check does not cover Homebrew's own `brew.env` files. Homebrew loads `/etc/homebrew/brew.env` and
-`etc/homebrew/brew.env` under its prefix after that check, and they override the environment, the
-boundary's values included. An account that can write them can also replace Homebrew itself. On a
-mirror-assigned Mac, keep API, artefact, Git remote, curl and attestation settings out of both files.
+Homebrew also loads `brew.env` files after the environment, and their `HOMEBREW_` lines override it,
+the boundary's values and `HOMEBREW_CURLRC` included. Homebrew 7.0.17 reads, in this order,
+`/etc/homebrew/brew.env`, `/opt/homebrew/etc/homebrew/brew.env` and a user file: `$HOME/.homebrew/brew.env`
+for the read-only runs (the service-account home, `/private/var/db/brewmdm/.homebrew/brew.env`), and
+`homebrew/brew.env` under the child's `XDG_CONFIG_HOME` for package runs (their isolated execution
+home). Under a mirror assignment the agent reads all three before every brew run and before a remote
+operation starts, following symbolic links as Homebrew does:
+
+- `/usr/local/bin/brew` must not lead to the agent's Homebrew. When it is a symbolic link into the
+  `/opt/homebrew` repository, Homebrew switches its prefix to `/usr/local`, whoever starts it, and
+  loads `/usr/local/etc/homebrew/brew.env` instead of the `/opt/homebrew` file. The agent refuses
+  rather than reading that file, because the owner of `/usr/local` need not be root. A
+  link that cannot be resolved refuses too; a link to another Homebrew (an Intel one under
+  `/usr/local/Homebrew`) is fine. An `/opt/homebrew/bin` that is itself a link out of the prefix
+  refuses for the same reason.
+- An absent file, or a dangling link, is fine.
+- A file that is unreadable, not a regular file, or larger than 64 KiB refuses.
+- Every `HOMEBREW_` line (after the blanks and tabs the shell strips, and whatever the case) must be
+  exactly `NAME=value` with `NAME` one of the permitted managed settings. When `NAME` is a variable
+  the agent sets itself, the line must repeat the agent's own value for a permitted managed setting
+  or a baseline name, byte for byte (the agent sets `HOMEBREW_NO_ANALYTICS`, `HOMEBREW_NO_ASK`,
+  `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_ENV_HINTS` and `HOMEBREW_NO_INSTALL_CLEANUP` to `1`); a
+  boundary name or a credential is never admitted. Any other line refuses, including
+  `HOMEBREW_CURLRC=`, a name without `=`, and an empty `HOMEBREW_NO_AUTO_UPDATE=`, which would switch
+  Git auto-update back on.
+  Comments, blank lines and lines that are not `HOMEBREW_` names are ignored. A file holding a NUL
+  byte refuses.
+- A refusal ends a remote operation with `mirror-admission-refused` before any brew run, and stops
+  any other brew run from starting. Remove the line, the link or the assignment to continue.
+- Each refusal writes one unified log error, subsystem `app.brewmdm`, category `containment`:
+  `mirror-brew-environment-refused file=<file> reason=<reason>`. The file is `system`, `prefix`,
+  `userHome`, `userXDG`, `prefixBin` or `usrLocalBrew`; the reason is `unreadable`, `oversized`,
+  `unpermittedLine` or `prefixSwitch`. Nothing read from a file is logged.
+
+All of this is checked just before the child starts, so an account that can rewrite a file, or create
+the `/usr/local/bin/brew` link, in the gap can still win. The files under `/etc` and `/opt/homebrew`
+need an administrator, who can replace Homebrew itself. `/usr/local/bin` is root's on a clean Mac, but
+an Intel Homebrew installation gives it to the account that installed it. Without a mirror assignment
+none of this is checked.
 
 Proxy variables cannot widen the boundary: the curl configuration's `proxy` and `noproxy` options
 take precedence over `https_proxy`, `all_proxy` and `no_proxy`.
