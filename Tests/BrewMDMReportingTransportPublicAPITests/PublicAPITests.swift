@@ -5,6 +5,13 @@ import Testing
 
 @Suite("reporting transport public API")
 struct PublicAPITests {
+    @Test("custom attribute reporter references infer without argument labels or type annotations")
+    func inferredCustomAttributeReporterReferences() {
+        let collect = CustomAttributeDataOnlyValues.collect
+        let makeReporter = CustomAttributeReportClient.init
+        _ = (collect, makeReporter)
+    }
+
     @Test("the library product is consumable without testable import")
     func publicSurface() throws {
         let transport = PublicTransport()
