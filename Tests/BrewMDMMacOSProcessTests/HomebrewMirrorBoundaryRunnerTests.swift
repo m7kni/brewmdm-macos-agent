@@ -269,6 +269,43 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(spawner.environments.first?["HOMEBREW_GITHUB_API_TOKEN"] == MirrorSecretFixture.value)
     }
 
+    /// The proxy names bin/brew (Homebrew 7.0.17) keeps when it filters its
+    /// environment. A proxy URL that holds a credential reaches Homebrew as an
+    /// endpoint secret under one of them.
+    @Test("a proxy variable delivered as a secret reaches the package run", arguments: [
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    ])
+    func proxySecretBindingReachesTheChild(_ name: String) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let raw = try MirrorBoundaryFixture.assignment()
+        let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
+        let secrets = try MirrorSecretFixture.context(binding: name)
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+
+        let spawner = EnvironmentRecordingSpawner()
+        let unassigned = await MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore()
+        )).executeCapturing(operation: .install, target: target, caskUpgradePolicy: nil, secretContext: secrets)
+        #expect(unassigned.succeeded)
+        #expect(spawner.environments.first?[name] == MirrorSecretFixture.value)
+
+        // Under a mirror the variable is admitted, and the curl configuration
+        // that outranks it is still there.
+        let mirrorSpawner = EnvironmentRecordingSpawner()
+        let mirrored = await MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: mirrorSpawner),
+            store: MirrorBoundaryMemoryStore(assignment: raw)
+        )).executeCapturing(
+            operation: .install, target: target, caskUpgradePolicy: nil,
+            secretContext: try secrets.addingMirrorEnvironment(boundary.admissionEnvironment)
+        )
+        #expect(mirrored.succeeded)
+        let environment = try #require(mirrorSpawner.environments.first)
+        #expect(environment[name] == MirrorSecretFixture.value)
+        #expect(environment["HOMEBREW_CURLRC"] == root.path + "/" + boundary.scope + "/curlrc")
+    }
+
     @Test("a read-only remote command runs under the boundary")
     func readOnlyCommandRunsUnderTheBoundary() async throws {
         let root = try BoundaryRoot()
