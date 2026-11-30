@@ -235,7 +235,7 @@ private extension DeviceFactsHostProbe {
     }
 }
 
-private func fixedCommand(_ executable: String, _ arguments: [String]) -> String? {
+func fixedCommand(_ executable: String, _ arguments: [String]) -> String? {
     let process = Process()
     let pipe = Pipe()
     process.executableURL = URL(fileURLWithPath: executable)
@@ -248,7 +248,7 @@ private func fixedCommand(_ executable: String, _ arguments: [String]) -> String
     return nonempty(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
-private func field(_ name: String, in output: String?) -> String? {
+func field(_ name: String, in output: String?) -> String? {
     output?.split(separator: "\n").compactMap { line -> String? in
         let parts = line.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == name else { return nil }

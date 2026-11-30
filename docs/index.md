@@ -19,6 +19,8 @@ kept out of this published child site.
   inspecting persisted logs and update refusals.
 - [Daemon privacy grants](daemon-privacy-grants.md) documents the exact PPPC
   profiles, device-fact probes, and bounded profile inventory snapshot.
+- [Command Line Tools](command-line-tools.md) says how the agent detects Apple's
+  Command Line Tools and why it does not install them.
 
 ## Implemented source
 

@@ -44,6 +44,7 @@ Home = "index.md"
 "Identity and reporting" = [
     { Enrollment = "enrollment-transport.md" },
     { "Inventory reporting" = "reporting-transport.md" },
+    { "Command Line Tools" = "command-line-tools.md" },
 ]
 
 [[site.nav]]
