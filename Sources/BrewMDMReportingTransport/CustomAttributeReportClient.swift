@@ -2,15 +2,32 @@ import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import Foundation
 
-/// Definitions are opaque presentation metadata. Values are deliberately inert: this
-/// endpoint reports null for every delivered definition and never evaluates its name.
+/// Definitions are opaque presentation metadata. Values are deliberately inert: a name is
+/// never evaluated, and a delivered definition with no usable output is reported as null.
+/// Output for a definition that was not delivered is dropped.
 public enum CustomAttributeDataOnlyValues {
-  public static func collect(_ definitions: CustomAttributeDefinitionsV1, collectedAt: String) throws -> CustomAttributeValuesV1 {
-    let values: [[String: Any]] = definitions.definitions.map { ["definitionId": $0.definitionId, "valueType": $0.valueType.rawValue, "value": NSNull()] }
+  public static func collect(
+    _ definitions: CustomAttributeDefinitionsV1,
+    outputs: [String: CustomAttributeRunOutput] = [:],
+    collectedAt: String
+  ) throws -> CustomAttributeValuesV1 {
+    let values: [[String: Any]] = definitions.definitions.map { definition in
+      let value = outputs[definition.definitionId]?.value(for: definition) ?? .null
+      return ["definitionId": definition.definitionId, "valueType": definition.valueType.rawValue, "value": jsonObject(value)]
+    }
     let object: [String: Any] = ["hashRevision": "brewmdm.custom-attribute-values/v1", "collectedAt": collectedAt, "values": values]
     let data = try JSONSerialization.data(withJSONObject: object)
     let report = try CustomAttributesProtocolV1.decodeValues(data)
     return report
+  }
+
+  private static func jsonObject(_ value: CustomAttributeJSONValueV1) -> Any {
+    switch value {
+    case .string(let text): text
+    case .integer(let number): NSNumber(value: number)
+    case .boolean(let flag): NSNumber(value: flag)
+    case .null: NSNull()
+    }
   }
 }
 
@@ -18,13 +35,28 @@ public struct CustomAttributeReportClient: Sendable {
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any AgentHTTPTransport
   private let now: @Sendable () -> String
-  public init(sessionAcquirer: any DeviceSessionAcquiring, transport: any AgentHTTPTransport, now: @escaping @Sendable () -> String) { self.sessionAcquirer = sessionAcquirer; self.transport = transport; self.now = now }
+  private let outputs: @Sendable () async -> [String: CustomAttributeRunOutput]
+
+  /// `outputs` gives the newest run output by definition id. The daemon passes none:
+  /// nothing collects an attribute, so every value it reports is null.
+  public init(
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport,
+    now: @escaping @Sendable () -> String,
+    outputs: @escaping @Sendable () async -> [String: CustomAttributeRunOutput] = { [:] }
+  ) {
+    self.sessionAcquirer = sessionAcquirer
+    self.transport = transport
+    self.now = now
+    self.outputs = outputs
+  }
+
   public func report() async throws {
     let credential = try await sessionAcquirer.acquireSession()
     let definitionsResponse = try await transport.customAttributeDefinitions(credential: credential)
     guard definitionsResponse.statusCode == 200 else { return }
     let definitions = try CustomAttributesProtocolV1.decodeDefinitions(definitionsResponse.body)
-    let values = try CustomAttributeDataOnlyValues.collect(definitions, collectedAt: now())
+    let values = try CustomAttributeDataOnlyValues.collect(definitions, outputs: await outputs(), collectedAt: now())
     let response = try await transport.customAttributeValues(body: try JSONEncoder().encode(values), credential: credential)
     guard response.statusCode == 200 else { throw AgentHTTPTransportError.invalidResponse }
   }
