@@ -107,10 +107,9 @@ struct BrewMDMDeviceProgressTests {
   private func roundTrip(_ snapshot: BrewMDMDaemonStatusSnapshot) throws -> BrewMDMDaemonStatusSnapshot {
     let reply = BrewMDMDaemonStatusXPCReply(requestIdentifier: UUID(), snapshot: snapshot)
     let data = try NSKeyedArchiver.archivedData(withRootObject: reply, requiringSecureCoding: true)
-    let decoded = try #require(
-      NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMDaemonStatusXPCReply.self, from: data)
-    )
-    return decoded.snapshot
+    let decoded = try NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMDaemonStatusXPCReply.self, from: data)
+    let requiredReply = try #require(decoded)
+    return requiredReply.snapshot
   }
 }
 
