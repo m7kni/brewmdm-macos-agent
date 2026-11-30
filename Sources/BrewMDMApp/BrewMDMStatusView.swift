@@ -199,6 +199,7 @@ struct BrewMDMMainView: View {
       }
 
       if case .enrolled = viewModel.status {
+        BrewMDMDeviceProgressView(setup: viewModel.setupProgress, pendingApps: viewModel.pendingApps)
         recentActivityPanel
         requestSummaryPanel
       }

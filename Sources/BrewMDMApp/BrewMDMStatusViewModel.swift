@@ -273,6 +273,22 @@ final class BrewMDMStatusViewModel: ObservableObject {
 
   var activeOperation: BrewMDMDaemonOperationSummary? { snapshot?.activeOperation }
 
+  var setupProgress: BrewMDMSetupProgress? {
+    guard let setup = currentDeviceProgress?.setup,
+      setup.cachedReadAt.map({ $0 <= now() }) ?? true
+    else { return nil }
+    return setup
+  }
+
+  var pendingApps: [BrewMDMPendingApp] { currentDeviceProgress?.pendingApps ?? [] }
+
+  private var currentDeviceProgress: BrewMDMDaemonDeviceProgress? {
+    // Do not reuse a prior device's progress when the current status cannot
+    // establish enrollment. Only the daemon can vouch for a cached read.
+    guard status == .enrolled, !isSnapshotStale else { return nil }
+    return snapshot?.deviceProgress
+  }
+
   var administratorContact: BrewMDMDaemonAdministratorContact? {
     snapshot?.administratorContact
   }

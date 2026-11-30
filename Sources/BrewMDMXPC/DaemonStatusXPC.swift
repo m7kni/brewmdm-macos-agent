@@ -190,6 +190,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let administratorContact: BrewMDMDaemonAdministratorContact?
   public let endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
   public let enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
+  public let deviceProgress: BrewMDMDaemonDeviceProgress?
 
   public init(
     state: BrewMDMDaemonStatusState,
@@ -213,6 +214,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     administratorContact = nil
     endpointLogStream = .statusUnavailable
     self.enrollmentApprovalSource = enrollmentApprovalSource
+    deviceProgress = nil
   }
 
   public static func enrolled(
@@ -225,7 +227,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
     endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable,
-    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil,
+    deviceProgress: BrewMDMDaemonDeviceProgress? = nil
   ) throws -> Self {
     try status(
       state: .enrolled,
@@ -238,7 +241,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       installedVersions: installedVersions,
       administratorContact: administratorContact,
       endpointLogStream: endpointLogStream,
-      enrollmentApprovalSource: enrollmentApprovalSource
+      enrollmentApprovalSource: enrollmentApprovalSource,
+      deviceProgress: deviceProgress
     )
   }
 
@@ -269,9 +273,11 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
     endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable,
-    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil,
+    deviceProgress: BrewMDMDaemonDeviceProgress? = nil
   ) throws -> Self {
-    guard state != .awaitingApproval,
+    guard deviceProgress.map({ state == .enrolled && $0.isValid }) ?? true,
+      state != .awaitingApproval,
       (state == .enrolledNotConverging) == (blockingReason != nil),
       lastCheckInAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
         ?? true,
@@ -301,7 +307,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       installedVersions: installedVersions,
       administratorContact: administratorContact,
       endpointLogStream: endpointLogStream,
-      enrollmentApprovalSource: enrollmentApprovalSource
+      enrollmentApprovalSource: enrollmentApprovalSource,
+      deviceProgress: deviceProgress
     )
   }
 
@@ -369,6 +376,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     administratorContact = nil
     self.endpointLogStream = endpointLogStream
     enrollmentApprovalSource = nil
+    deviceProgress = nil
   }
 
   private init(
@@ -383,7 +391,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions: [BrewMDMDaemonInstalledVersion],
     administratorContact: BrewMDMDaemonAdministratorContact?,
     endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus,
-    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?,
+    deviceProgress: BrewMDMDaemonDeviceProgress?
   ) {
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -402,6 +411,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     self.administratorContact = administratorContact
     self.endpointLogStream = endpointLogStream
     self.enrollmentApprovalSource = enrollmentApprovalSource
+    self.deviceProgress = deviceProgress
   }
 }
 
@@ -861,6 +871,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       BrewMDMEnrollmentApprovalSource.init(rawValue:)
     )
     guard rawEnrollmentApprovalSource == nil || enrollmentApprovalSource != nil else { return nil }
+    let deviceProgress = state == .enrolled ? Self.decodeDeviceProgress(coder) : nil
     let decoded: BrewMDMDaemonStatusSnapshot
     if state == .awaitingApproval {
       guard
@@ -914,7 +925,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           installedVersions: installedVersions,
           administratorContact: administratorContact,
           endpointLogStream: endpointLogStream,
-          enrollmentApprovalSource: enrollmentApprovalSource
+          enrollmentApprovalSource: enrollmentApprovalSource,
+          deviceProgress: deviceProgress
         )
       else {
         return nil
@@ -944,6 +956,12 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")
     Self.encodeOperationHistory(snapshot.operationHistory, coder: coder)
     Self.encodeInstalledVersions(snapshot.installedVersions, coder: coder)
+    if let progress = snapshot.deviceProgress,
+      let data = try? JSONEncoder().encode(progress),
+      data.count <= BrewMDMDaemonDeviceProgress.maximumArchiveBytes
+    {
+      coder.encode(data as NSData, forKey: BrewMDMDaemonDeviceProgress.archiveKey)
+    }
     coder.encode(snapshot.administratorContact?.email as NSString?, forKey: "administratorContact.email")
     coder.encode(
       snapshot.endpointLogStream.state.rawValue as NSString,
@@ -973,6 +991,17 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     if let appliedPolicyRevision {
       coder.encode(String(appliedPolicyRevision) as NSString, forKey: "diagnostics.appliedPolicyRevision")
     }
+  }
+
+  private static func decodeDeviceProgress(_ coder: NSCoder) -> BrewMDMDaemonDeviceProgress? {
+    let key = BrewMDMDaemonDeviceProgress.archiveKey
+    guard coder.containsValue(forKey: key),
+      let data = coder.decodeObject(of: NSData.self, forKey: key) as Data?,
+      data.count <= BrewMDMDaemonDeviceProgress.maximumArchiveBytes,
+      let progress = try? JSONDecoder().decode(BrewMDMDaemonDeviceProgress.self, from: data),
+      progress.isValid
+    else { return nil }
+    return progress
   }
 
   private static func decodeDiagnostics(_ coder: NSCoder) -> BrewMDMDaemonDiagnostics? {
