@@ -90,13 +90,12 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 ## Mutexes
 
-- **SwiftPM builds are a resource mutex, one at a time.** Concurrent lanes run focused tests; one owner
-  runs `just check` against the integrated tree.
+- Builds and tests run in hosted CI only; local load is not a mutex.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
   The signing pool (the Zoomies runners on the signing Mac, label `brewmdm-signing`) takes one release at a time.
 - One GUI session at a time on the enrolled Mac.
 
 ## Lane brief
 
-Write source and run focused tests only. Building, signing, notarising, deploying and any lab-host
+Write source only; tests, compiles and lints run in hosted CI. Building, signing, notarising, deploying and any lab-host
 action stay with the root.
