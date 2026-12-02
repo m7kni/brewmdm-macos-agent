@@ -134,6 +134,56 @@ struct TapOperationJournalTests {
         }
     }
 
+    @Test("same-attempt replay preserves the exact offer and custody digest")
+    func sameAttemptReplayPreservesExactOfferCustody() throws {
+        let template = try decodeTapOperationOfferV1(FixtureTrace.successful().offer)
+        func offerBytes(for remote: String) throws -> Data {
+            let offer = try buildTapOperationOfferV1(.init(
+                operationId: template.operationId,
+                deliveryAttemptId: template.deliveryAttemptId,
+                requestDigest: template.requestDigest,
+                targetBinding: template.targetBinding,
+                tap: .init(name: template.tap.name, gitRemoteURL: remote),
+                policyIdentity: template.policyIdentity,
+                offeredAt: template.offeredAt,
+                leaseExpiresAt: template.leaseExpiresAt
+            ))
+            return try JSONEncoder().encode(offer)
+        }
+
+        let original = try offerBytes(for: "https://first.example/homebrew-tools")
+        let differentOrigin = try offerBytes(for: "https://second.example/homebrew-tools")
+        let differentEncoding = original + Data("\n".utf8)
+        let offer = try decodeTapOperationOfferV1(original)
+        let alternate = try decodeTapOperationOfferV1(differentOrigin)
+        try #require(offer.operationId == alternate.operationId)
+        try #require(offer.deliveryAttemptId == alternate.deliveryAttemptId)
+        try #require(offer.tap.gitRemoteURL != alternate.tap.gitRemoteURL)
+        try #require(try decodeTapOperationOfferV1(differentEncoding) == offer)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "brewmdm-tap-custody-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = TapOperationJournal(store: DarwinTapOperationJournal(testDirectory: directory.path))
+        let received = try journal.receive(original)
+        #expect(received.state == .offerReceived)
+        #expect(received.offer == original)
+
+        // Recover before replay can recreate a missing record.
+        let reopened = TapOperationJournal(store: DarwinTapOperationJournal(testDirectory: directory.path))
+        let recovered = try #require(try reopened.recover())
+        #expect(recovered == received)
+        #expect(recovered.offer == original)
+        #expect(recovered.custodyDigest == received.custodyDigest)
+        #expect(try reopened.receive(original) == received)
+        for replay in [differentOrigin, differentEncoding] {
+            #expect(throws: TapOperationJournalError.conflict) { try reopened.receive(replay) }
+            let retained = try #require(try reopened.recover())
+            #expect(retained == received) // Includes the original bytes and custody digest.
+        }
+    }
+
     @Test("the worker stores exact ingress offer and exact result receipt bytes")
     func custodyAndReceiptBytesAreExact() async throws {
         // Catches re-encoding a transport offer or terminal receipt instead of
