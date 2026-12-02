@@ -73,9 +73,60 @@ struct HomebrewMirrorCurlBoundaryTests {
         #expect(destination.wait() == nil)
     }
 
-    private static func runCurl(_ configuration: String, _ url: String) throws -> Int32 {
+    @Test("proxy variables never widen the boundary", arguments: [
+        ["https_proxy": "http://127.0.0.1:9"], ["all_proxy": "socks5h://127.0.0.1:9"],
+        ["HTTPS_PROXY": "http://127.0.0.1:9"], ["ALL_PROXY": "socks5h://127.0.0.1:9"],
+        // Alone, this would let curl reach every destination directly.
+        ["no_proxy": "*"], ["NO_PROXY": "*"],
+    ])
+    func proxyVariablesNeverWidenTheBoundary(_ proxyEnvironment: [String: String]) throws {
+        let scope = try ScopeDirectory()
+        defer { scope.remove() }
+        let boundary = try MirrorBoundaryFixture.boundary()
+        let configuration = try scope.writeConfiguration(for: boundary)
+        let probe = try DeniedProxyProbe(path: boundary.deniedEgressSocketPath(scopeDirectory: scope.path))
+        defer { probe.close() }
+        let destination = probe.recordFirstDestination(timeoutMilliseconds: 10_000)
+
+        let status = try Self.runCurl(
+            configuration, "https://formulae.brew.sh/api/formula.jws.json", environment: proxyEnvironment
+        )
+
+        #expect(status != 0)
+        #expect(destination.wait() == "formulae.brew.sh:443")
+    }
+
+    @Test("the mirror hosts connect directly even when a proxy variable names a proxy", arguments: [
+        "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY",
+    ])
+    func mirrorHostsIgnoreProxyVariables(_ name: String) throws {
+        let scope = try ScopeDirectory()
+        defer { scope.remove() }
+        let boundary = try MirrorBoundaryFixture.boundary(
+            apiBaseURL: "https://127.0.0.1:9/homebrew/api",
+            artifactBaseURL: "https://127.0.0.1:9/homebrew/v2"
+        )
+        let configuration = try scope.writeConfiguration(for: boundary)
+        let socket = boundary.deniedEgressSocketPath(scopeDirectory: scope.path)
+        let probe = try DeniedProxyProbe(path: socket)
+        defer { probe.close() }
+        let destination = probe.recordFirstDestination(timeoutMilliseconds: 2_000)
+
+        let status = try Self.runCurl(
+            configuration, "https://127.0.0.1:9/homebrew/api/formula.jws.json",
+            environment: [name: "socks5h://localhost" + socket]
+        )
+
+        #expect(status != 0)
+        #expect(destination.wait() == nil)
+    }
+
+    private static func runCurl(
+        _ configuration: String, _ url: String, environment: [String: String]? = nil
+    ) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: curl)
+        if let environment { process.environment = environment }
         // Homebrew's own leading arguments for an absolute HOMEBREW_CURLRC.
         process.arguments = ["--disable", "--config", configuration, "--silent", "--max-time", "15", "--output", "/dev/null", url]
         process.standardOutput = FileHandle.nullDevice

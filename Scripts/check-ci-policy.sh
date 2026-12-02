@@ -147,10 +147,10 @@ test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
 test "$(grep -Fc 'arc-arm64' "$workflow")" -eq 0 || fail
 test "$(grep -Fxc '    runs-on: ci-fleet-x64-small' "$workflow")" -eq 2 || fail
-test "$(grep -Fxc '    runs-on: ci-fleet-x64' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '    runs-on: ci-fleet-x64-medium' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '    runs-on: ci-fleet-arm64' "$workflow")" -eq 0 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
-test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-medium')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
 recipe_has "$policy_recipe" '    Scripts/check-ci-policy.test.sh'
 recipe_has "$policy_recipe" '    Scripts/reclaim-ci-disk.test.sh'
@@ -192,7 +192,7 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 # The fleet shares the host's Docker daemon, so linux-neutral streams the workspace into the
 # pinned Swift image instead of running as a container: job. It runs on the x64 pool, so the image
 # is pinned to its linux/amd64 manifest; no job here needs the arm64 pool.
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-medium')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^    container:')" -eq 0 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          tar -cf - . | docker run --rm -i "$SWIFT_IMAGE" bash -c '\''')" -eq 1 || fail
@@ -201,7 +201,7 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^ 
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            printf '\''"'\''"'\''\nimport Darwin\n'\''"'\''"'\'' >> "$source_path"')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            restore_source')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: macos-pool')" -eq 1 || fail
-test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64')" -eq 1 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-medium')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
