@@ -139,7 +139,7 @@ jobs:
       # dispatch reaches the repository gate or spends a rollback floor.
       - name: Mint deploy-key preflight token
         id: deploy-key-preflight-token
-        uses: rknightion/.github/.github/actions/broker-token@60a3b9039c652a7c6c124562a8f1b9fef048033c # v1.40.0
+        uses: rknightion/.github/.github/actions/broker-token@49b1b215a47b778a4c686491baca8abf61fc7dc0 # v1.41.0
         with:
           permission-set: brewmdm-macos-agent-release-deploy-key-preflight
           join-tailnet: "false"
