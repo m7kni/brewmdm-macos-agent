@@ -286,6 +286,7 @@ private struct ManagedScriptProcessRun {
                 remaining -= 1
                 buffer.withUnsafeBytes { capture.append(UnsafeRawBufferPointer(rebasing: $0[..<count])) }
             } else if count == 0 {
+                capture.markEndOfStream()
                 Self.close(&descriptor)
             } else if errno != EINTR {
                 if errno != EAGAIN, errno != EWOULDBLOCK { failed = true }

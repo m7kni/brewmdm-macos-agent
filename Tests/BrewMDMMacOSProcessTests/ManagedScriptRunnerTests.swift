@@ -93,19 +93,21 @@ struct ManagedScriptRunnerTests {
         #expect(result.outcome == .refused(.workspaceUnavailable))
     }
 
-    @Test("output past the bound is discarded and the script still finishes")
-    func truncatesOutput() async throws {
+    @Test("each stream withholds its own cut line and the script still finishes", arguments: [false, true])
+    func truncatesOutput(truncateStandardError: Bool) async throws {
         let root = try WorkspaceRoot()
+        let body = "printf 'out\\n'; printf 'err\\n' >&2; head -c 500000 /dev/zero | tr '\\0' a"
+            + (truncateStandardError ? " >&2; printf done" : "; printf done >&2") + "; exit 4"
 
-        let result = try await root.run(
-            makeScript("head -c 500000 /dev/zero | tr '\\0' a; echo err >&2; exit 4"),
-            limits: try limits(outputBytes: 1000)
-        )
+        let result = try await root.run(makeScript(body), limits: try limits(outputBytes: 1000))
 
         #expect(result.outcome == .exited(status: 4))
-        #expect(result.standardOutput.truncated)
-        #expect(result.standardOutput.text == String(repeating: "a", count: 1000))
-        #expect(result.standardError == ManagedScriptOutput(text: "err\n", truncated: false))
+        #expect(result.standardOutput == ManagedScriptOutput(
+            text: truncateStandardError ? "out\ndone" : "out\n", truncated: !truncateStandardError
+        ))
+        #expect(result.standardError == ManagedScriptOutput(
+            text: truncateStandardError ? "err\n" : "err\ndone", truncated: truncateStandardError
+        ))
     }
 
     @Test("output is masked by key before it leaves the runner")

@@ -1,11 +1,12 @@
 import Foundation
 
-/// Keeps the first `limit` bytes of one stream and discards the rest. A script
-/// that exceeds the bound runs on; its output is reported as truncated.
+/// Captures a bounded prefix of one stream. A script that exceeds the bound
+/// runs on; its output is reported as truncated.
 struct ManagedScriptOutputCapture: Sendable {
     private let limit: Int
     private var bytes: [UInt8] = []
     private var truncated = false
+    private var reachedEnd = false
 
     init(limit: Int) {
         self.limit = limit
@@ -17,12 +18,22 @@ struct ManagedScriptOutputCapture: Sendable {
         bytes.append(contentsOf: chunk.prefix(accepted))
     }
 
+    mutating func markEndOfStream() {
+        reachedEnd = true
+    }
+
     /// The reportable text: valid UTF-8 with no control characters, masked by
     /// key, and still within the bound after both. Raw bytes never leave here.
     func finish() -> ManagedScriptOutput {
-        let masked = ManagedScriptOutputMask.masked(Self.printable(bytes))
+        var end = bytes.endIndex
+        if truncated || !reachedEnd {
+            // Masking can need the rest of a line to classify its contents.
+            // Only pass complete lines to it when the capture may end mid-line.
+            end = bytes.lastIndex { $0 == 0x0A || $0 == 0x0D }.map { $0 + 1 } ?? bytes.startIndex
+        }
+        let masked = ManagedScriptOutputMask.masked(Self.printable(bytes[..<end]))
         guard masked.utf8.count > limit else {
-            return ManagedScriptOutput(text: masked, truncated: truncated)
+            return ManagedScriptOutput(text: masked, truncated: truncated || end < bytes.endIndex)
         }
         var bounded = ""
         var used = 0
@@ -35,7 +46,7 @@ struct ManagedScriptOutputCapture: Sendable {
         return ManagedScriptOutput(text: bounded, truncated: true)
     }
 
-    private static func printable(_ bytes: [UInt8]) -> String {
+    private static func printable(_ bytes: ArraySlice<UInt8>) -> String {
         var decoder = UTF8()
         var iterator = bytes.makeIterator()
         var text = PrintableText()

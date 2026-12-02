@@ -81,11 +81,20 @@ struct ManagedScriptOutputTests {
         #expect(ManagedScriptOutputMask.masked("value = \(begin)\nabc") == "[REDACTED]\n[REDACTED]")
     }
 
-    @Test("capture keeps the first bytes up to the bound and says so")
+    @Test("capture keeps complete output and withholds an unresolved line at the bound")
     func captureIsBounded() {
         #expect(captured(["abcd"], limit: 4) == ManagedScriptOutput(text: "abcd", truncated: false))
-        #expect(captured(["abcde"], limit: 4) == ManagedScriptOutput(text: "abcd", truncated: true))
-        #expect(captured(["abc", "def", "g"], limit: 4) == ManagedScriptOutput(text: "abcd", truncated: true))
+        #expect(captured(["abcde"], limit: 4) == ManagedScriptOutput(text: "", truncated: true))
+        #expect(captured(["ok\n", "tail", "more"], limit: 7) == ManagedScriptOutput(text: "ok\n", truncated: true))
+        #expect(captured(["ok\r\nmore"], limit: 3) == ManagedScriptOutput(text: "ok\n", truncated: true))
+    }
+
+    @Test("a stream that has not reached EOF only returns complete lines")
+    func withholdsUnfinishedStreamTail() {
+        #expect(captured(["ok\ntail"], limit: 20, reachedEnd: false)
+            == ManagedScriptOutput(text: "ok\n", truncated: true))
+        #expect(captured(["ok\n"], limit: 20, reachedEnd: false)
+            == ManagedScriptOutput(text: "ok\n", truncated: false))
     }
 
     @Test("masking cannot grow the text past the bound")
@@ -113,14 +122,16 @@ struct ManagedScriptOutputTests {
     func replacesInvalidBytes() {
         var capture = ManagedScriptOutputCapture(limit: 4)
         [UInt8]([0x61, 0xFF, 0xFE, 0x62]).withUnsafeBytes { capture.append($0) }
+        capture.markEndOfStream()
         let output = capture.finish()
         #expect(output.text == "a\u{FFFD}")
         #expect(output.truncated)
     }
 
-    private func captured(_ chunks: [String], limit: Int) -> ManagedScriptOutput {
+    private func captured(_ chunks: [String], limit: Int, reachedEnd: Bool = true) -> ManagedScriptOutput {
         var capture = ManagedScriptOutputCapture(limit: limit)
         for chunk in chunks { Array(chunk.utf8).withUnsafeBytes { capture.append($0) } }
+        if reachedEnd { capture.markEndOfStream() }
         return capture.finish()
     }
 }
