@@ -29,7 +29,6 @@ Homebrew owns its download paths. The normal defaults include:
 | `formulae.brew.sh` | Formula and cask API metadata. |
 | `ghcr.io` and the download hosts referenced by its redirects | Bottle manifests and bottle archives. |
 | `github.com` and GitHub content/archive hosts | Tap metadata and source archives where a formula or tap uses GitHub. |
-| The public HTTPS remote configured for a managed tap | Reserved for the tap execution path, which the shipped remote worker does not enable. Such a remote is not limited to GitHub. |
 | The source URL declared by a formula | Source or binary artifacts when no suitable bottle is used. This is not a closed hostname set. |
 | The vendor URL declared by a cask | Application downloads. This is deliberately arbitrary vendor infrastructure and is not a closed hostname set. |
 
@@ -40,6 +39,22 @@ Homebrew's own mirror controls are not available as managed Homebrew settings; a
 assigned instead (below). Where `HOMEBREW_ARTIFACT_DOMAIN` is set independently, use
 `HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK` to prevent fallback to alternate artifact URLs.
 `HOMEBREW_BOTTLE_DOMAIN` covers bottles only.
+
+## Managed taps and Git configuration
+
+The shipped macOS agent does not execute remote tap operations. You do not need to allow a
+network destination solely because it is configured for a managed tap.
+
+The inactive tap launcher checks that the requested URL is a canonical HTTPS URL and refuses
+pre-existing Git metadata at the expected tap location. Its empty home keeps ordinary user Git
+configuration out of that launch path. The launcher does not verify the origin Git will use
+against the admitted origin before Git connects.
+
+Homebrew's ordinary launcher resets the environment to an allowlist. It drops the supplied `GIT_*`
+variables, so the agent's settings do not prevent Git from reading system Git configuration or
+following redirects. Do not rely on a tap URL as an egress restriction. An isolated launch home
+is not a general Git configuration boundary either: a sandboxed cask Git download can use the
+service account's home instead.
 
 ## Customer mirror assignments
 
@@ -130,23 +145,14 @@ The mirror serves formula bottles only, so a cask install or upgrade is refused 
 A remote operation runs public Homebrew only after the control plane answers that the device has no
 mirror assignment. When the endpoint cannot tell, because it cannot identify itself or reach the
 assignment route and holds no assignment, or when the boundary cannot be set up, the operation is
-refused with the reason `mirror-admission-unavailable` before any brew run. The mirror boundary
-covers Homebrew's curl downloads, not Git traffic.
+refused with the reason `mirror-admission-unavailable` before any brew run.
+
+## Homebrew behind a proxy
 
 BrewMDM starts Homebrew with a bounded environment. It does not pass ambient proxy variables
 (such as `https_proxy` or `no_proxy`) from the service or the signed-in user's shell. The managed
-Homebrew settings do not accept proxy URLs or PAC settings. These restrictions describe what
-BrewMDM passes to Homebrew, not how Homebrew or its download tools resolve proxies.
-
-The dormant tap launcher checks that the requested remote is a canonical HTTPS URL and refuses
-pre-existing repository-local Git metadata at the tap's expected location. Its empty home keeps
-ordinary user Git configuration out of the normal tap path. Homebrew's ordinary launcher filters
-out the `GIT_*` settings the agent supplies. Do not rely on those settings to exclude system Git
-configuration, prevent redirects or verify that Git uses the admitted origin. A sandboxed Git
-download for a cask can also restore the service account's home, so the isolated home at launch is
-not a guarantee about user Git configuration for cask downloads.
-
-## Homebrew behind a proxy
+Homebrew settings do not accept proxy URLs or PAC settings. This describes what BrewMDM passes to
+Homebrew, not how its download tools resolve proxies on an installed endpoint.
 
 Homebrew's downloads use `curl` and Git, which take a proxy from environment variables. Do not rely on
 the macOS network settings or a PAC file for them. BrewMDM has no managed proxy setting for Homebrew
@@ -165,14 +171,14 @@ Use the lower-case names: Homebrew drops `HTTP_PROXY` and `NO_PROXY`.
 **A proxy without a credential:** put the lines in `/etc/homebrew/brew.env`, or in
 `/opt/homebrew/etc/homebrew/brew.env`, with whatever tool already manages files on the Mac. Homebrew
 loads both on every run, so they cover inventory, metadata, dependency prediction, read-only commands,
-package operations and taps. A line starts with the name and has no quotes or `export`:
+and package operations. A line starts with the name and has no quotes or `export`:
 
 ```text
 https_proxy=http://proxy.example.com:3128
 no_proxy=localhost,.example.com
 ```
 
-Do not use the user file for this. Package runs and taps have an isolated home, so they never load it.
+Do not use the user file for this. Package runs have an isolated home, so they never load it.
 Do not put a credential in either file: other accounts on the Mac can read them.
 
 **A proxy URL that holds a credential:** create an endpoint secret in the control plane with the
@@ -180,7 +186,7 @@ variable name (for example `https_proxy`) and the whole URL as its value. The ag
 for one remote package operation and passes it only in that Homebrew run's environment. Receipts name
 the variable and never its value, Homebrew output passes through the secret redactor, and only closed
 output categories are reported. It does not reach the steps before the launch (inventory, metadata and
-dependency prediction), read-only commands or taps. A network where those steps also need an
+dependency prediction) or read-only commands. A network where those steps also need an
 authenticated proxy is not supported yet.
 
 A `brew.env` line replaces a secret of the same name, because Homebrew loads the files after its
