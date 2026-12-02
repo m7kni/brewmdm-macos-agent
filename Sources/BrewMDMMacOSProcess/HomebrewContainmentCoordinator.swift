@@ -1642,6 +1642,20 @@ package actor HomebrewContainmentCoordinator:
         return try canonicalTapReportBytes(report)
     }
 
+    // A managed script takes the same sole-operation gate as a package
+    // mutation and runs only from the policy read inside it. It gains no
+    // package authority: the plan's runner is a separate, non-root capability.
+    package func executeNextManagedScript(
+        _ plan: ManagedScriptRunPlan, excluding attempted: Set<String>
+    ) async throws -> ManagedScriptResult? {
+        guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
+        isOperationInProgress = true
+        defer { isOperationInProgress = false }
+        let policy = try await policyProvider.enforcementContext()
+        guard let script = try plan.startNext(in: policy, excluding: attempted) else { return nil }
+        return await plan.runner.run(script)
+    }
+
     private func retainTapLaunchRefusal(
         offer: TapOperationOfferV1, acceptedStartPreState: Data, fixedPlanBytes: Data,
         outcome: HomebrewContainmentOutcomeV1, recorder: any TapAttemptEventRecording

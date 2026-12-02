@@ -6,7 +6,8 @@ This is the design for script-based custom attributes
 ([macos-agent#90](https://github.com/m7kni/brewmdm-macos-agent/issues/90)) and
 admin scripts
 ([macos-agent#288](https://github.com/m7kni/brewmdm-macos-agent/issues/288)).
-It is not implemented. Both features share one runtime, one authority and one
+No script runs today. The agent-side runtime is built but nothing mounts it (see
+"Runtime built so far"). Both features share one runtime, one authority and one
 result model. They differ only in their limits and in where the result goes.
 
 The design needs one protocol cut that adds script fields to the existing
@@ -44,7 +45,7 @@ design blocks or filters network access.
 Every run has a fixed timeout and output cap. The numbers live in the
 protocol's limits manifest, not here. Attribute collection has its own
 limits, separate from those for admin scripts (macos-agent#90). A timeout ends
-the script and every process it started before the result is recorded.
+the script and the processes it started before the result is recorded.
 
 ## Results
 
@@ -108,6 +109,84 @@ must be settled before a collector feeds them:
 The current protocol cannot carry a script.
 `protocol/schema/custom-attributes.v1.schema.json` defines only definitions
 and values, with no executable field.
+
+## Runtime built so far
+
+These parts are in `Sources/BrewMDMMacOSProcess` and no shipped executable
+constructs them:
+
+- `MacOSManagedScriptRunner` runs one script. It refuses a real or effective
+  root identity, an empty or oversized body and an absent interpreter. The body
+  goes into a private file for the run, never into arguments. The child gets a
+  closed environment with its own home and temporary directory and no Homebrew
+  on its search path. Both are removed afterwards. A directory that cannot be
+  removed is logged, and the next run tries again. Its limits have no defaults.
+- `ManagedScriptProcess` ends the run when the script exits, times out or is
+  cancelled. The script leads its own session. The run then asks every process of
+  that session, its process group and the descendants it saw to stop, and kills
+  what remains after five seconds. A process that left the session, the group and
+  its parent within one 100 ms observation can outlive the run.
+- `ManagedScriptOutputMask` masks from a sensitive key to the end of its line,
+  the lines that visibly continue that value, private key blocks and the user
+  part of a URL. It is not a guarantee: a secret printed with no key beside it,
+  or spread over lines with nothing to show they continue, is not recognised.
+  Scripts must not print one.
+- `HomebrewContainmentCoordinator.executeNextManagedScript` takes the same
+  sole-operation gate as a package mutation, reads the verified policy inside it
+  and records the start durably before launch.
+  `ManagedScriptContainmentAdapter` adds the cross-process lease.
+
+A start counts whatever follows it, so a run that was interrupted, refused or
+cancelled after it was recorded is not repeated by itself. A new script revision
+makes the script due again. The ledger remembers the last start of every script
+in the policy and of the 256 most recently started withdrawn ones, so a script
+that is withdrawn for longer than that and returns can run once more.
+
+A script runs as the service account, with no isolation from it:
+
+- It can change the Homebrew prefix, outside the policy admission and the
+  customer mirror boundary that package operations obey.
+- It can read, replace or delete everything in the service-account home. That
+  includes the policy trust state, the enrolment binding and pre-authorisation
+  records, the containment lock, report and operation journals, the managed
+  Homebrew and mirror settings, the endpoint-update stage, the log stream and
+  the script ledger itself. Where the agent verifies a record when it reads it,
+  a forged one is refused, but a script can still delete one or put back an
+  earlier one that was valid.
+- It can signal the agent's other processes of the same account, the daemon
+  included.
+- It cannot use the device identity key directly. The root helper holds it and
+  accepts only code-signed agent clients.
+
+Only an Owner may author a script for that reason.
+
+## What the protocol cut must add
+
+- A list of scripts in the effective-policy payload. Each entry has an identity,
+  a revision, an interpreter from the closed set, a schedule (once, or every so
+  many seconds), a purpose (admin script or attribute, with the definition and
+  result type) and the body. The cut also adds the reader capability that gates
+  it. The canonical payload is bounded at 1 MiB in total today, so the body and
+  count limits must fit inside that with the package rules.
+- A result record: script identity and revision, the policy revision, the
+  outcome (refused with a reason, exit status, signal, timed out, cancelled,
+  output unavailable), both masked streams, a truncation flag for each, the
+  duration, and the start time.
+- A limits manifest with separate values for admin scripts and attribute
+  scripts: scripts per policy, body bytes, output bytes per stream, timeout,
+  shortest interval, and the result's ingress bytes.
+
+## What mounting it needs
+
+1. Implement `ManagedScriptAuthorityReading` over the verified payload, and
+   build `ManagedScriptLimits` from the generated limits.
+2. Construct the runner, ledger and adapter in the daemon, with the workspace
+   and ledger in the service-account home. The ledger's files are already in
+   `Installer/uninstall-owned-set.v1.tsv`; add the workspace directory. Allow
+   the composition file in `runtimeStaysInTheContainmentLibrary`.
+3. Report each result durably over the authenticated device transport.
+4. Add the control-plane half: an Owner-only authoring page and its audit event,
+   delivery in the signed policy, and the per-device result view.
 
 ## Disposition
 
