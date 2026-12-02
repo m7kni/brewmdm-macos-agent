@@ -463,13 +463,13 @@ perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-small/${1}
 expect_failure moved-sentinel-off-ephemeral-runner "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}arc-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-back-on-arc "$temporary_root/ci.yml"
 
 # linux-neutral needs no arm64, so it must not drift back onto that pool, and its image must stay the
 # linux/amd64 manifest (the digest below is the arm64 manifest it used before).
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}ci-fleet-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}ci-fleet-arm64/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-back-on-arm64-pool "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -477,11 +477,11 @@ perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}fb14099c63f632939
 expect_failure linux-neutral-arm64-swift-image "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-x64\n)/${1}    container: public.ecr.aws\/docker\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-x64-medium\n)/${1}    container: public.ecr.aws\/docker\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )ci-fleet-x64/${1}arc-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure installer-uninstall-back-on-arc "$temporary_root/ci.yml"
 
 echo 'private dependency CI policy tests passed'
