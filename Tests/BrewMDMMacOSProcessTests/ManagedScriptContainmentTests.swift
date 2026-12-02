@@ -1,0 +1,432 @@
+import BrewMDMPolicy
+import BrewMDMProtocol
+import CryptoKit
+import Darwin
+import Foundation
+import Testing
+
+@testable import BrewMDMMacOSProcess
+
+@Suite("managed script containment")
+struct ManagedScriptContainmentTests {
+    @Test("a script that never started is due")
+    func firstRunIsDue() {
+        #expect(ManagedScriptSchedule.once.isDue(revision: 1, lastStart: nil, now: 0))
+        #expect(ManagedScriptSchedule.every(seconds: 60).isDue(revision: 1, lastStart: nil, now: 0))
+    }
+
+    @Test("a run-once script runs again only for a later revision")
+    func onceIsPerRevision() {
+        let last = ManagedScriptRunRecord(revision: 3, startedAt: 100)
+        #expect(!ManagedScriptSchedule.once.isDue(revision: 3, lastStart: last, now: 1_000_000))
+        #expect(!ManagedScriptSchedule.once.isDue(revision: 2, lastStart: last, now: 1_000_000))
+        #expect(ManagedScriptSchedule.once.isDue(revision: 4, lastStart: last, now: 100))
+    }
+
+    @Test("a recurring script is due at its interval, for a later revision and after the clock moved back")
+    func everyFollowsInterval() {
+        let last = ManagedScriptRunRecord(revision: 3, startedAt: 100)
+        let schedule = ManagedScriptSchedule.every(seconds: 60)
+        #expect(!schedule.isDue(revision: 3, lastStart: last, now: 159))
+        #expect(schedule.isDue(revision: 3, lastStart: last, now: 160))
+        #expect(schedule.isDue(revision: 4, lastStart: last, now: 101))
+        #expect(schedule.isDue(revision: 3, lastStart: last, now: 99))
+    }
+
+    @Test("due scripts of the current policy run once each, in order, with the start recorded first")
+    func runsDueScripts() async throws {
+        let fixture = try await Fixture(scripts: [
+            script("a", revision: 2, schedule: .once),
+            script("b", revision: 1, schedule: .every(seconds: 60)),
+            script("c", revision: 5, schedule: .once),
+        ])
+        try fixture.ledger.recordStart(of: "c", ManagedScriptRunRecord(revision: 5, startedAt: 1), current: ["c"])
+
+        let identities = try await fixture.runDueScripts().map(\.identity)
+
+        #expect(identities == ["a", "b"])
+        #expect(await fixture.runner.ran == ["a", "b"])
+        #expect(await fixture.runner.recordedBeforeRun == [true, true])
+        #expect(try fixture.ledger.records() == [
+            "a": ManagedScriptRunRecord(revision: 2, startedAt: 1000),
+            "b": ManagedScriptRunRecord(revision: 1, startedAt: 1000),
+            "c": ManagedScriptRunRecord(revision: 5, startedAt: 1),
+        ])
+        #expect(try await fixture.runDueScripts().isEmpty)
+    }
+
+    @Test("an interval that is always due still runs once per cycle")
+    func alwaysDueScriptRunsOncePerCycle() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .every(seconds: 0))])
+        #expect(try await fixture.runDueScripts().count == 1)
+        #expect(await fixture.runner.ran == ["a"])
+    }
+
+    @Test("a script withdrawn while another runs does not start")
+    func withdrawnScriptDoesNotStart() async throws {
+        let fixture = try await Fixture(scripts: [
+            script("a", revision: 1, schedule: .once), script("b", revision: 1, schedule: .once),
+        ])
+        let authority = fixture.authority
+        await fixture.runner.whenRunning { authority.replace(with: []) }
+
+        let identities = try await fixture.runDueScripts().map(\.identity)
+
+        #expect(identities == ["a"])
+        #expect(await fixture.runner.ran == ["a"])
+    }
+
+    @Test("nothing runs or is recorded without a verified policy")
+    func unavailablePolicyRunsNothing() async throws {
+        let fixture = try await Fixture(
+            scripts: [script("a", revision: 1, schedule: .once)], policyAvailable: false
+        )
+        await #expect(throws: ManagedScriptTestError.unavailable) { try await fixture.runDueScripts() }
+        #expect(await fixture.runner.ran.isEmpty)
+        #expect(try fixture.ledger.records().isEmpty)
+    }
+
+    @Test("a start that cannot be recorded is not launched")
+    func unrecordedStartIsNotLaunched() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .once)])
+        fixture.setLedgerDirectoryMode(0o500)
+        await #expect(throws: DarwinManagedScriptRunLedgerError.persistenceFailure) {
+            try await fixture.runDueScripts()
+        }
+        #expect(await fixture.runner.ran.isEmpty)
+        fixture.setLedgerDirectoryMode(0o700)
+        #expect(try await fixture.runDueScripts().count == 1)
+    }
+
+    @Test("a script does not run while the containment lease is held, and is still due afterwards")
+    func containmentLeaseExcludesScripts() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .once)])
+        let lease = try fixture.gate().acquire()
+        await #expect(throws: HomebrewContainmentCoordinatorError.operationInProgress) {
+            try await fixture.runDueScripts()
+        }
+        #expect(await fixture.runner.ran.isEmpty)
+        lease.release()
+        #expect(try await fixture.runDueScripts().count == 1)
+    }
+
+    @Test("a running script excludes a second one and package operations", .timeLimit(.minutes(1)))
+    func runningScriptHoldsTheCoordinator() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .once)])
+        let refusals = Refusals()
+        let coordinator = fixture.coordinator
+        let plan = fixture.plan
+        let gate = fixture.gate()
+        await fixture.runner.whenRunning {
+            await refusals.record {
+                _ = try await coordinator.executeNextManagedScript(plan, excluding: [])
+            }
+            await refusals.record {
+                _ = try await coordinator.execute(
+                    executionID: UUID(), operation: .uninstall,
+                    target: HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/git")
+                )
+            }
+            await refusals.record { try gate.acquire().release() }
+        }
+
+        #expect(try await fixture.runDueScripts().count == 1)
+        #expect(await refusals.errors == [.operationInProgress, .operationInProgress, .operationInProgress])
+    }
+
+    @Test("the ledger survives a new instance and refuses a record it cannot trust")
+    func ledgerIsDurableAndStrict() throws {
+        let directory = try PrivateDirectory()
+        let record = ManagedScriptRunRecord(revision: 7, startedAt: 12)
+        try DarwinManagedScriptRunLedger(directory: directory.path).recordStart(of: "a", record, current: ["a"])
+        #expect(try DarwinManagedScriptRunLedger(directory: directory.path).records() == ["a": record])
+
+        let file = directory.path + "/managed-script-runs.v1.json"
+        #expect(chmod(file, 0o644) == 0)
+        #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) {
+            try DarwinManagedScriptRunLedger(directory: directory.path).records()
+        }
+        #expect(chmod(file, 0o600) == 0)
+        try Data("not json".utf8).write(to: URL(filePath: file))
+        #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) {
+            try DarwinManagedScriptRunLedger(directory: directory.path).records()
+        }
+    }
+
+    @Test("a withdrawn script that returns does not run again")
+    func returningScriptStaysDone() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .once)])
+        #expect(try await fixture.runDueScripts().count == 1)
+        fixture.authority.replace(with: [script("b", revision: 1, schedule: .once)])
+        #expect(try await fixture.runDueScripts().map(\.identity) == ["b"])
+        fixture.authority.replace(with: [script("a", revision: 1, schedule: .once)])
+        #expect(try await fixture.runDueScripts().isEmpty)
+    }
+
+    @Test("the ledger forgets the oldest withdrawn scripts past its bound and no current one")
+    func ledgerPrunesWithdrawnScripts() throws {
+        let directory = try PrivateDirectory()
+        let ledger = DarwinManagedScriptRunLedger(directory: directory.path)
+        let kept = DarwinManagedScriptRunLedger.withdrawnRecordsKept
+        let earlier = (0...kept).map { "withdrawn-\($0)" }
+        for (offset, identity) in earlier.enumerated() {
+            try ledger.recordStart(
+                of: identity, ManagedScriptRunRecord(revision: 1, startedAt: UInt64(offset + 10)),
+                current: Set(earlier + ["oldest"])
+            )
+        }
+        try ledger.recordStart(
+            of: "oldest", ManagedScriptRunRecord(revision: 1, startedAt: 1), current: Set(earlier + ["oldest"])
+        )
+        #expect(try ledger.records().count == kept + 2)
+
+        try ledger.recordStart(
+            of: "new", ManagedScriptRunRecord(revision: 1, startedAt: 5), current: ["new", "oldest"]
+        )
+
+        let identities = try Set(ledger.records().keys)
+        #expect(identities == Set(earlier.dropFirst() + ["new", "oldest"]))
+    }
+
+    @Test("a script's description does not carry its body")
+    func descriptionHidesBody() {
+        let value = ManagedScript(
+            identity: "a", revision: 1, interpreter: .zsh, schedule: .once, body: "body-marker"
+        )
+        #expect(!String(describing: value).contains("body-marker"))
+        #expect(!String(reflecting: value).contains("body-marker"))
+        var dumped = ""
+        dump(value, to: &dumped)
+        #expect(!dumped.contains("body-marker"))
+    }
+}
+
+private struct Fixture: Sendable {
+    let authority: ScriptAuthority
+    let runner: RecordingScriptRunner
+    let ledger: DarwinManagedScriptRunLedger
+    let coordinator: HomebrewContainmentCoordinator
+    let plan: ManagedScriptRunPlan
+    private let gateDirectory: PrivateDirectory
+    private let ledgerDirectory: PrivateDirectory
+
+    init(scripts: [ManagedScript], policyAvailable: Bool = true) async throws {
+        let policy = try await managedScriptPolicyContext()
+        authority = ScriptAuthority(scripts)
+        gateDirectory = try PrivateDirectory()
+        ledgerDirectory = try PrivateDirectory()
+        ledger = DarwinManagedScriptRunLedger(directory: ledgerDirectory.path)
+        runner = RecordingScriptRunner(ledger: ledger)
+        coordinator = HomebrewContainmentCoordinator(
+            policyProvider: HomebrewPolicyEnforcementContextProvider {
+                guard policyAvailable else { throw ManagedScriptTestError.unavailable }
+                return policy
+            },
+            predictor: UnusedContainmentPorts(),
+            stateCollector: UnusedContainmentPorts(),
+            executor: UnusedContainmentPorts(),
+            reportSink: HomebrewContainmentReportSink { _ in throw ManagedScriptTestError.unavailable },
+            mirrorAdmission: NoHomebrewMirrorAdmission()
+        )
+        plan = ManagedScriptRunPlan(authority: authority, ledger: ledger, runner: runner, now: { 1000 })
+    }
+
+    func gate() -> DarwinHomebrewContainmentInvocationGate {
+        DarwinHomebrewContainmentInvocationGate(
+            testDirectory: gateDirectory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+    }
+
+    func setLedgerDirectoryMode(_ mode: mode_t) {
+        #expect(chmod(ledgerDirectory.path, mode) == 0)
+    }
+
+    @discardableResult
+    func runDueScripts() async throws -> [ManagedScriptResult] {
+        let results = Results()
+        try await ManagedScriptContainmentAdapter(
+            invocationGate: gate(), coordinator: coordinator, plan: plan
+        ).runDueScripts { await results.append($0) }
+        return await results.values
+    }
+}
+
+private actor Results {
+    private(set) var values: [ManagedScriptResult] = []
+
+    func append(_ result: ManagedScriptResult) { values.append(result) }
+}
+
+private actor Refusals {
+    private(set) var errors: [HomebrewContainmentCoordinatorError] = []
+
+    func record(_ body: @Sendable () async throws -> Void) async {
+        do {
+            try await body()
+        } catch let error as HomebrewContainmentCoordinatorError {
+            errors.append(error)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+    }
+}
+
+private actor RecordingScriptRunner: ManagedScriptRunning {
+    private let ledger: any ManagedScriptRunLedger
+    private var hook: @Sendable () async -> Void = {}
+    private(set) var ran: [String] = []
+    private(set) var recordedBeforeRun: [Bool] = []
+
+    init(ledger: any ManagedScriptRunLedger) {
+        self.ledger = ledger
+    }
+
+    func whenRunning(_ hook: @escaping @Sendable () async -> Void) { self.hook = hook }
+
+    func run(_ script: ManagedScript) async -> ManagedScriptResult {
+        ran.append(script.identity)
+        recordedBeforeRun.append((try? ledger.records())?[script.identity]?.revision == script.revision)
+        await hook()
+        return ManagedScriptResult(script: script, outcome: .exited(status: 0))
+    }
+}
+
+private final class ScriptAuthority: ManagedScriptAuthorityReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: [ManagedScript]
+
+    init(_ scripts: [ManagedScript]) {
+        current = scripts
+    }
+
+    func replace(with scripts: [ManagedScript]) {
+        lock.withLock { current = scripts }
+    }
+
+    func scripts(in _: PolicyEnforcementContext) -> [ManagedScript] {
+        lock.withLock { current }
+    }
+}
+
+private struct UnusedContainmentPorts: HomebrewDependencyPlanPredicting, HomebrewAuthoritativeStateCollecting,
+    HomebrewFixedOperationExecuting
+{
+    func predict(
+        operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1
+    ) throws -> HomebrewDependencyPlanV2 { throw ManagedScriptTestError.unavailable }
+
+    func collect() throws -> HomebrewAuthoritativePackageState { throw ManagedScriptTestError.unavailable }
+
+    func execute(operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1) throws {
+        throw ManagedScriptTestError.unavailable
+    }
+
+    func execute(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1,
+        caskUpgradePolicy _: HomebrewCaskUpgradePolicyV1?
+    ) throws {
+        throw ManagedScriptTestError.unavailable
+    }
+}
+
+private final class PrivateDirectory: Sendable {
+    let path: String
+
+    init() throws {
+        path = "/private/tmp/brewmdm-managed-script-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        guard chown(path, geteuid(), getegid()) == 0, chmod(path, S_IRWXU) == 0 else {
+            throw ManagedScriptTestError.unavailable
+        }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: path)
+    }
+}
+
+private enum ManagedScriptTestError: Error, Equatable {
+    case unavailable
+}
+
+private func script(_ identity: String, revision: UInt64, schedule: ManagedScriptSchedule) -> ManagedScript {
+    ManagedScript(
+        identity: identity, revision: revision, interpreter: .bash, schedule: schedule, body: "exit 0"
+    )
+}
+
+private func managedScriptPolicyContext() async throws -> PolicyEnforcementContext {
+    let openRules = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
+    let payload = EffectivePolicyPayloadV2(
+        formulae: openRules, casks: openRules, forbiddenLicences: nil, allowedTaps: nil
+    )
+    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
+    let privateKey = P256.Signing.PrivateKey()
+    let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(privateKey.publicKey.x963Representation)
+    let pinnedTrust = PolicyPinnedTrustV2(
+        instanceId: "20000000-0000-4000-8000-000000000002",
+        deviceId: "30000000-0000-4000-8000-000000000003",
+        policyKeyEpoch: 7,
+        policyRootPublicKey: publicKey,
+        policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+    )
+    var envelope = EffectivePolicyEnvelopeV2(
+        instanceId: pinnedTrust.instanceId,
+        deviceId: pinnedTrust.deviceId,
+        baselineRevision: 11,
+        effectiveRevision: 13,
+        signingKeyEpoch: pinnedTrust.policyKeyEpoch,
+        issuedAt: 1_800_000_000,
+        payload: payload,
+        canonicalPayloadSha256: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(SHA256.hash(data: payloadBytes))
+        ),
+        canonicalPayloadLength: UInt64(payloadBytes.count),
+        signatures: [
+            EffectivePolicySignatureV2(
+                epoch: pinnedTrust.policyKeyEpoch,
+                signature: try normalisedSignature(privateKey.signature(for: Data()))
+            ),
+        ]
+    )
+    envelope.signatures[0].signature = try normalisedSignature(
+        privateKey.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(envelope))
+    )
+    let state = try VerifiedPolicyStateCodec.makeLastKnownGood(pinnedTrust: pinnedTrust, envelope: envelope)
+    return try await PolicyTrustManager(store: FixedPolicyStore(state: state)).enforcementContext(
+        authority: PolicyBootstrapAuthority(
+            instanceId: pinnedTrust.instanceId,
+            deviceId: pinnedTrust.deviceId,
+            activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                Data(repeating: 0x44, count: EffectivePolicyV2Generated.payloadDigestBytes)
+            ),
+            deviceAuthorityVersion: 1,
+            canonicalOrigin: "https://control.brewmdm.example",
+            expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
+        )
+    )
+}
+
+private func normalisedSignature(_ signature: P256.Signing.ECDSASignature) throws -> String {
+    try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(signature.rawRepresentation)
+    )
+}
+
+private actor FixedPolicyStore: PolicyTrustStore {
+    private let state: VerifiedPolicyState
+
+    init(state: VerifiedPolicyState) {
+        self.state = state
+    }
+
+    func transaction<Result: Sendable>(
+        _ body: @Sendable (PolicyTrustStoreRecord) throws -> PolicyTrustStoreMutation<Result>
+    ) async throws -> Result {
+        switch try body(.valid(state)) {
+        case .noChange(let result): return result
+        case .replace(_, let result): return result
+        }
+    }
+}
