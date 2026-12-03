@@ -109,10 +109,14 @@ package enum HomebrewMirrorBrewEnvironment {
         /// or a protected baseline value. Never a boundary name, whose value
         /// is the overlay's, and never a credential.
         let repeatableValues: [String: String]
+        /// Unlike mirror runs, public taps allow no Homebrew or proxy exports
+        /// from disk. Their private command lookup must not be overridable.
+        let publicTap: Bool
 
         /// `childEnvironment` is the child's environment before the boundary
         /// overlay; `protectedNames` are the runner's baseline names in it.
-        package init(childEnvironment environment: [String: String], protectedNames: Set<String>) {
+        package init(childEnvironment environment: [String: String], protectedNames: Set<String>, publicTap: Bool = false) {
+            self.publicTap = publicTap
             let boundaryNames: Set<String> = [
                 HomebrewMirrorNetworkBoundary.apiDomainName,
                 HomebrewMirrorNetworkBoundary.artifactDomainName,
@@ -151,7 +155,8 @@ package enum HomebrewMirrorBrewEnvironment {
     package static func refusal(
         childEnvironment environment: [String: String],
         protectedNames: Set<String>,
-        locations: Locations
+        locations: Locations,
+        publicTap: Bool = false
     ) -> Refusal? {
         if let file = prefixSwitch(locations: locations) {
             return Refusal(file: file, reason: .prefixSwitch)
@@ -159,7 +164,7 @@ package enum HomebrewMirrorBrewEnvironment {
         guard let files = files(childEnvironment: environment, locations: locations) else {
             return Refusal(file: .userHome, reason: .unreadable)
         }
-        let agent = AgentEnvironment(childEnvironment: environment, protectedNames: protectedNames)
+        let agent = AgentEnvironment(childEnvironment: environment, protectedNames: protectedNames, publicTap: publicTap)
         for (file, path) in files {
             if let reason = refusal(filePath: path, agent: agent) { return Refusal(file: file, reason: reason) }
         }
@@ -315,11 +320,16 @@ package enum HomebrewMirrorBrewEnvironment {
         // Split on the byte, never on a Character: a CRLF is one Character,
         // and a split on "\n" would then miss every line of such a file.
         let prefix = Array("HOMEBREW_".utf8)
+        let tapDisallowedExports = ["SUDO_ASKPASS=", "all_proxy=", "no_proxy=", "ftp_proxy=", "http_proxy=", "https_proxy="]
         for rawLine in contents.split(separator: 0x0A, omittingEmptySubsequences: false) {
             let line = rawLine.drop { $0 == 0x20 || $0 == 0x09 }
+            if agent.publicTap, tapDisallowedExports.contains(where: { line.starts(with: $0.utf8) }) {
+                return .unpermittedLine
+            }
             guard line.count >= prefix.count,
                   zip(line, prefix).allSatisfy({ ($0 >= 0x61 && $0 <= 0x7A ? $0 - 0x20 : $0) == $1 })
             else { continue }
+            if agent.publicTap { return .unpermittedLine }
             guard let equals = line.firstIndex(of: 0x3D) else { return .unpermittedLine }
             // Trailing blanks belong to the value, never the name.
             // A name that is not UTF-8 cannot be compared: refuse, never skip.
@@ -363,10 +373,11 @@ package struct HomebrewMirrorBrewEnvironmentCheck: Sendable {
 
     package func refusal(
         childEnvironment: [String: String],
-        protectedNames: Set<String>
+        protectedNames: Set<String>,
+        publicTap: Bool = false
     ) -> HomebrewMirrorBrewEnvironment.Refusal? {
         let refusal = HomebrewMirrorBrewEnvironment.refusal(
-            childEnvironment: childEnvironment, protectedNames: protectedNames, locations: locations
+            childEnvironment: childEnvironment, protectedNames: protectedNames, locations: locations, publicTap: publicTap
         )
         if let refusal { reporter.report(refusal) }
         return refusal

@@ -78,6 +78,42 @@ package struct TapOperationExecutor: Sendable {
         "GIT_CONFIG_VALUE_1": "false",
     ]
 
+    // A documented Homebrew Ruby external command runs after bin/brew's env -i.
+    // HOMEBREW_GIT_PATH cannot carry this policy: current Homebrew only uses
+    // that suggestion if neither its brewed nor its system Git is suitable.
+    static func gitCommandSource() throws -> String {
+        let policy = String(decoding: try JSONEncoder().encode(publicGitEnvironment), as: UTF8.self)
+        return """
+        begin
+          require "json"
+          ENV.update(JSON.parse(<<~'GIT_POLICY'))
+          \(policy)
+          GIT_POLICY
+          name, admitted = ARGV
+          abort "Invalid tap arguments" unless ARGV.size == 2
+          home = ENV.fetch("HOME")
+          Dir.chdir(home)
+          ENV["GIT_CEILING_DIRECTORIES"] = File.dirname(home)
+
+          require "tap"
+          tap = Tap.fetch(name)
+          # Do not enter Homebrew's existing-tap fetch or official-tap worktree
+          # paths, which can read a repository's own remote and Git settings.
+          abort "Tap is not a new third-party tap" if tap.path.exist? || tap.path.symlink? ||
+            tap.core_tap? || tap.core_cask_tap?
+
+          # --get-url applies Git's URL resolution but never makes a request.
+          # Compare the whole URL, without reporting the rejected value.
+          effective = IO.popen(["git", "ls-remote", "--get-url", "--", admitted], &:read)
+          abort "Tap origin differs from admission" unless $?.success? && effective == admitted + "\\n"
+          tap.install(clone_target: admitted, verify: true)
+        rescue LoadError
+          # Homebrew's external-command loader can swallow a LoadError.
+          abort "Homebrew tap support unavailable"
+        end
+        """
+    }
+
     package static func isCanonicalPublicRemote(_ value: String) -> Bool {
         guard value.hasPrefix("https://"),
               let slash = value.dropFirst(8).firstIndex(of: "/")

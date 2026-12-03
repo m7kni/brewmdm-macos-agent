@@ -191,11 +191,11 @@ struct HomebrewProcessSpecification: Sendable {
         timeout = Self.mutationTimeout
     }
 
-    init(tapName: String, remote: String) throws {
+    init(tapName: String, remote: String, command: String = "tap") throws {
         guard Self.isCanonicalTapName(tapName),
               TapOperationExecutor.isCanonicalPublicRemote(remote)
         else { throw HomebrewMutationProcessError.invalidTarget }
-        arguments = ["tap", tapName, remote]
+        arguments = [command, tapName, remote]
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
@@ -446,6 +446,8 @@ package final class TapExecutionHome: @unchecked Sendable {
     private let childDevice: dev_t
     private let childInode: ino_t
     package let path: String
+    var gitCommandName: String { "brewmdm-tap-" + childName }
+    private var gitCommandFile: String { "brew-\(gitCommandName).rb" }
 
     package init(parentPath: String = "/private/var/db/brewmdm/tap-homes", ownerUID: uid_t = geteuid()) throws {
         var openedParent = open(parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
@@ -505,7 +507,18 @@ package final class TapExecutionHome: @unchecked Sendable {
         else { throw MacOSHomebrewProcessError.launchFailed }
     }
 
+    func prepareGitCommand() throws {
+        try validateImmediatelyBeforeSpawn()
+        let source = try TapOperationExecutor.gitCommandSource()
+        let fd = openat(childFD, gitCommandFile, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRWXU)
+        guard fd >= 0 else { throw MacOSHomebrewProcessError.launchFailed }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try file.write(contentsOf: Data(source.utf8))
+        try file.close()
+    }
+
     deinit {
+        _ = unlinkat(childFD, gitCommandFile, 0)
         _ = unlinkat(parentFD, childName, AT_REMOVEDIR)
         _ = close(childFD)
         _ = close(parentFD)
@@ -1160,7 +1173,10 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     }
 
     func runTap(name: String, remote: String, gitEnvironment: [String: String]) async throws -> Data {
-        let specification = try HomebrewProcessSpecification(tapName: name, remote: remote)
+        guard HomebrewProcessSpecification.isCanonicalTapName(name),
+              TapOperationExecutor.isCanonicalPublicRemote(remote),
+              gitEnvironment == TapOperationExecutor.publicGitEnvironment
+        else { throw HomebrewMutationProcessError.invalidTarget }
         try tapRepositoryConfiguration.validate(tapName: name)
         let context = try CurrentMacOSHost.context()
         try MacOSHostSupport.validate(
@@ -1169,20 +1185,21 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
             operatingSystemMajor: context.operatingSystemMajor
         )
         let tapHome = try makeTapExecutionHome()
+        defer { withExtendedLifetime(tapHome) {} }
         var environment = HomebrewProcessEnvironment.make(
             accountName: context.accountName,
             homeDirectory: tapHome.path,
             temporaryDirectory: context.temporaryDirectory
         )
-        // This is an allowlist overlay, never a merge from ProcessInfo.  In
-        // particular, inherited credential, askpass, keychain and SSH agent
-        // variables have no route into the public transport process.
-        environment.merge(gitEnvironment) { _, configured in configured }
-        try tapHome.validateImmediatelyBeforeSpawn()
-        return try await executor.execute(
-            specification: specification,
-            environment: environment
-        )
+        // bin/brew strips GIT_* and PATH, but retains HOMEBREW_PATH. The
+        // isolated directory exposes exactly one agent-owned command to brew.
+        // No ambient credentials or launch environment are copied into it.
+        environment["HOMEBREW_PATH"] = tapHome.path + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        guard brewEnvironment.refusal(childEnvironment: environment, protectedNames: [], publicTap: true) == nil
+        else { throw MacOSHomebrewProcessError.launchFailed }
+        let specification = try HomebrewProcessSpecification(tapName: name, remote: remote, command: tapHome.gitCommandName)
+        try tapHome.prepareGitCommand()
+        return try await executor.execute(specification: specification, environment: environment)
     }
 }
 

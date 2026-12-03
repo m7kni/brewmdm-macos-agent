@@ -45,16 +45,21 @@ assigned instead (below). Where `HOMEBREW_ARTIFACT_DOMAIN` is set independently,
 The shipped macOS agent does not execute remote tap operations. You do not need to allow a
 network destination solely because it is configured for a managed tap.
 
-The inactive tap launcher checks that the requested URL is a canonical HTTPS URL and refuses
-pre-existing Git metadata at the expected tap location. Its empty home keeps ordinary user Git
-configuration out of that launch path. The launcher does not verify the origin Git will use
-against the admitted origin before Git connects.
+The tap launcher accepts only new third-party taps with canonical HTTPS URLs. It refuses a
+pre-existing tap rather than fetching a remote from that tap's Git configuration. Homebrew still
+resets the environment to its allowlist. A fixed agent command applies the tap Git settings after
+that reset, without reading the service account's configuration or passing credentials. The
+launcher refuses `brew.env` exports that could change the launch, including proxies and credential
+settings.
 
-Homebrew's ordinary launcher resets the environment to an allowlist. It drops the supplied `GIT_*`
-variables, so the agent's settings do not prevent Git from reading system Git configuration or
-following redirects. Do not rely on a tap URL as an egress restriction. An isolated launch home
-is not a general Git configuration boundary either: a sandboxed cask Git download can use the
-service account's home instead.
+Tap Git ignores system and global Git configuration, permits HTTPS only, and disables credential
+helpers, prompts and HTTP redirects. Before cloning, the command asks Git to resolve the URL
+without making a request and refuses if the result differs from the admitted URL.
+
+This is not a general egress rule. It does not restrict DNS answers or other Homebrew traffic,
+including Homebrew setup before the command runs. Ordinary package runs still lose their
+`GIT_*` settings at Homebrew's reset, and a sandboxed cask Git download can use the service
+account's home.
 
 ## Customer mirror assignments
 

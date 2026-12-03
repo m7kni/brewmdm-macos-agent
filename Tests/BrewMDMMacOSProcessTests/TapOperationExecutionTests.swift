@@ -56,6 +56,77 @@ struct TapOperationExecutionTests {
         ])
     }
 
+    @Test("Git ignores a system URL rewrite but refuses an effective origin mismatch", arguments: [false, true])
+    func tapGitPolicySurvivesEnvironmentReset(forceEffectiveRewrite: Bool) async throws {
+        let root = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let homes = root.appending(path: "homes")
+        try FileManager.default.createDirectory(
+            at: homes, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        let systemConfig = root.appending(path: "gitconfig")
+        try "[url \"https://other.example.invalid/\"]\n\tinsteadOf = https://tap.example.invalid/\n"
+            .write(to: systemConfig, atomically: true, encoding: .utf8)
+        // Substitute only the tap install, not Git. The synthetic system file
+        // is installed after the reset so the test never writes /etc/gitconfig.
+        try #"""
+        class Tap
+          def self.fetch(_name); new; end
+          def path; require 'pathname'; Pathname.new(ENV.fetch('HOME')).join('absent-tap'); end
+          def core_tap?; false; end
+          def core_cask_tap?; false; end
+          def install(clone_target:, verify:)
+            abort unless verify && ENV['GIT_TERMINAL_PROMPT'] == '0' &&
+              ENV['GIT_ASKPASS'] == '/usr/bin/false' && ENV['SSH_AUTH_SOCK'].nil? &&
+              ENV['HOMEBREW_GITHUB_API_TOKEN'].nil?
+            puts IO.popen(['git', 'ls-remote', '--get-url', '--', clone_target], &:read)
+          end
+        end
+        """#.write(to: root.appending(path: "tap.rb"), atomically: true, encoding: .utf8)
+
+        if forceEffectiveRewrite {
+            // Model Git still resolving another origin, independently of the
+            // system configuration. Git itself applies this command-line rule.
+            let git = root.appending(path: "git")
+            try #"""
+            #!/bin/sh
+            exec /usr/bin/git -c 'url.https://other.example.invalid/.insteadOf=https://tap.example.invalid/' "$@"
+
+            """#.write(to: git, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git.path)
+        }
+        let process = ResettingTapProcessExecutor(fixturePath: root.path)
+        let runner = MacOSHomebrewProcessRunner(
+            executor: process,
+            tapRepositoryConfiguration: TapRepositoryConfiguration(tapsRoot: root.path),
+            makeTapExecutionHome: { try TapExecutionHome(parentPath: homes.path) },
+            brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(
+                locations: .init(systemFile: root.appending(path: "brew.env").path,
+                                 prefix: root.path, usrLocalBrew: root.appending(path: "other-brew").path),
+                reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
+            )
+        )
+        let remote = "https://tap.example.invalid/acme/homebrew-tools"
+        if forceEffectiveRewrite {
+            await #expect(throws: MacOSHomebrewProcessError.exitedNonZero) {
+                _ = try await runner.runTap(name: "acme/tools", remote: remote,
+                                            gitEnvironment: TapOperationExecutor.publicGitEnvironment)
+            }
+        } else {
+            let output = try await runner.runTap(name: "acme/tools", remote: remote,
+                                                 gitEnvironment: TapOperationExecutor.publicGitEnvironment)
+            #expect(String(decoding: output, as: UTF8.self) == remote + "\n")
+
+            try "https_proxy=https://other.example.invalid\n"
+                .write(to: root.appending(path: "brew.env"), atomically: true, encoding: .utf8)
+            await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+                _ = try await runner.runTap(name: "acme/tools", remote: remote,
+                                            gitEnvironment: TapOperationExecutor.publicGitEnvironment)
+            }
+        }
+    }
+
     @Test("a pre-existing tap repository config is refused before the tap process launches")
     func repositoryLocalGitConfigIsRefusedBeforeLaunch() async throws {
         let root = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
@@ -109,6 +180,35 @@ struct TapOperationExecutionTests {
             #expect(TapOperationExecutor.isCanonicalPublicRemote(vector.remote)
                 == (vector.expected == "accept"), "unexpected endpoint verdict for \(vector.remote)")
         }
+    }
+}
+
+private struct ResettingTapProcessExecutor: HomebrewProcessExecuting {
+    let fixturePath: String
+
+    func execute(specification: HomebrewProcessSpecification, environment: [String: String]) async throws -> Data {
+        let shell = #"""
+        fixture=$1; shift
+        # Keep only this test's subset of bin/brew's allowlist. GIT_* is absent.
+        # Seed the alternate system file in the child as if it were /etc/gitconfig.
+        if [ "$1" = tap ]; then
+          git_home=${HOME:?}
+          exec /usr/bin/env -i HOME="$git_home" PATH=/usr/bin:/bin GIT_CONFIG_SYSTEM="$fixture/gitconfig" \
+            /usr/bin/git ls-remote --get-url -- "$3"
+        fi
+        command_file="${HOMEBREW_PATH%%:*}/brew-$1.rb"
+        [ -x "$command_file" ] || exit 1
+        exec /usr/bin/env -i HOME="${HOME:?}" PATH="$fixture:/usr/bin:/bin" HOMEBREW_PATH="${HOMEBREW_PATH:?}" \
+          GIT_CONFIG_SYSTEM="$fixture/gitconfig" /usr/bin/ruby -I "$fixture" \
+          "$command_file" "$2" "$3"
+        """#
+        return try await POSIXHomebrewProcessExecutor(
+            spawner: FixedHomebrewProcessSpawner(executablePath: "/bin/sh")
+        ).execute(
+            specification: HomebrewProcessSpecification(testArguments:
+                ["-c", shell, "brew-reset-fixture", fixturePath] + specification.arguments),
+            environment: environment
+        )
     }
 }
 
