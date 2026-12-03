@@ -57,6 +57,8 @@ broader grant.
 4. If the Mac will receive cask upgrades, deploy the matching exact-daemon PPPC
    profile from [Daemon privacy grants](daemon-privacy-grants.md). Formula-only
    deployments need no profile.
+5. If the instance serves the agent API on a separate device origin, stage
+   [pre-authorised enrolment](#pre-authorised-enrolment) before installing.
 
 ## Deploy the package
 
@@ -69,7 +71,7 @@ Package installation is idempotent only for the same variant. The package
 refuses a cross-variant install so that a test package cannot replace a
 production installation, or the reverse. If a Mac has the other variant,
 uninstall it through the supported product uninstaller, install the replacement
-variant, then complete a fresh interactive enrolment.
+variant, then complete a fresh enrolment.
 
 ## Verify installation
 
@@ -88,7 +90,7 @@ brewmdm doctor
 
 The receipt must name the selected package identifier. The daemon must be
 running, `brewmdm status` must report the current enrolment state, and every
-`brewmdm doctor` check must pass after interactive enrolment is complete. A fresh
+`brewmdm doctor` check must pass after enrolment is complete. A fresh
 installation cannot pass enrolment-dependent checks before that step. Doctor reports the last
 successful check-in with its age, and a `NOTE control-plane-reachability: not tested` line: it never
 probes the control plane, so a recorded check-in is not proof the Mac is reachable now. `brewmdm doctor --json`
@@ -103,16 +105,37 @@ proves that the same package can be applied again.
 
 ## Enrolment
 
-Current installs use interactive claim approval. The package does not carry an
-unattended or pre-authorised enrolment path, and a pre-authorisation file
-staged on the device is ignored. After installation, use the normal interactive
-BrewMDM enrolment flow and have an authorised owner approve the request in the
-control plane.
+On a shared console and agent origin, you can use interactive claim approval.
+After installation, have an authorised owner approve the request in the control
+plane. A separate device origin requires pre-authorised enrolment instead.
 
-When reusable enrolment tokens ship, a managed preference or deployment-tool
-file may deliver that token. Keep all other credentials outside the profile:
-never put an approval code, private key or other secret in a device-management
-profile, package script, custom attribute or command.
+### Pre-authorised enrolment
+
+Generate a fresh, single-use authorisation for the intended Mac in the control
+plane. Before sending the package, have the deployment tool perform two steps
+as root:
+
+1. Deliver the [enrolment configuration](enrollment-transport.md) at
+   `/private/etc/brewmdm/enrollment.v1.json`. Set `origin` to the signed
+   bootstrap's device origin. Include the `instanceId` and `authorizationId`
+   from that authorisation. These identify the authorisation; do not put the
+   capability in this configuration.
+2. Create a real directory at `/private/var/db/brewmdm-bootstrap` with owner
+   and group `root:wheel` and mode `0700`. Write the capability through the
+   tool's protected file delivery to a new regular, single-link file in that
+   directory, `root:wheel` with mode `0600`. Publish it atomically at
+   `/private/var/db/brewmdm-bootstrap/pre-authorisation.v1`. Its entire contents
+   must be the 43 ASCII characters of the unpadded base64url capability, with
+   no newline. Do not use a symbolic link.
+
+Keep the capability out of profiles, package scripts, command arguments,
+custom attributes and logs. The installer moves accepted material into its own
+custody and retires the staged file. The daemon removes the handed-off file
+once the enrolment protocol has durable custody. Missing or unsafe staging
+does not fail the package install; verify enrolment separately with `brewmdm
+status`. If an interrupted installation lost the handoff, issue a new
+single-use authorisation rather than reusing the original capability. The
+staging directory belongs to the deployment tool, not the package.
 
 ## Removal and replacement
 

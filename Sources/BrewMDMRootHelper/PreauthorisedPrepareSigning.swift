@@ -224,10 +224,9 @@ package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
 package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
     BrewMDMPreauthorisedPrepareBindingStoring, @unchecked Sendable
 {
-    private static let productionDirectory = "/private/var/db/brewmdm"
-    private static let bindingName = "preauthorised-prepare-binding.v1"
-    private static let zeroUseTerminalName = "preauthorised-zero-use-terminal.v1"
-    private static let lockName = ".preauthorised-prepare-binding.v1.lock"
+    private static let bindingName = BrewMDMPreauthorisedCustodyLayout.prepareBindingName
+    private static let zeroUseTerminalName = BrewMDMPreauthorisedCustodyLayout.zeroUseTerminalName
+    private static let lockName = BrewMDMPreauthorisedCustodyLayout.prepareLockName
     private static let magic = Data([0x42, 0x4d, 0x50, 0x42])
     private static let version: UInt8 = 1
     private static let signatureDomain =
@@ -239,19 +238,13 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
     private let directoryMode: mode_t
     private let fileOwner: uid_t
     private let fileGroup: gid_t
-    private let cleanupPaths: [String]
-
     package init(serviceAccountGroup: gid_t) {
-        directory = Self.productionDirectory
+        directory = BrewMDMPreauthorisedCustodyLayout.directory
         directoryOwner = 0
         directoryGroup = serviceAccountGroup
-        directoryMode = 0o770
+        directoryMode = BrewMDMPreauthorisedCustodyLayout.mode
         fileOwner = 0
         fileGroup = 0
-        cleanupPaths = [
-            "/private/var/db/brewmdm/pre-authorisation.v1",
-            "/private/var/db/brewmdm/enrolment-transition.v1",
-        ]
     }
 
     package init(
@@ -268,10 +261,6 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
         self.directoryMode = directoryMode
         self.fileOwner = fileOwner
         self.fileGroup = fileGroup
-        cleanupPaths = [
-            "\(testDirectory)/pre-authorisation.v1",
-            "\(testDirectory)/enrolment-transition.v1",
-        ]
     }
 
     package func loadOrCreate(
@@ -342,12 +331,18 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
                   let value = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(terminal),
                   ["revoked", "terminal-without-binding"].contains(
                     value["disposition"] as? String
-                  ),
-                  cleanupPaths.allSatisfy(Self.pathIsAbsent)
+                  )
             else {
                 throw BrewMDMPreauthorisedPrepareBindingError.conflict
             }
             try withDirectory { parent in
+                let layoutNames = [
+                    BrewMDMPreauthorisedCustodyLayout.capabilityName,
+                    BrewMDMPreauthorisedCustodyLayout.transitionName,
+                ]
+                guard layoutNames.allSatisfy({ Self.entryIsAbsent(parent, $0) }) else {
+                    throw BrewMDMPreauthorisedPrepareBindingError.conflict
+                }
                 guard unlinkat(parent, Self.bindingName, 0) == 0 || errno == ENOENT,
                       fsync(parent) == 0
                 else {
@@ -433,9 +428,9 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
         }
     }
 
-    private static func pathIsAbsent(_ path: String) -> Bool {
+    private static func entryIsAbsent(_ parent: Int32, _ name: String) -> Bool {
         var status = stat()
-        return lstat(path, &status) != 0 && errno == ENOENT
+        return fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT
     }
 
     private func read(
@@ -538,7 +533,7 @@ package final class DarwinBrewMDMPreauthorisedPrepareBindingStore:
                 descriptor = openat(
                     parent,
                     Self.lockName,
-                    O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                    O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
                 )
             }
             guard descriptor >= 0 else {
