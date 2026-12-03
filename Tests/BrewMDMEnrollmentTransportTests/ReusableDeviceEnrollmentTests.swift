@@ -21,7 +21,7 @@ struct ReusableDeviceEnrollmentTests {
     func response(attempt: Int) throws -> EnrollmentHTTPResponse {
       let receipt = clientCompletionResponse(credentialState: "not-reissued")
       if attempt == 2, self == .incompleteThenWrongReceipt {
-        return Self.makeWrongReceipt(receipt)
+        return try Self.makeWrongReceipt(receipt)
       }
       if attempt > 1 {
         return .init(statusCode: 200, retryAfter: nil, body: receipt)
@@ -36,13 +36,13 @@ struct ReusableDeviceEnrollmentTests {
       case .refusal:
         return .init(statusCode: 401, retryAfter: nil, body: Data())
       case .wrongReceipt:
-        return Self.makeWrongReceipt(receipt)
+        return try Self.makeWrongReceipt(receipt)
       }
     }
 
-    private static func makeWrongReceipt(_ receipt: Data) -> EnrollmentHTTPResponse {
-      let wrong = String(decoding: receipt, as: UTF8.self)
-        .replacingOccurrences(of: testDeviceId, with: "11111111-1111-4111-8111-111111111111")
+    private static func makeWrongReceipt(_ receipt: Data) throws -> EnrollmentHTTPResponse {
+      let receiptText = try #require(String(validating: receipt, as: UTF8.self))
+      let wrong = receiptText.replacingOccurrences(of: testDeviceId, with: "11111111-1111-4111-8111-111111111111")
       return .init(statusCode: 200, retryAfter: nil, body: Data(wrong.utf8))
     }
   }
