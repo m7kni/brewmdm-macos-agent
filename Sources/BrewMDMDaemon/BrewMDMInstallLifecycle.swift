@@ -1635,7 +1635,6 @@ package struct BrewMDMInstallLifecycle: Sendable {
         stageRecorder.record(.operationLock)
         try stateStore.withExclusiveOperation {
             try installLocked()
-            try preparePreauthorisation()
         }
     }
 
