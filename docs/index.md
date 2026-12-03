@@ -8,6 +8,8 @@ Its local tools let you read the state of this Mac, not administer the fleet.
 
 - [Set up the macOS agent](setup.md) covers the supported Mac, the Homebrew
   prerequisite and what to expect after the package installs.
+- [Network requirements](network-requirements.md) lists outbound destinations
+  and explains how the agent and Homebrew handle proxies.
 - [Diagnose the macOS agent](endpoint-diagnostics.md) helps distinguish
   approval, check-in, policy and update problems. It shows how to share a
   bounded support bundle instead of raw logs.

@@ -17,7 +17,9 @@
 Installation and enrolment are separate. The package installs the services,
 `BrewMDM.app` and the local status command. The daemon reads the separately
 supplied enrolment configuration at `/private/etc/brewmdm/enrollment.v1.json`.
-It needs outbound HTTPS to the configured BrewMDM API origin.
+It needs outbound HTTPS to the configured BrewMDM API origin. See
+[network requirements](network-requirements.md) for the outbound allowlist and
+separate proxy guidance for the agent and Homebrew.
 
 Open **BrewMDM** from Applications. If the app shows **Waiting for approval**,
 share only the current code with your administrator through your organisation's
