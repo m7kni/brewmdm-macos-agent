@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/m7kni/brewmdm-agent-core.git",
       "state" : {
-        "branch" : "v0.1.17",
-        "revision" : "92438843aaa74e04612aa7a992c162ccd2ecbd4e"
+        "branch" : "v0.1.19",
+        "revision" : "9139bf2b5c1973d32942f16d22eab7c86666589d"
       }
     },
     {
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/brewmdm/protocol.git",
       "state" : {
-        "revision" : "2dcfb282f3658d2d9ebbad4c9bf0a5cb04cdd243"
+        "revision" : "2041b36670ad687aa13ce456cf66535d05a880c5"
       }
     },
     {
