@@ -472,10 +472,38 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
 }
 
 package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
+    // A local equality marker, not a wire value and not derived from the bearer.
+    struct BindingScope: Equatable, Sendable {
+        fileprivate let generation = UUID()
+    }
+
+    struct BoundSession: Sendable {
+        let origin: URL
+        let bindingScope: BindingScope
+        let credential: DeviceSessionCredential
+
+        fileprivate init(origin: URL, bindingScope: BindingScope, credential: DeviceSessionCredential) {
+            self.origin = origin
+            self.bindingScope = bindingScope
+            self.credential = credential
+        }
+    }
+
+    private struct EstablishedBinding: Sendable {
+        let binding: BrewMDMEnrollmentBinding
+        let scope = BindingScope()
+    }
+
     private enum RunState {
         case idle
         case running
-        case established
+        case established(EstablishedBinding)
+    }
+
+    private struct SessionMint {
+        let leader = UUID()
+        let scope: BindingScope
+        var waiters: [UUID: CheckedContinuation<BoundSession, Error>] = [:]
     }
 
     private let configurationReader: any BrewMDMEnrollmentConfigurationReading
@@ -496,7 +524,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     /// to the credential rather than to the several places that assign it, so a
     /// new assignment site cannot forget to stamp one and silently reintroduce
     /// an ageless cache.
-    private var activeSession: DeviceSessionCredential? {
+    private var activeSession: BoundSession? {
         didSet {
             activeSessionLastHandedOutAt = activeSession == nil ? nil : now()
         }
@@ -508,10 +536,13 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     /// last time the server's idle timer for it was touched -- a consumer that
     /// takes the credential is about to make a request with it.
     private var activeSessionLastHandedOutAt: UInt64?
-    private var sessionMintLeader: UUID?
-    private var sessionMintWaiters: [
-        UUID: CheckedContinuation<DeviceSessionCredential, Error>
-    ] = [:]
+    private var sessionMint: SessionMint?
+    private var noticeViews: [UUID: NoticeViewLease] = [:]
+
+    private struct NoticeViewLease {
+        let scope: BindingScope
+        let invalidate: @Sendable () -> Void
+    }
 
     package init(
         configurationReader: any BrewMDMEnrollmentConfigurationReading,
@@ -553,7 +584,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     package func establishSession() async throws {
         // Only a run in progress is refused. A retry after the startup released the
         // established session (a later startup step failed) must remint.
-        guard runState != .running else {
+        if case .running = runState {
             logger.record(.init(
                 component: .daemon,
                 event: .enrollmentRefused,
@@ -562,7 +593,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             throw BrewMDMEnrollmentCustodyError.concurrentRun
         }
         logger.record(.init(component: .daemon, event: .enrollmentAttempt))
+        discardSession(with: .retryable(retryAfter: nil))
         runState = .running
+        discardNoticeViews()
         do {
             let configuration = try configurationReader.read()
             let signingKey: any DeviceIdentitySigningKey
@@ -571,14 +604,13 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             } catch {
                 throw BrewMDMEnrollmentCustodyError.keyUnavailable
             }
-            let fingerprint = try await Self.fingerprint(signingKey)
+            let publicKey = try await signingKey.publicKeyX963()
+            let fingerprint = try Self.fingerprint(publicKey)
             let preAuthorization = try preauthorisationConsumer.consume()
             let durableTransition = try transitionJournal?.read()
             var resumeWithInteractiveFallback = false
             do {
-                let binding = try bindingStore.read(
-                    verifyingWith: try await signingKey.publicKeyX963()
-                )
+                let binding = try bindingStore.read(verifyingWith: publicKey)
                 try Self.requireCurrentPlatformPrefix(binding)
                 guard binding.origin == configuration.origin.url.absoluteString,
                       binding.keyFingerprint == fingerprint
@@ -593,11 +625,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 if durableTransition?.phase == .enrolled {
                     try transitionJournal?.removeAfterTerminal()
                 }
-                activeSession = try await mintSession(
-                    binding: binding,
-                    signingKey: signingKey
+                let credential = try await mintSession(binding: binding, signingKey: signingKey)
+                try publishEstablishedSession(
+                    credential, binding: binding, origin: configuration.origin.url, publicKey: publicKey
                 )
-                runState = .established
                 statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                     state: .enrolled,
                     enrollmentApprovalSource: Self.statusApprovalSource(
@@ -627,6 +658,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 configuration: configuration,
                 signingKey: signingKey,
                 fingerprint: fingerprint,
+                publicKey: publicKey,
                 preAuthorization: durableTransition == nil
                     || durableTransition?.phase == .bindingMayHaveDispatched
                     ? preAuthorization
@@ -634,7 +666,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 retainedPreAuthorization: preAuthorization,
                 startInteractive: resumeWithInteractiveFallback
             )
-            runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                 state: .enrolled,
                 enrollmentApprovalSource: Self.statusApprovalSource(approvalProvenance)
@@ -642,10 +673,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             logger.record(.init(component: .daemon, event: .sessionEstablished))
         } catch is CancellationError {
             runState = .idle
+            discardSession(with: .cancelled)
             throw CancellationError()
         } catch {
             runState = .idle
-            activeSession = nil
+            discardSession(with: .retryable(retryAfter: nil))
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
             logger.record(.init(
                 component: .daemon,
@@ -664,9 +696,35 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         activeSession = nil
     }
 
-    package func invalidateSession(rejectedCredential: DeviceSessionCredential) async {
-        guard activeSession === rejectedCredential else { return }
+    private func discardSession(with refusal: DeviceSessionAcquisitionError) {
         activeSession = nil
+        if let flight = sessionMint {
+            finishSharedSessionMint(.failure(refusal), ledBy: flight.leader)
+        }
+    }
+
+    package func invalidateSession(rejectedCredential: DeviceSessionCredential) async {
+        guard activeSession?.credential === rejectedCredential else { return }
+        activeSession = nil
+    }
+
+    private func publishEstablishedSession(
+        _ credential: DeviceSessionCredential,
+        binding: BrewMDMEnrollmentBinding,
+        origin: URL,
+        publicKey: Data
+    ) throws {
+        try Task.checkCancellation()
+        // Losing a previously verified binding while the mint was in flight is
+        // not the pre-enrolment `.absent` case. Never start a new claim here.
+        guard (try? bindingStore.read(verifyingWith: publicKey)) == binding else {
+            throw BrewMDMEnrollmentCustodyError.bindingConflict
+        }
+        let established = EstablishedBinding(binding: binding)
+        activeSession = BoundSession(
+            origin: origin, bindingScope: established.scope, credential: credential
+        )
+        runState = .established(established)
     }
 
     /// A cached session may be reused only while the server's idle timer for it
@@ -690,8 +748,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         return UInt64(lifetime - touch)
     }()
 
-    private func reusableSession() -> DeviceSessionCredential? {
-        guard let session = activeSession, let handedOut = activeSessionLastHandedOutAt else {
+    private func reusableSession(for scope: BindingScope) -> BoundSession? {
+        guard let session = activeSession, session.bindingScope == scope,
+              let handedOut = activeSessionLastHandedOutAt else {
             return nil
         }
         let elapsed = now().subtractingReportingOverflow(handedOut)
@@ -699,7 +758,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             // Treat an aged-out cache as absent rather than handing out a
             // credential the server has probably already dropped.
             activeSession = nil
-            activeSessionLastHandedOutAt = nil
             return nil
         }
         activeSessionLastHandedOutAt = now()
@@ -707,91 +765,165 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     package func reportingOrigin() async throws -> URL {
-        guard runState == .established else {
-            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
-        }
-        do {
-            let configuration = try configurationReader.read()
-            let signingKey = try await keyProvider.loadOrCreateSigningKey()
-            let binding = try bindingStore.read(
-                verifyingWith: try await signingKey.publicKeyX963()
-            )
-            try Self.requireCurrentPlatformPrefix(binding)
-            guard binding.origin == configuration.origin.url.absoluteString,
-                  binding.keyFingerprint == (try await Self.fingerprint(signingKey))
-            else {
-                throw BrewMDMEnrollmentCustodyError.bindingConflict
-            }
-            return configuration.origin.url
-        } catch BrewMDMEnrollmentCustodyError.bindingConflict {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch BrewMDMEnrollmentBindingError.absent {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch BrewMDMEnrollmentBindingError.corrupt {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch BrewMDMEnrollmentBindingError.unsafeRecord {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch {
-            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
-        }
+        let context = try await verifiedSessionContext()
+        return context.origin
     }
 
     package func acquireSession() async throws -> DeviceSessionCredential {
-        guard runState == .established else {
-            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        try await acquireBoundSession().credential
+    }
+
+    /// For the daemon only. Reject an earlier view's scope before requesting a mint.
+    func acquireBoundSession(for expectedScope: BindingScope? = nil) async throws -> BoundSession {
+        let context = try await verifiedSessionContext(for: expectedScope)
+        let scope = context.established.scope
+        if let session = reusableSession(for: scope) {
+            return session
         }
         do {
-            let configuration = try configurationReader.read()
-            let signingKey = try await keyProvider.loadOrCreateSigningKey()
-            let binding = try bindingStore.read(
-                verifyingWith: try await signingKey.publicKeyX963()
-            )
-            try Self.requireCurrentPlatformPrefix(binding)
-            guard binding.origin == configuration.origin.url.absoluteString,
-                  binding.keyFingerprint == (try await Self.fingerprint(signingKey))
-            else {
-                throw BrewMDMEnrollmentCustodyError.bindingConflict
-            }
-            if let session = reusableSession() {
-                return session
-            }
-            let session = try await sharedSessionMint(
-                binding: binding,
-                signingKey: signingKey
-            )
+            let session = try await sharedSessionMint(context)
             try Task.checkCancellation()
+            // A follower may resume after another caller has changed custody.
+            _ = try verifyBinding(context.established, publicKey: context.publicKey)
+            guard session.bindingScope == scope else { throw DeviceSessionAcquisitionError.terminal }
             return session
-        } catch is CancellationError {
-            throw DeviceSessionAcquisitionError.cancelled
-        } catch let error as DeviceSessionAcquisitionError {
-            throw error
-        } catch BrewMDMEnrollmentCustodyError.bindingConflict {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch BrewMDMEnrollmentBindingError.absent {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch BrewMDMEnrollmentBindingError.corrupt {
-            throw DeviceSessionAcquisitionError.terminal
-        } catch BrewMDMEnrollmentBindingError.unsafeRecord {
-            throw DeviceSessionAcquisitionError.terminal
         } catch {
-            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+            throw Self.sessionAcquisitionError(error)
         }
     }
 
-    private func sharedSessionMint(
-        binding: BrewMDMEnrollmentBinding,
-        signingKey: any DeviceIdentitySigningKey
-    ) async throws -> DeviceSessionCredential {
-        guard sessionMintLeader == nil else {
-            return try await waitForSharedSessionMint()
+    /// Recheck the scope after a suspension without minting or touching the session cache.
+    func verifyBindingScope(_ scope: BindingScope) async throws {
+        _ = try await verifiedSessionContext(for: scope)
+    }
+
+    // One lease per admitted connection, never one per request. No content or
+    // wire identifiers are retained by the custodian.
+    func claimNoticeView(
+        owner: UUID,
+        isLive: @Sendable () -> Bool,
+        invalidate: @escaping @Sendable () -> Void
+    ) async throws -> BindingScope {
+        let context = try await verifiedSessionContext(for: noticeViews[owner]?.scope)
+        let scope = context.established.scope
+        guard case .established(let current) = runState, current.scope == scope, isLive() else {
+            throw DeviceSessionAcquisitionError.terminal
         }
-        let leader = UUID()
-        sessionMintLeader = leader
+        noticeViews[owner] = NoticeViewLease(scope: scope, invalidate: invalidate)
+        return scope
+    }
+
+    func publishNoticeResult(
+        owner: UUID, scope: BindingScope, publish: @Sendable () -> Void
+    ) async throws {
+        try await verifyBindingScope(scope)
+        guard noticeViews[owner]?.scope == scope else {
+            throw DeviceSessionAcquisitionError.terminal
+        }
+        // Publish on this turn, before another task can observe a different binding.
+        publish()
+    }
+
+    func releaseNoticeView(owner: UUID) {
+        noticeViews.removeValue(forKey: owner)
+    }
+
+    private func discardNoticeViews() {
+        let leases = noticeViews.values
+        noticeViews.removeAll()
+        for lease in leases { lease.invalidate() }
+    }
+
+    private struct VerifiedSessionContext: Sendable {
+        let established: EstablishedBinding
+        let origin: URL
+        let signingKey: any DeviceIdentitySigningKey
+        let publicKey: Data
+    }
+
+    private func verifiedSessionContext(
+        for expectedScope: BindingScope? = nil
+    ) async throws -> VerifiedSessionContext {
+        guard case .established(let established) = runState else {
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+        guard expectedScope == nil || expectedScope == established.scope else {
+            throw DeviceSessionAcquisitionError.terminal
+        }
         do {
-            let session = try await sessionMinter.mint(
-                binding: binding,
-                signingKey: signingKey
+            let key = try await keyProvider.loadOrCreateSigningKey()
+            let publicKey = try await key.publicKeyX963()
+            try Task.checkCancellation()
+            let origin = try verifyBinding(established, publicKey: publicKey)
+            return VerifiedSessionContext(
+                established: established, origin: origin, signingKey: key, publicKey: publicKey
             )
+        } catch {
+            throw Self.sessionAcquisitionError(error)
+        }
+    }
+
+    private func verifyBinding(_ established: EstablishedBinding, publicKey: Data) throws -> URL {
+        guard case .established(let current) = runState, current.scope == established.scope else {
+            throw DeviceSessionAcquisitionError.terminal
+        }
+        do {
+            let origin = try configurationReader.read().origin.url
+            let binding = try bindingStore.read(verifyingWith: publicKey)
+            try Self.requireCurrentPlatformPrefix(binding)
+            guard binding == established.binding,
+                  binding.origin == origin.absoluteString,
+                  binding.keyFingerprint == (try Self.fingerprint(publicKey))
+            else {
+                throw BrewMDMEnrollmentCustodyError.bindingConflict
+            }
+            return origin
+        } catch {
+            let refusal = Self.sessionAcquisitionError(error)
+            if refusal == .terminal {
+                // Legacy transports retain their startup origin; do not retarget
+                // an already running daemon. Only establishment can adopt a binding.
+                runState = .idle
+                discardSession(with: .terminal)
+                discardNoticeViews()
+            }
+            throw refusal
+        }
+    }
+
+    private static func sessionAcquisitionError(_ error: any Error) -> DeviceSessionAcquisitionError {
+        if error is CancellationError { return .cancelled }
+        if let refusal = error as? DeviceSessionAcquisitionError { return refusal }
+        if (error as? BrewMDMEnrollmentCustodyError) == .bindingConflict { return .terminal }
+        switch error as? BrewMDMEnrollmentBindingError {
+        case .absent, .corrupt, .unsafeRecord:
+            return .terminal
+        default:
+            return .retryable(retryAfter: nil)
+        }
+    }
+
+    private func sharedSessionMint(_ context: VerifiedSessionContext) async throws -> BoundSession {
+        let scope = context.established.scope
+        guard case .established(let current) = runState, current.scope == scope else {
+            throw DeviceSessionAcquisitionError.terminal
+        }
+        if let flight = sessionMint {
+            guard flight.scope == scope else { throw DeviceSessionAcquisitionError.terminal }
+            return try await waitForSharedSessionMint(ledBy: flight.leader)
+        }
+        let flight = SessionMint(scope: scope)
+        sessionMint = flight
+        let leader = flight.leader
+        do {
+            let credential = try await sessionMinter.mint(
+                binding: context.established.binding,
+                signingKey: context.signingKey
+            )
+            try Task.checkCancellation()
+            guard sessionMint?.leader == leader else { throw DeviceSessionAcquisitionError.terminal }
+            let origin = try verifyBinding(context.established, publicKey: context.publicKey)
+            let session = BoundSession(origin: origin, bindingScope: scope, credential: credential)
             activeSession = session
             finishSharedSessionMint(.success(session), ledBy: leader)
             return session
@@ -808,12 +940,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private func waitForSharedSessionMint() async throws -> DeviceSessionCredential {
+    private func waitForSharedSessionMint(ledBy leader: UUID) async throws -> BoundSession {
         let waiterID = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                sessionMintWaiters[waiterID] = continuation
+                guard sessionMint?.leader == leader else {
+                    continuation.resume(throwing: DeviceSessionAcquisitionError.retryable(retryAfter: nil))
+                    return
+                }
+                sessionMint?.waiters[waiterID] = continuation
             }
         } onCancel: {
             Task { await self.cancelSharedSessionMintWaiter(waiterID) }
@@ -821,20 +957,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     private func cancelSharedSessionMintWaiter(_ waiterID: UUID) {
-        sessionMintWaiters.removeValue(forKey: waiterID)?.resume(
-            throwing: CancellationError()
-        )
+        sessionMint?.waiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     private func finishSharedSessionMint(
-        _ result: Result<DeviceSessionCredential, Error>,
+        _ result: Result<BoundSession, Error>,
         ledBy leader: UUID
     ) {
-        guard sessionMintLeader == leader else { return }
-        sessionMintLeader = nil
-        let waiters = Array(sessionMintWaiters.values)
-        sessionMintWaiters.removeAll()
-        for waiter in waiters {
+        guard let flight = sessionMint, flight.leader == leader else { return }
+        sessionMint = nil
+        for waiter in flight.waiters.values {
             waiter.resume(with: result)
         }
     }
@@ -845,6 +977,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey,
         fingerprint: Data,
+        publicKey: Data,
         preAuthorization initialPreAuthorization: Data?,
         retainedPreAuthorization: Data?,
         startInteractive: Bool = false
@@ -992,15 +1125,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 if result.approvalProvenance == .organisationalAuthorisation {
                     try transitionJournal?.removeAfterTerminal()
                 }
+                let credential: DeviceSessionCredential
                 if let session = result.sessionCredential {
-                    activeSession = session
+                    credential = session
                 } else {
                     statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
-                    activeSession = try await mintSession(
-                        binding: binding,
-                        signingKey: signingKey
-                    )
+                    credential = try await mintSession(binding: binding, signingKey: signingKey)
                 }
+                try publishEstablishedSession(
+                    credential, binding: binding, origin: configuration.origin.url, publicKey: publicKey
+                )
                 return result.approvalProvenance
             }
         }
@@ -1179,10 +1313,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private static func fingerprint(
-        _ signingKey: any DeviceIdentitySigningKey
-    ) async throws -> Data {
-        let publicKey = try await signingKey.publicKeyX963()
+    private static func fingerprint(_ publicKey: Data) throws -> Data {
         guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               publicKey.first == 0x04,
               (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil

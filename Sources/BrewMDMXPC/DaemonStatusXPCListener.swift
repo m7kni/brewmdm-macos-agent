@@ -5,16 +5,12 @@ protocol BrewMDMDaemonStatusPeerIdentitySourcing: Sendable {
     func identity(for connection: NSXPCConnection) -> BrewMDMTrustedPeerIdentity
 }
 
-protocol BrewMDMDaemonMutationPeerAuthorizing: Sendable {
-    func permitsMutation(for connection: NSXPCConnection) -> Bool
-}
-
-private struct BrewMDMSystemDaemonMutationPeerAuthorizer:
-    BrewMDMDaemonMutationPeerAuthorizing
-{
+private struct BrewMDMCompanionRequirementSelector {
     let identity: BrewMDMCodeSigningIdentity
 
-    func permitsMutation(for connection: NSXPCConnection) -> Bool {
+    // This lookup selects a requirement, not a peer identity. A stale or wrong
+    // PID can only pick the wrong branch; Foundation enforces its requirement.
+    func selectsCompanion(for connection: NSXPCConnection) -> Bool {
         guard connection.processIdentifier > 0 else { return false }
         let attributes = [
             kSecGuestAttributePid: NSNumber(value: connection.processIdentifier),
@@ -40,12 +36,6 @@ private struct BrewMDMSystemDaemonMutationPeerAuthorizer:
     }
 }
 
-private struct BrewMDMDenyDaemonMutationPeerAuthorizer:
-    BrewMDMDaemonMutationPeerAuthorizing
-{
-    func permitsMutation(for _: NSXPCConnection) -> Bool { false }
-}
-
 private struct BrewMDMSystemDaemonStatusPeerIdentitySource:
     BrewMDMDaemonStatusPeerIdentitySourcing
 {
@@ -62,8 +52,10 @@ private struct BrewMDMSystemDaemonStatusPeerIdentitySource:
 public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate {
     private let listener: NSXPCListener
     private let peerIdentitySource: any BrewMDMDaemonStatusPeerIdentitySourcing
-    private let mutationPeerAuthorizer: any BrewMDMDaemonMutationPeerAuthorizing
+    private let clientRequirement: String
+    private let companionSelector: BrewMDMCompanionRequirementSelector?
     private let exportedObject: @Sendable (BrewMDMTrustedPeerIdentity, Bool) -> AnyObject
+    private let makeNotices: (@Sendable (BrewMDMDaemonNoticePeer) -> any BrewMDMDaemonNoticeServing)?
 
     public convenience init(
         machServiceName: BrewMDMDaemonStatusMachServiceName,
@@ -74,7 +66,8 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
             machServiceName: machServiceName,
             clientIdentities: clientIdentities,
             peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
-            mutationPeerAuthorizer: BrewMDMDenyDaemonMutationPeerAuthorizer(),
+            mutationClientIdentity: nil,
+            makeNotices: nil,
             exportedObject: { peer, _ in exportedObject(peer) }
         )
     }
@@ -89,26 +82,50 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
             machServiceName: machServiceName,
             clientIdentities: clientIdentities,
             peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
-            mutationPeerAuthorizer: BrewMDMSystemDaemonMutationPeerAuthorizer(
-                identity: mutationClientIdentity
-            ),
+            mutationClientIdentity: mutationClientIdentity,
+            makeNotices: nil,
             exportedObject: exportedObject
         )
     }
 
-    init(
+    package convenience init(
+        machServiceName: BrewMDMDaemonStatusMachServiceName,
+        clientIdentities: BrewMDMCodeSigningIdentitySet,
+        mutationClientIdentity: BrewMDMCodeSigningIdentity,
+        makeNotices: @escaping @Sendable (BrewMDMDaemonNoticePeer) -> any BrewMDMDaemonNoticeServing,
+        exportedObject: @escaping @Sendable (BrewMDMTrustedPeerIdentity, Bool) -> BrewMDMDaemonStatusService
+    ) {
+        self.init(
+            machServiceName: machServiceName,
+            clientIdentities: clientIdentities,
+            peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
+            mutationClientIdentity: mutationClientIdentity,
+            makeNotices: makeNotices,
+            exportedObject: { exportedObject($0, $1) }
+        )
+    }
+
+    private init(
         machServiceName: BrewMDMDaemonStatusMachServiceName,
         clientIdentities: BrewMDMCodeSigningIdentitySet,
         peerIdentitySource: any BrewMDMDaemonStatusPeerIdentitySourcing,
-        mutationPeerAuthorizer: any BrewMDMDaemonMutationPeerAuthorizing,
+        mutationClientIdentity: BrewMDMCodeSigningIdentity?,
+        makeNotices: (@Sendable (BrewMDMDaemonNoticePeer) -> any BrewMDMDaemonNoticeServing)?,
         exportedObject: @escaping @Sendable (BrewMDMTrustedPeerIdentity, Bool) -> AnyObject
     ) {
         listener = NSXPCListener(machServiceName: machServiceName.rawValue)
         self.peerIdentitySource = peerIdentitySource
-        self.mutationPeerAuthorizer = mutationPeerAuthorizer
+        clientRequirement = clientIdentities.designatedRequirement
+        if let identity = mutationClientIdentity,
+           identity.teamIdentifier == clientIdentities.teamIdentifier,
+           clientIdentities.bundleIdentifiers.contains(identity.bundleIdentifier) {
+            companionSelector = BrewMDMCompanionRequirementSelector(identity: identity)
+        } else {
+            companionSelector = nil
+        }
         self.exportedObject = exportedObject
+        self.makeNotices = makeNotices
         super.init()
-        listener.setConnectionCodeSigningRequirement(clientIdentities.designatedRequirement)
         listener.delegate = self
     }
 
@@ -121,9 +138,28 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
         let peer = peerIdentitySource.identity(for: connection)
-        let permitsMutation = mutationPeerAuthorizer.permitsMutation(for: connection)
-        connection.exportedInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
-        connection.exportedObject = exportedObject(peer, permitsMutation)
+        let companion = companionSelector.flatMap { selector in
+            selector.selectsCompanion(for: connection) ? selector.identity : nil
+        }
+        // Install exactly one requirement, on the accepted connection before
+        // activation. The broad branch never exports the private selectors.
+        connection.setCodeSigningRequirement(companion?.designatedRequirement ?? clientRequirement)
+        let service = exportedObject(peer, companion != nil)
+        if companion != nil, let makeNotices, let status = service as? BrewMDMDaemonStatusService,
+           let noticePeer = BrewMDMDaemonNoticePeer(connection: connection, identity: peer) {
+            let notices = makeNotices(noticePeer)
+            status.noticePeer = noticePeer
+            status.noticeOwner = notices
+            connection.interruptionHandler = {
+                notices.close()
+                noticePeer.invalidate()
+            }
+            connection.invalidationHandler = { notices.close() }
+            connection.exportedInterface = NSXPCInterface(with: BrewMDMDaemonNoticesXPCProtocol.self)
+        } else {
+            connection.exportedInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
+        }
+        connection.exportedObject = service
         connection.activate()
         return true
     }

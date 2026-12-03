@@ -66,8 +66,8 @@ case "$(sed -n 1p "$workflow")" in
   *) fail ;;
 esac
 
-revision='c2b189e0bfdf7d9f129c481adb8aec3bf866f651'
-core_revision='18fd830a79258fe980dfa212b0a66e71faf8f56f'
+revision='a239468b1312573622142ac72167fb414e876766'
+core_revision='46b95a5cc595ebc1673aa2e541ffbf3443502712'
 swiftpm_scratch_path='          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"'
 reclaim_disk_step='        run: just reclaim-disk'
