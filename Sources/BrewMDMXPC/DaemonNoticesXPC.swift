@@ -96,7 +96,7 @@ package final class BrewMDMDaemonNoticePeer: @unchecked Sendable {
           (Int64(CatalogueLimitsV1.localUserAuditSessionIDMinimum)...Int64(CatalogueLimitsV1.localUserAuditSessionIDMaximum)).contains(session)
     else { return nil }
     self.connection = connection
-    localUser = .init(kind: "local-macos-user", uid: uid, auditSessionId: session)
+    localUser = .init(uid: uid, auditSessionId: session)
   }
 
   // Call synchronously from an exported method; Foundation supplies the calling connection.
