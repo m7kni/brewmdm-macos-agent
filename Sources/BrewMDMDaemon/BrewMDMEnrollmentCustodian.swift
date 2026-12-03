@@ -792,48 +792,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    /// Recheck the scope after a suspension without minting or touching the session cache.
-    func verifyBindingScope(_ scope: BindingScope) async throws {
-        _ = try await verifiedSessionContext(for: scope)
-    }
-
-    // One lease per admitted connection, never one per request. No content or
-    // wire identifiers are retained by the custodian.
-    func claimNoticeView(
-        owner: UUID,
-        isLive: @Sendable () -> Bool,
-        invalidate: @escaping @Sendable () -> Void
-    ) async throws -> BindingScope {
-        let context = try await verifiedSessionContext(for: noticeViews[owner]?.scope)
-        let scope = context.established.scope
-        guard case .established(let current) = runState, current.scope == scope, isLive() else {
-            throw DeviceSessionAcquisitionError.terminal
-        }
-        noticeViews[owner] = NoticeViewLease(scope: scope, invalidate: invalidate)
-        return scope
-    }
-
-    func publishNoticeResult(
-        owner: UUID, scope: BindingScope, publish: @Sendable () -> Void
-    ) async throws {
-        try await verifyBindingScope(scope)
-        guard noticeViews[owner]?.scope == scope else {
-            throw DeviceSessionAcquisitionError.terminal
-        }
-        // Publish on this turn, before another task can observe a different binding.
-        publish()
-    }
-
-    func releaseNoticeView(owner: UUID) {
-        noticeViews.removeValue(forKey: owner)
-    }
-
-    private func discardNoticeViews() {
-        let leases = noticeViews.values
-        noticeViews.removeAll()
-        for lease in leases { lease.invalidate() }
-    }
-
     private struct VerifiedSessionContext: Sendable {
         let established: EstablishedBinding
         let origin: URL
@@ -1352,5 +1310,49 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         case nil:
             error is CancellationError ? .cancelled : .enrollmentFailed
         }
+    }
+}
+
+extension BrewMDMEnrollmentCustodian {
+    /// Recheck the scope after a suspension without minting or touching the session cache.
+    func verifyBindingScope(_ scope: BindingScope) async throws {
+        _ = try await verifiedSessionContext(for: scope)
+    }
+
+    // One lease per admitted connection, never one per request. No content or
+    // wire identifiers are retained by the custodian.
+    func claimNoticeView(
+        owner: UUID,
+        isLive: @Sendable () -> Bool,
+        invalidate: @escaping @Sendable () -> Void
+    ) async throws -> BindingScope {
+        let context = try await verifiedSessionContext(for: noticeViews[owner]?.scope)
+        let scope = context.established.scope
+        guard case .established(let current) = runState, current.scope == scope, isLive() else {
+            throw DeviceSessionAcquisitionError.terminal
+        }
+        noticeViews[owner] = NoticeViewLease(scope: scope, invalidate: invalidate)
+        return scope
+    }
+
+    func publishNoticeResult(
+        owner: UUID, scope: BindingScope, publish: @Sendable () -> Void
+    ) async throws {
+        try await verifyBindingScope(scope)
+        guard noticeViews[owner]?.scope == scope else {
+            throw DeviceSessionAcquisitionError.terminal
+        }
+        // Publish on this turn, before another task can observe a different binding.
+        publish()
+    }
+
+    func releaseNoticeView(owner: UUID) {
+        noticeViews.removeValue(forKey: owner)
+    }
+
+    private func discardNoticeViews() {
+        let leases = noticeViews.values
+        noticeViews.removeAll()
+        for lease in leases { lease.invalidate() }
     }
 }

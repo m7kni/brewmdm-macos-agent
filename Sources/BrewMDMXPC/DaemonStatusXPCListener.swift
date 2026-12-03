@@ -50,6 +50,11 @@ private struct BrewMDMSystemDaemonStatusPeerIdentitySource:
 }
 
 public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate {
+    private struct ExportedServices {
+        let makeNotices: (@Sendable (BrewMDMDaemonNoticePeer) -> any BrewMDMDaemonNoticeServing)?
+        let exportedObject: @Sendable (BrewMDMTrustedPeerIdentity, Bool) -> AnyObject
+    }
+
     private let listener: NSXPCListener
     private let peerIdentitySource: any BrewMDMDaemonStatusPeerIdentitySourcing
     private let clientRequirement: String
@@ -67,8 +72,10 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
             clientIdentities: clientIdentities,
             peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
             mutationClientIdentity: nil,
-            makeNotices: nil,
-            exportedObject: { peer, _ in exportedObject(peer) }
+            exportedServices: .init(
+                makeNotices: nil,
+                exportedObject: { peer, _ in exportedObject(peer) }
+            )
         )
     }
 
@@ -83,8 +90,10 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
             clientIdentities: clientIdentities,
             peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
             mutationClientIdentity: mutationClientIdentity,
-            makeNotices: nil,
-            exportedObject: exportedObject
+            exportedServices: .init(
+                makeNotices: nil,
+                exportedObject: exportedObject
+            )
         )
     }
 
@@ -100,8 +109,10 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
             clientIdentities: clientIdentities,
             peerIdentitySource: BrewMDMSystemDaemonStatusPeerIdentitySource(),
             mutationClientIdentity: mutationClientIdentity,
-            makeNotices: makeNotices,
-            exportedObject: { exportedObject($0, $1) }
+            exportedServices: .init(
+                makeNotices: makeNotices,
+                exportedObject: { exportedObject($0, $1) }
+            )
         )
     }
 
@@ -110,8 +121,7 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
         clientIdentities: BrewMDMCodeSigningIdentitySet,
         peerIdentitySource: any BrewMDMDaemonStatusPeerIdentitySourcing,
         mutationClientIdentity: BrewMDMCodeSigningIdentity?,
-        makeNotices: (@Sendable (BrewMDMDaemonNoticePeer) -> any BrewMDMDaemonNoticeServing)?,
-        exportedObject: @escaping @Sendable (BrewMDMTrustedPeerIdentity, Bool) -> AnyObject
+        exportedServices: ExportedServices
     ) {
         listener = NSXPCListener(machServiceName: machServiceName.rawValue)
         self.peerIdentitySource = peerIdentitySource
@@ -123,8 +133,8 @@ public final class BrewMDMDaemonStatusListener: NSObject, NSXPCListenerDelegate 
         } else {
             companionSelector = nil
         }
-        self.exportedObject = exportedObject
-        self.makeNotices = makeNotices
+        self.exportedObject = exportedServices.exportedObject
+        self.makeNotices = exportedServices.makeNotices
         super.init()
         listener.delegate = self
     }
