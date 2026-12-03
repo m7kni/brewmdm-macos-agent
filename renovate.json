@@ -11,13 +11,14 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Scripts/check-release-workflow-policy.sh asserts the exact rknightion/.github action pins the release workflow uses. Bump it in the same PR as the workflows, or every pin bump fails the policy check.",
+      "description": "Scripts/check-release-workflow-policy.sh asserts the exact rknightion/.github action pins the release workflow uses. Bump it in the same PR as the workflows, or every pin bump fails the policy check. The fleet config groups hub pins by depType (action or workflow) and a regex dependency has none, so depTypeTemplate puts this one in the same composite-actions branch as the workflow pins.",
       "managerFilePatterns": ["/^Scripts/check-release-workflow-policy\\.sh$/"],
       "matchStrings": [
         "rknightion/\\.github/\\.github/actions/[a-z-]+@(?<currentDigest>[0-9a-f]{40})' # (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
       ],
       "depNameTemplate": "rknightion/.github",
-      "datasourceTemplate": "github-tags"
+      "datasourceTemplate": "github-tags",
+      "depTypeTemplate": "action"
     },
     {
       "customType": "regex",
