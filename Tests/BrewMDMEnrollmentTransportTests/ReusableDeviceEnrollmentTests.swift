@@ -8,8 +8,47 @@ import Testing
 
 @Suite("Reusable direct device enrolment")
 struct ReusableDeviceEnrollmentTests {
-  @Test("reusable direct claim signs the server projection and replays the exact commitment", arguments: [200, 401])
-  func reusableDirectClaim(finalStatus: Int) async throws {
+  enum CompletionReply: CaseIterable, Sendable {
+    case lostResponse, incomplete, unreadable, refusal, wrongReceipt, incompleteThenWrongReceipt
+
+    var permitsReplay: Bool {
+      switch self {
+      case .lostResponse, .incomplete, .unreadable, .incompleteThenWrongReceipt: true
+      case .refusal, .wrongReceipt: false
+      }
+    }
+
+    func response(attempt: Int) throws -> EnrollmentHTTPResponse {
+      let receipt = clientCompletionResponse(credentialState: "not-reissued")
+      if attempt == 2, self == .incompleteThenWrongReceipt {
+        return Self.makeWrongReceipt(receipt)
+      }
+      if attempt > 1 {
+        return .init(statusCode: 200, retryAfter: nil, body: receipt)
+      }
+      switch self {
+      case .lostResponse:
+        throw EnrollmentHTTPTransportError.transportFailedPostDispatch
+      case .incomplete, .incompleteThenWrongReceipt:
+        return .init(statusCode: 200, retryAfter: nil, body: Data(#"{"credentialState":"not-reissued"}"#.utf8))
+      case .unreadable:
+        return .init(statusCode: 200, retryAfter: nil, body: Data(receipt.dropLast()))
+      case .refusal:
+        return .init(statusCode: 401, retryAfter: nil, body: Data())
+      case .wrongReceipt:
+        return Self.makeWrongReceipt(receipt)
+      }
+    }
+
+    private static func makeWrongReceipt(_ receipt: Data) -> EnrollmentHTTPResponse {
+      let wrong = String(decoding: receipt, as: UTF8.self)
+        .replacingOccurrences(of: testDeviceId, with: "11111111-1111-4111-8111-111111111111")
+      return .init(statusCode: 200, retryAfter: nil, body: Data(wrong.utf8))
+    }
+  }
+
+  @Test("reusable direct claim signs the server projection and replays only ambiguous completion", arguments: CompletionReply.allCases)
+  func reusableDirectClaim(reply: CompletionReply) async throws {
     let signingKey = EnrollmentTestSigningKey()
     let publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
       try await signingKey.publicKeyX963()
@@ -33,6 +72,7 @@ struct ReusableDeviceEnrollmentTests {
     claim.removeValue(forKey: "locatorCode")
     claim.removeValue(forKey: "verificationUri")
     let created = try JSONSerialization.data(withJSONObject: claim)
+    let lostInitiation = Mutex<Data?>(nil)
     let submissions = Mutex([(Data, String)]())
     let transport = EnrollmentTestTransport(
       createClaim: { body in
@@ -43,6 +83,18 @@ struct ReusableDeviceEnrollmentTests {
         let matches = request["preAuthorization"] as? String
           == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(token)
         #expect(matches)
+        if reply == .lostResponse {
+          let first = lostInitiation.withLock { previous -> Data? in
+            defer { previous = body }
+            return previous
+          }
+          guard let first else {
+            throw EnrollmentHTTPTransportError.transportFailedPostDispatch
+          }
+          let exactReplay = body == first
+          #expect(exactReplay)
+          return .init(statusCode: 200, retryAfter: nil, body: created)
+        }
         return .init(statusCode: 201, retryAfter: nil, body: created)
       },
       provePreapproval: { body, claimID, _ in
@@ -64,13 +116,7 @@ struct ReusableDeviceEnrollmentTests {
           saved.append((body, idempotencyKey))
           return saved.count
         }
-        if finalStatus == 200, attempt == 1 {
-          throw EnrollmentHTTPTransportError.transportFailedPostDispatch
-        }
-        return .init(
-          statusCode: finalStatus, retryAfter: nil,
-          body: finalStatus == 200 ? completionResponse(credentialState: "not-reissued") : Data()
-        )
+        return try reply.response(attempt: attempt)
       }
     )
     let client = InteractiveDeviceEnrollmentClient(
@@ -81,23 +127,35 @@ struct ReusableDeviceEnrollmentTests {
       unixSeconds: { 1_785_751_200 },
       idempotencyKey: { UUID().uuidString.lowercased() }
     )
+    if reply == .lostResponse {
+      await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+        _ = try await client.beginReusable(
+          token: token, proposedDeviceName: "Build Mac", expectedPlacement: "engineering/macos"
+        )
+      }
+    }
     let pending = try await client.beginReusable(
       token: token, proposedDeviceName: "Build Mac", expectedPlacement: "engineering/macos"
     )
     try await pending.provePreapproval()
-    if finalStatus == 200 {
+    if reply.permitsReplay {
       await #expect(throws: EnrollmentTransportError.retryable(.completion)) {
         _ = try await pending.complete()
       }
-      let result = try await pending.complete()
-      #expect(result.receipt.deviceId == testDeviceId)
-      #expect(result.approvalProvenance == .organisationalAuthorisation)
-      #expect(result.sessionCredential == nil)
+      if reply == .incompleteThenWrongReceipt {
+        await #expect(throws: EnrollmentTransportError.terminal) { _ = try await pending.complete() }
+        await #expect(throws: EnrollmentTransportError.terminal) { _ = try await pending.complete() }
+      } else {
+        let result = try await pending.complete()
+        #expect(result.receipt.deviceId == testDeviceId)
+        #expect(result.approvalProvenance == .organisationalAuthorisation)
+        #expect(result.sessionCredential == nil)
+      }
       let sent = submissions.withLock { $0 }
       try #require(sent.count == 2)
       #expect(sent[0].0 == sent[1].0)
       #expect(sent[0].1 == sent[1].1)
-      #expect(await transport.requestCounts() == [1, 1, 1, 2])
+      #expect(await transport.requestCounts() == [reply == .lostResponse ? 2 : 1, 1, 1, 2])
     } else {
       await #expect(throws: EnrollmentTransportError.terminal) { _ = try await pending.complete() }
       await #expect(throws: EnrollmentTransportError.terminal) { _ = try await pending.complete() }

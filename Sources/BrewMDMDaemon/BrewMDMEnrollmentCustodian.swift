@@ -859,7 +859,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             waiter.resume(with: result)
         }
     }
+}
 
+extension BrewMDMEnrollmentCustodian {
     // The loop keeps one pending capability alive across every bounded retry.
     // swiftlint:disable:next function_body_length
     private func enroll(

@@ -64,7 +64,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -222,7 +222,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -269,7 +269,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -352,7 +352,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "not-reissued")
+          body: clientCompletionResponse(credentialState: "not-reissued")
         )
       }
     )
@@ -418,7 +418,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -935,7 +935,7 @@ func challengeResponse(
     ], options: [.sortedKeys])
 }
 
-func completionResponse(credentialState: String) -> Data {
+func clientCompletionResponse(credentialState: String) -> Data {
   let receipt: [String: Any] = [
     "instanceId": testInstanceId,
     "claimId": testClaimId,

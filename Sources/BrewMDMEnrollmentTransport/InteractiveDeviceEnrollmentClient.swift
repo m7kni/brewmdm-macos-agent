@@ -195,15 +195,16 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
           platformPrefixValidator: platformPrefixValidator,
           unixSeconds: unixSeconds,
           idempotencyKey: idempotencyKey,
-          retryUnauthorizedChallenge: false
+          retryUnauthorizedChallenge: false,
+          replayIncompleteCompletionResponse: true
         ),
         preapproved: false
       )
     } catch let error as EnrollmentTransportError {
       throw error
     } catch EnrollmentHTTPTransportError.transportFailedPostDispatch {
-      // The server can return the same still-unproved reservation for this
-      // exact body and endpoint key. No proof has been sent yet.
+      // The paired server reuses the live, unproved reservation for this
+      // token, key, variant and name. An expired reservation spends nothing.
       throw EnrollmentTransportError.retryable(.preapproval)
     } catch EnrollmentHTTPTransportError.cancelledPreDispatch,
       EnrollmentHTTPTransportError.cancelledPostDispatch, is CancellationError
@@ -280,6 +281,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private var resumeChallengeRequest: Data?
   private var completionUnauthorizedFailures = 0
   private let retryUnauthorizedChallenge: Bool
+  private let replayIncompleteCompletionResponse: Bool
   private let transitionRecorder: (any PreauthorisedEnrollmentTransitionRecording)?
 
   init(
@@ -296,6 +298,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     resumeCompletion: CompletionReplay? = nil,
     completedResult: EnrollmentResult? = nil,
     retryUnauthorizedChallenge: Bool = true,
+    replayIncompleteCompletionResponse: Bool = false,
     transitionRecorder: (any PreauthorisedEnrollmentTransitionRecording)? = nil
   ) {
     if let completedResult {
@@ -314,6 +317,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     self.resumeProofBody = resumeProofBody
     self.resumeChallengeRequest = resumeChallengeRequest
     self.retryUnauthorizedChallenge = retryUnauthorizedChallenge
+    self.replayIncompleteCompletionResponse = replayIncompleteCompletionResponse
     self.transitionRecorder = transitionRecorder
   }
 
@@ -609,7 +613,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           expectedPolicyKeyEpoch: replay.expectedPolicyKeyEpoch,
           approvalProvenance: claim.approvalProvenance
         ),
-        platformPrefix: replay.platformPrefix
+        platformPrefix: replay.platformPrefix,
+        replayIncompleteResponse: replayIncompleteCompletionResponse
       )
       try commitTransition(
         .enrolled,
@@ -619,6 +624,11 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       )
       phase = .completed(result)
       return result
+    } catch EnrollmentTransportError.retryable(.completion) where replayIncompleteCompletionResponse {
+      // The placement may already be committed. Keep the signed bytes and key
+      // for the caller's bounded retry, not a new challenge or claim.
+      phase = .completionRetryable(claim, replay)
+      throw EnrollmentTransportError.retryable(.completion)
     } catch {
       phase = .terminal
       throw EnrollmentTransportError.terminal
