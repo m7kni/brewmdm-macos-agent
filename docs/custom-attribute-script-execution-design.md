@@ -147,12 +147,14 @@ A script runs as the service account, with no isolation from it:
 - It can change the Homebrew prefix, outside the policy admission and the
   customer mirror boundary that package operations obey.
 - It can read, replace or delete everything in the service-account home. That
-  includes the policy trust state, the enrolment binding and pre-authorisation
-  records, the containment lock, report and operation journals, the managed
+  includes the policy trust state, the enrolment binding, the containment
+  lock, report and operation journals, the managed
   Homebrew and mirror settings, the endpoint-update stage, the log stream and
   the script ledger itself. Where the agent verifies a record when it reads it,
   a forged one is refused, but a script can still delete one or put back an
-  earlier one that was valid.
+  earlier one that was valid. The same is true of daemon-owned records in the
+  separate pre-authorisation custody directory, but not of the root-owned
+  helper records there.
 - It can signal the agent's other processes of the same account, the daemon
   included.
 - It cannot use the device identity key directly. The root helper holds it and

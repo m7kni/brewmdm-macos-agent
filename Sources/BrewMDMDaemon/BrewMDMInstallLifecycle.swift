@@ -15,6 +15,7 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case stateRead = "state-read"
     case serviceAccountInspection = "service-account-inspection"
     case serviceAccountEnsure = "service-account-ensure"
+    case preauthorisationCustody = "pre-authorisation-custody"
     case homebrewOwnershipInspection = "homebrew-ownership-inspection"
     case homebrewOwnershipMigration = "homebrew-ownership-migration"
     case homebrewOwnershipRestorationPlanning = "homebrew-ownership-restoration-planning"
@@ -1630,17 +1631,18 @@ package struct BrewMDMInstallLifecycle: Sendable {
         self.commandPathShimFactory = commandPathShimFactory
     }
 
-    package func install() throws {
+    package func install(preparePreauthorisation: () throws -> Void = {}) throws {
         stageRecorder.record(.operationLock)
         try stateStore.withExclusiveOperation {
             try installLocked()
+            try preparePreauthorisation()
         }
     }
 
-    package func uninstall() throws {
+    package func uninstall(retirePreauthorisation: () throws -> Void = {}) throws {
         stageRecorder.record(.operationLock)
         try stateStore.withExclusiveOperation {
-            try uninstallLocked()
+            try uninstallLocked(retirePreauthorisation: retirePreauthorisation)
         }
     }
 
@@ -1776,7 +1778,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         )
     }
 
-    private func uninstallLocked() throws {
+    private func uninstallLocked(retirePreauthorisation: () throws -> Void) throws {
         stageRecorder.record(.stateRead)
         let state = try stateStore.read()
         stageRecorder.record(.homebrewOwnershipInspection)
@@ -1811,6 +1813,8 @@ package struct BrewMDMInstallLifecycle: Sendable {
         }
         stageRecorder.record(.endpointLogStatusRemoval)
         try endpointLogStatusArtifactRemover.removeEndpointLogStatusArtifacts()
+        // The fixed service group still exists while custody is retired.
+        try retirePreauthorisation()
         if state.createdAccount {
             stageRecorder.record(.serviceAccountRemoval)
             try serviceSystem.removeBrewMDMServiceAccountIfExact()

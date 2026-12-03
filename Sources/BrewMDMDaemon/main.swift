@@ -246,7 +246,7 @@ let custodian = BrewMDMEnrollmentCustodian(
   enrollmentStarter: ProductionBrewMDMEnrollmentStarter(
     transitionRecorder: preauthorisedTransitionJournal
   ),
-  preauthorisationConsumer: BrewMDMAbsentPreauthorisationConsumer(),
+  preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(),
   transitionJournal: preauthorisedTransitionJournal,
   bindingStore: bindingStore,
   sessionMinter: ProductionBrewMDMDeviceSessionMinter(),

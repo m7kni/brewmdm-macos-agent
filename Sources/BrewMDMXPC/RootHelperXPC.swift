@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import CryptoKit
 import BrewMDMBuild
+import Darwin
 import Foundation
 import Security
 
@@ -260,6 +261,21 @@ public enum BrewMDMRootHelperDeviceIdentityOperation: String, Codable, Equatable
     case prepareSign = "prepare-sign"
     case prepareVerify = "prepare-verify"
     case prepareRelease = "prepare-release"
+}
+
+/// Installer and daemon/helper custody must agree independently of the service home.
+package enum BrewMDMPreauthorisedCustodyLayout {
+    package static let directory = "/private/var/db/brewmdm-preauthorisation"
+    // The daemon group needs to create and remove its own records. The sticky
+    // bit stops it from unlinking or renaming root-owned helper records.
+    package static let mode: mode_t = 0o1770
+    package static let capabilityName = "pre-authorisation.v1"
+    package static let transitionName = "enrolment-transition.v1"
+    package static let prepareBindingName = "preauthorised-prepare-binding.v1"
+    package static let zeroUseTerminalName = "preauthorised-zero-use-terminal.v1"
+    package static let prepareLockName = ".preauthorised-prepare-binding.v1.lock"
+    package static let responseTrustName = "enrollment-response-trust.v1"
+    package static let responseTrustLockName = ".enrollment-response-trust.v1.lock"
 }
 
 public enum BrewMDMPreauthorisedPrepareMode: String, Codable, Equatable, Sendable {
