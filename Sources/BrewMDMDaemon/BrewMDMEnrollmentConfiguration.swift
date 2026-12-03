@@ -12,6 +12,7 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
     package let proposedPlacement: String?
     package let instanceId: String?
     package let authorizationId: String?
+    package let usesReusableToken: Bool
 
     package init(
         origin: EnrollmentOrigin,
@@ -19,7 +20,8 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
         proposedDeviceName: String,
         proposedPlacement: String?,
         instanceId: String? = nil,
-        authorizationId: String? = nil
+        authorizationId: String? = nil,
+        usesReusableToken: Bool = false
     ) {
         self.origin = origin
         self.approvalOrigin = approvalOrigin
@@ -27,6 +29,7 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
         self.proposedPlacement = proposedPlacement
         self.instanceId = instanceId
         self.authorizationId = authorizationId
+        self.usesReusableToken = usesReusableToken
     }
 }
 
@@ -108,10 +111,11 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                 "origin", "proposedDeviceName", "proposedPlacement",
             ]
             let preauthorisedKeys = interactiveKeys.union(["instanceId", "authorizationId"])
-            // Optional in both forms: a preauthorised claim carries no verification
-            // URI, but its fallback is an interactive claim, which does.
+            let reusableKeys = interactiveKeys.union(["enrollmentMode"])
             let keys = Set(fields.keys).subtracting(["approvalOrigin"])
-            guard keys == interactiveKeys || keys == preauthorisedKeys,
+            let usesReusableToken = keys == reusableKeys
+            guard keys == interactiveKeys || keys == preauthorisedKeys || usesReusableToken,
+                  !usesReusableToken || fields["enrollmentMode"] == .string("reusable"),
                   case let .string(originText)? = fields["origin"],
                   case let .string(proposedDeviceName)? = fields["proposedDeviceName"],
                   let originURL = URL(string: originText),
@@ -173,7 +177,8 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                 proposedDeviceName: proposedDeviceName,
                 proposedPlacement: proposedPlacement,
                 instanceId: instanceId,
-                authorizationId: authorizationId
+                authorizationId: authorizationId,
+                usesReusableToken: usesReusableToken
             )
         } catch let error as BrewMDMEnrollmentConfigurationError {
             throw error

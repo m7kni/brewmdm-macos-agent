@@ -58,6 +58,12 @@ package protocol BrewMDMEnrollmentStarting: Sendable {
 
     func releasePreauthorisedBindingAfterTerminal() async throws
 
+    func beginReusable(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey,
+        token: Data
+    ) async throws -> any BrewMDMPendingEnrollment
+
     func begin(
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey,
@@ -96,6 +102,14 @@ extension BrewMDMEnrollmentStarting {
     }
 
     package func releasePreauthorisedBindingAfterTerminal() async throws {}
+
+    package func beginReusable(
+        configuration _: BrewMDMEnrollmentConfiguration,
+        signingKey _: any DeviceIdentitySigningKey,
+        token _: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        throw BrewMDMEnrollmentCustodyError.enrollmentFailed
+    }
 }
 
 package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
@@ -136,6 +150,9 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
         preAuthorization: Data?,
         resuming: PreauthorisedEnrollmentTransitionRecord?
     ) async throws -> any BrewMDMPendingEnrollment {
+        guard !configuration.usesReusableToken else {
+            throw BrewMDMEnrollmentCustodyError.enrollmentFailed
+        }
         if let instanceId = configuration.instanceId,
            let authorizationId = configuration.authorizationId
         {
@@ -169,6 +186,23 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
             proposedDeviceName: configuration.proposedDeviceName,
             proposedPlacement: configuration.proposedPlacement
         )
+    }
+
+    package func beginReusable(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey,
+        token: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        guard configuration.usesReusableToken,
+              configuration.instanceId == nil, configuration.authorizationId == nil
+        else { throw BrewMDMEnrollmentCustodyError.enrollmentFailed }
+        try DarwinBrewMDMPreauthorisationConsumer.requireNoLegacyPrepareBinding()
+        return try await Self.interactiveClient(configuration: configuration, signingKey: signingKey)
+            .beginReusable(
+                token: token,
+                proposedDeviceName: configuration.proposedDeviceName,
+                expectedPlacement: configuration.proposedPlacement
+            )
     }
 
     /// The only construction of the interactive client, so every interactive start

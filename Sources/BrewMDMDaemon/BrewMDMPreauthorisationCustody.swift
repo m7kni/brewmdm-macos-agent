@@ -24,14 +24,53 @@ extension BrewMDMPreauthorisationConsuming {
     package func remove(_: Data) throws {}
 }
 
-package struct BrewMDMAbsentPreauthorisationConsumer: BrewMDMPreauthorisationConsuming {
-    package init() {}
-    package func consume() throws -> Data? { nil }
+package protocol BrewMDMReusableTokenTaking: Sendable {
+    func take() throws -> Data?
 }
 
-package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationConsuming {
+package struct BrewMDMAbsentPreauthorisationConsumer: BrewMDMPreauthorisationConsuming,
+    BrewMDMReusableTokenTaking
+{
+    package init() {}
+    package func consume() throws -> Data? { nil }
+    package func take() throws -> Data? { nil }
+}
+
+package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationConsuming,
+    BrewMDMReusableTokenTaking
+{
     package static let daemonPath =
         "\(BrewMDMPreauthorisedCustodyLayout.directory)/\(BrewMDMPreauthorisedCustodyLayout.capabilityName)"
+
+    package static let reusableTokenPath =
+        "\(DarwinBrewMDMEnrollmentBindingStore.productionDirectory)/reusable-enrollment-token.v1"
+
+    /// A helper coordinate may survive even when no daemon-side transition
+    /// remains. Check its presence without reading or changing the record.
+    static func requireNoLegacyPrepareBinding() throws {
+        let parent: Int32
+        do {
+            parent = try openCustodyDirectory(BrewMDMPreauthorisedCustodyLayout.directory)
+        } catch BrewMDMPreauthorisationCustodyError.absent {
+            return
+        }
+        defer { _ = close(parent) }
+        var status = stat()
+        guard fstatat(parent, BrewMDMPreauthorisedCustodyLayout.prepareBindingName,
+                      &status, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT
+        else { throw BrewMDMEnrollmentCustodyError.bindingConflict }
+    }
+
+    package static func reusableTokenConsumer() -> Self {
+        let account = getpwnam("brewmdm")?.pointee
+        let owner = account?.pw_uid ?? uid_t.max
+        let group = account?.pw_gid ?? gid_t.max
+        return Self(
+            testPath: reusableTokenPath,
+            parentOwner: owner, parentGroup: group, parentMode: 0o700,
+            fileOwner: owner, fileGroup: group
+        )
+    }
 
     package let testPath: String
     private let parentOwner: uid_t
@@ -121,7 +160,17 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         return material
     }
 
+    package func take() throws -> Data? {
+        guard let input = try consume() else { return nil }
+        try remove(input, requirePresent: true)
+        return input
+    }
+
     package func remove(_ expected: Data) throws {
+        try remove(expected, requirePresent: false)
+    }
+
+    private func remove(_ expected: Data, requirePresent: Bool) throws {
         let (parentPath, name) = splitCustodyPath(testPath)
         let parent = try openCustodyDirectory(parentPath)
         defer { _ = close(parent) }
@@ -133,7 +182,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
             O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
         )
         guard descriptor >= 0 else {
-            if errno == ENOENT { return }
+            if errno == ENOENT && !requirePresent { return }
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         defer { _ = close(descriptor) }
