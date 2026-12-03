@@ -50,6 +50,34 @@ lint:
     set -e
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
     violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$report")
+    if [ "$violations" -gt {{ swiftlint_baseline }} ]; then
+        printf 'SwiftLint violations: %s (baseline: %s)\n' "$violations" '{{ swiftlint_baseline }}' || true
+        # Disposable witness: exact PR Swift paths, independent of shallow checkout history.
+        python3 - "$report" 2>/dev/null <<'PY' || true
+    import json, os, re, sys
+
+    changed = (
+        "Sources/BrewMDMMacOSProcess/HomebrewMirrorBrewEnvironment.swift",
+        "Sources/BrewMDMMacOSProcess/MacOSHomebrewProcessRunner.swift",
+        "Sources/BrewMDMMacOSProcess/TapOperationExecution.swift",
+        "Tests/BrewMDMMacOSProcessTests/TapOperationExecutionTests.swift",
+    )
+    paths = {name: path for path in changed for name in (path, os.path.join(os.getcwd(), path))}
+    emitted = 0
+    with open(sys.argv[1]) as report:
+        for entry in json.load(report):
+            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+                continue
+            path = paths.get(entry["file"])
+            line, rule = entry.get("line"), entry.get("rule_id")
+            if (path and type(line) is int and 1 <= line <= 9_999_999
+                    and isinstance(rule, str) and re.fullmatch(r"[a-z0-9_]{1,64}", rule)):
+                print(f"{path}:{line}:{rule}")
+                emitted += 1
+                if emitted == 32:
+                    break
+    PY
+    fi
     test "$violations" -le {{ swiftlint_baseline }}
     printf 'SwiftLint violations: %s (baseline: %s)\n' "$violations" '{{ swiftlint_baseline }}'
 
