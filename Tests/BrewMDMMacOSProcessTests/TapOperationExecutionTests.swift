@@ -116,7 +116,8 @@ struct TapOperationExecutionTests {
         } else {
             let output = try await runner.runTap(name: "acme/tools", remote: remote,
                                                  gitEnvironment: TapOperationExecutor.publicGitEnvironment)
-            #expect(String(decoding: output, as: UTF8.self) == remote + "\n")
+            let outputText = try #require(String(validating: output, as: UTF8.self))
+            #expect(outputText == remote + "\n")
 
             try "https_proxy=https://other.example.invalid\n"
                 .write(to: root.appending(path: "brew.env"), atomically: true, encoding: .utf8)

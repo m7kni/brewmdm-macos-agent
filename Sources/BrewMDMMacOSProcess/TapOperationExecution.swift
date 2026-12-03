@@ -82,7 +82,10 @@ package struct TapOperationExecutor: Sendable {
     // HOMEBREW_GIT_PATH cannot carry this policy: current Homebrew only uses
     // that suggestion if neither its brewed nor its system Git is suitable.
     static func gitCommandSource() throws -> String {
-        let policy = String(decoding: try JSONEncoder().encode(publicGitEnvironment), as: UTF8.self)
+        let policyData = try JSONEncoder().encode(publicGitEnvironment)
+        guard let policy = String(validating: policyData, as: UTF8.self) else {
+            throw TapOperationExecutionError.launchFailed
+        }
         return """
         begin
           require "json"
