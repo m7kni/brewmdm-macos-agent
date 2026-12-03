@@ -657,8 +657,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             let approvalProvenance = try await enroll(
                 configuration: configuration,
                 signingKey: signingKey,
-                fingerprint: fingerprint,
-                publicKey: publicKey,
+                publicKeyMaterial: (fingerprint: fingerprint, bytes: publicKey),
                 preAuthorization: durableTransition == nil
                     || durableTransition?.phase == .bindingMayHaveDispatched
                     ? preAuthorization
@@ -934,8 +933,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private func enroll(
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey,
-        fingerprint: Data,
-        publicKey: Data,
+        publicKeyMaterial: (fingerprint: Data, bytes: Data),
         preAuthorization initialPreAuthorization: Data?,
         retainedPreAuthorization: Data?,
         startInteractive: Bool = false
@@ -1070,7 +1068,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     instanceID: result.receipt.instanceId,
                     deviceID: result.receipt.deviceId,
                     keyID: result.receipt.keyId,
-                    keyFingerprint: fingerprint,
+                    keyFingerprint: publicKeyMaterial.fingerprint,
                     deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
                     expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
                     platform: result.platformPrefix.platform,
@@ -1091,7 +1089,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     credential = try await mintSession(binding: binding, signingKey: signingKey)
                 }
                 try publishEstablishedSession(
-                    credential, binding: binding, origin: configuration.origin.url, publicKey: publicKey
+                    credential, binding: binding, origin: configuration.origin.url, publicKey: publicKeyMaterial.bytes
                 )
                 return result.approvalProvenance
             }
