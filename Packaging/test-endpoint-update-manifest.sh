@@ -75,13 +75,21 @@ test ! -e "$temporary_directory/manifest.json"
 
 for test_rollout_ring in canary early broad; do
     export test_rollout_ring
-    BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
+    BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer >/dev/null 2>&1 || {
+        signer_status=$?
+        printf 'endpoint update manifest fixture failed: explicit-%s\n' "$test_rollout_ring" >&2
+        exit "$signer_status"
+    }
     test "$(/usr/bin/plutil -extract rolloutRing raw -o - "$temporary_directory/manifest.json")" = \
         "$test_rollout_ring"
     /bin/rm -f "$temporary_directory/manifest.json"
 done
 unset test_rollout_ring
-BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
+BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer >/dev/null 2>&1 || {
+    signer_status=$?
+    printf 'endpoint update manifest fixture failed: default-canary\n' >&2
+    exit "$signer_status"
+}
 test "$(/usr/bin/plutil -extract projectTrustRootId raw -o - "$temporary_directory/manifest.json")" = \
     "$(/usr/bin/plutil -extract official.projectRelease.active.0.id raw -o - "$roots")"
 test "$(/usr/bin/plutil -extract packageIdentifier raw -o - "$temporary_directory/manifest.json")" = \
