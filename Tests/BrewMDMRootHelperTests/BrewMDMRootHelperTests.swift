@@ -715,6 +715,43 @@ struct BrewMDMPreauthorisedPrepareSigningTests {
         }
     }
 
+    @Test("signed prepare persists and reopens both helper records under the custody layout")
+    func signedPrepareUsesCustodyLayout() throws {
+        let fixture = try PrepareBindingDirectoryFixture(directoryMode: 0o1770)
+        let responseKey = P256.Signing.PrivateKey()
+        let root = EnrollmentResponseSigningRootV1(
+            epoch: 7,
+            eligibility: "test-only",
+            publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(responseKey.publicKey.x963Representation)
+        )
+        let epochProvider = DarwinBrewMDMEnrollmentResponseTrustStore(
+            packageRoots: [root], eligibility: "test-only", testDirectory: fixture.directory.path,
+            directoryOwner: geteuid(), directoryGroup: getegid(), directoryMode: 0o1770,
+            fileOwner: geteuid(), fileGroup: getegid()
+        )
+        let custody = DeviceIdentitySigningCustodyFixture()
+        let signer = BrewMDMPreauthorisedPrepareSigner(
+            custody: custody, bindingStore: fixture.store(), epochProvider: epochProvider
+        )
+        let first = try signer.sign(prepareRequest(requestNonceByte: 0x21))
+        let restarted = BrewMDMPreauthorisedPrepareSigner(
+            custody: custody, bindingStore: fixture.store(), epochProvider: epochProvider
+        )
+        let second = try restarted.sign(prepareRequest(requestNonceByte: 0x22))
+        #expect(first.declaredEpochs == [7])
+        #expect(second.prepareAttemptNonce == first.prepareAttemptNonce)
+        #expect(second.signedFrames != first.signedFrames)
+        let key = try P256.Signing.PublicKey(x963Representation: second.publicKeyX963)
+        let signature = try P256.Signing.ECDSASignature(rawRepresentation: second.signatureP1363)
+        #expect(key.isValidSignature(signature, for: second.signedFrames))
+        let trust = fixture.directory.appending(path: "enrollment-response-trust.v1")
+        for file in [fixture.binding, trust] {
+            var record = stat()
+            try #require(lstat(file.path, &record) == 0)
+            #expect(record.st_mode & 0o7777 == 0o600)
+        }
+    }
+
     @Test("unavailable epochs cannot create a durable prepare binding")
     func unavailableEpochsLeaveNoBinding() throws {
         let fixture = try PrepareBindingDirectoryFixture()
@@ -1316,18 +1353,20 @@ private struct StaticPrepareEpochProvider: BrewMDMPreauthorisedPrepareEpochProvi
 
 private final class PrepareBindingDirectoryFixture {
     let directory: URL
+    let directoryMode: mode_t
     var binding: URL {
         directory.appending(path: "preauthorised-prepare-binding.v1")
     }
 
-    init() throws {
+    init(directoryMode: mode_t = 0o700) throws {
+        self.directoryMode = directoryMode
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(
             path: "brewmdm-prepare-binding-\(UUID().uuidString)",
             directoryHint: .isDirectory
         )
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         guard chown(directory.path, geteuid(), getegid()) == 0,
-              chmod(directory.path, 0o700) == 0
+              chmod(directory.path, directoryMode) == 0
         else { throw BrewMDMPreauthorisedPrepareBindingError.persistence }
     }
 
@@ -1338,7 +1377,7 @@ private final class PrepareBindingDirectoryFixture {
             testDirectory: directory.path,
             directoryOwner: geteuid(),
             directoryGroup: getegid(),
-            directoryMode: 0o700,
+            directoryMode: directoryMode,
             fileOwner: geteuid(),
             fileGroup: getegid()
         )

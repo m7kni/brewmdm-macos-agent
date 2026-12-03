@@ -28,6 +28,45 @@ struct ServiceAccountLifecycleTests {
         #expect((attributes[kODAttributeTypeAuthenticationAuthority] as? [String]) == [";DisabledUser;"])
     }
 
+    @Test("directory home read-back requires exactly one supported spelling")
+    func directoryHomeReadbackRequiresOneSupportedSpelling() {
+        let varPath = "/var/db/brewmdm"
+        let privatePath = "/private/var/db/brewmdm"
+        #expect(BrewMDMServiceAccountHome.matchesDirectoryValues([varPath]))
+        #expect(BrewMDMServiceAccountHome.matchesDirectoryValues([privatePath]))
+
+        let refused: [[Any]] = [
+            [], [502], [varPath, privatePath], [varPath, varPath],
+            ["/tmp/brewmdm"], ["/var/db/./brewmdm"], [privatePath + "/"],
+        ]
+        for values in refused {
+            #expect(!BrewMDMServiceAccountHome.matchesDirectoryValues(values))
+        }
+    }
+
+    @Test(
+        "ensure reuses an exact account with either home spelling from either reader",
+        arguments: ["/var/db/brewmdm", "/private/var/db/brewmdm"],
+        ["/var/db/brewmdm", "/private/var/db/brewmdm"]
+    )
+    func ensureReusesAccountWithSupportedHomeReadbacks(posixHome: String, directoryHome: String) throws {
+        let system = HomeReadbackAccountSystem(posixHome: posixHome, directoryHome: directoryHome)
+        let receipt = try BrewMDMServiceAccountLifecycle(system: system).ensure()
+        #expect(receipt == nil)
+    }
+
+    @Test("ensure refuses an unsupported home from either reader")
+    func ensureRefusesUnsupportedHomeReadback() {
+        let supported = "/var/db/brewmdm"
+        let unsupported = "/tmp/brewmdm"
+        for (posixHome, directoryHome) in [(unsupported, supported), (supported, unsupported)] {
+            let system = HomeReadbackAccountSystem(posixHome: posixHome, directoryHome: directoryHome)
+            #expect(throws: BrewMDMServiceAccountLifecycleError.conflictingAccount) {
+                try BrewMDMServiceAccountLifecycle(system: system).ensure()
+            }
+        }
+    }
+
     @Test("identifier allocation ignores unsigned views of negative directory sentinels")
     func ignoresNegativeDirectorySentinels() throws {
         let user = geteuid()
@@ -443,6 +482,37 @@ struct ServiceAccountLifecycleTests {
             removalState: .conflicting,
             isInterruptedCreation: { false }
         ) == .conflicting)
+    }
+}
+
+/// Replaces the system reads, not the classification of the paired account.
+private struct HomeReadbackAccountSystem: BrewMDMServiceAccountSystem {
+    let posixHome: String
+    let directoryHome: String
+
+    func inspectBrewMDMServiceAccount() -> BrewMDMServiceAccountState {
+        let removalState = DarwinBrewMDMServiceAccountSystem.pairedRemovalState(
+            group: .init(name: "brewmdm", groupID: 702),
+            user: .init(
+                name: "brewmdm", userID: 502, groupID: 702,
+                homeDirectory: posixHome, shell: "/usr/bin/false"
+            ),
+            groupRecordIsExact: { true },
+            userRecordIsExact: { BrewMDMServiceAccountHome.matchesDirectoryValues([directoryHome]) },
+            homeDirectoryIsAbsent: { false },
+            hasExactHomeDirectory: { true }
+        )
+        return BrewMDMServiceAccountInspection.state(removalState: removalState, isInterruptedCreation: { false })
+    }
+
+    func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt {
+        Issue.record("an existing account must not be changed")
+        throw BrewMDMServiceAccountLifecycleError.creationFailed
+    }
+
+    func removeBrewMDMServiceAccountIfExact() throws {
+        Issue.record("ensure must not remove an existing account")
+        throw BrewMDMServiceAccountLifecycleError.readbackFailed
     }
 }
 

@@ -2,6 +2,21 @@ import Darwin
 import Foundation
 import OpenDirectory
 
+/// The fixed home written to the service account and checked on read-back.
+enum BrewMDMServiceAccountHome {
+    static let recordPath = "/var/db/brewmdm"
+
+    static func matches(_ path: String) -> Bool {
+        // Allow the fixed Darwin /var alias, not an arbitrary symlink or normalised path.
+        path == recordPath || path == "/private/var/db/brewmdm"
+    }
+
+    static func matchesDirectoryValues(_ values: [Any]) -> Bool {
+        guard values.count == 1, let path = values.first as? String else { return false }
+        return matches(path)
+    }
+}
+
 /// Builds the fixed record attributes using the array-valued contract required
 /// by OpenDirectory's dynamically typed record-creation API.
 package enum BrewMDMServiceDirectoryRecordAttributes {
@@ -15,7 +30,7 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
     package static func user(userID: uid_t, groupID: gid_t) -> [AnyHashable: Any] {
         [
             kODAttributeTypeFullName: ["BrewMDM Service"],
-            kODAttributeTypeNFSHomeDirectory: ["/var/db/brewmdm"],
+            kODAttributeTypeNFSHomeDirectory: [BrewMDMServiceAccountHome.recordPath],
             kODAttributeTypePrimaryGroupID: [String(groupID)],
             kODAttributeTypeUniqueID: [String(userID)],
             kODAttributeTypeUserShell: ["/usr/bin/false"],
@@ -32,7 +47,6 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
 package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSystem, @unchecked Sendable {
     private static let accountName = "brewmdm"
     private static let fullName = "BrewMDM Service"
-    private static let homeDirectory = "/var/db/brewmdm"
     private static let shell = "/usr/bin/false"
     private static let hiddenAttribute = "dsAttrTypeNative:IsHidden"
     private static let disabledAuthenticationAuthority = ";DisabledUser;"
@@ -68,7 +82,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         case (nil, nil):
             return try serviceDirectoryRecordsAreAbsent() ? .absent : nil
         case let (.some(group), .some(user)):
-            guard posixRecordsAreExact(group: group, user: user),
+            guard Self.posixRecordsAreExact(group: group, user: user),
                   try exactGroupRecord(groupID: group.groupID) != nil,
                   try exactUserRecord(userID: user.userID, groupID: group.groupID) != nil
             else { return nil }
@@ -145,7 +159,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
                 try userRecord.setValue("1", forAttribute: "dsAttrTypeNative:IsHidden")
                 guard let group = posixGroupSnapshot(), group.groupID == identifiers.groupID,
                       let user = posixUserSnapshot(), user.userID == identifiers.userID,
-                      posixRecordsAreExact(group: group, user: user)
+                      Self.posixRecordsAreExact(group: group, user: user)
                 else {
                     throw BrewMDMServiceAccountLifecycleError.readbackFailed
                 }
@@ -191,7 +205,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         guard let userGUID, let groupGUID,
               let group = posixGroupSnapshot(), group.groupID == groupID,
               let user = posixUserSnapshot(), user.userID == userID,
-              posixRecordsAreExact(group: group, user: user),
+              Self.posixRecordsAreExact(group: group, user: user),
               let groupRecord = try exactGroupRecord(groupID: groupID),
               let userRecord = try exactUserRecord(userID: userID, groupID: groupID),
               try recordGUID(groupRecord) == groupGUID,
@@ -252,16 +266,16 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
 
     private func homeDirectoryIsAbsent() -> Bool {
         var status = stat()
-        if lstat(Self.homeDirectory, &status) == 0 { return false }
+        if lstat(BrewMDMServiceAccountHome.recordPath, &status) == 0 { return false }
         return errno == ENOENT
     }
 
-    private struct POSIXGroupSnapshot {
+    struct POSIXGroupSnapshot {
         let name: String
         let groupID: gid_t
     }
 
-    private struct POSIXUserSnapshot {
+    struct POSIXUserSnapshot {
         let name: String
         let userID: uid_t
         let groupID: gid_t
@@ -280,26 +294,13 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             }
             return .absent
         case let (.some(group), .some(user)):
-            guard posixRecordsAreExact(group: group, user: user),
-                  try exactGroupRecord(groupID: group.groupID) != nil,
-                  try exactUserRecord(userID: user.userID, groupID: group.groupID) != nil
-            else {
-                return .conflicting
-            }
-            if homeDirectoryIsAbsent() {
-                return .exact(
-                    userID: user.userID,
-                    groupID: group.groupID,
-                    homePresent: false
-                )
-            }
-            guard hasExactHomeDirectory(userID: user.userID, groupID: group.groupID) else {
-                return .conflicting
-            }
-            return .exact(
-                userID: user.userID,
-                groupID: group.groupID,
-                homePresent: true
+            return try Self.pairedRemovalState(
+                group: group,
+                user: user,
+                groupRecordIsExact: { try exactGroupRecord(groupID: group.groupID) != nil },
+                userRecordIsExact: { try exactUserRecord(userID: user.userID, groupID: group.groupID) != nil },
+                homeDirectoryIsAbsent: { homeDirectoryIsAbsent() },
+                hasExactHomeDirectory: { hasExactHomeDirectory(userID: user.userID, groupID: group.groupID) }
             )
         case let (.some(group), nil):
             guard try directoryRecordIsAbsent(recordType: kODRecordTypeUsers),
@@ -312,7 +313,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             return .exactGroupOnly(groupID: group.groupID)
         case let (nil, .some(user)):
             guard try directoryRecordIsAbsent(recordType: kODRecordTypeGroups),
-                  posixUserIsExact(user),
+                  Self.posixUserIsExact(user),
                   try exactUserRecord(userID: user.userID, groupID: user.groupID) != nil
             else {
                 return .conflicting
@@ -335,6 +336,23 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         }
     }
 
+    static func pairedRemovalState(
+        group: POSIXGroupSnapshot,
+        user: POSIXUserSnapshot,
+        groupRecordIsExact: () throws -> Bool,
+        userRecordIsExact: () throws -> Bool,
+        homeDirectoryIsAbsent: () -> Bool,
+        hasExactHomeDirectory: () -> Bool
+    ) rethrows -> BrewMDMServiceAccountRemovalState {
+        guard posixRecordsAreExact(group: group, user: user),
+              try groupRecordIsExact(),
+              try userRecordIsExact()
+        else { return .conflicting }
+        let homePresent = !homeDirectoryIsAbsent()
+        guard !homePresent || hasExactHomeDirectory() else { return .conflicting }
+        return .exact(userID: user.userID, groupID: group.groupID, homePresent: homePresent)
+    }
+
     private func posixGroupSnapshot() -> POSIXGroupSnapshot? {
         guard let group = getgrnam(Self.accountName) else { return nil }
         return POSIXGroupSnapshot(
@@ -354,7 +372,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         )
     }
 
-    private func posixRecordsAreExact(
+    private static func posixRecordsAreExact(
         group: POSIXGroupSnapshot,
         user: POSIXUserSnapshot
     ) -> Bool {
@@ -363,9 +381,9 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             && user.groupID == group.groupID
     }
 
-    private func posixUserIsExact(_ user: POSIXUserSnapshot) -> Bool {
+    private static func posixUserIsExact(_ user: POSIXUserSnapshot) -> Bool {
         user.name == Self.accountName
-            && user.homeDirectory == Self.homeDirectory
+            && BrewMDMServiceAccountHome.matches(user.homeDirectory)
             && user.shell == Self.shell
     }
 
@@ -414,10 +432,12 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
                 kODAttributeTypeGUID,
             ]
         )
+        guard BrewMDMServiceAccountHome.matchesDirectoryValues(
+            try record.values(forAttribute: kODAttributeTypeNFSHomeDirectory)
+        ) else { return nil }
         let expectedValues = [
             (kODAttributeTypeRecordName, Self.accountName),
             (kODAttributeTypeFullName, Self.fullName),
-            (kODAttributeTypeNFSHomeDirectory, Self.homeDirectory),
             (kODAttributeTypePrimaryGroupID, String(groupID)),
             (kODAttributeTypeUniqueID, String(userID)),
             (kODAttributeTypeUserShell, Self.shell),
@@ -449,14 +469,14 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         guard let user = posixUserSnapshot(),
               user.userID == userID,
               user.groupID == groupID,
-              posixUserIsExact(user),
+              Self.posixUserIsExact(user),
               let userRecord = try exactUserRecord(userID: userID, groupID: groupID)
         else {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         if let group = posixGroupSnapshot() {
             guard group.groupID == groupID,
-                  posixRecordsAreExact(group: group, user: user),
+                  Self.posixRecordsAreExact(group: group, user: user),
                   try exactGroupRecord(groupID: groupID) != nil
             else {
                 throw BrewMDMServiceAccountLifecycleError.readbackFailed

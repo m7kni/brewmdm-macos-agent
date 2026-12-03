@@ -90,9 +90,8 @@ package struct DarwinBrewMDMEnrollmentResponseTrustStoreSystemCalls: @unchecked 
 package final class DarwinBrewMDMEnrollmentResponseTrustStore:
     BrewMDMEnrollmentResponseTrustProviding, @unchecked Sendable
 {
-    private static let productionDirectory = "/private/var/db/brewmdm"
-    private static let recordName = "enrollment-response-trust.v1"
-    private static let lockName = ".enrollment-response-trust.v1.lock"
+    private static let recordName = BrewMDMPreauthorisedCustodyLayout.responseTrustName
+    private static let lockName = BrewMDMPreauthorisedCustodyLayout.responseTrustLockName
     private static let magic = Data("BMDMERT1".utf8)
     private static let digestBytes = 32
     private static let recordBytes = 8 + 1 + DeviceAuthenticationV2Limits.publicKeyBytes
@@ -116,10 +115,10 @@ package final class DarwinBrewMDMEnrollmentResponseTrustStore:
     ) {
         self.packageRoots = packageRoots
         self.eligibility = eligibility
-        directory = Self.productionDirectory
+        directory = BrewMDMPreauthorisedCustodyLayout.directory
         directoryOwner = 0
         directoryGroup = serviceAccountGroup
-        directoryMode = 0o770
+        directoryMode = BrewMDMPreauthorisedCustodyLayout.mode
         fileOwner = 0
         fileGroup = 0
         systemCalls = .live
@@ -293,7 +292,7 @@ package final class DarwinBrewMDMEnrollmentResponseTrustStore:
                 descriptor = openat(
                     parent,
                     Self.lockName,
-                    O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+                    O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
                 )
             }
             guard descriptor >= 0 else {

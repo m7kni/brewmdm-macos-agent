@@ -15,10 +15,29 @@ An optional `approvalOrigin` in that configuration names where the owner's brows
 enrollment ([Enrollment transport](enrollment-transport.md)). The agent shows that address and makes no
 request to it.
 
-The agent's enrollment, API, operation WebSocket and endpoint-update sessions leave proxy selection
-at the Foundation system default. BrewMDM does not supply its own proxy or proxy auto-configuration
-(PAC) settings for these sessions. Ephemeral sessions change cache, cookie and credential persistence,
-not that default.
+### Agent behind a proxy
+
+The agent leaves proxy selection to the [macOS system defaults used by Foundation](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/connectionproxydictionary).
+It does not set a proxy, proxy credentials or a proxy auto-configuration (PAC) URL. For proxy-only
+networks, check the configuration from the non-login `launchd` daemon, not from a browser or a shell
+in a signed-in user's session. A working browser does not show what proxy the daemon will use.
+
+[Enrolment](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
+and [agent API requests](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift)
+use separate ephemeral sessions. The operation WebSocket uses the API session configuration in a
+separate session. [Endpoint update polling and package downloads](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMDaemon/BrewMDMDaemonEndpointUpdateComposition.swift)
+use their own ephemeral sessions, with the same proxy default. Ephemeral sessions affect cache,
+cookie and credential persistence. They do not mean that requests bypass a proxy.
+
+The source shows that the agent defers to macOS; it does not establish whether the daemon follows
+a proxy set by a configuration profile or how it resolves PAC. To verify a direct proxy in a lab,
+use a synthetic HTTPS origin and a proxy that permits `CONNECT` only to that origin, with direct
+access to the origin blocked. Use test credentials and do not intercept TLS. With the proxy profile
+installed, restart the daemon. Confirm both that the proxy recorded a tunnel to the test origin and
+that a daemon API request succeeded through it. Remove the profile and temporary network rules at
+the end of the lab window. A `CONNECT` alone does not show that the HTTPS request succeeded. A
+successful HTTPS long poll does not show that the WSS upgrade succeeded. This check does not verify
+PAC or Homebrew downloads.
 
 ## Homebrew traffic during agent-invoked operations
 
@@ -154,15 +173,14 @@ refused with the reason `mirror-admission-unavailable` before any brew run.
 
 ## Homebrew behind a proxy
 
-BrewMDM starts Homebrew with a bounded environment. It does not pass ambient proxy variables
-(such as `https_proxy` or `no_proxy`) from the service or the signed-in user's shell. The managed
-Homebrew settings do not accept proxy URLs or PAC settings. This describes what BrewMDM passes to
-Homebrew, not how its download tools resolve proxies on an installed endpoint.
+Homebrew does not use the daemon's Foundation sessions. BrewMDM starts Homebrew with a bounded
+environment. It does not copy macOS proxy or PAC settings into that environment or inherit proxy
+variables from the service or a signed-in user's shell. Managed Homebrew settings do not accept
+proxy URLs or PAC settings.
 
-Homebrew's downloads use `curl` and Git, which take a proxy from environment variables. Do not rely on
-the macOS network settings or a PAC file for them. BrewMDM has no managed proxy setting for Homebrew
-yet. Two routes work today. The names below are those Homebrew 7.0.17 keeps when it filters its own
-environment.
+For Homebrew traffic that uses `curl` or Git, configure the proxy separately from the agent API.
+The options below describe how Homebrew can receive proxy variables, not a guarantee that every
+download tool uses them. Homebrew 7.0.17 keeps these names when it filters its environment.
 
 | Name | Meaning to Homebrew |
 |---|---|
@@ -173,18 +191,18 @@ environment.
 
 Use the lower-case names: Homebrew drops `HTTP_PROXY` and `NO_PROXY`.
 
-**A proxy without a credential:** put the lines in `/etc/homebrew/brew.env`, or in
-`/opt/homebrew/etc/homebrew/brew.env`, with whatever tool already manages files on the Mac. Homebrew
-loads both on every run, so they cover inventory, metadata, dependency prediction, read-only commands,
-and package operations. A line starts with the name and has no quotes or `export`:
+**A proxy without a credential:** deploy the lines in `/etc/homebrew/brew.env` with the tool that
+manages files on the Mac. Homebrew reads this file for inventory, metadata, dependency prediction,
+read-only commands and package operations. A line starts with the name and has no quotes or `export`:
 
 ```text
 https_proxy=http://proxy.example.com:3128
 no_proxy=localhost,.example.com
 ```
 
-Do not use the user file for this. Package runs have an isolated home, so they never load it.
-Do not put a credential in either file: other accounts on the Mac can read them.
+Do not set the same name in the prefix's `brew.env` or in a user file. Homebrew normally loads
+those after the system file. A signed-in user's file does not configure the service, and package
+runs have their own isolated home. Never put credentials in `brew.env`.
 
 **A proxy URL that holds a credential:** create an endpoint secret in the control plane with the
 variable name (for example `https_proxy`) and the whole URL as its value. The agent holds it in memory
@@ -198,14 +216,4 @@ A `brew.env` line replaces a secret of the same name, because Homebrew loads the
 environment. Set a name in one place only. A customer mirror assignment ignores all four names for
 `curl`: the mirror hosts must be reachable directly, as described above.
 
-## Proxy verification status
-
-Source tests check that the enrollment and API configuration builders leave the proxy dictionary
-unset. The operation WebSocket uses the API builder in a separate session; endpoint updates use a
-separate transport with the same proxy default. Neither the source nor these tests establish which
-system proxy or PAC result a non-login `launchd` process uses. That still needs one check on an
-installed endpoint: with a direct proxy set by a configuration profile, restart the daemon and read the
-proxy's own log for a `CONNECT` to the control-plane host. A direct connection from the Mac to that
-host while the profile is installed fails the check. A successful
-interactive-user request is not daemon-context evidence, and a successful HTTPS long poll is not
-evidence that a WebSocket upgrade over TLS succeeded.
+The Homebrew proxy settings above do not change how the BrewMDM agent itself connects.

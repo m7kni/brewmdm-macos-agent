@@ -284,8 +284,9 @@ plant each one and require it to survive byte for byte.
   preferences or configuration-profile stores.
 - **Enrolment inputs the administrator supplies:**
   `/private/etc/brewmdm/enrollment.v1.json` and its directory, and
-  `/private/var/db/brewmdm-bootstrap/` (the pre-authorisation staging area,
-  ignored by the package today). The package neither creates nor removes them.
+  `/private/var/db/brewmdm-bootstrap/` (the pre-authorisation staging area).
+  The uninstall does not touch either location. An install can retire the
+  staged file as part of the handoff, but it never owns the staging directory.
 - **Anything in the System keychain** other than the one key whose application
   tag is `<p>.root-helper.device-identity.v1`.
 - **The Homebrew prefix's contents.** Only ownership is restored; installed
@@ -298,9 +299,9 @@ plant each one and require it to survive byte for byte.
 The agent's own enrolment custody is different and is removed today by design:
 the daemon's enrolment binding goes with the service home, and the release
 runbook documents removing the device identity key as part of a complete
-reset. A replacement install starts a fresh interactive enrolment, as the
-[integration kit](mode-1-integration-kit.md) says. This design keeps that
-behaviour (decision D2).
+reset. The lifecycle also removes the package's dedicated pre-authorisation
+custody before removing the service account. A replacement install starts a
+fresh enrolment, as the [integration kit](mode-1-integration-kit.md) describes.
 
 ## Keeping the lists in sync
 

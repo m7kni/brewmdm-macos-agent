@@ -438,11 +438,97 @@ struct BrewMDMEnrollmentConfigurationTests {
         )
         #expect(
             DarwinBrewMDMPreauthorisationConsumer.daemonPath
-                == "/private/var/db/brewmdm/pre-authorisation.v1"
+                == "/private/var/db/brewmdm-preauthorisation/pre-authorisation.v1"
         )
         #expect(DarwinBrewMDMPreauthorisationCustodyContract.fileMode == 0o600)
         #expect(DarwinBrewMDMPreauthorisationCustodyContract.stagingParentMode == 0o700)
-        #expect(DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode == 0o770)
+        #expect(DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode == 0o1770)
+    }
+
+    @Test("install creates separate custody and reuses it without replaying the handoff", arguments: [false, true])
+    func installCustodyAndConsumeOnce(upgrade: Bool) throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let home = fixture.container.appending(path: "brewmdm")
+        let existingStore = home.appending(path: "policy-trust-state.v2")
+        let existingStoreBytes = Data("synthetic existing store".utf8)
+        if upgrade {
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+            try #require(chmod(home.path, 0o700) == 0)
+            try existingStoreBytes.write(to: existingStore)
+        }
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        let service = LifecycleServiceSystemFixture(initialState: upgrade ? .exact : .absent)
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: upgrade),
+            stateStore: LifecycleStateStoreFixture(state: upgrade ? .fixture(createdAccount: true) : nil)
+        )
+        try lifecycle.install { try handoff.install() }
+        #expect(service.createCalls == (upgrade ? 0 : 1))
+        var custody = stat()
+        try #require(lstat(fixture.targetParent.path, &custody) == 0)
+        #expect(custody.st_uid == geteuid())
+        #expect(custody.st_gid == getegid())
+        #expect(custody.st_mode & 0o7777 == 0o1770)
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.path))
+        try lifecycle.install { try handoff.install() }
+        var after = stat()
+        try #require(lstat(fixture.targetParent.path, &after) == 0)
+        #expect(after.st_ino == custody.st_ino)
+
+        let consumer = fixture.consumer()
+        let material = Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
+        #expect(try consumer.consume() == material)
+        try consumer.remove(material)
+        try lifecycle.install { try handoff.install() }
+        #expect(try consumer.consume() == nil)
+        if upgrade {
+            var homeStatus = stat()
+            try #require(lstat(home.path, &homeStatus) == 0)
+            #expect(homeStatus.st_mode & 0o7777 == 0o700)
+            #expect(homeStatus.st_uid == geteuid())
+            #expect(try Data(contentsOf: existingStore) == existingStoreBytes)
+        }
+        let helperBinding = fixture.targetParent.appending(path: "preauthorised-prepare-binding.v1")
+        let orphan = fixture.targetParent.appending(path: ".pre-authorisation.v1.tmp.\(UUID().uuidString)")
+        try Data().write(to: helperBinding)
+        try Data().write(to: orphan)
+        try lifecycle.uninstall {
+            #expect(try service.inspectBrewMDMServiceAccount() == .exact)
+            try handoff.uninstall()
+        }
+        #expect(try service.inspectBrewMDMServiceAccount() == .absent)
+        try handoff.uninstall()
+        #expect(!FileManager.default.fileExists(atPath: fixture.targetParent.path))
+        #expect(FileManager.default.fileExists(atPath: fixture.sourceParent.path))
+        #expect(FileManager.default.fileExists(atPath: home.path) == upgrade)
+    }
+
+    @Test("install ignores staging outside the custody contract", arguments: ["world-parent", "world-file", "wrong-owner"])
+    func installIgnoresUnsafeStage(mismatch: String) throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        if mismatch == "world-parent" { try #require(chmod(fixture.sourceParent.path, 0o777) == 0) }
+        if mismatch == "world-file" { try #require(chmod(fixture.source.path, 0o606) == 0) }
+        let handoff = fixture.handoff(
+            targetParentMode: 0o1770,
+            sourceOwner: mismatch == "wrong-owner" ? geteuid() + 1 : geteuid()
+        )
+        try handoff.install()
+        #expect(FileManager.default.fileExists(atPath: fixture.targetParent.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.target.path))
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+    }
+
+    @Test("installer refuses a pre-existing world-writable custody directory without changing it")
+    func installDoesNotRepairUntrustedCustody() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false)
+        try #require(chmod(fixture.targetParent.path, 0o777) == 0)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) { try handoff.install() }
+        var custody = stat()
+        try #require(lstat(fixture.targetParent.path, &custody) == 0)
+        #expect(custody.st_mode & 0o7777 == 0o777)
+        #expect(!FileManager.default.fileExists(atPath: fixture.target.path))
     }
 
     @Test("handoff preserves staged capability when the durable target cannot be created")
@@ -847,7 +933,7 @@ private final class PreauthorisationHandoffFixture {
     let source: URL
     let target: URL
 
-    init(targetExists: Bool, sourceContents: String? = nil) throws {
+    init(targetExists: Bool, sourceContents: String? = nil, targetDirectoryExists: Bool = true) throws {
         container = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(
             path: "brewmdm-preauthorisation-handoff-\(UUID().uuidString)",
             directoryHint: .isDirectory
@@ -857,7 +943,16 @@ private final class PreauthorisationHandoffFixture {
         source = sourceParent.appending(path: "pre-authorisation.v1")
         target = targetParent.appending(path: "pre-authorisation.v1")
         try FileManager.default.createDirectory(at: sourceParent, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: targetParent, withIntermediateDirectories: false)
+        guard chmod(container.path, 0o700) == 0 else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        if targetDirectoryExists {
+            try FileManager.default.createDirectory(at: targetParent, withIntermediateDirectories: false)
+            guard chown(targetParent.path, geteuid(), getegid()) == 0,
+                  chmod(targetParent.path, 0o700) == 0 else {
+                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+            }
+        }
         let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
             Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes)
         )
@@ -866,30 +961,35 @@ private final class PreauthorisationHandoffFixture {
             try Data("occupied".utf8).write(to: target)
         }
         guard chown(sourceParent.path, geteuid(), getegid()) == 0,
-              chown(targetParent.path, geteuid(), getegid()) == 0,
               chown(source.path, geteuid(), getegid()) == 0,
               chmod(sourceParent.path, 0o700) == 0,
-              chmod(targetParent.path, 0o700) == 0,
               chmod(source.path, 0o600) == 0
         else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
     }
 
     deinit { try? FileManager.default.removeItem(at: container) }
 
-    func handoff() -> DarwinBrewMDMPreauthorisationHandoff {
+    func handoff(targetParentMode: mode_t = 0o700, sourceOwner: uid_t = geteuid()) -> DarwinBrewMDMPreauthorisationHandoff {
         DarwinBrewMDMPreauthorisationHandoff(
             testSourcePath: source.path,
             testTargetPath: target.path,
             sourceParentOwner: geteuid(),
             sourceParentGroup: getegid(),
             sourceParentMode: 0o700,
-            sourceOwner: geteuid(),
+            sourceOwner: sourceOwner,
             sourceGroup: getegid(),
             targetParentOwner: geteuid(),
             targetParentGroup: getegid(),
-            targetParentMode: 0o700,
+            targetParentMode: targetParentMode,
             targetOwner: geteuid(),
             targetGroup: getegid()
+        )
+    }
+
+    func consumer() -> DarwinBrewMDMPreauthorisationConsumer {
+        DarwinBrewMDMPreauthorisationConsumer(
+            testPath: target.path, parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
+            fileOwner: geteuid(), fileGroup: getegid()
         )
     }
 }

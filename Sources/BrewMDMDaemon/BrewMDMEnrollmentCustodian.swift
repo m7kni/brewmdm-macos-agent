@@ -585,10 +585,12 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 else {
                     throw BrewMDMEnrollmentCustodyError.bindingConflict
                 }
+                // A verified binding takes precedence over newly staged material.
+                // Do not retain a capability on an already enrolled Mac.
+                if let preAuthorization {
+                    try preauthorisationConsumer.remove(preAuthorization)
+                }
                 if durableTransition?.phase == .enrolled {
-                    if let preAuthorization {
-                        try preauthorisationConsumer.remove(preAuthorization)
-                    }
                     try transitionJournal?.removeAfterTerminal()
                 }
                 activeSession = try await mintSession(
