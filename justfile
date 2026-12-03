@@ -50,6 +50,29 @@ lint:
     set -e
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
     violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$report")
+    if [ "$violations" -gt {{ swiftlint_baseline }} ]; then
+        # Only emit bounded rule IDs and checkout-relative source locations, never reporter text.
+        python3 - "$report" >&2 2>/dev/null <<'PY' || :
+    import json, re, sys
+    from pathlib import Path
+
+    root = Path.cwd()
+    with open(sys.argv[1]) as report:
+        for item in json.load(report):
+            if not isinstance(item, dict):
+                continue
+            rule, file, line = (item.get(key) for key in ("rule_id", "file", "line"))
+            if not isinstance(rule, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", rule):
+                continue
+            if not isinstance(file, str) or type(line) is not int or not 1 <= line <= 999999:
+                continue
+            file = file.removeprefix(str(root) + "/")
+            if len(file) <= 240 and re.fullmatch(r"(?:Sources|Tests)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.swift", file):
+                source = root / file
+                if source.is_file() and source.resolve() == source:
+                    print(f"{rule} {file}:{line}")
+    PY
+    fi
     test "$violations" -le {{ swiftlint_baseline }}
     printf 'SwiftLint violations: %s (baseline: %s)\n' "$violations" '{{ swiftlint_baseline }}'
 
