@@ -9,6 +9,66 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
+  @Test("synthetic post-enrolment challenge refusals separate HTTP evidence from endpoint rejection")
+  func syntheticPostEnrollmentRefusalAttribution() async throws {
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://device.example.invalid")),
+      protocolClasses: [AgentHTTPStubURLProtocol.self]
+    )
+    let deviceID = "10000000-0000-4000-8000-000000000001"
+    let keyID = "20000000-0000-4000-8000-000000000001"
+    let instanceID = "30000000-0000-4000-8000-000000000001"
+    let client = DeviceSessionClient(
+      instanceId: instanceID,
+      deviceId: deviceID,
+      keyId: keyID,
+      proofBuilder: DeviceIdentityProofBuilder(signingKey: RefusalFixtureSigningKey()),
+      transport: transport,
+      idempotencyKey: { "unused-fixture-key" }
+    )
+    let candidate = try ReaderCapabilitiesProtocolV1.encode(
+      ReaderCapabilityCandidateV1(deviceId: deviceID, keyId: keyID)
+    )
+    // Reuse the synthetic challenge from DeviceSessionClientTests, bound to this candidate.
+    let validChallenge = try JSONSerialization.data(withJSONObject: [
+      "messageType": "proof-challenge",
+      "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+      "instanceId": instanceID,
+      "proofKind": "device-session",
+      "challenge": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(0...31)),
+      "challengeId": "123e4567-e89b-42d3-a456-426614174001",
+      "deviceId": deviceID,
+      "keyId": keyID,
+      "method": "POST",
+      "registeredRoute": "/agent/v1/authentication/session",
+      "issuedAt": 1_786_000_000,
+      "expiresAt": 1_786_000_300,
+      "bodyDigest": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+        Data(SHA256.hash(data: candidate))
+      ),
+    ], options: [.sortedKeys])
+    let notAChallenge = Data("{}".utf8)
+    defer { AgentHTTPStubURLProtocol.reset() }
+
+    // A 407 points to proxy authentication if surfaced as HTTP; a 403 alone does not
+    // identify its origin. Neither should advance to signing, even with a valid challenge.
+    // A 200 with an invalid body instead reaches challenge validation and fails there.
+    for (status, body) in [(407, validChallenge), (403, validChallenge), (200, notAChallenge)] {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: status, bodyChunks: [body]))
+      let response = try await transport.challenge(body: candidate)
+      #expect(response.statusCode == status)
+      #expect(response.body == body)
+
+      // The session error alone does not identify the refusal's source.
+      await #expect(throws: DeviceSessionAcquisitionError.terminal) {
+        _ = try await client.acquireSession()
+      }
+      let requests = AgentHTTPStubURLProtocol.capturedRequests()
+      #expect(requests.map(\.path) == Array(repeating: "/agent/v1/authentication/challenges", count: 2))
+      #expect(requests.map(\.body) == [candidate, candidate])
+    }
+  }
+
   @Test("version-lock application receipts use the fixed authenticated JSON route")
   func versionLockApplicationReceiptWireContract() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: [
@@ -1755,6 +1815,20 @@ private final class AgentWebSocketStubConnection: AgentWebSocketConnection,
         cancelPendingTasks: $0.cancelPendingTasks
       )
     }
+  }
+}
+
+private struct RefusalFixtureSigningKey: DeviceIdentitySigningKey {
+  let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+
+  func publicKeyX963() async throws -> Data {
+    Issue.record("challenge refusal must not read the signing key")
+    throw DeviceSessionAcquisitionError.terminal
+  }
+
+  func sign(_: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
+    Issue.record("challenge refusal must not sign a proof")
+    throw DeviceSessionAcquisitionError.terminal
   }
 }
 
