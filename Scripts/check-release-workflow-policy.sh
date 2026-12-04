@@ -166,7 +166,7 @@ test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
 # This is the supply-chain bound on a job that holds the Apple signing identity;
 # raising it is a deliberate decision, not a convenience.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "          just-version: '1.58.0'" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          just-version: '1.59.0'" "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 8 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
