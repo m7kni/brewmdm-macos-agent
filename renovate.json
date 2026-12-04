@@ -38,6 +38,15 @@
         "container: (?<depName>public\\.ecr\\.aws/docker/library/swift):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Scripts/check-ci-policy.sh and Scripts/check-release-workflow-policy.sh assert the exact just-version of the macOS setup-just steps. depName and packageName match the github-actions manager's extraction of extractions/setup-just, so the scripts move in the same renovate/just branch as the workflows, or every just bump fails the policy check.",
+      "managerFilePatterns": ["/^Scripts/check-(ci|release-workflow)-policy\\.sh$/"],
+      "matchStrings": ["just-version: '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"],
+      "depNameTemplate": "just",
+      "packageNameTemplate": "casey/just",
+      "datasourceTemplate": "github-releases"
     }
   ]
 }

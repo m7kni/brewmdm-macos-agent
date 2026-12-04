@@ -74,11 +74,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          just_have="$(just --version)"
-          if [ "${just_have}" != "just 1.58.0" ]; then
-            echo "::error::runner image carries ${just_have}; expected just 1.58.0. Update m7kni/ci-fleet image/Dockerfile (JUST_VERSION) or this assertion together."
+          just_path="$(command -v just)"
+          if [ "${just_path}" != /usr/local/bin/just ]; then
+            echo "::error::just on PATH is ${just_path}; expected the job image's /usr/local/bin/just. m7kni/ci-fleet image/Dockerfile (JUST_VERSION) is its only pin."
             exit 1
           fi
+          just_have="$(just --version)"
           actionlint_have="$(actionlint -version | head -1)"
           if [ "${actionlint_have}" != "v1.7.12" ]; then
             echo "::error::runner image carries actionlint ${actionlint_have}; expected v1.7.12. Update m7kni/ci-fleet image/Dockerfile (ACTIONLINT_VERSION) or this assertion together."
@@ -107,7 +108,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          just --version | grep -Fx 'just 1.58.0'
+          test "$(command -v just)" = /usr/local/bin/just
+          just --version
 
       - name: Verify formatting
         run: just fmt-check
@@ -272,7 +274,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          just --version | grep -Fx 'just 1.58.0'
+          test "$(command -v just)" = /usr/local/bin/just
+          just --version
 
       - name: Run portable installer check
         run: just uninstall-check

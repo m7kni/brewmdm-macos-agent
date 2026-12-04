@@ -134,12 +134,12 @@ perl -0pi -e 's/persist-credentials: false/persist-credentials: true/' "$tempora
 expect_failure persisted-credentials "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e "s#just --version \\| grep -Fx 'just 1\\.58\\.0'#just --version | grep -Fx 'just 0.0.0'#" "$temporary_root/ci.yml"
-expect_failure changed-baked-just-version "$temporary_root/ci.yml"
+perl -0pi -e 's#test "\$\(command -v just\)" = /usr/local/bin/just#test "\$(command -v just)" = /usr/bin/just#' "$temporary_root/ci.yml"
+expect_failure changed-baked-just-path "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/if \[ "\$\{just_have\}" != "just 1\.58\.0" \]; then/if [ "${just_have}" != "just 0.0.0" ]; then/' "$temporary_root/ci.yml"
-expect_failure changed-actionlint-baked-just-version "$temporary_root/ci.yml"
+perl -0pi -e 's#if \[ "\$\{just_path\}" != /usr/local/bin/just \]; then#if [ "\$\{just_path\}" != /usr/bin/just ]; then#' "$temporary_root/ci.yml"
+expect_failure changed-actionlint-baked-just-path "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/if \[ "\$\{actionlint_have\}" != "v1\.7\.12" \]; then/if [ "${actionlint_have}" != "v0.0.0" ]; then/' "$temporary_root/ci.yml"
