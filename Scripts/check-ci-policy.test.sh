@@ -322,12 +322,20 @@ perl -0pi -e 's/ "\$SWIFT_TEST"; do/; do/' "$temporary_root/ci.yml"
 expect_failure core-job-step-ignores-swift-test "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/if \[ "\$result" != "success" \]; then/if [ "\$result" = "failure" ]; then/' "$temporary_root/ci.yml"
+perl -0pi -e 's/              success:\*\|skipped:true\) ;;/              success:*|skipped:*) ;;/' "$temporary_root/ci.yml"
 expect_failure core-job-step-accepts-skipped "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/          PACKAGING: \$\{\{ needs.packaging.result \}\}\n//' "$temporary_root/ci.yml"
 expect_failure core-job-step-drops-packaging-result "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/github\.event_name == \x27pull_request\x27 && needs\.policy\.result == \x27success\x27 && needs\.policy\.outputs\.docs-only == \x27true\x27/needs.policy.outputs.docs-only == \x27true\x27/' "$temporary_root/ci.yml"
+expect_failure docs-only-skip-off-pull-request "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/github\.event_name != \x27pull_request\x27 \|\| //g' "$temporary_root/ci.yml"
+expect_failure heavy-jobs-skip-off-pull-request "$temporary_root/ci.yml"
 
 # The formatting step compares a pull request with its base, which needs history in the clone.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -433,15 +441,15 @@ expect_failure metadata-privileged-pull-request-trigger "$temporary_root/pr-meta
 
 # Neither ci.yml nor pr-metadata.yml may list `edited`.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/types: \[opened, reopened, synchronize, ready_for_review\]/types: [opened, edited, reopened, synchronize, ready_for_review]/' "$temporary_root/ci.yml"
+perl -0pi -e 's/types: \[opened, reopened, synchronize\]/types: [opened, edited, reopened, synchronize]/' "$temporary_root/ci.yml"
 expect_failure ci-lists-edited-trigger "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/types: \[opened, reopened, synchronize, ready_for_review\]/types: [opened, edited, reopened, synchronize, ready_for_review]/' "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/types: \[opened, reopened, synchronize\]/types: [opened, edited, reopened, synchronize]/' "$temporary_root/pr-metadata.yml"
 expect_failure metadata-lists-edited-trigger "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/    types: \[opened, reopened, synchronize, ready_for_review\]\n//' "$temporary_root/ci.yml"
+perl -0pi -e 's/    types: \[opened, reopened, synchronize\]\n//' "$temporary_root/ci.yml"
 expect_failure dropped-ci-types-filter "$temporary_root/ci.yml"
 
 # The metadata jobs must not creep back into the heavy workflow.

@@ -90,12 +90,20 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 ## Mutexes
 
-- Builds and tests run in hosted CI only; local load is not a mutex.
+- Builds, tests and full-repo lints run in hosted CI only; local load is not a mutex.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
   The signing pool (the Zoomies runners on the signing Mac, label `brewmdm-signing`) takes one release at a time.
 - One GUI session at a time on the enrolled Mac.
 
 ## Lane brief
 
-Write source only; tests, compiles and lints run in hosted CI. Building, signing, notarising, deploying and any lab-host
-action stay with the root.
+Before pushing, changed-file formatting and light lint only (`just --fmt --check`, `git diff --check`,
+`actionlint` on changed workflows, `swiftlint lint` on changed files) may run locally; no tests,
+no compiles, no typechecks, no full-repo lint, and no local-load or concurrency caps. Swift builds,
+tests, Docker (`linux-neutral`), macOS checks (`installer`, `packaging`, `swift-test`),
+building, signing, notarising, deploying and any lab-host action stay with hosted CI and the root.
+
+Open ready pull requests without waiting in draft for red proofs (run any red proof in parallel),
+do not wait for `main`'s merge run between landings (check `main` and stop landing only if `main`
+goes red), and do not re-sync branches on unrelated `main` moves (re-sync only for conflicts,
+overlapping files or dependency repins).

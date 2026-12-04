@@ -10,7 +10,7 @@ on:
   # No `edited`: the checks that read the live pull request run in pr-metadata.yml under their
   # own required sentinel, so a title or body edit no longer restarts this workflow.
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize]
   workflow_dispatch:
 
 permissions:
@@ -43,17 +43,27 @@ jobs:
         env:
           ACTIONLINT: ${{ needs.actionlint.result }}
           POLICY: ${{ needs.policy.result }}
+          INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}
+          DOCS_ONLY_SKIP: ${{ github.event_name == 'pull_request' && needs.policy.result == 'success' && needs.policy.outputs.docs-only == 'true' }}
           LINUX_NEUTRAL: ${{ needs.linux-neutral.result }}
           INSTALLER: ${{ needs.installer.result }}
-          INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}
           PACKAGING: ${{ needs.packaging.result }}
           SWIFT_TEST: ${{ needs.swift-test.result }}
         run: |
-          for result in "$ACTIONLINT" "$POLICY" "$LINUX_NEUTRAL" "$INSTALLER" "$INSTALLER_UNINSTALL" "$PACKAGING" "$SWIFT_TEST"; do
+          for result in "$ACTIONLINT" "$POLICY" "$INSTALLER_UNINSTALL"; do
             if [ "$result" != "success" ]; then
-              echo "actionlint: ${ACTIONLINT}, policy: ${POLICY}, linux-neutral: ${LINUX_NEUTRAL}, installer: ${INSTALLER}, installer-uninstall: ${INSTALLER_UNINSTALL}, packaging: ${PACKAGING}, swift-test: ${SWIFT_TEST}; every one must succeed"
+              echo "actionlint: ${ACTIONLINT}, policy: ${POLICY}, installer-uninstall: ${INSTALLER_UNINSTALL}; every always-run job must succeed"
               exit 1
             fi
+          done
+          for result in "$LINUX_NEUTRAL" "$INSTALLER" "$PACKAGING" "$SWIFT_TEST"; do
+            case "${result}:${DOCS_ONLY_SKIP}" in
+              success:*|skipped:true) ;;
+              *)
+                echo "linux-neutral: ${LINUX_NEUTRAL}, installer: ${INSTALLER}, packaging: ${PACKAGING}, swift-test: ${SWIFT_TEST} (docs-only=${DOCS_ONLY_SKIP}); every required job must succeed"
+                exit 1
+                ;;
+            esac
           done
       - name: All required jobs passed
         env:
@@ -95,6 +105,8 @@ jobs:
     name: Policy checks
     runs-on: ci-fleet-x64-medium
     timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.paths.outputs.docs-only }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,8 +129,62 @@ jobs:
       - name: Run policy checks
         run: just policy
 
+      - name: Classify pull request paths for docs-only skipping
+        id: paths
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          COMMIT = re.compile(r"[0-9a-f]{40}")
+          REGULAR_CHANGE = re.compile(rb":(?:000000|100644) (?:000000|100644) [0-9a-f]+ [0-9a-f]+ [ADM]")
+
+          def git(*args: str) -> bytes:
+              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+
+          def docs_only(base: str, head: str) -> bool:
+              if not COMMIT.fullmatch(base) or not COMMIT.fullmatch(head):
+                  return False
+              if git("rev-parse", "--is-shallow-repository").strip() != b"false":
+                  return False
+              merge_base = git("merge-base", "--all", base, head).decode("ascii").strip()
+              if not COMMIT.fullmatch(merge_base):
+                  return False
+              changes = git(
+                  "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
+                  "--no-textconv", "--no-relative", "--ignore-submodules=none",
+                  merge_base, head, "--",
+              ).split(b"\0")
+              if len(changes) < 3 or changes.pop() or len(changes) % 2:
+                  return False
+              return all(
+                  path.startswith(b"docs/") and REGULAR_CHANGE.fullmatch(record) is not None
+                  for record, path in zip(changes[::2], changes[1::2])
+              )
+
+          try:
+              skip_heavy = docs_only(os.getenv("BASE_SHA", ""), os.getenv("HEAD_SHA", ""))
+          except (OSError, subprocess.CalledProcessError, UnicodeError):
+              skip_heavy = False
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"docs-only={'true' if skip_heavy else 'false'}", file=output)
+          print(
+              "Docs-only diff: skipping Swift, installer and packaging jobs."
+              if skip_heavy
+              else "Full CI required for this pull request."
+          )
+          PY
+
   linux-neutral:
     name: Linux-neutral Swift build
+    needs: policy
+    if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
     # The fleet's x64 pool (m7kni/ci-fleet). Nothing here needs arm64: the pinned Swift image is the
     # linux/amd64 manifest of swift 6.4.0, the same release the job built on arm64 before. The
     # fleet's runners share the host's Docker daemon, so this is not a `container:` job (the daemon
@@ -223,6 +289,8 @@ jobs:
   # read Package.resolved, which is macOS-only. Splitting the pair saves no slot.
   installer:
     name: Installer service-bootstrap check
+    needs: policy
+    if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
     runs-on: macos-pool
     timeout-minutes: 5
     steps:
@@ -282,6 +350,8 @@ jobs:
 
   packaging:
     name: Packaging checks
+    needs: policy
+    if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
     runs-on: macos-pool
     timeout-minutes: 30
     steps:
@@ -364,6 +434,8 @@ jobs:
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})
+    needs: policy
+    if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
     runs-on: macos-pool
     timeout-minutes: 30
     strategy:

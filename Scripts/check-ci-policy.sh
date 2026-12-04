@@ -23,7 +23,7 @@ case "$(sed -n 1p "$workflow")" in
     # the next push or a manual re-run. The jobs below carry no event guard, so a second trigger
     # would run them on events the acceptance-evidence reusable refuses.
     test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '    types: [opened, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    types: [opened, reopened, synchronize]' "$workflow")" -eq 1 || fail
     test "$(sed -n '/^on:/,/^permissions:/p' "$workflow" | grep -Ec '^  [A-Za-z_]+:')" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]+(if|branches|paths|paths-ignore):' "$workflow")" -eq 1 || fail
     # The acceptance-evidence and pr-metadata reusables are pinned by release SHA. Renovate bumps both
@@ -103,7 +103,7 @@ test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
 # No `edited`: the checks that read the live pull request run in pr-metadata.yml under their own
 # required sentinel, so a title or body edit must not restart this workflow.
-test "$(grep -Fxc '    types: [opened, reopened, synchronize, ready_for_review]' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    types: [opened, reopened, synchronize]' "$workflow")" -eq 1 || fail
 test "$(grep -Ec '^[[:space:]]+types:' "$workflow")" -eq 1 || fail
 # A close merge to main must not cancel the run of the commit before it; a pull request's older
 # run is superseded by its newer one.
@@ -118,22 +118,31 @@ test "$(grep -Fc 'enforce' "$workflow")" -eq 0 || fail
 test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
 test "$(grep -Fxc '    needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]' "$workflow")" -eq 1 || fail
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
-# ci-success: the failed-or-cancelled step and the core-job step, with each job's result read.
+# ci-success: the failed-or-cancelled step and the core-job step, with fail-closed docs-only gating.
 ci_success_section=$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow")
 recipe_has "$ci_success_section" '      - name: Fail if any required job did not pass'
 recipe_has "$ci_success_section" "        if: \${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}"
 recipe_has "$ci_success_section" '      - name: Fail if a core job did not succeed'
 recipe_has "$ci_success_section" '          ACTIONLINT: ${{ needs.actionlint.result }}'
 recipe_has "$ci_success_section" '          POLICY: ${{ needs.policy.result }}'
+recipe_has "$ci_success_section" '          INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}'
+recipe_has "$ci_success_section" "          DOCS_ONLY_SKIP: \${{ github.event_name == 'pull_request' && needs.policy.result == 'success' && needs.policy.outputs.docs-only == 'true' }}"
 recipe_has "$ci_success_section" '          LINUX_NEUTRAL: ${{ needs.linux-neutral.result }}'
 recipe_has "$ci_success_section" '          INSTALLER: ${{ needs.installer.result }}'
-recipe_has "$ci_success_section" '          INSTALLER_UNINSTALL: ${{ needs.installer-uninstall.result }}'
 recipe_has "$ci_success_section" '          PACKAGING: ${{ needs.packaging.result }}'
 recipe_has "$ci_success_section" '          SWIFT_TEST: ${{ needs.swift-test.result }}'
-recipe_has "$ci_success_section" '          for result in "$ACTIONLINT" "$POLICY" "$LINUX_NEUTRAL" "$INSTALLER" "$INSTALLER_UNINSTALL" "$PACKAGING" "$SWIFT_TEST"; do'
-recipe_has "$ci_success_section" '            if [ "$result" != "success" ]; then'
-recipe_has "$ci_success_section" '              exit 1'
+recipe_has "$ci_success_section" '          for result in "$ACTIONLINT" "$POLICY" "$INSTALLER_UNINSTALL"; do'
+recipe_has "$ci_success_section" '          for result in "$LINUX_NEUTRAL" "$INSTALLER" "$PACKAGING" "$SWIFT_TEST"; do'
+recipe_has "$ci_success_section" '            case "${result}:${DOCS_ONLY_SKIP}" in'
+recipe_has "$ci_success_section" '              success:*|skipped:true) ;;'
+test "$(printf '%s\n' "$ci_success_section" | grep -Fxc '            if [ "$result" != "success" ]; then')" -eq 1 || fail
+test "$(printf '%s\n' "$ci_success_section" | grep -Fxc '              exit 1')" -eq 1 || fail
+test "$(printf '%s\n' "$ci_success_section" | grep -Fxc '                exit 1')" -eq 1 || fail
 recipe_has "$ci_success_section" '      - name: All required jobs passed'
+policy_section=$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow")
+recipe_has "$policy_section" '      docs-only: ${{ steps.paths.outputs.docs-only }}'
+recipe_has "$policy_section" '      - name: Classify pull request paths for docs-only skipping'
+test "$(grep -Fxc "    if: \${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}" "$workflow")" -eq 4 || fail
 test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-small')" -eq 1 || fail
 test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
