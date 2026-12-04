@@ -52,7 +52,7 @@ build or test the product.
 Requirements:
 
 - macOS 27 or later on Apple Silicon;
-- Swift 6.1 or newer;
+- Swift 6.2 or newer;
 - `just` 1.58.0 (`brew install just`);
 - Git.
 
