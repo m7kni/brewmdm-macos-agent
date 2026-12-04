@@ -29,8 +29,17 @@ separate session. [Endpoint update polling and package downloads](https://github
 use their own ephemeral sessions, with the same proxy default. Ephemeral sessions affect cache,
 cookie and credential persistence. They do not mean that requests bypass a proxy.
 
-The source shows that the agent defers to macOS; it does not establish whether the daemon follows
-a proxy set by a configuration profile or how it resolves PAC. To verify a direct proxy in a lab,
+On macOS 27.3, the `launchd` daemon of a wave.7 test agent followed both a fixed system proxy and a
+PAC configuration set with `networksetup`, not with a configuration profile. The daemon did not
+fall back to direct egress in the fixed-proxy test. With PAC, the daemon could use direct egress
+when the proxy refused the connection in that test. These observations are not a guarantee for
+other configurations.
+
+To enforce proxy-only access, block direct egress at the network boundary. This test did not
+verify enrolment transport, agent package downloads, Homebrew traffic, profile-delivered proxy
+settings or authenticated proxies.
+
+To verify a direct proxy in a lab,
 use a synthetic HTTPS origin and a proxy that permits `CONNECT` only to that origin, with direct
 access to the origin blocked. Use test credentials and do not intercept TLS. With the proxy profile
 installed, restart the daemon. Confirm both that the proxy recorded a tunnel to the test origin and
