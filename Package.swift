@@ -1,9 +1,9 @@
-// swift-tools-version: 6.1
+// swift-tools-version: 6.2
 
 import PackageDescription
 import Foundation
 
-let protocolRevision = "c2b189e0bfdf7d9f129c481adb8aec3bf866f651"
+let protocolRevision = "44db846e32df295fe9c052e5454b4b0de98fc993"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
@@ -56,7 +56,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "v0.1.20"
+            revision: "v0.1.22"
         ),
     ] as [Package.Dependency],
     targets: [
