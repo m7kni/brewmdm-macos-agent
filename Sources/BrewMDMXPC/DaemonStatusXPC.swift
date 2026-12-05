@@ -1302,7 +1302,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
         replySink.send(BrewMDMDaemonStatusXPCReply(
           requestIdentifier: requestIdentifier,
           snapshot: provider.daemonStatus(),
-          setupProgress: progress
+          setupProgress: progress?.tasks.isEmpty == true ? progress : nil
         ))
       }
       return

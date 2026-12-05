@@ -8,7 +8,7 @@ struct BrewMDMSetupProgressView: View {
   var body: some View {
     BrewMDMInsetPanel {
       Text("Setup progress").font(.headline)
-      if let progress {
+      if let progress, progress.tasks.isEmpty {
         LabeledContent("Last read") { Text(progress.readAt.formatted()) }
           .font(.caption)
           .foregroundStyle(.secondary)

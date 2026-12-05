@@ -74,8 +74,7 @@ public struct BrewMDMSetupProgress: Codable, Equatable, Sendable {
   private static func decode(_ bytes: Data, with decoder: JSONDecoder) throws -> Self {
     guard bytes.count <= maximumArchiveBytes else { throw BrewMDMDaemonStatusClientError.invalidReply }
     let progress = try decoder.decode(Self.self, from: bytes)
-    guard progress.tasks.map(\.task) == Task.allCases,
-      validDate(progress.readAt),
+    guard validDate(progress.readAt),
       progress.tasks.allSatisfy({ row in
         (row.evidencedAt.map(validDate) ?? true) && (row.software == nil || row.task == .software)
       })

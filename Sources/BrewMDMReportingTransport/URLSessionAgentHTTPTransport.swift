@@ -55,7 +55,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
   private static let cataloguePath = "/agent/v1/catalogue/query"
   private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
-  private static let setupProgressPath = "/agent/v1/setup-progress"
+  private static let setupProgressPath = "/api/v1/setup-progress"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let policyApplicationAcknowledgementsPath =
