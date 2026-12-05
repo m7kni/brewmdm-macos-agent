@@ -420,17 +420,20 @@ public struct BrewMDMDaemonStatusReply: Equatable, Sendable {
   public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
   /// Display-only persisted effective revision. Never included in a plain status poll.
   public let appliedPolicyRevision: UInt64?
+  public let setupProgress: BrewMDMSetupProgress?
 
   public init(
     requestIdentifier: UUID,
     snapshot: BrewMDMDaemonStatusSnapshot,
     diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
-    appliedPolicyRevision: UInt64? = nil
+    appliedPolicyRevision: UInt64? = nil,
+    setupProgress: BrewMDMSetupProgress? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
     self.diagnosticsLog = diagnosticsLog
     self.appliedPolicyRevision = appliedPolicyRevision
+    self.setupProgress = setupProgress
   }
 }
 
@@ -700,10 +703,16 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
   /// Asks the daemon to add its bounded, redacted log excerpt to the reply. Absent means no excerpt:
   /// the periodic status poll never triggers a log read.
   public let includeDiagnosticsLog: Bool
+  public let includeSetupProgress: Bool
 
-  public init(requestIdentifier: UUID, includeDiagnosticsLog: Bool = false) {
+  public init(
+    requestIdentifier: UUID,
+    includeDiagnosticsLog: Bool = false,
+    includeSetupProgress: Bool = false
+  ) {
     self.requestIdentifier = requestIdentifier
     self.includeDiagnosticsLog = includeDiagnosticsLog
+    self.includeSetupProgress = includeSetupProgress
   }
 
   public required init?(coder: NSCoder) {
@@ -727,6 +736,14 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
     } else {
       includeDiagnosticsLog = false
     }
+    if coder.containsValue(forKey: "includeSetupProgress") {
+      guard let flag = coder.decodeObject(of: NSNumber.self, forKey: "includeSetupProgress"),
+        flag == NSNumber(value: true), !includeDiagnosticsLog
+      else { return nil }
+      includeSetupProgress = true
+    } else {
+      includeSetupProgress = false
+    }
     requestIdentifier = identifier
   }
 
@@ -734,6 +751,9 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
     coder.encode(requestIdentifier as NSUUID, forKey: "requestIdentifier")
     if includeDiagnosticsLog {
       coder.encode(NSNumber(value: true), forKey: "includeDiagnosticsLog")
+    }
+    if includeSetupProgress {
+      coder.encode(NSNumber(value: true), forKey: "includeSetupProgress")
     }
   }
 }
@@ -744,17 +764,20 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   public let snapshot: BrewMDMDaemonStatusSnapshot
   public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
   public let appliedPolicyRevision: UInt64?
+  public let setupProgress: BrewMDMSetupProgress?
 
   public init(
     requestIdentifier: UUID,
     snapshot: BrewMDMDaemonStatusSnapshot,
     diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
-    appliedPolicyRevision: UInt64? = nil
+    appliedPolicyRevision: UInt64? = nil,
+    setupProgress: BrewMDMSetupProgress? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
     self.diagnosticsLog = diagnosticsLog
     self.appliedPolicyRevision = appliedPolicyRevision
+    self.setupProgress = snapshot.state.canReadSetupProgress ? setupProgress : nil
   }
 
   public required init?(coder: NSCoder) {
@@ -926,6 +949,14 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     snapshot = decoded
     diagnosticsLog = diagnostics.log
     appliedPolicyRevision = diagnostics.appliedPolicyRevision
+    let progressKey = BrewMDMSetupProgress.archiveKey
+    if state.canReadSetupProgress, coder.containsValue(forKey: progressKey),
+      let data = coder.decodeObject(of: NSData.self, forKey: progressKey) as Data?
+    {
+      setupProgress = try? BrewMDMSetupProgress.decodeArchive(data)
+    } else {
+      setupProgress = nil
+    }
   }
 
   public func encode(with coder: NSCoder) {
@@ -972,6 +1003,11 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     }
     if let appliedPolicyRevision {
       coder.encode(String(appliedPolicyRevision) as NSString, forKey: "diagnostics.appliedPolicyRevision")
+    }
+    if let setupProgress, let data = try? JSONEncoder().encode(setupProgress),
+      data.count <= BrewMDMSetupProgress.maximumArchiveBytes
+    {
+      coder.encode(data as NSData, forKey: BrewMDMSetupProgress.archiveKey)
     }
   }
 
@@ -1179,7 +1215,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       requestIdentifier: requestIdentifier,
       snapshot: snapshot,
       diagnosticsLog: diagnosticsLog,
-      appliedPolicyRevision: appliedPolicyRevision
+      appliedPolicyRevision: appliedPolicyRevision,
+      setupProgress: setupProgress
     )
   }
 }
@@ -1194,11 +1231,13 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let permitsSelfInstall: Bool
   private let diagnosticsLogProvider: (any BrewMDMDaemonDiagnosticsLogProviding)?
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
+  private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
-    diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil
+    diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
+    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
   ) {
     self.provider = provider
     selfInstallSubmitter = nil
@@ -1207,6 +1246,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     permitsSelfInstall = false
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    self.readSetupProgress = readSetupProgress
   }
 
   public init(
@@ -1224,6 +1264,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    readSetupProgress = nil
   }
 
   public init(
@@ -1233,7 +1274,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     peer: BrewMDMTrustedPeerIdentity,
     permitsSelfInstall: Bool,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
-    diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil
+    diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
+    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
   ) {
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
@@ -1242,6 +1284,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    self.readSetupProgress = readSetupProgress
   }
 
   public func status(
@@ -1250,6 +1293,20 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   ) {
     let requestIdentifier = request.requestIdentifier
     let snapshot = provider.daemonStatus()
+    if request.includeSetupProgress, !request.includeDiagnosticsLog,
+      snapshot.state.canReadSetupProgress, let readSetupProgress
+    {
+      let replySink = BrewMDMDaemonStatusReplySink(reply)
+      Task { [provider] in
+        let progress = await readSetupProgress()
+        replySink.send(BrewMDMDaemonStatusXPCReply(
+          requestIdentifier: requestIdentifier,
+          snapshot: provider.daemonStatus(),
+          setupProgress: progress
+        ))
+      }
+      return
+    }
     // Only diagnostics requests read the service home or run the bounded log read, off the XPC
     // delivery thread. The excerpt and revision are read-only and convey no policy authority.
     guard request.includeDiagnosticsLog,

@@ -271,6 +271,7 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
   performer: policyRefreshPerformer
 )
 let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
+let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,
@@ -283,7 +284,8 @@ let statusListener = BrewMDMDaemonStatusListener(
       peer: peer,
       permitsSelfInstall: permitsMutation,
       diagnosticsLog: diagnosticsLogReader,
-      diagnosticsPolicyRevision: { policyStore.appliedPolicyRevisionForDiagnostics() }
+      diagnosticsPolicyRevision: { policyStore.appliedPolicyRevisionForDiagnostics() },
+      readSetupProgress: { await setupProgressReader.read() }
     )
   }
 )

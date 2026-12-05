@@ -5,6 +5,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   BrewMDMDaemonDiagnosticsLogRequesting,
   BrewMDMDaemonSelfInstallRequesting,
   BrewMDMDaemonCatalogueRequesting,
+  BrewMDMSetupProgressRequesting,
   @unchecked Sendable
 {
   private let machServiceName: BrewMDMDaemonStatusMachServiceName
@@ -33,11 +34,19 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     return .init(log: reply.diagnosticsLog, appliedPolicyRevision: reply.appliedPolicyRevision)
   }
 
-  private func requestStatus(includeDiagnosticsLog: Bool = false) async throws -> BrewMDMDaemonStatusReply {
+  package func setupProgress() async throws -> BrewMDMSetupProgress? {
+    try await requestStatus(includeSetupProgress: true).setupProgress
+  }
+
+  private func requestStatus(
+    includeDiagnosticsLog: Bool = false,
+    includeSetupProgress: Bool = false
+  ) async throws -> BrewMDMDaemonStatusReply {
     let requestIdentifier = UUID()
     let request = BrewMDMDaemonStatusXPCRequest(
       requestIdentifier: requestIdentifier,
-      includeDiagnosticsLog: includeDiagnosticsLog
+      includeDiagnosticsLog: includeDiagnosticsLog,
+      includeSetupProgress: includeSetupProgress
     )
     let connection = statusConnection()
     return try await withCheckedThrowingContinuation { continuation in

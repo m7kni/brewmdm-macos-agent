@@ -199,6 +199,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var snapshot: BrewMDMDaemonStatusSnapshot?
   @Published private(set) var isSnapshotStale = false
   @Published private(set) var isRefreshing = false
+  @Published private(set) var setupProgress: BrewMDMSetupProgress?
+  @Published private(set) var setupProgressReadID = 0
   @Published private(set) var cataloguePresentation: BrewMDMCataloguePresentation =
     .unavailable(reason: "The daemon did not provide a policy-derived catalogue.")
   @Published private(set) var catalogueActionMessage: BrewMDMCatalogueActionPresentation?
@@ -479,6 +481,11 @@ final class BrewMDMStatusViewModel: ObservableObject {
       snapshot = refreshedSnapshot
       isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
+      if refreshedSnapshot.state.canReadSetupProgress {
+        setupProgressReadID = generation
+      } else {
+        setupProgress = nil
+      }
       recordTransitions(
         previous: previousSnapshot,
         current: refreshedSnapshot,
@@ -517,6 +524,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       }
     } catch {
       guard generation == refreshGeneration else { return }
+      setupProgress = nil
       isSnapshotStale = snapshot != nil
       status = .unavailable
       if snapshot != nil { appendTransition("Daemon disconnected") }
@@ -526,6 +534,21 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
     guard generation == refreshGeneration else { return }
     isRefreshing = false
+  }
+
+  func refreshSetupProgress(for readID: Int) async {
+    guard canReadSetupProgress, readID == setupProgressReadID,
+      let client = client as? any BrewMDMSetupProgressRequesting
+    else { return }
+    let progress = try? await client.setupProgress()
+    guard !Task.isCancelled, canReadSetupProgress, readID == setupProgressReadID else { return }
+    setupProgress = progress
+  }
+
+  func clearSetupProgress() { setupProgress = nil }
+
+  var canReadSetupProgress: Bool {
+    !isSnapshotStale && snapshot?.state.canReadSetupProgress == true
   }
 
   private func recordTransitions(
