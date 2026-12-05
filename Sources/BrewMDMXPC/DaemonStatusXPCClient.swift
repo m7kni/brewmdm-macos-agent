@@ -230,6 +230,17 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     }
   }
 
+  @MainActor
+  package func openNoticeConnection(
+    onDisconnect: @escaping @MainActor () -> Void
+  ) -> BrewMDMNoticeConnection {
+    BrewMDMNoticeConnection(
+      machServiceName: machServiceName,
+      daemonIdentity: daemonIdentity,
+      onDisconnect: onDisconnect
+    )
+  }
+
   private func statusConnection() -> NSXPCConnection {
     let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
     connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)

@@ -14,6 +14,7 @@ struct BrewMDMMainView: View {
   @State private var requestIdentity = ""
   @State private var requestJustification = ""
   @State private var diagnosticsExportFailed = false
+  @State private var showingNotices = false
   @AppStorage(BrewMDMNotificationCategory.operations.preferenceKey)
   private var operationNotifications = true
   @AppStorage(BrewMDMNotificationCategory.requests.preferenceKey)
@@ -56,6 +57,9 @@ struct BrewMDMMainView: View {
       }
       .navigationTitle(currentDestination.title)
       .toolbar {
+        ToolbarItem(placement: .secondaryAction) {
+          Button("Messages and pending changes") { showingNotices = true }
+        }
         ToolbarItem(placement: .primaryAction) {
           Button(viewModel.isRefreshing ? "Refreshing…" : "Refresh") {
             Task { await viewModel.refresh() }
@@ -88,6 +92,9 @@ struct BrewMDMMainView: View {
       Text(
         "The daemon will ask the server to authorise a normal operation for \(entry.displayName). The app will not install it locally."
       )
+    }
+    .sheet(isPresented: $showingNotices) {
+      BrewMDMNoticesPane(openConnection: viewModel.openNoticeConnection(onDisconnect:))
     }
     .alert("Diagnostics export failed", isPresented: $diagnosticsExportFailed) {
       Button("OK") {}

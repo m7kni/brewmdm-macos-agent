@@ -55,6 +55,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
   private static let cataloguePath = "/agent/v1/catalogue/query"
   private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
+  private static let noticesQueryPath = "/agent/v1/notices/query"
+  private static let noticesReceiptPath = "/agent/v1/notices/receipts"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
   private static let policyApplicationAcknowledgementsPath =
@@ -844,6 +846,58 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       bodyLimit: Self.operationMessageBodyLimit,
       credential: credential
     )
+  }
+
+  package func queryCompanionNotices(
+    for localUser: CatalogueLocalMacOSUserV1,
+    credential: DeviceSessionCredential
+  ) async throws -> CompanionNoticesQueryResponseV1 {
+    let body = try JSONEncoder().encode(CompanionNoticesQueryRequestV1(
+      schemaVersion: CompanionNoticesLimitsV1.formatVersion,
+      localUser: localUser
+    ))
+    _ = try CompanionNoticesProtocolV1.decodeQueryRequest(body)
+    let bytes = try await sendNotice(body: body, path: Self.noticesQueryPath, credential: credential)
+    return try CompanionNoticesProtocolV1.decodeQueryResponse(bytes)
+  }
+
+  package func reportCompanionNotice(
+    _ messageID: String,
+    event: CompanionNoticesReceiptEventV1,
+    for localUser: CatalogueLocalMacOSUserV1,
+    credential: DeviceSessionCredential
+  ) async throws -> CompanionNoticesReceiptV1 {
+    let body = try JSONEncoder().encode(CompanionNoticesReceiptRequestV1(
+      schemaVersion: CompanionNoticesLimitsV1.formatVersion,
+      messageId: messageID,
+      event: event,
+      localUser: localUser
+    ))
+    _ = try CompanionNoticesProtocolV1.decodeReceiptRequest(body)
+    let bytes = try await sendNotice(body: body, path: Self.noticesReceiptPath, credential: credential)
+    let receipt = try CompanionNoticesProtocolV1.decodeReceiptResponse(bytes).receipt
+    guard receipt.messageId == messageID,
+          event != .acknowledged || receipt.acknowledgedAt != nil else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    return receipt
+  }
+
+  private func sendNotice(body: Data, path: String, credential: DeviceSessionCredential) async throws -> Data {
+    let reply = try await send(
+      body: body,
+      bodyLimit: Self.controlBodyLimit,
+      responseBodyLimit: Int(CompanionNoticesLimitsV1.responseBytes),
+      path: path,
+      idempotencyKey: nil,
+      credential: credential
+    )
+    if reply.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+    guard reply.statusCode == 200, reply.contentType?.lowercased() == "application/json",
+          reply.contentEncoding == nil, reply.cacheControl?.lowercased() == "no-store" else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    return reply.body
   }
 
   static func makeConfiguration(

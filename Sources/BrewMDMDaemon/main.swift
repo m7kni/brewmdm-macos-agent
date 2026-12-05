@@ -275,6 +275,7 @@ let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,
   mutationClientIdentity: statusConfiguration.mutationClientIdentity,
+  makeNotices: { BrewMDMDaemonNoticeViewOwner(custodian: custodian, peer: $0) },
   exportedObject: { peer, permitsMutation in
     BrewMDMDaemonStatusService(
       provider: statusStore,

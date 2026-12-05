@@ -1,6 +1,7 @@
 import BrewMDMBuild
 import BrewMDMDiagnostics
 import BrewMDMProtocol
+import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
 
@@ -190,5 +191,178 @@ package final class BrewMDMDaemonDiagnosticsLogReader: BrewMDMDaemonDiagnosticsL
       case .emptyInput: return String(scalars)
       }
     }
+  }
+}
+
+/// One serial, memory-only view on one authenticated XPC connection.
+package final class BrewMDMDaemonNoticeViewOwner: BrewMDMDaemonNoticeServing, @unchecked Sendable {
+  private struct Entry: Sendable {
+    let serverID: String
+    var receipt: BrewMDMNoticeReceiptState
+  }
+
+  private enum Work: Sendable {
+    case refresh
+    case report(UUID, Entry, CompanionNoticesReceiptEventV1)
+  }
+
+  private enum Output: Sendable {
+    case snapshot(Data, [UUID: Entry])
+    case receipt(Data, UUID, Entry)
+    case unavailable
+  }
+
+  private enum State {
+    case ready([UUID: Entry])
+    case working(Task<Void, Never>, [UUID: Entry], sending: Bool)
+    case closed
+  }
+
+  private let custodian: BrewMDMEnrollmentCustodian
+  private let peer: BrewMDMDaemonNoticePeer
+  private let owner = UUID()
+  private let lock = NSLock()
+  private var state = State.ready([:])
+
+  package init(custodian: BrewMDMEnrollmentCustodian, peer: BrewMDMDaemonNoticePeer) {
+    self.custodian = custodian
+    self.peer = peer
+  }
+
+  package func refresh(_ reply: BrewMDMNoticeReply) {
+    start(handle: nil, acknowledge: false, reply: reply)
+  }
+
+  package func report(_ handle: UUID, acknowledge: Bool, reply: BrewMDMNoticeReply) {
+    start(handle: handle, acknowledge: acknowledge, reply: reply)
+  }
+
+  private func start(handle: UUID?, acknowledge: Bool, reply: BrewMDMNoticeReply) {
+    let started = lock.withLock {
+      guard case .ready(let entries) = state else { return false }
+      let work: Work
+      if let handle {
+        guard let entry = entries[handle],
+              acknowledge ? entry.receipt.displayed && !entry.receipt.acknowledged : !entry.receipt.displayed
+        else { return false }
+        work = .report(handle, entry, acknowledge ? .acknowledged : .displayed)
+      } else {
+        work = .refresh
+      }
+      // Never retain a previous refresh's handle map while fetching its replacement.
+      let task = Task { await self.run(work, reply: reply) }
+      state = .working(task, handle == nil ? [:] : entries, sending: false)
+      return true
+    }
+    if !started { reply.send(nil) }
+  }
+
+  private func run(_ work: Work, reply: BrewMDMNoticeReply) async {
+    do {
+      let scope = try await custodian.claimNoticeView(
+        owner: owner, isLive: { [weak self] in self?.isLive == true },
+        invalidate: { [weak self] in self?.disconnect() }
+      )
+      guard isLive else { return }
+      let session = try await custodian.acquireBoundSession(for: scope)
+      guard beginHTTP() else { return }
+      let output: Output
+      do {
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: session.origin)
+        switch work {
+        case .refresh:
+          let packet = try await transport.queryCompanionNotices(
+            for: peer.localUser, credential: session.credential
+          )
+          output = Self.project(packet)
+        case .report(let handle, var entry, let event):
+          let receipt = try await transport.reportCompanionNotice(
+            entry.serverID, event: event, for: peer.localUser, credential: session.credential
+          )
+          entry.receipt = .init(displayed: true, acknowledged: receipt.acknowledgedAt != nil)
+          output = BrewMDMNoticeXPCPayload.encode(entry.receipt).map {
+            .receipt($0, handle, entry)
+          } ?? .unavailable
+        }
+      } catch AgentOperationAuthenticationError.unauthorized {
+        await custodian.invalidateSession(rejectedCredential: session.credential)
+        disconnect()
+        return
+      } catch {
+        output = .unavailable
+      }
+      try await custodian.publishNoticeResult(owner: owner, scope: scope) {
+        self.complete(output, reply: reply)
+      }
+    } catch {
+      disconnect()
+    }
+  }
+
+  private static func project(_ packet: CompanionNoticesQueryResponseV1) -> Output {
+    var handles: [UUID: Entry] = [:]
+    var messages: [BrewMDMNoticeSnapshot.Message] = []
+    var seen: Set<String> = []
+    for message in packet.messages {
+      let handle = UUID()
+      guard seen.insert(message.id).inserted, handles[handle] == nil else { return .unavailable }
+      let row = BrewMDMNoticeSnapshot.Message(handle: handle, message: message)
+      handles[handle] = Entry(serverID: message.id, receipt: row.receipt)
+      messages.append(row)
+    }
+    guard let bytes = BrewMDMNoticeXPCPayload.encode(BrewMDMNoticeSnapshot(messages: messages, packet: packet))
+    else { return .unavailable }
+    return .snapshot(bytes, handles)
+  }
+
+  private func beginHTTP() -> Bool {
+    lock.withLock {
+      guard case .working(let task, let entries, false) = state else { return false }
+      state = .working(task, entries, sending: true)
+      return true
+    }
+  }
+
+  private func complete(_ output: Output, reply: BrewMDMNoticeReply) {
+    lock.withLock {
+      guard case .working(_, var entries, true) = state else { return }
+      switch output {
+      case .snapshot(let bytes, let replacement):
+        state = .ready(replacement)
+        reply.send(bytes)
+      case .receipt(let bytes, let handle, let entry):
+        entries[handle] = entry
+        state = .ready(entries)
+        reply.send(bytes)
+      case .unavailable:
+        state = .ready(entries)
+        reply.send(nil)
+      }
+    }
+  }
+
+  private var isLive: Bool {
+    lock.withLock {
+      if case .closed = state { return false }
+      return true
+    }
+  }
+
+  private func disconnect() {
+    close()
+    peer.invalidate()
+  }
+
+  package func close() {
+    let previous = lock.withLock {
+      let previous = state
+      state = .closed
+      return previous
+    }
+    if case .closed = previous { return }
+    // Do not cancel custody while this view may be leading a mint shared by
+    // other daemon consumers. A late credential cannot pass beginHTTP().
+    if case .working(let task, _, true) = previous { task.cancel() }
+    Task { [custodian, owner] in await custodian.releaseNoticeView(owner: owner) }
   }
 }

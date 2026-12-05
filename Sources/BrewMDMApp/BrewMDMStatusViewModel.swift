@@ -265,6 +265,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
     self.sleep = sleep
   }
 
+  func openNoticeConnection(
+    onDisconnect: @escaping @MainActor () -> Void
+  ) -> BrewMDMNoticeConnection? {
+    // This connection belongs to the notices pane, not the status snapshot or its polling loop.
+    (client as? BrewMDMDaemonStatusClient)?.openNoticeConnection(onDisconnect: onDisconnect)
+  }
+
   var isDaemonReachable: Bool { daemonConnection == .connected }
 
   var daemonConnection: BrewMDMDaemonConnectionPresentation {

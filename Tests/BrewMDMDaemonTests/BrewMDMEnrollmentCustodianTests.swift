@@ -1299,7 +1299,7 @@ private let legacyV2BindingBase64 =
 private let legacyV3BindingBase64 =
     "Qk1CAwASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABAAVtYWNvcwANL29wdC9ob21lYnJld/tnZ7y5Q5beqwqv7fj7wg/W9LxLrzAHbGHaOrbXSYzf"
 
-private final class LegacyV2EnrollmentDirectoryFixture {
+final class LegacyV2EnrollmentDirectoryFixture {
     let directory: URL
     let legacyURL: URL
     let legacyV3URL: URL
@@ -1339,7 +1339,7 @@ private final class LegacyV2EnrollmentDirectoryFixture {
     }
 }
 
-private func configuration(
+func configuration(
     approvalOrigin: String? = nil
 ) throws -> BrewMDMEnrollmentConfiguration {
     BrewMDMEnrollmentConfiguration(
@@ -1350,11 +1350,13 @@ private func configuration(
     )
 }
 
-private func binding(signingKey: SigningKeyFixture) async throws -> BrewMDMEnrollmentBinding {
+func binding(
+    signingKey: SigningKeyFixture, deviceIdentifier: String = deviceID
+) async throws -> BrewMDMEnrollmentBinding {
     try BrewMDMEnrollmentBinding(
         origin: "https://brewmdm.uk",
         instanceID: instanceID,
-        deviceID: deviceID,
+        deviceID: deviceIdentifier,
         keyID: keyID,
         keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
         deviceAuthorityVersion: 1,
@@ -1395,7 +1397,7 @@ private func issuedResult(
     return EnrollmentResult(receipt: receipt, platformPrefix: platformPrefix)
 }
 
-private func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
+func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
     try DeviceSessionCredential(
         bytes: Data(
             repeating: byte,
@@ -1404,7 +1406,7 @@ private func credential(_ byte: UInt8) throws -> DeviceSessionCredential {
     )
 }
 
-private final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Sendable {
+final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Sendable {
     // Omits production root-helper IPC and System Keychain custody; preserves
     // real P-256 signing so fingerprint behavior remains authoritative.
     let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
@@ -1416,7 +1418,7 @@ private final class SigningKeyFixture: DeviceIdentitySigningKey, @unchecked Send
     }
 }
 
-private struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
+struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
     // Omits production no-follow file metadata and strict-JSON checks. These
     // custody tests consume an already validated configuration value.
     let configuration: BrewMDMEnrollmentConfiguration
@@ -1444,7 +1446,7 @@ private final class ChangingConfigurationReaderFixture: BrewMDMEnrollmentConfigu
     }
 }
 
-private struct KeyProviderFixture: DeviceIdentityKeyProvider {
+struct KeyProviderFixture: DeviceIdentityKeyProvider {
     let key: any DeviceIdentitySigningKey
     init(_ key: any DeviceIdentitySigningKey) { self.key = key }
     func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey { key }
@@ -1606,7 +1608,7 @@ private final class FailedPersistenceReadbackFixture: BrewMDMEnrollmentBindingSt
 
 private struct UnexpectedRetryError: Error {}
 
-private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchecked Sendable {
+final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchecked Sendable {
     // Omits production HTTPS, proposal-topology, decoder, and signing rules.
     // Completion values supplied here are treated as already verified.
     private let lock = NSLock()
@@ -1699,7 +1701,7 @@ private final class PendingEnrollmentFixture: BrewMDMPendingEnrollment, @uncheck
     }
 }
 
-private final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
+final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
     // Omits production HTTPS and device-authentication protocol enforcement.
     // These tests assert only custodian session orchestration.
     private let lock = NSLock()
@@ -1722,7 +1724,7 @@ private final class SessionMinterFixture: BrewMDMDeviceSessionMinting, @unchecke
     }
 }
 
-private final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
+final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @unchecked Sendable {
     // Omits production HTTPS and authentication, retaining only concurrency
     // behavior needed to exercise the custodian's single-flight boundary.
     private struct State {
@@ -1733,6 +1735,11 @@ private final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @uncheck
     }
 
     private let state = Mutex(State())
+    private let subsequentCredential: DeviceSessionCredential?
+
+    init(subsequentCredential: DeviceSessionCredential? = nil) {
+        self.subsequentCredential = subsequentCredential
+    }
 
     var callCount: Int { state.withLock { $0.calls } }
 
@@ -1760,6 +1767,9 @@ private final class BlockingRemintFixture: BrewMDMDeviceSessionMinting, @uncheck
             }
             try Task.checkCancellation()
             return try credential(0x66)
+        case 3:
+            guard let subsequentCredential else { throw SessionMinterFixtureError.unavailable }
+            return subsequentCredential
         default:
             throw SessionMinterFixtureError.unavailable
         }
@@ -1864,7 +1874,7 @@ private enum SessionMinterFixtureError: Error {
     case unavailable
 }
 
-private final class StatusUpdaterFixture: BrewMDMDaemonStatusUpdating, @unchecked Sendable {
+final class StatusUpdaterFixture: BrewMDMDaemonStatusUpdating, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [BrewMDMDaemonStatusSnapshot] = []
 

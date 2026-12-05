@@ -1184,7 +1184,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   }
 }
 
-public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCProtocol,
+public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonNoticesXPCProtocol,
   @unchecked Sendable
 {
   private let provider: any BrewMDMDaemonStatusProviding
@@ -1194,6 +1194,9 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let permitsSelfInstall: Bool
   private let diagnosticsLogProvider: (any BrewMDMDaemonDiagnosticsLogProviding)?
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
+  // The listener sets these once, before activating the private connection.
+  var noticePeer: BrewMDMDaemonNoticePeer?
+  var noticeOwner: (any BrewMDMDaemonNoticeServing)?
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
@@ -1347,6 +1350,23 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
       let result = await catalogueSubmitter.submitCatalogueRequest(submission)
       replySink.send(Self.catalogueReply(requestIdentifier, result: result))
     }
+  }
+
+  package func refreshNotices(reply: @escaping (Data?) -> Void) {
+    guard noticePeer?.acceptsCurrentCall() == true, let noticeOwner else {
+      reply(nil)
+      return
+    }
+    noticeOwner.refresh(BrewMDMNoticeReply(reply))
+  }
+
+  package func reportNotice(_ handle: String, acknowledge: Bool, reply: @escaping (Data?) -> Void) {
+    guard noticePeer?.acceptsCurrentCall() == true, let noticeOwner,
+          handle.utf8.count == 36, let id = UUID(uuidString: handle) else {
+      reply(nil)
+      return
+    }
+    noticeOwner.report(id, acknowledge: acknowledge, reply: BrewMDMNoticeReply(reply))
   }
 
   private static func selfInstallReply(
