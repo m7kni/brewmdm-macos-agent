@@ -199,6 +199,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var snapshot: BrewMDMDaemonStatusSnapshot?
   @Published private(set) var isSnapshotStale = false
   @Published private(set) var isRefreshing = false
+  @Published private(set) var setupProgress: BrewMDMSetupProgress?
+  @Published private(set) var setupProgressReadID = 0
   @Published private(set) var cataloguePresentation: BrewMDMCataloguePresentation =
     .unavailable(reason: "The daemon did not provide a policy-derived catalogue.")
   @Published private(set) var catalogueActionMessage: BrewMDMCatalogueActionPresentation?
@@ -216,6 +218,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
   private let previousAgentVersion: () -> String?
   private let recordAgentVersion: (String) -> Void
   private var refreshGeneration = 0
+  private var setupProgressInFlight: Int?
   private var lastObservedSnapshot: BrewMDMDaemonStatusSnapshot?
   private var lastObservedRequests: [String: CatalogueRequestV1] = [:]
   private var enrollmentExpiryObservation:
@@ -479,6 +482,15 @@ final class BrewMDMStatusViewModel: ObservableObject {
       snapshot = refreshedSnapshot
       isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
+      if refreshedSnapshot.state.canReadSetupProgress {
+        // Ordinary status replies should schedule the next read, not cancel one
+        // that is still waiting on the daemon or its control plane.
+        if setupProgressInFlight == nil {
+          setupProgressReadID = generation
+        }
+      } else {
+        invalidateSetupProgressRead()
+      }
       recordTransitions(
         previous: previousSnapshot,
         current: refreshedSnapshot,
@@ -517,6 +529,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       }
     } catch {
       guard generation == refreshGeneration else { return }
+      invalidateSetupProgressRead()
       isSnapshotStale = snapshot != nil
       status = .unavailable
       if snapshot != nil { appendTransition("Daemon disconnected") }
@@ -526,6 +539,29 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
     guard generation == refreshGeneration else { return }
     isRefreshing = false
+  }
+
+  func refreshSetupProgress(for readID: Int) async {
+    guard canReadSetupProgress, readID == setupProgressReadID, setupProgressInFlight == nil,
+      !Task.isCancelled, let client = client as? any BrewMDMSetupProgressRequesting
+    else { return }
+    setupProgressInFlight = readID
+    let progress = try? await client.setupProgress()
+    guard setupProgressInFlight == readID else { return }
+    setupProgressInFlight = nil
+    guard !Task.isCancelled, canReadSetupProgress else { return }
+    setupProgress = progress
+  }
+
+  func clearSetupProgress() { setupProgress = nil }
+
+  private func invalidateSetupProgressRead() {
+    setupProgressInFlight = nil
+    clearSetupProgress()
+  }
+
+  var canReadSetupProgress: Bool {
+    !isSnapshotStale && snapshot?.state.canReadSetupProgress == true
   }
 
   private func recordTransitions(

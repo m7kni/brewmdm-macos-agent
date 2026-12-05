@@ -147,6 +147,13 @@ struct BrewMDMMainView: View {
         case .starting, .enrolled:
           normalOverview
         }
+        if viewModel.canReadSetupProgress {
+          BrewMDMSetupProgressView(progress: viewModel.setupProgress)
+            .task(id: viewModel.setupProgressReadID) { [readID = viewModel.setupProgressReadID] in
+              await viewModel.refreshSetupProgress(for: readID)
+            }
+            .onDisappear { viewModel.clearSetupProgress() }
+        }
       }
       .padding(24)
       .frame(maxWidth: .infinity, alignment: .leading)

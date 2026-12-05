@@ -97,6 +97,27 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.idempotencyKey == nil)
   }
 
+  @Test("setup progress asks only for the authenticated device's current read")
+  func setupProgressWireContract() async throws {
+    let body = Data(#"{"tasks":[]}"#.utf8)
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: [body]))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+
+    let response = try await transport.setupProgress(credential: credential)
+    #expect(response.statusCode == 200)
+    #expect(response.body == body)
+    let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(request.method == "GET")
+    #expect(request.path == "/agent/v1/setup-progress")
+    #expect(request.query == nil)
+    #expect(request.body.isEmpty)
+    #expect(request.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+    #expect(request.contentType == nil)
+    #expect(request.idempotencyKey == nil)
+  }
+
   @Test("endpoint log streaming uses the fixed authenticated GET and gzip POST routes")
   func endpointLogStreamingWireContract() async throws {
     let responseHeaders = ["Content-Type": "application/json", "Cache-Control": "no-store"]

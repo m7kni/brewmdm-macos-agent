@@ -707,6 +707,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     package func reportingOrigin() async throws -> URL {
+        try await verifiedReportingContext().origin
+    }
+
+    package func verifiedReportingContext() async throws -> (origin: URL, binding: BrewMDMEnrollmentBinding) {
         guard runState == .established else {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
         }
@@ -722,7 +726,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
-            return configuration.origin.url
+            return (configuration.origin.url, binding)
         } catch BrewMDMEnrollmentCustodyError.bindingConflict {
             throw DeviceSessionAcquisitionError.terminal
         } catch BrewMDMEnrollmentBindingError.absent {
