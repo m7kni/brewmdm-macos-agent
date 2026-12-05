@@ -4,13 +4,38 @@
 
 - Use an Apple Silicon Mac running macOS 27 or later. The package installs to
   the system volume and requires administrator privileges.
-- Install native Homebrew first. The installer checks for a real `/opt/homebrew`
-  directory and a regular `brew` file at `/opt/homebrew/bin/brew`, not symbolic
-  links. The agent package does not bootstrap Homebrew.
+- Install native Homebrew first. If it is missing, follow the [Homebrew prerequisite
+  steps](#install-homebrew-first). The agent package does not bootstrap Homebrew.
 - Use the signed BrewMDM package and enrolment configuration supplied by your
   organisation. The installer refuses to overwrite a different build variant.
   If installation is refused, ask the administrator to check which package
   belongs on this Mac.
+
+## Install Homebrew first
+
+On a fresh Mac, have an administrator approve a specific version of the [official signed
+Homebrew macOS package](https://docs.brew.sh/Installation) and record its SHA-256. Verify the
+package signature and the pinned digest before deploying it through your approved macOS package
+workflow, or before an administrator opens it in macOS Installer. Homebrew's package and any
+required Apple Command Line Tools are separate prerequisites. The BrewMDM package neither
+fetches Homebrew nor installs developer tools. If developer tools are absent, choose a Homebrew
+release that supports installation without them. Plan network access separately: package delivery
+needs access to its host, and Homebrew package deployment does not make later Homebrew use offline.
+
+Homebrew's `HOMEBREW_PKG_USER` setting requires an existing non-root account. A fresh Mac does
+not yet have the `brewmdm` service account: the BrewMDM install lifecycle creates and checks it
+only after the Homebrew preflight passes. Do not create a stand-in account or change prefix
+ownership by hand. For an administrator-led setup, let the approved Homebrew install create the
+native prefix under an eligible non-root user. The normal BrewMDM installer then checks and
+migrates ownership to `brewmdm`; managed Homebrew operations still go through containment and
+its policy checks.
+
+Before sending or retrying the BrewMDM package, confirm that `/opt/homebrew` is a real directory
+and `/opt/homebrew/bin/brew` is a regular file, neither a symbolic link. In MDM, acknowledgement
+means the Mac accepted the install command. It does not prove the prefix is ready, and app bundle
+inventory is not a prefix or ownership check. BrewMDM does not automatically order or retry the
+agent install after Homebrew. If the prefix is incomplete, linked or managed by another system,
+stop and have the administrator review it rather than overwriting it.
 
 ## Install, then check enrolment
 
