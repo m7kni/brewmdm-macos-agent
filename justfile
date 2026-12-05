@@ -16,6 +16,7 @@ setup:
     @command -v swiftlint >/dev/null || echo 'missing swiftlint: brew install swiftlint' >&2
     @command -v actionlint >/dev/null || echo 'missing actionlint: brew install actionlint' >&2
     @command -v rg >/dev/null || echo 'missing ripgrep: brew install ripgrep' >&2
+    @command -v jq >/dev/null || echo 'missing jq: brew install jq' >&2
 
 # format the justfile in place; this repo configures no Swift formatter
 [group('check')]
@@ -49,7 +50,7 @@ lint:
     swiftlint_status=$?
     set -e
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
-    violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$report")
+    violations=$({{ require('jq') }} -es 'select(length == 1 and (.[0] | type) == "array") | .[0] | length' "$report")
     test "$violations" -le {{ swiftlint_baseline }}
     printf 'SwiftLint violations: %s (baseline: %s)\n' "$violations" '{{ swiftlint_baseline }}'
 
@@ -59,10 +60,10 @@ lint:
 lint-workflows:
     {{ require('actionlint') }} .github/workflows/*.yml
 
-# sweep the lines this branch adds for identifiers that must not be published
+# sweep the lines this branch adds; first install the runtime with `uv python install 3.15.2`
 [group('check')]
 privacy:
-    python3 .github/privacy/sweep
+    {{ require('uv') }} run --no-project --managed-python --no-python-downloads --python 3.15.2 python -I .github/privacy/sweep
 
 # run the platform-portable policy checkers and their mutation suites
 [group('check')]
