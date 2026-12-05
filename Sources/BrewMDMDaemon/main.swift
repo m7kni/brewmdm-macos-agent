@@ -15,6 +15,36 @@ import Dispatch
 import Foundation
 import os
 
+/// One on-demand read for the Companion. Do not queue overlapping window reads
+/// or publish a result from a previous local enrollment binding.
+private actor BrewMDMDaemonSetupProgressReader {
+  private let custodian: BrewMDMEnrollmentCustodian
+  private var reading = false
+
+  init(custodian: BrewMDMEnrollmentCustodian) {
+    self.custodian = custodian
+  }
+
+  func read() async -> BrewMDMSetupProgress? {
+    guard !reading else { return nil }
+    reading = true
+    defer { reading = false }
+
+    do {
+      let context = try await custodian.verifiedReportingContext()
+      let transport = try URLSessionAgentHTTPTransport(baseOrigin: context.origin)
+      let credential = try await custodian.acquireSession()
+      let result = try await transport.setupProgress(credential: credential)
+      guard result.statusCode == 200,
+        try await custodian.verifiedReportingContext().binding == context.binding
+      else { return nil }
+      return try BrewMDMSetupProgress.decodeServerResponse(result.body)
+    } catch {
+      return nil
+    }
+  }
+}
+
 private struct SystemHomebrewInventoryClock: HomebrewInventoryClock {
   func now() async -> Date { Date() }
 }
@@ -271,7 +301,7 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
   performer: policyRefreshPerformer
 )
 let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
-let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
+private let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,

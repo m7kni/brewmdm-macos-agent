@@ -73,6 +73,44 @@ struct BrewMDMSetupProgressTests {
     #expect(model.setupProgress == nil)
   }
 
+  @Test(
+    "An in-flight setup read survives a status poll but not a disconnect",
+    .timeLimit(.minutes(1)), arguments: [false, true]
+  )
+  @MainActor
+  func slowSetupRead(disconnects: Bool) async throws {
+    let progress = try BrewMDMSetupProgress.decodeServerResponse(Data(Self.progress.utf8))
+    let started = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let client = SlowSetupStatusFixture(
+      progress: progress, started: started.continuation, release: release.stream
+    )
+    let model = BrewMDMStatusViewModel(client: client, installedAgentVersion: { nil })
+    await model.refresh()
+    let readID = model.setupProgressReadID
+    let read = Task { await model.refreshSetupProgress(for: readID) }
+    var starts = started.stream.makeAsyncIterator()
+    _ = await starts.next()
+
+    if disconnects {
+      await client.disconnect()
+      await model.refresh()
+      await client.reconnect()
+    }
+    await model.refresh()
+    #expect(model.status == .enrolled)
+    if !disconnects {
+      // A different ID would also cancel the actual SwiftUI task on Overview.
+      #expect(model.setupProgressReadID == readID)
+    }
+
+    release.continuation.finish()
+    await read.value
+    #expect(model.setupProgress == (disconnects ? nil : progress))
+    await model.refresh()
+    #expect(model.setupProgressReadID != readID)
+  }
+
   private static let progress = """
     {
       "enrolmentId": "10000000-0000-4000-8000-000000000001",
@@ -119,4 +157,33 @@ private actor SetupStatusFixture: BrewMDMDaemonStatusRequesting, BrewMDMSetupPro
   func setConnected(_ value: Bool) { connected = value }
 
   func setProgress(_ value: BrewMDMSetupProgress?) { progress = value }
+}
+
+private actor SlowSetupStatusFixture: BrewMDMDaemonStatusRequesting, BrewMDMSetupProgressRequesting {
+  let progress: BrewMDMSetupProgress
+  let started: AsyncStream<Void>.Continuation
+  let release: AsyncStream<Void>
+  private var connected = true
+
+  init(progress: BrewMDMSetupProgress, started: AsyncStream<Void>.Continuation, release: AsyncStream<Void>) {
+    self.progress = progress
+    self.started = started
+    self.release = release
+  }
+
+  func status() async throws -> BrewMDMDaemonStatusSnapshot {
+    guard connected else { throw BrewMDMDaemonStatusClientError.connectionUnavailable }
+    return .init(state: .enrolled)
+  }
+
+  func setupProgress() async throws -> BrewMDMSetupProgress? {
+    var gate = release.makeAsyncIterator()
+    started.yield(())
+    _ = await gate.next()
+    return progress
+  }
+
+  func disconnect() { connected = false }
+
+  func reconnect() { connected = true }
 }

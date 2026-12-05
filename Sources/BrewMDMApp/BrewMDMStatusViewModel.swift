@@ -218,6 +218,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
   private let previousAgentVersion: () -> String?
   private let recordAgentVersion: (String) -> Void
   private var refreshGeneration = 0
+  private var setupProgressInFlight: Int?
   private var lastObservedSnapshot: BrewMDMDaemonStatusSnapshot?
   private var lastObservedRequests: [String: CatalogueRequestV1] = [:]
   private var enrollmentExpiryObservation:
@@ -482,9 +483,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
       isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
       if refreshedSnapshot.state.canReadSetupProgress {
-        setupProgressReadID = generation
+        // Ordinary status replies should schedule the next read, not cancel one
+        // that is still waiting on the daemon or its control plane.
+        if setupProgressInFlight == nil {
+          setupProgressReadID = generation
+        }
       } else {
-        setupProgress = nil
+        invalidateSetupProgressRead()
       }
       recordTransitions(
         previous: previousSnapshot,
@@ -524,7 +529,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       }
     } catch {
       guard generation == refreshGeneration else { return }
-      setupProgress = nil
+      invalidateSetupProgressRead()
       isSnapshotStale = snapshot != nil
       status = .unavailable
       if snapshot != nil { appendTransition("Daemon disconnected") }
@@ -537,15 +542,23 @@ final class BrewMDMStatusViewModel: ObservableObject {
   }
 
   func refreshSetupProgress(for readID: Int) async {
-    guard canReadSetupProgress, readID == setupProgressReadID,
-      let client = client as? any BrewMDMSetupProgressRequesting
+    guard canReadSetupProgress, readID == setupProgressReadID, setupProgressInFlight == nil,
+      !Task.isCancelled, let client = client as? any BrewMDMSetupProgressRequesting
     else { return }
+    setupProgressInFlight = readID
     let progress = try? await client.setupProgress()
-    guard !Task.isCancelled, canReadSetupProgress, readID == setupProgressReadID else { return }
+    guard setupProgressInFlight == readID else { return }
+    setupProgressInFlight = nil
+    guard !Task.isCancelled, canReadSetupProgress else { return }
     setupProgress = progress
   }
 
   func clearSetupProgress() { setupProgress = nil }
+
+  private func invalidateSetupProgressRead() {
+    setupProgressInFlight = nil
+    clearSetupProgress()
+  }
 
   var canReadSetupProgress: Bool {
     !isSnapshotStale && snapshot?.state.canReadSetupProgress == true
