@@ -272,6 +272,10 @@ package enum HomebrewMirrorBrewEnvironment {
     /// within the size limit is refused; an absent file (or a dangling link)
     /// is not.
     package static func refusal(filePath path: String, agent: AgentEnvironment) -> Reason? {
+        inspect(filePath: path) { refusal(contents: $0, agent: agent) }
+    }
+
+    static func inspect(filePath path: String, contents: (Data) -> Reason?) -> Reason? {
         var status = stat()
         if stat(path, &status) != 0 {
             return errno == ENOENT || errno == ENOTDIR ? nil : .unreadable
@@ -283,17 +287,17 @@ package enum HomebrewMirrorBrewEnvironment {
         var opened = stat()
         guard fstat(descriptor, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFREG else { return .unreadable }
         guard opened.st_size <= off_t(maximumFileBytes) else { return .oversized }
-        var contents = Data()
+        var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
             let count = read(descriptor, &buffer, buffer.count)
             if count < 0 { return .unreadable }
             if count == 0 { break }
-            contents.append(contentsOf: buffer[0..<count])
+            data.append(contentsOf: buffer[0..<count])
             // The file grew after fstat: still bounded.
-            if contents.count > maximumFileBytes { return .oversized }
+            if data.count > maximumFileBytes { return .oversized }
         }
-        return refusal(contents: contents, agent: agent)
+        return contents(data)
     }
 
     /// Nil when no line bin/brew would export names Homebrew configuration
@@ -359,6 +363,34 @@ package struct HomebrewMirrorBrewEnvironmentCheck: Sendable {
     ) {
         self.locations = locations
         self.reporter = reporter
+    }
+
+    /// Only add a default when none of the files Homebrew will load can
+    /// supply an explicit proxy setting. Uncertainty suppresses the default;
+    /// unlike the mirror check it does not refuse the launch.
+    func allowsProxyDefault(childEnvironment: [String: String], proxyNames: Set<String>) -> Bool {
+        guard HomebrewMirrorBrewEnvironment.prefixSwitch(locations: locations) == nil,
+              let files = HomebrewMirrorBrewEnvironment.files(childEnvironment: childEnvironment, locations: locations)
+        else { return false }
+        let fallsBackToHomebrewXDG = childEnvironment["XDG_CONFIG_HOME", default: ""].isEmpty
+        return files.allSatisfy { file, path in
+            HomebrewMirrorBrewEnvironment.inspect(filePath: path) { contents in
+                guard !contents.contains(0) else { return .unpermittedLine }
+                for rawLine in contents.split(separator: 0x0A) {
+                    let line = rawLine.drop { $0 == 0x20 || $0 == 0x09 }
+                    guard let equals = line.firstIndex(of: 0x3D) else { continue }
+                    guard let name = String(bytes: line[..<equals], encoding: .utf8) else { continue }
+                    if proxyNames.contains(name.lowercased()) { return .unpermittedLine }
+                    // bin/brew reads both global files before selecting the
+                    // user file. Do not guess where an override will send it.
+                    if fallsBackToHomebrewXDG, (file == .system || file == .prefix),
+                       name == "HOMEBREW_XDG_CONFIG_HOME" {
+                        return .unpermittedLine
+                    }
+                }
+                return nil
+            } == nil
+        }
     }
 
     package func refusal(

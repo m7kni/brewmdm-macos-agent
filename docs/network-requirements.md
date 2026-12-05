@@ -158,8 +158,8 @@ operation starts, following symbolic links as Homebrew does:
 All of this is checked just before the child starts, so an account that can rewrite a file, or create
 the `/usr/local/bin/brew` link, in the gap can still win. The files under `/etc` and `/opt/homebrew`
 need an administrator, who can replace Homebrew itself. `/usr/local/bin` is root's on a clean Mac, but
-an Intel Homebrew installation gives it to the account that installed it. Without a mirror assignment
-none of this is checked.
+an Intel Homebrew installation gives it to the account that installed it. Without a mirror assignment,
+the agent does not enforce these mirror checks.
 
 Proxy variables cannot widen the boundary: the curl configuration's `proxy` and `noproxy` options
 take precedence over `https_proxy`, `all_proxy` and `no_proxy`.
@@ -177,14 +177,25 @@ refused with the reason `mirror-admission-unavailable` before any brew run.
 
 ## Homebrew behind a proxy
 
-Homebrew does not use the daemon's Foundation sessions. BrewMDM starts Homebrew with a bounded
-environment. It does not copy macOS proxy or PAC settings into that environment or inherit proxy
-variables from the service or a signed-in user's shell. Managed Homebrew settings do not accept
-proxy URLs or PAC settings.
+Homebrew does not use the daemon's Foundation sessions and does not inherit proxy variables from
+the service or a signed-in user's shell. For public inventory, metadata, dependency prediction,
+read-only commands and package operations, the agent can set defaults from the global macOS Web
+Proxy (HTTP) and Secure Web Proxy (HTTPS) settings. Each enabled setting applies to its own
+**destination** scheme. Both settings describe HTTP forward proxies; HTTPS requests tunnel
+through the proxy with `CONNECT`.
 
-For Homebrew traffic that uses `curl` or Git, configure the proxy separately from the agent API.
-The options below describe how Homebrew can receive proxy variables, not a guarantee that every
-download tool uses them. Homebrew 7.0.17 keeps these names when it filters its environment.
+The default applies only when neither the child's environment nor any applicable `brew.env` file
+sets a proxy variable, even an empty one. If the agent cannot safely check the files or determine
+which files Homebrew will load, it leaves the environment unchanged. This default is not applied
+to tap runs or customer mirrors. It does not use proxy credentials or translate PAC, auto-discovery,
+SOCKS, proxy exceptions or the setting to bypass simple hostnames. If those routing rules are active
+or the static host or port is invalid, no default is added. This is not an egress restriction:
+block direct egress at the network boundary if required.
+
+If the default does not fit your network, use one of the explicit options below. Managed Homebrew
+settings do not accept proxy URLs or PAC settings. These options cover Homebrew traffic that uses
+`curl` or Git, not every download tool. Homebrew 7.0.17 keeps these names when it filters its
+environment.
 
 | Name | Meaning to Homebrew |
 |---|---|

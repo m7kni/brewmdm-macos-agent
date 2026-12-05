@@ -1019,6 +1019,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     /// The brew.env files and the prefix bin/brew would load them from, which
     /// a mirror boundary checks before every brew run.
     private let brewEnvironment: HomebrewMirrorBrewEnvironmentCheck
+    private let readSystemProxies: @Sendable () -> [String: Any]
 
     public init() {
         executor = POSIXHomebrewProcessExecutor()
@@ -1030,6 +1031,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         // assignment is retained.
         networkBoundary = StoredHomebrewNetworkBoundary(store: DarwinHomebrewMirrorAssignmentStore())
         mirrorBoundaryRoot = nil
+        readSystemProxies = HomebrewSystemProxy.readSettings
         brewEnvironment = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
         )
@@ -1046,6 +1048,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         },
         networkBoundary: any HomebrewNetworkBoundaryResolving = NoHomebrewMirrorNetworkBoundary(),
         mirrorBoundaryRoot: String? = nil,
+        readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] },
         brewEnvironment: HomebrewMirrorBrewEnvironmentCheck = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
         )
@@ -1056,13 +1059,15 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         self.makePackageExecutionHome = makePackageExecutionHome
         self.networkBoundary = networkBoundary
         self.mirrorBoundaryRoot = mirrorBoundaryRoot
+        self.readSystemProxies = readSystemProxies
         self.brewEnvironment = brewEnvironment
     }
 
-    /// The boundary for one brew child and the overlay that establishes it.
-    /// The overlay is merged last, over the managed configuration, any secret
-    /// binding and the protected baseline, so none of them can replace a
-    /// boundary value. Merging last cannot stop a Homebrew name the overlay
+    /// The boundary and environment overlay for one brew child. A public
+    /// launch can get a proxy default only in the absence of explicit proxy
+    /// configuration. A mirror overlay is merged last, over the managed
+    /// configuration, any secret binding and the protected baseline, so none
+    /// of them can replace a boundary value. Merging last cannot stop a Homebrew name the overlay
     /// does not set from moving Homebrew off the mirror, so under a mirror the
     /// child's environment before the overlay (`childEnvironment`) must also
     /// carry only permitted Homebrew names, and an install or upgrade no
@@ -1077,7 +1082,15 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         let boundary = networkBoundary.resolve()
         switch boundary {
         case .publicDefault:
-            return (boundary, [:])
+            let names = HomebrewSystemProxy.names
+            guard !childEnvironment.keys.contains(where: { names.contains($0.lowercased()) }) else {
+                return (boundary, [:])
+            }
+            let proxy = HomebrewSystemProxy.environment(settings: readSystemProxies())
+            guard !proxy.isEmpty, brewEnvironment.allowsProxyDefault(
+                childEnvironment: childEnvironment, proxyNames: names
+            ) else { return (boundary, [:]) }
+            return (boundary, proxy)
         case .unavailable:
             throw MacOSHomebrewProcessError.launchFailed
         case .mirror(let mirror):

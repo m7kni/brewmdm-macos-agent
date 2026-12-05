@@ -68,6 +68,167 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
+    @Test("public Homebrew uses enabled static system proxies, but not alongside explicit proxy settings")
+    func publicDefaultUsesSystemProxyOnlyAsFallback() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let spawner = EnvironmentRecordingSpawner()
+        let runner = root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore(),
+            readSystemProxies: Self.staticProxySettings
+        )
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let packages = MacOSHomebrewFixedOperationExecutor(runner: runner)
+
+        _ = try await runner.run(.inventory)
+        let defaulted = try #require(spawner.environments.last)
+        #expect(defaulted["http_proxy"] == "http://proxy.example:3128")
+        #expect(defaulted["https_proxy"] == "http://[2001:db8::1]:8080")
+        #expect(defaulted["all_proxy"] == nil)
+
+        let unconfigured = await packages.executeCapturing(operation: .install, target: target)
+        #expect(unconfigured.succeeded)
+        #expect(spawner.environments.last?["https_proxy"] == "http://[2001:db8::1]:8080")
+
+        let secret = try MirrorSecretFixture.context(binding: "https_proxy")
+        let captured = await packages.executeCapturing(operation: .install, target: target, secretContext: secret)
+        #expect(captured.succeeded)
+        let managed = try #require(spawner.environments.last)
+        #expect(managed["https_proxy"] == MirrorSecretFixture.value)
+        #expect(managed["http_proxy"] == nil)
+
+        // An empty assignment is explicit as well. Homebrew loads this after spawn.
+        try root.write("  no_proxy=\n", to: root.locations.systemFile)
+        _ = try await runner.run(.inventory)
+        let fileManaged = try #require(spawner.environments.last)
+        #expect(fileManaged["http_proxy"] == nil)
+        #expect(fileManaged["https_proxy"] == nil)
+    }
+
+    @Test("the install child receives static proxy defaults without going on the network")
+    func installChildReceivesStaticProxyEnvironment() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let brew = root.path + "-brewenv/brew"
+        // No downloads, host proxy reads or environment dumps. The fixture
+        // exits unsuccessfully if the install process did not get the proxy.
+        try root.write("""
+            #!/bin/sh
+            test "$1" = install &&
+              test "$http_proxy" = 'http://proxy.example:3128' &&
+              test "$https_proxy" = 'http://[2001:db8::1]:8080' &&
+              test -z "${all_proxy+x}"
+            """ + "\n", to: brew)
+        try #require(chmod(brew, 0o700) == 0)
+        let runner = root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(executablePath: brew)),
+            store: MirrorBoundaryMemoryStore(), readSystemProxies: Self.staticProxySettings
+        )
+        let result = await MacOSHomebrewFixedOperationExecutor(runner: runner).executeCapturing(
+            operation: .install, target: HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        )
+        #expect(result.succeeded)
+    }
+
+    @Test("a read-only launch adds defaults only when the user proxy file can be ruled out")
+    func readOnlyProxyDefaultRespectsUserFile() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let spawner = EnvironmentRecordingSpawner()
+        let executor = MacOSHomebrewReadOnlyCommandExecutor(
+            runner: root.runner(
+                executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore(),
+                readSystemProxies: Self.staticProxySettings
+            ),
+            homeDirectory: root.home
+        )
+        let command = try HomebrewReadOnlyCommand(offer: unverifiedCommandOffer(subcommand: "config", target: nil))
+        let unconfigured = await executor.executeCapturing(command)
+        #expect(unconfigured.exitStatus == 0)
+        #expect(spawner.environments.last?["https_proxy"] == "http://[2001:db8::1]:8080")
+
+        try root.write("no_proxy=direct.example\n", to: root.userFile)
+        let explicit = await executor.executeCapturing(command)
+        #expect(explicit.exitStatus == 0)
+        #expect(spawner.environments.last?["http_proxy"] == nil)
+        #expect(spawner.environments.last?["https_proxy"] == nil)
+
+        try root.write("# no proxy here\n", to: root.userFile)
+        let redirectedHome = root.home + "/config"
+        try root.write("no_proxy=direct.example\n", to: redirectedHome + "/homebrew/brew.env")
+        try root.write("HOMEBREW_XDG_CONFIG_HOME=\(redirectedHome)\n", to: root.locations.prefixFile)
+        let redirected = await executor.executeCapturing(command)
+        #expect(redirected.exitStatus == 0)
+        #expect(spawner.environments.last?["http_proxy"] == nil)
+        #expect(spawner.environments.last?["https_proxy"] == nil)
+    }
+
+    @Test("no system proxy changes the mirror environment")
+    func mirrorNeverUsesSystemProxy() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        let raw = try MirrorBoundaryFixture.assignment()
+        let runner = root.runner(
+            executor: executor, store: MirrorBoundaryMemoryStore(assignment: raw),
+            readSystemProxies: Self.staticProxySettings
+        )
+        _ = try await runner.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["HOMEBREW_CURLRC"] != nil)
+        #expect(environment["http_proxy"] == nil)
+        #expect(environment["https_proxy"] == nil)
+    }
+
+    @Test("unsupported or unsafe system proxy settings are not given to Homebrew", arguments: [
+        "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable", "SOCKSEnable", "ExcludeSimpleHostnames",
+        "ExceptionsList", "HTTPProxy", "HTTPPort",
+    ])
+    func unsupportedSystemProxySettings(_ key: String) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        let runner = root.runner(executor: executor, store: MirrorBoundaryMemoryStore(), readSystemProxies: {
+            var settings = Self.staticProxySettings()
+            switch key {
+            case "ExceptionsList": settings[key] = ["*.example"]
+            case "HTTPProxy": settings[key] = "http://synthetic@proxy.example"
+            case "HTTPPort": settings[key] = 65_536
+            default: settings[key] = 1
+            }
+            return settings
+        })
+        _ = try await runner.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["http_proxy"] == nil)
+        #expect(environment["https_proxy"] == nil)
+        #expect(environment["no_proxy"] == nil)
+    }
+
+    @Test("an enabled static proxy does not apply to the other destination scheme", arguments: [true, false])
+    func staticProxyAppliesOnlyToItsScheme(httpEnabled: Bool) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        let runner = root.runner(executor: executor, store: MirrorBoundaryMemoryStore(), readSystemProxies: {
+            var settings = Self.staticProxySettings()
+            settings[httpEnabled ? "HTTPSEnable" : "HTTPEnable"] = 0
+            return settings
+        })
+        _ = try await runner.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["http_proxy"] == (httpEnabled ? "http://proxy.example:3128" : nil))
+        #expect(environment["https_proxy"] == (httpEnabled ? nil : "http://[2001:db8::1]:8080"))
+        #expect(environment["all_proxy"] == nil)
+    }
+
+    private static func staticProxySettings() -> [String: Any] {
+        [
+            "HTTPEnable": 1, "HTTPProxy": "proxy.example", "HTTPPort": 3128,
+            "HTTPSEnable": 1, "HTTPSProxy": "2001:db8::1", "HTTPSPort": 8080,
+        ]
+    }
+
     @Test("an unusable boundary spawns no brew child")
     func unavailableBoundarySpawnsNothing() async throws {
         let root = try BoundaryRoot()
@@ -77,7 +238,7 @@ struct HomebrewMirrorBoundaryRunnerTests {
             MirrorBoundaryMemoryStore(assignment: Data("retained-assignment".utf8)),
         ] {
             let executor = BoundaryRecordingExecutor()
-            let runner = root.runner(executor: executor, store: store)
+            let runner = root.runner(executor: executor, store: store, readSystemProxies: Self.staticProxySettings)
             await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.run(.inventory) }
             await #expect(throws: (any Error).self) {
                 try await MacOSHomebrewDependencyPlanPredictor(runner: runner).predict(
@@ -379,7 +540,8 @@ private struct BoundaryRoot {
     func runner(
         executor: any HomebrewProcessExecuting,
         store: any HomebrewMirrorAssignmentPersisting,
-        refusals: RecordingBrewEnvironmentRefusals = RecordingBrewEnvironmentRefusals()
+        refusals: RecordingBrewEnvironmentRefusals = RecordingBrewEnvironmentRefusals(),
+        readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] }
     ) -> MacOSHomebrewProcessRunner {
         // The host's own Homebrew and brew.env files are not part of these tests.
         MacOSHomebrewProcessRunner(
@@ -387,6 +549,7 @@ private struct BoundaryRoot {
             makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) },
             networkBoundary: StoredHomebrewNetworkBoundary(store: store),
             mirrorBoundaryRoot: path,
+            readSystemProxies: readSystemProxies,
             brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(locations: locations, reporter: refusals)
         )
     }
