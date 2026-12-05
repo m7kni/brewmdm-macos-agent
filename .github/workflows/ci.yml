@@ -237,7 +237,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tar -cf - . | docker run --rm -i "$SWIFT_IMAGE" bash -c '
+          # Plain Docker pulls do not use the fleet's BuildKit cache. Reuse either local digest
+          # before trying the mirror, then fall back to the official source at the same digest.
+          swift_image="$SWIFT_IMAGE"
+          origin_image="docker.io/library/${SWIFT_IMAGE##*/}"
+          if ! docker image inspect "$swift_image" >/dev/null 2>&1; then
+            if docker image inspect "$origin_image" >/dev/null 2>&1; then
+              swift_image="$origin_image"
+            elif ! docker pull "$swift_image"; then
+              echo '::warning::Swift image pull from ECR Public failed; trying Docker Hub at the same digest.'
+              docker pull "$origin_image"
+              swift_image="$origin_image"
+            fi
+          fi
+          tar -cf - . | docker run --pull=never --rm -i "$swift_image" bash -c '
             set -euo pipefail
             mkdir -p /src && tar -xf - -C /src && cd /src
             swift --version
