@@ -48,9 +48,9 @@ which may need a different origin when the agent API is served on a separate dev
 ```
 
 - The value is one bare canonical HTTPS origin, in the protocol's canonical-origin grammar. `null`, any other
-  value, a duplicate or an unknown key refuses the whole configuration. It is accepted in both the
-  interactive and the preauthorised form, because a refused preauthorised enrolment falls back to an
-  interactive claim.
+  value, a duplicate or an unknown key refuses the whole configuration. It is accepted in all
+  forms. For a legacy single-use enrolment, only authenticated terminal cleanup can enable an
+  interactive claim. A reusable enrolment never switches to interactive on a server refusal.
 - With the key, a claim's verification URI must be exactly
   `<approvalOrigin>/activate-device?code=<locator>`, compared byte for byte. The API origin is then refused, unless it is the same origin.
 - Without the key, the verification URI is checked against the API origin as before.
@@ -60,6 +60,35 @@ which may need a different origin when the agent API is served on a separate dev
   for every session. So an older agent on a Mac with the key has no session, no policy and no update, and
   cannot roll itself forward: someone with root has to edit the file there. Update the agent first, never
   authorise a rollback past this version while the key is present, and remove the key before going back.
+
+## Reusable managed enrolment
+
+Use the paired control plane and Mac agent before enabling this mode on a Mac with no existing
+binding or unresolved single-use enrolment. Add `"enrollmentMode":"reusable"` to the existing
+root-owned configuration. Do not supply `instanceId` or `authorizationId`. Set `proposedPlacement`
+to the placement on the minted token, including `null` if unset. The server chooses the group and
+placement. The Mac checks the receipt against the configured placement; this does not move the
+endpoint or override a server decision.
+
+The management system stages one local copy of the bearer at
+`/private/var/db/brewmdm/reusable-enrollment-token.v1`. The service home must be owned by the
+`brewmdm` account and group with mode `0700`. The file has the same owner and group and mode `0600`.
+Supply exactly the canonical unpadded base64url token bytes, without a newline. Never put the token
+in the configuration, command arguments, diagnostics or an environment variable. The installer
+neither fetches nor stages this input. Do not configure automatic replenishment on a Mac after a
+failed or ambiguous enrolment.
+
+Before network use the daemon validates, unlinks and syncs this local copy. It uses the same endpoint
+key and claim for bounded retries. Completion replay uses the same proof and idempotency key and
+never starts another claim. A refusal, missing token, exhausted retry budget or lost local binding
+publication does not start interactive enrolment or retry the token on restart. A completion could
+have committed on the server even if the Mac lost the response or stopped before saving the binding.
+Check server state before re-staging or explicitly switching an unenrolled Mac to interactive. An
+interactive claim still requires a person's approval. If the server returns the receipt without the
+original session, the Mac can keep the binding and ask for a new session. That does not establish
+policy trust: the server still decides whether the new session can fetch the policy bootstrap.
+Never edit a legacy configuration to bypass unresolved recovery. Remove the reusable selector and
+any staged input before rolling back to an agent that does not understand it.
 
 ## Interactive retry, cancellation and concurrency
 

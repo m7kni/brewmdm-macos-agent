@@ -482,6 +482,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let keyProvider: any DeviceIdentityKeyProvider
     private let enrollmentStarter: any BrewMDMEnrollmentStarting
     private let preauthorisationConsumer: any BrewMDMPreauthorisationConsuming
+    private let reusableTokenConsumer: any BrewMDMReusableTokenTaking
     private let transitionJournal: DarwinBrewMDMPreauthorisedTransitionJournal?
     private let bindingStore: any BrewMDMEnrollmentBindingStoring
     private let sessionMinter: any BrewMDMDeviceSessionMinting
@@ -519,6 +520,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         enrollmentStarter: any BrewMDMEnrollmentStarting,
         preauthorisationConsumer: any BrewMDMPreauthorisationConsuming =
             BrewMDMAbsentPreauthorisationConsumer(),
+        reusableTokenConsumer: any BrewMDMReusableTokenTaking =
+            BrewMDMAbsentPreauthorisationConsumer(),
         transitionJournal: DarwinBrewMDMPreauthorisedTransitionJournal? = nil,
         bindingStore: any BrewMDMEnrollmentBindingStoring,
         sessionMinter: any BrewMDMDeviceSessionMinting,
@@ -539,6 +542,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.keyProvider = keyProvider
         self.enrollmentStarter = enrollmentStarter
         self.preauthorisationConsumer = preauthorisationConsumer
+        self.reusableTokenConsumer = reusableTokenConsumer
         self.transitionJournal = transitionJournal
         self.bindingStore = bindingStore
         self.sessionMinter = sessionMinter
@@ -590,6 +594,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 if let preAuthorization {
                     try preauthorisationConsumer.remove(preAuthorization)
                 }
+                if configuration.usesReusableToken {
+                    _ = try reusableTokenConsumer.take()
+                }
                 if durableTransition?.phase == .enrolled {
                     try transitionJournal?.removeAfterTerminal()
                 }
@@ -608,7 +615,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 return
             } catch BrewMDMEnrollmentBindingError.absent {
                 // The daemon owns a new memory-only interactive claim below.
-                if durableTransition == nil,
+                if !configuration.usesReusableToken,
+                   durableTransition == nil,
                    preAuthorization == nil,
                    configuration.instanceId != nil,
                    configuration.authorizationId != nil
@@ -623,17 +631,30 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 }
             }
 
-            let approvalProvenance = try await enroll(
-                configuration: configuration,
-                signingKey: signingKey,
-                fingerprint: fingerprint,
-                preAuthorization: durableTransition == nil
-                    || durableTransition?.phase == .bindingMayHaveDispatched
-                    ? preAuthorization
-                    : nil,
-                retainedPreAuthorization: preAuthorization,
-                startInteractive: resumeWithInteractiveFallback
-            )
+            let approvalProvenance: EnrollmentApprovalProvenance
+            if configuration.usesReusableToken {
+                // Selecting managed input cannot abandon local legacy recovery.
+                guard preAuthorization == nil, durableTransition == nil else {
+                    throw BrewMDMEnrollmentCustodyError.bindingConflict
+                }
+                let result = try await enrollReusable(configuration: configuration, signingKey: signingKey)
+                approvalProvenance = try await acceptEnrollment(
+                    result, configuration: configuration, signingKey: signingKey,
+                    fingerprint: fingerprint
+                )
+            } else {
+                approvalProvenance = try await enroll(
+                    configuration: configuration,
+                    signingKey: signingKey,
+                    fingerprint: fingerprint,
+                    preAuthorization: durableTransition == nil
+                        || durableTransition?.phase == .bindingMayHaveDispatched
+                        ? preAuthorization
+                        : nil,
+                    retainedPreAuthorization: preAuthorization,
+                    startInteractive: resumeWithInteractiveFallback
+                )
+            }
             runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                 state: .enrolled,
@@ -838,7 +859,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             waiter.resume(with: result)
         }
     }
+}
 
+extension BrewMDMEnrollmentCustodian {
     // The loop keeps one pending capability alive across every bounded retry.
     // swiftlint:disable:next function_body_length
     private func enroll(
@@ -969,41 +992,105 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     break
                 }
 
-                guard result.platformPrefix
-                    == (try EnrollmentPlatformPrefixBinding.currentMacOSAuthority())
-                else {
-                    throw BrewMDMEnrollmentCustodyError.bindingConflict
-                }
-                let binding = try BrewMDMEnrollmentBinding(
-                    origin: configuration.origin.url.absoluteString,
-                    instanceID: result.receipt.instanceId,
-                    deviceID: result.receipt.deviceId,
-                    keyID: result.receipt.keyId,
-                    keyFingerprint: fingerprint,
-                    deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
-                    expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
-                    platform: result.platformPrefix.platform,
-                    homebrewPrefix: result.platformPrefix.homebrewPrefix,
-                    approvalProvenance: result.approvalProvenance
+                return try await acceptEnrollment(
+                    result, configuration: configuration, signingKey: signingKey,
+                    fingerprint: fingerprint
                 )
-                try lifecycleBoundary("before-binding")
-                try await persistBinding(binding, signingKey: signingKey)
-                try lifecycleBoundary("after-binding")
-                if result.approvalProvenance == .organisationalAuthorisation {
-                    try transitionJournal?.removeAfterTerminal()
-                }
-                if let session = result.sessionCredential {
-                    activeSession = session
-                } else {
-                    statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
-                    activeSession = try await mintSession(
-                        binding: binding,
-                        signingKey: signingKey
-                    )
-                }
-                return result.approvalProvenance
             }
         }
+    }
+
+    private func enrollReusable(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> EnrollmentResult {
+        try Task.checkCancellation()
+        // A restart must not replay a bearer after an ambiguous completion.
+        // The deployment copy is removed and synced before any token dispatch.
+        let pending = try await beginReusable(configuration: configuration, signingKey: signingKey)
+        statusUpdater.update(BrewMDMDaemonStatusSnapshot(
+            state: .starting, enrollmentApprovalSource: .organisationalAuthorisation
+        ))
+        try await retryReusable(.preapproval) {
+            do {
+                try await pending.provePreapproval()
+            } catch EnrollmentTransportError.preapprovalOutcomeUnknown {
+                // Probe the same claim's completion challenge, never start another claim.
+            }
+        }
+        return try await retryReusable(.completion) {
+            try await pending.complete()
+        }
+    }
+
+    private func beginReusable(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        guard let token = try reusableTokenConsumer.take() else {
+            throw BrewMDMEnrollmentCustodyError.enrollmentFailed
+        }
+        return try await retryReusable(.preapproval) { [enrollmentStarter] in
+            try await enrollmentStarter.beginReusable(
+                configuration: configuration, signingKey: signingKey, token: token
+            )
+        }
+    }
+
+    private func retryReusable<Result: Sendable>(
+        _ phase: EnrollmentRetryState,
+        operation: @Sendable () async throws -> Result
+    ) async throws -> Result {
+        for attempt in 1...3 {
+            try Task.checkCancellation()
+            do {
+                return try await operation()
+            } catch EnrollmentTransportError.cancelled {
+                throw CancellationError()
+            } catch let error as EnrollmentTransportError where error == .retryable(phase) && attempt < 3 {
+                logger.record(.init(
+                    component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)
+                ))
+                try await errorRetryDelay(failureOrdinal: attempt)
+            }
+        }
+        throw BrewMDMEnrollmentCustodyError.enrollmentFailed
+    }
+
+    private func acceptEnrollment(
+        _ result: EnrollmentResult,
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey,
+        fingerprint: Data
+    ) async throws -> EnrollmentApprovalProvenance {
+        guard result.platformPrefix == (try EnrollmentPlatformPrefixBinding.currentMacOSAuthority()),
+              !configuration.usesReusableToken || result.approvalProvenance == .organisationalAuthorisation
+        else { throw BrewMDMEnrollmentCustodyError.bindingConflict }
+        let binding = try BrewMDMEnrollmentBinding(
+            origin: configuration.origin.url.absoluteString,
+            instanceID: result.receipt.instanceId,
+            deviceID: result.receipt.deviceId,
+            keyID: result.receipt.keyId,
+            keyFingerprint: fingerprint,
+            deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
+            expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
+            platform: result.platformPrefix.platform,
+            homebrewPrefix: result.platformPrefix.homebrewPrefix,
+            approvalProvenance: result.approvalProvenance
+        )
+        try lifecycleBoundary("before-binding")
+        try await persistBinding(binding, signingKey: signingKey)
+        try lifecycleBoundary("after-binding")
+        if !configuration.usesReusableToken, result.approvalProvenance == .organisationalAuthorisation {
+            try transitionJournal?.removeAfterTerminal()
+        }
+        if let session = result.sessionCredential {
+            activeSession = session
+        } else {
+            statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
+            activeSession = try await mintSession(binding: binding, signingKey: signingKey)
+        }
+        return result.approvalProvenance
     }
 
     private static func statusApprovalSource(

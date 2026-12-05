@@ -507,16 +507,22 @@ enum EnrollmentApplicationModels {
   static func decodeCompletion(
     _ data: Data,
     expected: ExpectedEnrollmentReceipt,
-    platformPrefix: EnrollmentPlatformPrefixBinding
+    platformPrefix: EnrollmentPlatformPrefixBinding,
+    replayIncompleteResponse: Bool = false
   ) throws -> EnrollmentResult {
+    let incomplete: EnrollmentTransportError = replayIncompleteResponse ? .retryable(.completion) : .terminal
     do {
-      let value = try object(data)
+      let value = try completionObject(data, unreadable: incomplete)
+      if value["credentialState"] == nil {
+        // Without the discriminator, either success shape could be incomplete.
+        try exactKeys(value, ["credentialState", "receipt", "session"], missing: incomplete)
+      }
       let state = try text(value, "credentialState", maximumBytes: 16)
       switch state {
       case "issued":
-        try exactKeys(value, ["credentialState", "receipt", "session"])
+        try exactKeys(value, ["credentialState", "receipt", "session"], missing: incomplete)
       case "not-reissued":
-        try exactKeys(value, ["credentialState", "receipt"])
+        try exactKeys(value, ["credentialState", "receipt"], missing: incomplete)
       default:
         throw EnrollmentTransportError.terminal
       }
@@ -526,7 +532,7 @@ enum EnrollmentApplicationModels {
         "instanceId", "claimId", "deviceId", "keyId", "sessionId", "deviceName",
         "placement", "deviceAuthorityVersion", "expectedPolicyKeyEpoch", "enrolledAt",
         "sessionIdleExpiresAt", "sessionAbsoluteExpiresAt",
-      ])
+      ], missing: incomplete)
       let instanceId = try uuid(receiptValue, "instanceId")
       let claimId = try uuid(receiptValue, "claimId")
       let deviceId = try uuid(receiptValue, "deviceId")
@@ -582,7 +588,8 @@ enum EnrollmentApplicationModels {
           session,
           enrolledAt: enrolledAt.milliseconds,
           idleExpiresAt: idleExpiresAt.milliseconds,
-          absoluteExpiresAt: absoluteExpiresAt.milliseconds
+          absoluteExpiresAt: absoluteExpiresAt.milliseconds,
+          missing: incomplete
         )
       } else {
         sessionCredential = nil
@@ -608,16 +615,35 @@ enum EnrollmentApplicationModels {
     }
   }
 
+  private static func completionObject(
+    _ data: Data, unreadable: EnrollmentTransportError
+  ) throws -> [String: Any] {
+    do {
+      return try object(data)
+    } catch {
+      // Only use the second parser to distinguish broken JSON from a readable
+      // but rejected response. Never use its output as a receipt.
+      if unreadable != .terminal,
+        data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes,
+        (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) == nil
+      {
+        throw unreadable
+      }
+      throw error
+    }
+  }
+
   private static func validateSession(
     _ value: [String: Any],
     enrolledAt: Int64,
     idleExpiresAt: Int64,
-    absoluteExpiresAt: Int64
+    absoluteExpiresAt: Int64,
+    missing: EnrollmentTransportError
   ) throws -> DeviceSessionCredential {
     try exactKeys(value, [
       "messageType", "protocolVersion", "authorizationScheme", "sessionToken", "issuedAt",
       "idleExpiresAt", "expiresAt",
-    ])
+    ], missing: missing)
     let encoded = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
     let validated = try DeviceAuthenticationProtocolV2.decodeAuthenticationTransport(encoded)
     guard validated["messageType"] as? String == "device-session",
@@ -650,8 +676,14 @@ enum EnrollmentApplicationModels {
     return value
   }
 
-  private static func exactKeys(_ value: [String: Any], _ keys: [String]) throws {
-    guard Set(value.keys) == Set(keys) else { throw EnrollmentTransportError.terminal }
+  private static func exactKeys(
+    _ value: [String: Any], _ keys: [String], missing: EnrollmentTransportError = .terminal
+  ) throws {
+    let present = Set(value.keys)
+    let expected = Set(keys)
+    if present != expected {
+      throw present.isSubset(of: expected) ? missing : EnrollmentTransportError.terminal
+    }
   }
 
   private static func nestedObject(_ value: [String: Any], _ key: String) throws -> [String: Any] {

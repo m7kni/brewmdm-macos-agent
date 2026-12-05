@@ -26,6 +26,26 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(configuration.authorizationId == nil)
     }
 
+    @Test("only an explicit reusable selector enables the separate managed input")
+    func selectsReusableWithoutLegacyCoordinate() throws {
+        let base =
+            #"{"origin":"https://config.example.test","proposedDeviceName":"Build Mac","proposedPlacement":null"#
+        #expect(try !readConfiguration(base + "}").usesReusableToken)
+        let selected = base + #", "enrollmentMode":"reusable""#
+        #expect(try readConfiguration(selected + "}").usesReusableToken)
+        for suffix in [
+            #", "instanceId":"11111111-1111-4111-8111-111111111111","authorizationId":"22222222-2222-4222-8222-222222222222"}"#,
+            #", "enrollmentMode":"reusable"}"#,
+        ] {
+            #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+                try readConfiguration(selected + suffix)
+            }
+        }
+        #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+            try readConfiguration(base + #", "enrollmentMode":"other"}"#)
+        }
+    }
+
     @Test("accepts only the closed pre-authorised coordinate key set")
     func readsPreauthorisedCoordinate() throws {
         let fixture = try ConfigurationFixture(

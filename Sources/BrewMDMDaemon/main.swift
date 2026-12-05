@@ -247,6 +247,7 @@ let custodian = BrewMDMEnrollmentCustodian(
     transitionRecorder: preauthorisedTransitionJournal
   ),
   preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(),
+  reusableTokenConsumer: DarwinBrewMDMPreauthorisationConsumer.reusableTokenConsumer(),
   transitionJournal: preauthorisedTransitionJournal,
   bindingStore: bindingStore,
   sessionMinter: ProductionBrewMDMDeviceSessionMinter(),

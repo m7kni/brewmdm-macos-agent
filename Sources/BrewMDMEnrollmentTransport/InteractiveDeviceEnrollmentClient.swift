@@ -145,6 +145,76 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     }
   }
 
+  // Reusable managed input uses the preauthorised wire envelope directly, but
+  // never constructs a legacy prepare/reconcile client or a transition recorder.
+  package func beginReusable(
+    token: Data,
+    proposedDeviceName: String,
+    expectedPlacement: String?
+  ) async throws -> PreauthorisedPendingEnrollmentCapability {
+    do {
+      try Task.checkCancellation()
+      try EnrollmentApplicationModels.validateHumanInput(
+        deviceName: proposedDeviceName, placement: expectedPlacement
+      )
+      guard token.count == DeviceAuthenticationV2Limits.credentialBytes else {
+        throw EnrollmentTransportError.invalidInput
+      }
+      let publicKey = try await signerPublicKey()
+      let body = try Self.encodeJSON([
+        "messageType": "preauthorized-claim-initiation",
+        "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,
+        "endpointUpdateVariant": BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue,
+        "proposedDeviceName": proposedDeviceName,
+        "publicKey": publicKey,
+        "preAuthorization": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(token),
+      ])
+      _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+      let response = try await transport.createClaim(body: body)
+      if [429, 503].contains(response.statusCode) {
+        throw EnrollmentTransportError.retryable(.preapproval)
+      }
+      guard [200, 201].contains(response.statusCode) else {
+        throw EnrollmentTransportError.terminal
+      }
+      let value = try PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body)
+      let claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+        value, expectedPublicKey: publicKey, expectedDeviceName: proposedDeviceName,
+        expectedPlacement: expectedPlacement
+      )
+      let now = unixSeconds()
+      guard let envelope = claim.preapprovalEnvelope,
+        try DeviceAuthenticationProtocolV2.isFresh(envelope, serverUnixSeconds: now),
+        claim.expiresAt > now
+      else { throw EnrollmentTransportError.terminal }
+      return PreauthorisedPendingEnrollmentCapability(
+        backing: EnrollmentCapabilityState(
+          claim: claim,
+          proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
+          transport: transport,
+          platformPrefixValidator: platformPrefixValidator,
+          unixSeconds: unixSeconds,
+          idempotencyKey: idempotencyKey,
+          retryUnauthorizedChallenge: false,
+          replayIncompleteCompletionResponse: true
+        ),
+        preapproved: false
+      )
+    } catch let error as EnrollmentTransportError {
+      throw error
+    } catch EnrollmentHTTPTransportError.transportFailedPostDispatch {
+      // The paired server reuses the live, unproved reservation for this
+      // token, key, variant and name. An expired reservation spends nothing.
+      throw EnrollmentTransportError.retryable(.preapproval)
+    } catch EnrollmentHTTPTransportError.cancelledPreDispatch,
+      EnrollmentHTTPTransportError.cancelledPostDispatch, is CancellationError
+    {
+      throw EnrollmentTransportError.cancelled
+    } catch {
+      throw EnrollmentTransportError.terminal
+    }
+  }
+
   private func signerPublicKey() async throws -> String {
     let bytes = try await signingKey.publicKeyX963()
     let value = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)
@@ -210,6 +280,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private var resumeProofBody: Data?
   private var resumeChallengeRequest: Data?
   private var completionUnauthorizedFailures = 0
+  private let retryUnauthorizedChallenge: Bool
+  private let replayIncompleteCompletionResponse: Bool
   private let transitionRecorder: (any PreauthorisedEnrollmentTransitionRecording)?
 
   init(
@@ -225,6 +297,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     resumeChallengeRequest: Data? = nil,
     resumeCompletion: CompletionReplay? = nil,
     completedResult: EnrollmentResult? = nil,
+    retryUnauthorizedChallenge: Bool = true,
+    replayIncompleteCompletionResponse: Bool = false,
     transitionRecorder: (any PreauthorisedEnrollmentTransitionRecording)? = nil
   ) {
     if let completedResult {
@@ -242,6 +316,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     self.resumeChallenge = resumeChallenge
     self.resumeProofBody = resumeProofBody
     self.resumeChallengeRequest = resumeChallengeRequest
+    self.retryUnauthorizedChallenge = retryUnauthorizedChallenge
+    self.replayIncompleteCompletionResponse = replayIncompleteCompletionResponse
     self.transitionRecorder = transitionRecorder
   }
 
@@ -406,7 +482,9 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       throw EnrollmentTransportError.retryable(.completion)
     }
     if challengeResponse.statusCode == 401 {
-      guard completionUnauthorizedFailures == 0, unixSeconds() < claim.expiresAt else {
+      guard retryUnauthorizedChallenge, completionUnauthorizedFailures == 0,
+        unixSeconds() < claim.expiresAt
+      else {
         phase = .terminal
         throw EnrollmentTransportError.terminal
       }
@@ -535,7 +613,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           expectedPolicyKeyEpoch: replay.expectedPolicyKeyEpoch,
           approvalProvenance: claim.approvalProvenance
         ),
-        platformPrefix: replay.platformPrefix
+        platformPrefix: replay.platformPrefix,
+        replayIncompleteResponse: replayIncompleteCompletionResponse
       )
       try commitTransition(
         .enrolled,
@@ -545,6 +624,11 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       )
       phase = .completed(result)
       return result
+    } catch EnrollmentTransportError.retryable(.completion) where replayIncompleteCompletionResponse {
+      // The placement may already be committed. Keep the signed bytes and key
+      // for the caller's bounded retry, not a new challenge or claim.
+      phase = .completionRetryable(claim, replay)
+      throw EnrollmentTransportError.retryable(.completion)
     } catch {
       phase = .terminal
       throw EnrollmentTransportError.terminal

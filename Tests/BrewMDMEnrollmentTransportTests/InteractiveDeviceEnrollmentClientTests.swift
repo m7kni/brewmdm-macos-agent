@@ -64,7 +64,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -222,7 +222,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -269,7 +269,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -352,7 +352,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "not-reissued")
+          body: clientCompletionResponse(credentialState: "not-reissued")
         )
       }
     )
@@ -418,7 +418,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: clientCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -633,7 +633,7 @@ let testInstanceId = "123e4567-e89b-42d3-a456-426614174000"
 let testClaimId = "123e4567-e89b-42d3-a456-426614174001"
 let testDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 let testKeyId = "123e4567-e89b-42d3-a456-426614174003"
-private let preapprovalChallengeId = "123e4567-e89b-42d3-a456-426614174004"
+let preapprovalChallengeId = "123e4567-e89b-42d3-a456-426614174004"
 private let completionChallengeId = "123e4567-e89b-42d3-a456-426614174005"
 private let sessionId = "123e4567-e89b-42d3-a456-426614174006"
 private let preapprovalChallenge = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
@@ -884,7 +884,7 @@ private let unexpectedCompletion: EnrollmentTestTransport.Completion = { _, _, _
   return EnrollmentHTTPResponse(statusCode: 500, retryAfter: nil, body: Data())
 }
 
-private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
+func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
   try JSONSerialization.data(
     withJSONObject: [
       "messageType": "interactive-claim-created",
@@ -935,7 +935,7 @@ func challengeResponse(
     ], options: [.sortedKeys])
 }
 
-private func completionResponse(credentialState: String) -> Data {
+func clientCompletionResponse(credentialState: String) -> Data {
   let receipt: [String: Any] = [
     "instanceId": testInstanceId,
     "claimId": testClaimId,
@@ -968,7 +968,7 @@ private func completionResponse(credentialState: String) -> Data {
   return try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
 
-private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV2 {
+func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSignedEnvelopeV2 {
   DeviceAuthenticationSignedEnvelopeV2(
     instanceId: testInstanceId,
     proofKind: .enrollmentKeyPossession,
@@ -984,7 +984,7 @@ private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSign
   )
 }
 
-private func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
+func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
   DeviceEnrollmentCommitmentSignedEnvelopeV1(
     instanceId: testInstanceId,
     challenge: completionChallenge,
@@ -1006,7 +1006,7 @@ private let macOSPlatformPrefix = try! EnrollmentPlatformPrefixBinding(
   homebrewPrefix: "/opt/homebrew"
 )
 
-private let canonicalMacOSProposal = Data(
+let canonicalMacOSProposal = Data(
   #"{"homebrewPrefix":"/opt/homebrew","platform":"macos"}"#.utf8
 )
 
@@ -1025,7 +1025,7 @@ struct TopologyOmittingPlatformPrefixValidator:
   }
 }
 
-private func assertCommitmentProof(
+func assertCommitmentProof(
   _ body: Data,
   publicKey: String,
   expectedEnvelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
@@ -1056,7 +1056,7 @@ private func assertCommitmentProof(
     ))
 }
 
-private func assertProof(
+func assertProof(
   _ body: Data,
   publicKey: String,
   expectedEnvelope: DeviceAuthenticationSignedEnvelopeV2
