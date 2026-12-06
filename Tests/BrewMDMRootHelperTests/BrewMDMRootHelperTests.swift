@@ -504,19 +504,28 @@ struct BrewMDMRootHelperDeviceIdentityTests {
             requestNonce: Data(repeating: 0x21, count: 32),
             capability: Data(repeating: 0x41, count: 32)
         )
-        let failures: [(
-            any BrewMDMRootHelperDeviceIdentityCustody,
-            any BrewMDMPreauthorisedPrepareEpochProviding,
-            String
-        )] = [
-            (DeviceIdentityUnavailableCustody(probeFailure: .signingStatus(-34567)),
-             StaticPrepareEpochProvider([7]),
-             "stage=prepare-identity cause=signing-failed error-type=keychain-signing-probe"),
-            (DeviceIdentitySigningCustodyFixture(), FailingPrepareEpochProvider(),
-             "stage=prepare-response-trust cause=signing-failed error-type=unclassified"),
+        struct Failure {
+            let custody: any BrewMDMRootHelperDeviceIdentityCustody
+            let epochs: any BrewMDMPreauthorisedPrepareEpochProviding
+            let diagnostic: String
+        }
+
+        let failures = [
+            Failure(
+                custody: DeviceIdentityUnavailableCustody(probeFailure: .signingStatus(-34567)),
+                epochs: StaticPrepareEpochProvider([7]),
+                diagnostic: "stage=prepare-identity cause=signing-failed error-type=keychain-signing-probe"
+            ),
+            Failure(
+                custody: DeviceIdentitySigningCustodyFixture(),
+                epochs: FailingPrepareEpochProvider(),
+                diagnostic: "stage=prepare-response-trust cause=signing-failed error-type=unclassified"
+            ),
         ]
 
-        for (custody, epochs, diagnostic) in failures {
+        for failure in failures {
+            let (custody, epochs) = (failure.custody, failure.epochs)
+            let diagnostic = failure.diagnostic
             let fixture = try PrepareBindingDirectoryFixture()
             let logger = EndpointLogRecorder()
             let service = BrewMDMRootHelperDeviceIdentityXPCService(
