@@ -2,7 +2,21 @@
 
 BrewMDM requires outbound HTTPS. Allow destinations by fully qualified domain name, not IP address:
 CDN addresses rotate, and formula, source and cask downloads are not confined to one address range.
-No endpoint listener or inbound firewall rule is required.
+No endpoint listener or inbound firewall rule is required for the macOS agent.
+
+## Before the agent runs
+
+Allow the package distribution origin used by your organisation on machines that fetch the initial
+BrewMDM installer. This is a distribution choice, not a daemon setting. The package scripts check
+for an existing native Homebrew and start the services. The install lifecycle's `brew --version`
+probe does not fetch Homebrew or use the agent's Homebrew proxy settings. Once started, the daemon
+uses its own enrolment configuration as described below.
+
+Installing Homebrew itself is a separate step: the [upstream installation instructions](https://docs.brew.sh/Installation)
+fetch the installer from `raw.githubusercontent.com`. For Apple services such as software downloads,
+certificate validation, Device Enrolment and Apple Push Notification service (APNs), allow the
+relevant destinations in [Apple's enterprise network requirements](https://support.apple.com/en-us/101555).
+These are platform paths, not BrewMDM daemon API origins.
 
 ## BrewMDM agent traffic
 
@@ -27,7 +41,8 @@ and [agent API requests](https://github.com/m7kni/brewmdm-macos-agent/blob/main/
 use separate ephemeral sessions. The operation WebSocket uses the API session configuration in a
 separate session. [Endpoint update polling and package downloads](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMDaemon/BrewMDMDaemonEndpointUpdateComposition.swift)
 use their own ephemeral sessions, with the same proxy default. Ephemeral sessions affect cache,
-cookie and credential persistence. They do not mean that requests bypass a proxy.
+cookie and credential persistence. They do not mean that requests bypass a proxy. A configuration
+fixture can show that a session leaves the proxy unset, but not that a daemon uses a given proxy.
 
 On macOS 27.3, the `launchd` daemon of a wave.7 test agent followed both a fixed system proxy and a
 PAC configuration set with `networksetup`, not with a configuration profile. The daemon did not
@@ -39,14 +54,14 @@ To enforce proxy-only access, block direct egress at the network boundary. This 
 verify enrolment transport, agent package downloads, Homebrew traffic, profile-delivered proxy
 settings or authenticated proxies.
 
-To verify a direct proxy in a lab,
-use a synthetic HTTPS origin and a proxy that permits `CONNECT` only to that origin, with direct
-access to the origin blocked. Use test credentials and do not intercept TLS. With the proxy profile
-installed, restart the daemon. Confirm both that the proxy recorded a tunnel to the test origin and
-that a daemon API request succeeded through it. Remove the profile and temporary network rules at
-the end of the lab window. A `CONNECT` alone does not show that the HTTPS request succeeded. A
-successful HTTPS long poll does not show that the WSS upgrade succeeded. This check does not verify
-PAC or Homebrew downloads.
+To verify a profile-delivered proxy in a lab, use the [Apple Global HTTP Proxy payload](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.proxy.http.global.yaml)
+in manual mode with a test HTTPS origin. Use a proxy that permits `CONNECT` only to that origin,
+with direct access to the origin blocked. Use test credentials and do not intercept TLS. With the
+proxy profile installed, restart the daemon. Confirm that the proxy recorded a tunnel to the test
+origin and that a daemon API request succeeded through it. Remove the profile and temporary network
+rules at the end of the lab window. A `CONNECT` alone does not show that the HTTPS request
+succeeded. A successful HTTPS long poll does not show that the WSS upgrade succeeded. This check
+does not verify PAC or Homebrew downloads.
 
 ## Homebrew traffic during agent-invoked operations
 
@@ -55,8 +70,9 @@ Homebrew owns its download paths. The normal defaults include:
 | Destination | Why it is contacted |
 |---|---|
 | `formulae.brew.sh` | Formula and cask API metadata. |
-| `ghcr.io` and the download hosts referenced by its redirects | Bottle manifests and bottle archives. |
-| `github.com` and GitHub content/archive hosts | Tap metadata and source archives where a formula or tap uses GitHub. |
+| `ghcr.io` and the download hosts referenced by its redirects | Bottle manifests, bottle archives and Homebrew's portable Ruby when needed. |
+| `github.com` and GitHub content/archive hosts | Repositories and source archives where a formula or tap uses GitHub. |
+| `api.github.com` | Online attestation lookups when Homebrew verifies bottle attestations using the GitHub CLI. |
 | The source URL declared by a formula | Source or binary artifacts when no suitable bottle is used. This is not a closed hostname set. |
 | The vendor URL declared by a cask | Application downloads. This is deliberately arbitrary vendor infrastructure and is not a closed hostname set. |
 
@@ -177,14 +193,21 @@ refused with the reason `mirror-admission-unavailable` before any brew run.
 
 ## Homebrew behind a proxy
 
-Homebrew does not use the daemon's Foundation sessions. BrewMDM starts Homebrew with a bounded
-environment. It does not copy macOS proxy or PAC settings into that environment or inherit proxy
-variables from the service or a signed-in user's shell. Managed Homebrew settings do not accept
-proxy URLs or PAC settings.
+Homebrew does not use the daemon's Foundation sessions or inherit proxy variables from a
+signed-in user's shell. For inventory, metadata and package operations that use public Homebrew,
+the agent can pass macOS's static HTTP and HTTPS forward proxies as `http_proxy` and `https_proxy`,
+each for its own destination scheme. It adds these defaults only if the child has no explicit proxy variables and
+it can rule out proxy settings in the `brew.env` files Homebrew would load. It does not translate
+PAC, automatic discovery, SOCKS settings or proxy exceptions. If those are configured, it does not
+add the defaults. Managed Homebrew settings do not yet accept proxy URLs or PAC settings.
 
-For Homebrew traffic that uses `curl` or Git, configure the proxy separately from the agent API.
-The options below describe how Homebrew can receive proxy variables, not a guarantee that every
-download tool uses them. Homebrew 7.0.17 keeps these names when it filters its environment.
+This is a child environment default, not an egress policy. The launch fixture checks the variables
+received by a child without downloading anything. It does not show that Homebrew, Git or a
+vendor's downloader actually used a proxy. Customer mirror assignments do not get this default.
+
+For explicit settings used by `curl` or Git, configure Homebrew separately from the agent API.
+[Homebrew 7.0.17's launcher](https://github.com/Homebrew/brew/blob/7.0.17/bin/brew) keeps the names
+below when it filters its environment, but not every download tool uses them.
 
 | Name | Meaning to Homebrew |
 |---|---|
