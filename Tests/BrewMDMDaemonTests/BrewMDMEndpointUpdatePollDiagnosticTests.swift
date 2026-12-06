@@ -70,20 +70,37 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
         #expect(seen.count == cases.count)
     }
 
+    private struct ResolveRefusalFixture {
+        let response: EndpointUpdateHTTPResponse
+        let expectedCause: String
+
+        init(
+            contentType: String?, contentEncoding: String?, cacheControl: String?,
+            body: Data, expectedCause: String
+        ) {
+            response = EndpointUpdateHTTPResponse(
+                statusCode: 200, contentType: contentType, contentEncoding: contentEncoding,
+                cacheControl: cacheControl, body: body
+            )
+            self.expectedCause = expectedCause
+        }
+    }
+
     @Test("resolve 200 diagnostics distinguish response checks without retaining response data")
     func resolveResponseRefusalsAreAttributed() async {
         let validBody = Data(#"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300}"#.utf8)
-        let cases: [(String?, String?, String?, Data, String)] = [
-            ("text/plain", nil, "no-store", validBody, "resolve-content-type"),
-            ("application/json", "identity", "no-store", validBody, "resolve-content-encoding"),
-            ("application/json", nil, "no-cache", validBody, "resolve-cache-control"),
-            ("application/json", nil, "no-store", Data("synthetic malformed body".utf8), "resolve-wire-contract"),
+        let cases: [ResolveRefusalFixture] = [
+            .init(contentType: "text/plain", contentEncoding: nil, cacheControl: "no-store",
+                  body: validBody, expectedCause: "resolve-content-type"),
+            .init(contentType: "application/json", contentEncoding: "identity", cacheControl: "no-store",
+                  body: validBody, expectedCause: "resolve-content-encoding"),
+            .init(contentType: "application/json", contentEncoding: nil, cacheControl: "no-cache",
+                  body: validBody, expectedCause: "resolve-cache-control"),
+            .init(contentType: "application/json", contentEncoding: nil, cacheControl: "no-store",
+                  body: Data("synthetic malformed body".utf8), expectedCause: "resolve-wire-contract"),
         ]
-        for (contentType, contentEncoding, cacheControl, body, cause) in cases {
-            let client = EndpointUpdateDeliveryClient(transport: ResolveFixtureTransport(response: .init(
-                statusCode: 200, contentType: contentType, contentEncoding: contentEncoding,
-                cacheControl: cacheControl, body: body
-            )))
+        for fixture in cases {
+            let client = EndpointUpdateDeliveryClient(transport: ResolveFixtureTransport(response: fixture.response))
             do {
                 _ = try await client.resolve()
                 Issue.record("resolve should refuse the response")
@@ -91,7 +108,10 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
                 let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: EndpointUpdateStagingStepFailure(
                     step: .resolve, underlying: error
                 ))
-                #expect(diagnostic.record.message == "event=endpoint-update-poll-failed stage=resolve cause=\(cause)")
+                #expect(
+                    diagnostic.record.message
+                        == "event=endpoint-update-poll-failed stage=resolve cause=\(fixture.expectedCause)"
+                )
                 #expect(diagnostic.wireFailure == nil)
             }
         }
