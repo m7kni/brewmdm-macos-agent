@@ -759,7 +759,7 @@ private actor PolicyTestSessions: DeviceSessionAcquiring {
   }
 }
 
-private func makePolicyAcknowledgementTestDirectory() throws -> URL {
+func makePolicyAcknowledgementTestDirectory() throws -> URL {
   let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
     .appendingPathComponent("brewmdm-policy-ack-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(
