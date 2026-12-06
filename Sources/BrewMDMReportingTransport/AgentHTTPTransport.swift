@@ -166,6 +166,8 @@ public struct AgentHTTPResponse: Equatable, Sendable {
   public let contentEncoding: String?
   public let cacheControl: String?
   public let body: Data
+  // Populated only for a successful effective-policy response.
+  package let policyDelivery: PolicyDeliveryMetadata
 
   public init(
     statusCode: Int,
@@ -175,12 +177,29 @@ public struct AgentHTTPResponse: Equatable, Sendable {
     contentEncoding: String? = nil,
     cacheControl: String? = nil
   ) {
+    self.init(
+      statusCode: statusCode, retryAfter: retryAfter, body: body,
+      contentType: contentType, contentEncoding: contentEncoding, cacheControl: cacheControl,
+      policyDelivery: .absent
+    )
+  }
+
+  package init(
+    statusCode: Int,
+    retryAfter: String?,
+    body: Data,
+    contentType: String?,
+    contentEncoding: String?,
+    cacheControl: String?,
+    policyDelivery: PolicyDeliveryMetadata
+  ) {
     self.statusCode = statusCode
     self.retryAfter = retryAfter
     self.contentType = contentType
     self.contentEncoding = contentEncoding
     self.cacheControl = cacheControl
     self.body = body
+    self.policyDelivery = policyDelivery
   }
 }
 
