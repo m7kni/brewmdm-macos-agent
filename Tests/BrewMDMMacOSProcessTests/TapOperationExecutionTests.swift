@@ -52,7 +52,7 @@ struct TapOperationExecutionTests {
             tapName: "acme/tools", remote: "https://github.com/acme/homebrew-tools"
         )
         #expect(specification.arguments == [
-            "tap", "acme/tools", "https://github.com/acme/homebrew-tools",
+            "ruby", "--", "-e", TapGitBoundary.program, "acme/tools", "https://github.com/acme/homebrew-tools",
         ])
     }
 

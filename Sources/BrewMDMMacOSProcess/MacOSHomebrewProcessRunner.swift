@@ -195,7 +195,7 @@ struct HomebrewProcessSpecification: Sendable {
         guard Self.isCanonicalTapName(tapName),
               TapOperationExecutor.isCanonicalPublicRemote(remote)
         else { throw HomebrewMutationProcessError.invalidTarget }
-        arguments = ["tap", tapName, remote]
+        arguments = ["ruby", "--", "-e", TapGitBoundary.program, tapName, remote]
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
@@ -1187,10 +1187,15 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
             homeDirectory: tapHome.path,
             temporaryDirectory: context.temporaryDirectory
         )
-        // This is an allowlist overlay, never a merge from ProcessInfo.  In
-        // particular, inherited credential, askpass, keychain and SSH agent
-        // variables have no route into the public transport process.
+        // No API refresh or automatic update is needed for the tap clone.
+        environment["HOMEBREW_NO_INSTALL_FROM_API"] = "1"
+        environment["HOMEBREW_NO_SUDO"] = "1"
+        // brew.sh otherwise persists its first developer command to the brew repo.
+        environment["HOMEBREW_DEV_CMD_RUN"] = "1"
+        // This overlay is not inherited from ProcessInfo. The tap programme
+        // also sets its Git policy after bin/brew drops GIT_* at the reset.
         environment.merge(gitEnvironment) { _, configured in configured }
+        try TapGitBoundary.validateBrewEnvironment(environment, locations: .homebrew)
         try tapHome.validateImmediatelyBeforeSpawn()
         return try await executor.execute(
             specification: specification,
