@@ -27,6 +27,28 @@ final class HomebrewDependencyEdgeCollectorTests: XCTestCase {
         XCTAssertNoThrow(try HomebrewDependencyEdgesProtocolV1.decode(JSONEncoder().encode(report)))
     }
 
+    func testCollectAcceptsShortCoreNamesFromBrewDeps() async throws {
+        let runner = DependencyRunner(
+            declared: ["fixture-tools/fixture-tap/demo-lib\n", "zlib\n"],
+            installed: ["zlib\n"]
+        )
+        let collector = HomebrewDependencyEdgeCollector(
+            runner: runner,
+            clock: FixedDependencyClock()
+        )
+        let target = try identity("git")
+
+        let report = try await collector.collect(formulae: [target])
+
+        let package = try XCTUnwrap(report.packages.first)
+        XCTAssertEqual(package.identity, target)
+        XCTAssertEqual(package.declaredDependencies, [
+            try identity("demo-lib", tap: "fixture-tools/fixture-tap"),
+            try identity("zlib"),
+        ])
+        XCTAssertEqual(package.installedDependencies, [try identity("zlib")])
+    }
+
     func testCollectRejectsMoreThanProtocolMaximumBeforeRunningCommands() async {
         let runner = DependencyRunner(declared: [], installed: [])
         let collector = HomebrewDependencyEdgeCollector(runner: runner, clock: FixedDependencyClock())
@@ -70,8 +92,8 @@ private struct FixedDependencyClock: HomebrewInventoryClock {
     }
 }
 
-private func identity(_ token: String) throws -> HomebrewFormulaIdentityV1 {
-    try JSONDecoder().decode(HomebrewFormulaIdentityV1.self, from: Data("{\"tap\":\"homebrew/core\",\"token\":\"\(token)\"}".utf8))
+private func identity(_ token: String, tap: String = "homebrew/core") throws -> HomebrewFormulaIdentityV1 {
+    try JSONDecoder().decode(HomebrewFormulaIdentityV1.self, from: Data("{\"tap\":\"\(tap)\",\"token\":\"\(token)\"}".utf8))
 }
 
 private func XCTAssertThrowsErrorAsync<T>(
