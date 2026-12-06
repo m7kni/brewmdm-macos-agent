@@ -79,12 +79,16 @@ check_installed_variant '/Library/Application Support/BrewMDM/BrewMDMContainment
 # The package must never repurpose a Workbrew-managed prefix. The dedicated
 # migration executable performs its own complete snapshot/read-back contract
 # after this fixed, non-mutating preflight succeeds.
+homebrew_diagnostic='preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
 if [ ! -d /opt/homebrew ] || [ -L /opt/homebrew ]; then
-    /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
+    if [ ! -e /opt/homebrew ] && [ ! -L /opt/homebrew ]; then
+        homebrew_diagnostic="$homebrew_diagnostic Install the official Homebrew macOS package first: https://docs.brew.sh/Installation"
+    fi
+    /usr/bin/logger -s -t "$identifier_prefix.installer" "$homebrew_diagnostic"
     exit 65
 fi
 if [ ! -f /opt/homebrew/bin/brew ] || [ -L /opt/homebrew/bin/brew ]; then
-    /usr/bin/logger -s -t "$identifier_prefix.installer" 'preinstall: /opt/homebrew missing or not a real Homebrew prefix; BrewMDM requires Homebrew.'
+    /usr/bin/logger -s -t "$identifier_prefix.installer" "$homebrew_diagnostic"
     exit 65
 fi
 
