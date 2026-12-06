@@ -16,6 +16,11 @@ package enum BrewMDMEndpointLogLevel: Equatable, Sendable {
 
 package enum BrewMDMEndpointLogErrorType: String, Equatable, Sendable {
     case posix
+    case identityCustodyUnavailable = "identity-custody-unavailable"
+    case identitySigningFailed = "identity-signing-failed"
+    case keychainSigningProbe = "keychain-signing-probe"
+    case prepareBinding = "prepare-binding"
+    case enrollmentResponseTrust = "enrollment-response-trust"
     case unclassified
 
     package init(error: any Error) {
@@ -344,6 +349,17 @@ package enum BrewMDMEndpointLogStage: String, Equatable, Sendable {
     case stageWrite = "stage-write"
     case acknowledgement
     case rollbackAuthorization = "rollback-authorization"
+    case deviceIdentity = "device-identity"
+    case deviceSign = "device-sign"
+    case prepareSign = "prepare-sign"
+    case prepareIdentity = "prepare-identity"
+    case prepareResponseTrust = "prepare-response-trust"
+    case prepareBinding = "prepare-binding"
+    case prepareBindingSign = "prepare-binding-sign"
+    case prepareFrames = "prepare-frames"
+    case prepareFrameSign = "prepare-frame-sign"
+    case prepareVerify = "prepare-verify"
+    case prepareRelease = "prepare-release"
 }
 
 package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
