@@ -48,7 +48,18 @@ public struct HomebrewDependencyEdgeCollector: Sendable {
     private func dependencies(from bytes: Data) throws -> [HomebrewFormulaIdentityV1] {
         guard let text = String(data: bytes, encoding: .utf8) else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
         let identities = try text.split(whereSeparator: { $0.isNewline }).map { line -> HomebrewFormulaIdentityV1 in
-            let p = line.split(separator: "/", omittingEmptySubsequences: false)
+            let name: String
+            if line.contains("/") {
+                name = String(line)
+            } else {
+                // Homebrew's --full-name omits the tap for core formulae.
+                name = "homebrew/core/\(line)"
+                let reference = HomebrewPackageReferenceV1(kind: .formula, identity: name)
+                guard (try? canonicalizeHomebrewPackageReferencesV1([reference])) != nil else {
+                    throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput
+                }
+            }
+            let p = name.split(separator: "/", omittingEmptySubsequences: false)
             guard p.count == 3, !p[0].isEmpty, !p[1].isEmpty, !p[2].isEmpty else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
             return try decode(HomebrewFormulaIdentityV1.self, object: ["tap": "\(p[0])/\(p[1])", "token": String(p[2])])
         }
