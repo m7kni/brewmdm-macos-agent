@@ -63,6 +63,9 @@ package struct HomebrewMirrorAssignmentRecord: Codable, Equatable, Sendable {
     /// The cleared report for the last assignment that was withdrawn.
     package var clearedBody: Data?
     package var clearedDelivered: Bool
+    // Only one package offer can be active in the worker's journal. Keep its
+    // mirror requirement in this existing store before any brew run.
+    fileprivate var mirrorRequiredOfferDigest: String? = nil
 
     package init(
         highestRevisions: [String: UInt64] = [:],
@@ -112,6 +115,10 @@ package struct HomebrewMirrorAdmissionRequest: Equatable, Sendable {
         self.operation = operation
         self.target = target
     }
+
+    fileprivate var requiresFormulaAdmission: Bool {
+        target.kind == .formula && (operation == .install || operation == .upgrade)
+    }
 }
 
 package enum HomebrewMirrorAdmissionDecision: Equatable, Sendable {
@@ -138,6 +145,17 @@ package protocol HomebrewMirrorAdmitting: Sendable {
     /// assignment first (`converging`), so its prediction already runs under
     /// a newly assigned mirror rather than the public API.
     func networkBoundary(converging: Bool) async -> HomebrewNetworkBoundary
+    func networkBoundary(for request: HomebrewMirrorAdmissionRequest) async -> HomebrewNetworkBoundary
+    /// Reconcile a deferred withdrawal only after the exact offer is durably refused.
+    func completeWithdrawalAfterRefusal(for request: HomebrewMirrorAdmissionRequest) async
+}
+
+extension HomebrewMirrorAdmitting {
+    package func networkBoundary(for _: HomebrewMirrorAdmissionRequest) async -> HomebrewNetworkBoundary {
+        await networkBoundary(converging: true)
+    }
+
+    package func completeWithdrawalAfterRefusal(for _: HomebrewMirrorAdmissionRequest) async {}
 }
 
 /// The admission used where no mirror plumbing is wired: nothing changes.
@@ -237,6 +255,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     private let bottleTag: @Sendable () -> String?
     private let now: @Sendable () -> Date
     private let newEventID: @Sendable () -> String
+    private var deferredWithdrawalOfferDigest: String?
 
     package init(
         transport: any HomebrewMirrorAdmissionTransporting,
@@ -257,21 +276,20 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     private enum Convergence {
         case none
         case selected(raw: Data, assignment: HomebrewMirrorAssignmentV1, delivered: Bool)
+        case withdrawalDeferred
         case unavailable
     }
 
     package func admit(_ request: HomebrewMirrorAdmissionRequest) async -> HomebrewMirrorAdmissionDecision {
         // Cut 1 is formula-only and uninstall fetches nothing: those run as before.
-        guard request.target.kind == .formula, request.operation == .install || request.operation == .upgrade else {
-            return .noMirror
-        }
+        guard request.requiresFormulaAdmission else { return .noMirror }
         let endpoint: HomebrewMirrorEndpointIdentity
         do { endpoint = try await identity() } catch { return .unavailable }
         let selected: (raw: Data, assignment: HomebrewMirrorAssignmentV1)
-        switch await converge(endpoint) {
+        switch await converge(endpoint, offerDigest: request.offerDigest) {
         case .none:
             return .noMirror
-        case .unavailable:
+        case .withdrawalDeferred, .unavailable:
             return .unavailable
         case .selected(let raw, let assignment, let delivered):
             // The control plane admits only against a selected projection.
@@ -334,6 +352,34 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
 
     package func networkBoundary(converging: Bool) async -> HomebrewNetworkBoundary {
         guard converging else { return StoredHomebrewNetworkBoundary(store: store).resolve() }
+        return await convergedNetworkBoundary(offerDigest: nil)
+    }
+
+    package func networkBoundary(for request: HomebrewMirrorAdmissionRequest) async -> HomebrewNetworkBoundary {
+        let digest = request.requiresFormulaAdmission ? request.offerDigest : nil
+        let boundary = await convergedNetworkBoundary(offerDigest: digest)
+        guard let digest, case .mirror = boundary else { return boundary }
+        do {
+            guard var record = try store.load(), record.assignment != nil else { return .unavailable }
+            if record.mirrorRequiredOfferDigest != digest {
+                record.mirrorRequiredOfferDigest = digest
+                try store.save(record)
+            }
+        } catch {
+            return .unavailable
+        }
+        return boundary
+    }
+
+    package func completeWithdrawalAfterRefusal(for request: HomebrewMirrorAdmissionRequest) async {
+        guard deferredWithdrawalOfferDigest == request.offerDigest else { return }
+        deferredWithdrawalOfferDigest = nil
+        // Ask again before clearing: the assignment may have changed while the
+        // failure was being persisted. No offer is being executed now.
+        _ = await convergedNetworkBoundary(offerDigest: nil)
+    }
+
+    private func convergedNetworkBoundary(offerDigest: String?) async -> HomebrewNetworkBoundary {
         // A remote operation runs public Homebrew only on a confirmed "no
         // assignment" answer. When the device cannot tell (its identity or
         // the assignment route is unavailable, or the answer is refused) it
@@ -342,18 +388,22 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         // otherwise reach the public API before admission could refuse.
         let converged: Convergence
         if let endpoint = try? await identity() {
-            converged = await converge(endpoint)
+            converged = await converge(endpoint, offerDigest: offerDigest)
         } else {
             converged = .unavailable
         }
-        if case .none = converged { return .publicDefault }
-        let retained = StoredHomebrewNetworkBoundary(store: store).resolve()
-        return retained == .publicDefault ? .unavailable : retained
+        switch converged {
+        case .none: return .publicDefault
+        case .withdrawalDeferred: return .unavailable
+        case .selected, .unavailable:
+            let retained = StoredHomebrewNetworkBoundary(store: store).resolve()
+            return retained == .publicDefault ? .unavailable : retained
+        }
     }
 
     // MARK: Assignment convergence
 
-    private func converge(_ endpoint: HomebrewMirrorEndpointIdentity) async -> Convergence {
+    private func converge(_ endpoint: HomebrewMirrorEndpointIdentity, offerDigest: String?) async -> Convergence {
         var record: HomebrewMirrorAssignmentRecord
         do { record = try store.load() ?? HomebrewMirrorAssignmentRecord() } catch { return .unavailable }
         let fetched: HomebrewMirrorAssignmentFetch?
@@ -366,6 +416,12 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
             // "no mirror", so it fails closed rather than fetching upstream.
             guard record.assignment != nil else { return .unavailable }
         case .some(.none):
+            if let offerDigest, record.mirrorRequiredOfferDigest == offerDigest {
+                // Recovery sees the same requirement and refuses before state
+                // reads or prediction, even if the first refusal did not stick.
+                deferredWithdrawalOfferDigest = offerDigest
+                return .withdrawalDeferred
+            }
             if record.assignment != nil {
                 do { record = try clear(record, endpoint) } catch { return .unavailable }
             }

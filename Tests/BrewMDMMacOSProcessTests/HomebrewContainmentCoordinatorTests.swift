@@ -2501,6 +2501,126 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await executor.plainCalls == 0)
     }
 
+    @Test("worker recovery cannot run a mirror-bound formula delivery publicly after withdrawal")
+    func withdrawnMirrorAssignmentStillRefusesRecoveredDelivery() async throws {
+        let directory = try ContainmentReportLatchDirectoryFixture()
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        let offer = try buildOperationOfferV1(.init(
+            operationId: "10000000-0000-4000-8000-000000000298",
+            deliveryAttemptId: "40000000-0000-4000-8000-000000000298",
+            requestDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(remoteOfferDigest),
+            targetBinding: .init(
+                endpointId: "20000000-0000-4000-8000-000000000001",
+                deviceKeyId: "30000000-0000-4000-8000-000000000001",
+                deviceKeyFingerprint: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(remoteOfferDigest),
+                authorityVersion: 1
+            ),
+            operation: .install, target: target,
+            policyIdentity: .init(
+                effectiveRevision: policy.effectiveRevision,
+                authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest
+            ),
+            offeredAt: 100, leaseExpiresAt: 101
+        ))
+        let client = HomebrewRemoteOperationClient(ports: .init(
+            receiveOffer: { nil },
+            acknowledge: { _ in
+                Issue.record("recovered mirror-bound delivery must not request start authority")
+                throw TestBoundaryError.unavailable
+            },
+            start: { _ in
+                Issue.record("recovered mirror-bound delivery must not request start")
+                throw TestBoundaryError.unavailable
+            },
+            outputChunk: { _ in Data() }, result: { _ in Data() },
+            failure: { try workerFailureReceipt(for: $0) }
+        ), now: { 100 }, wait: { _ in })
+        let journal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
+        let seedCommitter = HomebrewRemoteOperationJournalCommitter(journal: journal, client: client, now: { 100 })
+        let operation = try seedCommitter.persistReceivedOffer(offer)
+        let interruptedJournal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path) { boundary in
+            if case .beforeJournalReplace = boundary { throw HomebrewRemoteOperationJournalError.unavailable }
+        }
+        let interruptedCommitter = HomebrewRemoteOperationJournalCommitter(
+            journal: interruptedJournal, client: client, now: { 100 }
+        )
+        let raw = try MirrorBoundaryFixture.assignment()
+        let assignment = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(raw)
+        let identity = HomebrewMirrorEndpointIdentity(instanceID: assignment.instanceId, deviceID: offer.targetBinding.endpointId)
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let plan = HomebrewDependencyPlanV2(operation: .install, target: target, references: [target])
+        let latch = directory.latch()
+        func coordinator(_ transport: MirrorWithdrawalTransport, _ predictor: PlanPredictor) -> HomebrewContainmentCoordinator {
+            HomebrewContainmentCoordinator(
+                policyProvider: PolicyProvider(contexts: [policy]), predictor: predictor,
+                stateCollector: StateCollector(states: [before, before, before, before, after]),
+                executor: executor, reportSink: ReportSink(), reportLatch: latch,
+                mirrorAdmission: HomebrewMirrorAdmissionGate(
+                    transport: transport, store: DarwinHomebrewMirrorAssignmentStore(directory: directory.path),
+                    identity: { identity }, now: { Date(timeIntervalSince1970: 1_800_000_000) }
+                ),
+                managedConfiguration: NoHomebrewManagedConfiguration(),
+                brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
+            )
+        }
+
+        let firstPrediction = PlanPredictor(plan: plan)
+        let first = coordinator(MirrorWithdrawalTransport(initialAssignment: raw), firstPrediction)
+        // Keep the received offer when the first refusal would replace it.
+        await #expect(throws: HomebrewRemoteOperationJournalError.unavailable) {
+            try await first.executeRemote(operation, committer: interruptedCommitter)
+        }
+        #expect(await firstPrediction.predictionCount == 1)
+        let interrupted = try #require(try journal.read())
+        #expect(try decodeOperationJournalRecordV1(interrupted.record).phase == "received")
+        let store = DarwinHomebrewMirrorAssignmentStore(directory: directory.path)
+        #expect(try store.load()?.assignment == raw)
+
+        let retryPrediction = PlanPredictor(plan: plan)
+        let unassigned = MirrorWithdrawalTransport()
+        let authority = MirrorRecoveryAuthority(binding: operation.targetBinding, policy: operation.policyIdentity)
+        let recoveredJournal = DarwinHomebrewRemoteOperationJournal(testDirectory: directory.path)
+        let committer = HomebrewRemoteOperationJournalCommitter(journal: recoveredJournal, client: client, now: { 100 })
+        let worker = HomebrewRemoteOperationWorker(
+            client: client, committer: committer,
+            runner: HomebrewContainmentRemoteOperationAdapter(
+                invocationGate: DarwinHomebrewContainmentInvocationGate(
+                    testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+                ),
+                reportLatch: latch, targetBindingProvider: authority,
+                policyRefresher: authority, policyIdentityProvider: authority,
+                runner: coordinator(unassigned, retryPrediction), committer: committer
+            )
+        )
+        #expect(await worker.runCycle() == .immediateRepoll)
+        #expect(await retryPrediction.predictionCount == 0)
+        #expect(await executor.environments.isEmpty)
+        #expect(await executor.plainCalls == 0)
+        let terminal = try #require(try recoveredJournal.read())
+        let refusal = try decodeOperationFailureRequestV1(try #require(terminal.failureRequest))
+        #expect(refusal.failureReason == "mirror-admission-unavailable")
+        #expect(refusal.offerDigest == offer.offerDigest)
+        #expect(terminal.startRequest == nil)
+        #expect(terminal.failureReceipt != nil)
+        let cleared = try #require(try store.load())
+        #expect(cleared.assignment == nil)
+        #expect(cleared.clearedBody != nil)
+        #expect(!cleared.clearedDelivered)
+
+        let independentPrediction = PlanPredictor(plan: plan)
+        let independent = RecordingRemoteCommitter()
+        let result = try await coordinator(unassigned, independentPrediction).executeRemote(
+            remoteOperation(id: "10000000-0000-4000-8000-000000000299", target: target, policy: policy),
+            committer: independent
+        )
+        #expect(result.outcome == .executedContained)
+        #expect(await independent.startCount == 1)
+        #expect(await executor.environments == [[:]])
+    }
+
     @Test("refused or unreachable mirror admission ends a remote formula install before start")
     func refusedOrUnreachableMirrorAdmissionEndsRemoteInstallBeforeStart() async throws {
         let target = reference(.formula, "homebrew/core/wget")
@@ -4700,6 +4820,46 @@ private struct RetainFailingReportLatch: HomebrewContainmentReportLatching {
         throw TestBoundaryError.unavailable
     }
     func clear(_ report: HomebrewContainmentReportV1) throws {}
+}
+
+private actor MirrorWithdrawalTransport: HomebrewMirrorAdmissionTransporting {
+    private var initialAssignment: Data?
+
+    init(initialAssignment: Data? = nil) { self.initialAssignment = initialAssignment }
+
+    func fetchMirrorAssignment() -> HomebrewMirrorAssignmentFetch {
+        guard let raw = initialAssignment else { return .none }
+        initialAssignment = nil
+        return .assignment(raw)
+    }
+
+    func sendMirrorAssignmentReceipt(_: Data) {}
+
+    func sendMirrorEffectiveReport(_ body: Data) throws {
+        let report = try HomebrewMirrorAssignmentProtocolV1.decodeEffectiveReport(body)
+        if report.effectiveState == .cleared { throw TestBoundaryError.unavailable }
+    }
+
+    func requestMirrorArtefactOffer(_: Data) throws -> HomebrewMirrorOfferAnswer {
+        Issue.record("withdrawn assignment must not request an artefact offer")
+        throw TestBoundaryError.unavailable
+    }
+
+    func requestMirrorArtefactAdmission(_: Data) throws -> HomebrewMirrorAdmissionAnswer {
+        Issue.record("withdrawn assignment must not request admission")
+        throw TestBoundaryError.unavailable
+    }
+}
+
+private struct MirrorRecoveryAuthority: HomebrewContainmentRemoteTargetBindingProviding,
+    HomebrewContainmentRemotePolicyRefreshing, HomebrewContainmentRemotePolicyIdentityProviding
+{
+    let binding: HomebrewContainmentRemoteTargetBinding
+    let policy: HomebrewContainmentRemotePolicyIdentity
+
+    func currentTargetBinding() -> HomebrewContainmentRemoteTargetBinding { binding }
+    func refresh() {}
+    func currentPolicyIdentity() -> HomebrewContainmentRemotePolicyIdentity { policy }
 }
 
 private actor RecordingRemoteCommitter: HomebrewContainmentRemoteExecutionCommitting {
