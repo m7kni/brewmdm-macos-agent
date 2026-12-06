@@ -9,6 +9,14 @@ import Testing
 struct BrewMDMEndpointUpdatePollDiagnosticTests {
     private struct UnknownFailure: Error {}
 
+    private struct ResolveFixtureTransport: EndpointUpdateHTTPTransport {
+        let response: EndpointUpdateHTTPResponse
+
+        func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
+            response
+        }
+    }
+
     @Test("every rejection class produces its own reason code")
     func distinctReasonCodePerRejectionClass() {
         // The point of macos-agent#39: these all used to be indistinguishable
@@ -42,7 +50,7 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
             (EndpointUpdatePackageDownloadError.unexpectedStatus(503), .staging, .download, .httpStatus(503)),
             (EndpointUpdatePackageAssessmentError.rejected, .staging, .assessment, .assessmentRejected),
             (EndpointUpdatePackageAssessmentError.persistence, .staging, .assessment, .persistence),
-            (EndpointUpdateDeliveryError.strictDecodeFailed, .resolve, .resolve, .invalidResponse),
+            (EndpointUpdateDeliveryError.strictDecodeFailed, .resolve, .resolve, .resolveWireContract),
             (EndpointUpdateDeliveryError.transportFailed, .resolve, .resolve, .transportFailure),
             (EndpointUpdateDeliveryError.unexpectedStatus(500), .resolve, .resolve, .httpStatus(500)),
             (EndpointUpdateAuthenticationError.unauthorized, .staging, .session, .sessionUnavailable),
@@ -60,6 +68,33 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
         // collapse is the defect. Asserting against the case count keeps this
         // true as classes are added.
         #expect(seen.count == cases.count)
+    }
+
+    @Test("resolve 200 diagnostics distinguish response checks without retaining response data")
+    func resolveResponseRefusalsAreAttributed() async {
+        let validBody = Data(#"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300}"#.utf8)
+        let cases: [(String?, String?, String?, Data, String)] = [
+            ("text/plain", nil, "no-store", validBody, "resolve-content-type"),
+            ("application/json", "identity", "no-store", validBody, "resolve-content-encoding"),
+            ("application/json", nil, "no-cache", validBody, "resolve-cache-control"),
+            ("application/json", nil, "no-store", Data("synthetic malformed body".utf8), "resolve-wire-contract"),
+        ]
+        for (contentType, contentEncoding, cacheControl, body, cause) in cases {
+            let client = EndpointUpdateDeliveryClient(transport: ResolveFixtureTransport(response: .init(
+                statusCode: 200, contentType: contentType, contentEncoding: contentEncoding,
+                cacheControl: cacheControl, body: body
+            )))
+            do {
+                _ = try await client.resolve()
+                Issue.record("resolve should refuse the response")
+            } catch {
+                let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: EndpointUpdateStagingStepFailure(
+                    step: .resolve, underlying: error
+                ))
+                #expect(diagnostic.record.message == "event=endpoint-update-poll-failed stage=resolve cause=\(cause)")
+                #expect(diagnostic.wireFailure == nil)
+            }
+        }
     }
 
     @Test("a staged error reports the phase it was thrown from, not the fallback")

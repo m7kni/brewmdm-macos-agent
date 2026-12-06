@@ -189,7 +189,11 @@ package actor HomebrewInventoryPublicationPublisher {
         _ error: any Error
     ) -> BrewMDMEndpointLogCause {
         switch error as? HomebrewDependencyEdgesReportError {
-        case .invalidReport: .inventoryInvalidReport
+        case .invalidReport: .invalidDependencyReport
+        case .tooManyPackages: .dependencyPackageLimitExceeded
+        case .commandFailed: .dependencyCommandFailed
+        case .invalidDependencyOutput: .invalidDependencyOutput
+        case .collectionFailed: .dependencyCollectionFailed
         case .unavailable: .inventoryUnavailable
         case .terminal: .inventoryTerminal
         case .cancelled: .inventoryCancelled

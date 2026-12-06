@@ -45,6 +45,9 @@ package enum EndpointUpdateDeliveryError: Error, Equatable, Sendable {
   case cancelled
   case unexpectedStatus(Int)
   case unexpectedHeaders
+  case resolveContentTypeMismatch
+  case resolveContentEncodingPresent
+  case resolveCacheControlMismatch
   case strictDecodeFailed
 }
 
@@ -70,11 +73,14 @@ package struct EndpointUpdateDeliveryClient: Sendable {
     guard response.statusCode == 200 else {
       throw EndpointUpdateDeliveryError.unexpectedStatus(response.statusCode)
     }
-    guard response.contentType == "application/json",
-      response.contentEncoding == nil,
-      response.cacheControl == "no-store"
-    else {
-      throw EndpointUpdateDeliveryError.unexpectedHeaders
+    guard response.contentType == "application/json" else {
+      throw EndpointUpdateDeliveryError.resolveContentTypeMismatch
+    }
+    guard response.contentEncoding == nil else {
+      throw EndpointUpdateDeliveryError.resolveContentEncodingPresent
+    }
+    guard response.cacheControl == "no-store" else {
+      throw EndpointUpdateDeliveryError.resolveCacheControlMismatch
     }
     do {
       return try EndpointUpdateProtocolV1.decodeResolveResponse(response.body)

@@ -626,6 +626,33 @@ struct BrewMDMInstallLifecycleTests {
         ])
     }
 
+    @Test("an unavailable shim reports the failed dependency without activating")
+    func shimRefusalNamesFailedDependency() throws {
+        for observerVerified in [false, true] {
+            let failures = FailureMessageFixture()
+            let files = ShimFileSystemFixture()
+            let probe = DarwinBrewCommandPathShimProbe(
+                signingInfo: ShimSigningInfoFixture(),
+                observerURL: URL(fileURLWithPath: "/fixture/observer"),
+                verifyObserver: { _, _ in observerVerified },
+                versionOutput: { throw BrewCommandPathShimProbeError.serviceAccountUnavailable },
+                detectsExternalManager: { _ in false }
+            )
+            try BrewMDMInstallLifecycle(
+                serviceSystem: LifecycleServiceSystemFixture(initialState: .absent),
+                ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: false),
+                stateStore: LifecycleStateStoreFixture(state: nil),
+                commandPathShim: BrewCommandPathShimLifecycle(probe: probe, files: files),
+                commandPathShimFailureRecorder: { failures.record($0) }
+            ).install()
+
+            let cause = observerVerified ? "service-account-unavailable" : "observer-verification-failed"
+            #expect(failures.messages == ["event=command-path-shim-reconciliation-failed cause=\(cause)"])
+            #expect(files.events.contains("marker:collision-check-unavailable"))
+            #expect(!files.events.contains("activate"))
+        }
+    }
+
     @Test("shim probe verifies the packaged observer before applying the existing collision detector")
     func shimProbeRequiresVerifiedObserverAndUsesExistingDetector() throws {
         let signing = ShimSigningInfoFixture()
@@ -636,7 +663,7 @@ struct BrewMDMInstallLifecycleTests {
             versionOutput: { throw LifecycleFixtureError.shim },
             detectsExternalManager: { _ in false }
         )
-        #expect(try unavailable.collision() == .unavailable)
+        #expect(try unavailable.collision() == .unavailable(.observerVerificationFailed))
 
         let absent = DarwinBrewCommandPathShimProbe(
             signingInfo: signing,
@@ -1349,7 +1376,7 @@ struct BrewMDMInstallLifecycleTests {
         let files = ShimFileSystemFixture()
 
         try BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .unavailable),
+            probe: ShimProbeFixture(collision: .unavailable(.collisionProbeUnavailable)),
             files: files
         ).uninstallToTombstone()
 
@@ -1373,7 +1400,7 @@ struct BrewMDMInstallLifecycleTests {
             legacyRuntimeParentGroupID: getgid()
         )
         try BrewCommandPathShimLifecycle(
-            probe: ShimProbeFixture(collision: .unavailable),
+            probe: ShimProbeFixture(collision: .unavailable(.collisionProbeUnavailable)),
             files: absentFiles
         ).uninstallToTombstone()
 
@@ -1389,7 +1416,7 @@ struct BrewMDMInstallLifecycleTests {
         )
         #expect(throws: BrewCommandPathShimFileSystemError.invalidMetadata) {
             try BrewCommandPathShimLifecycle(
-                probe: ShimProbeFixture(collision: .unavailable),
+                probe: ShimProbeFixture(collision: .unavailable(.collisionProbeUnavailable)),
                 files: refusingFiles
             ).uninstallToTombstone()
         }
@@ -1443,7 +1470,10 @@ private final class MarkerFailingShimFileSystemFixture:
 
 final class ShimFixture: BrewCommandPathShimReconciling, @unchecked Sendable {
     var events: [String] = []
-    func reconcile() throws -> BrewCommandPathShimStatus { events.append("reconcile"); return .available }
+    func reconcile(recordFailure: (BrewCommandPathShimFailure) -> Void) throws -> BrewCommandPathShimStatus {
+        events.append("reconcile")
+        return .available
+    }
     func uninstallToTombstone() throws { events.append("tombstone") }
 }
 
@@ -1453,7 +1483,9 @@ private final class ShimFactoryFixture: @unchecked Sendable {
 }
 
 private struct FailingShimFixture: BrewCommandPathShimReconciling {
-    func reconcile() throws -> BrewCommandPathShimStatus { throw LifecycleFixtureError.shim }
+    func reconcile(recordFailure: (BrewCommandPathShimFailure) -> Void) throws -> BrewCommandPathShimStatus {
+        throw LifecycleFixtureError.shim
+    }
     func uninstallToTombstone() throws {}
 }
 

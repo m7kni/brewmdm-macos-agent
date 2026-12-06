@@ -145,7 +145,10 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
             case .cancelled: .cancelled
             case .unexpectedStatus(let code): BrewMDMEndpointLogCause(httpStatusCode: code) ?? .invalidResponse
             case .unexpectedHeaders: .invalidResponse
-            case .strictDecodeFailed: .invalidResponse
+            case .resolveContentTypeMismatch: .resolveContentTypeMismatch
+            case .resolveContentEncodingPresent: .resolveContentEncodingPresent
+            case .resolveCacheControlMismatch: .resolveCacheControlMismatch
+            case .strictDecodeFailed: stage == .resolve ? .resolveWireContract : .invalidResponse
             }
         case is EndpointUpdateAuthenticationError:
             self.stage = .session
@@ -198,7 +201,8 @@ struct BrewMDMEndpointUpdatePollDiagnostic: Equatable, Sendable {
         case .invalidManifestIdentifier: .invalidManifestIdentifier
         case .persistence: .persistence
         case .transportFailure: .transportFailure
-        case .invalidResponse, .httpStatus: .invalidResponse
+        case .invalidResponse, .httpStatus, .resolveContentTypeMismatch, .resolveContentEncodingPresent,
+             .resolveCacheControlMismatch, .resolveWireContract: .invalidResponse
         case .invalidRequest: .invalidRequest
         case .unclassified: .unclassified
         default: .unclassified
