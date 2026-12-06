@@ -611,6 +611,7 @@ package protocol BrewCommandPathShimFileSystem: Sendable {
 }
 
 package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
+    case serviceAccountUnavailable
     case unsafePath
     case invalidMetadata
     case readbackFailed
@@ -620,6 +621,21 @@ package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
 /// injectable solely for focused tests; production uses the fixed paths.
 package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFileSystem, @unchecked Sendable {
     private static let maximumAssetBytes = 1024 * 1024
+
+    package struct RuntimeIdentityLookup: Sendable {
+        package let userID: @Sendable () -> uid_t?
+        package let groupID: @Sendable () -> gid_t?
+
+        package init(userID: @escaping @Sendable () -> uid_t?, groupID: @escaping @Sendable () -> gid_t?) {
+            self.userID = userID
+            self.groupID = groupID
+        }
+
+        package static let system = Self(
+            userID: { getpwnam("brewmdm")?.pointee.pw_uid },
+            groupID: { getgrnam("brewmdm")?.pointee.gr_gid }
+        )
+    }
 
     private let rootDescriptor: Int32
     private let expectedUserID: uid_t
@@ -636,6 +652,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         runtimeUserID: uid_t? = nil,
         runtimeGroupID: gid_t? = nil,
         allowMissingRuntimeIdentity: Bool = false,
+        runtimeIdentityLookup: RuntimeIdentityLookup = .system,
         legacyRuntimeParentGroupID: gid_t? = nil,
         legacyRetirementBeforeFinalReadback: @escaping @Sendable () throws -> Void = {}
     ) throws {
@@ -656,9 +673,9 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         let resolvedLegacyParentGroupID: gid_t
         do {
             resolvedRuntimeUserID = try runtimeUserID
-                ?? Self.serviceUserID(allowMissing: allowMissingRuntimeIdentity)
+                ?? Self.serviceUserID(lookup: runtimeIdentityLookup, allowMissing: allowMissingRuntimeIdentity)
             resolvedRuntimeGroupID = try runtimeGroupID
-                ?? Self.serviceGroupID(allowMissing: allowMissingRuntimeIdentity)
+                ?? Self.serviceGroupID(lookup: runtimeIdentityLookup, allowMissing: allowMissingRuntimeIdentity)
             resolvedLegacyParentGroupID = try legacyRuntimeParentGroupID
                 ?? Self.legacyRuntimeParentGroupID()
         } catch {
@@ -1191,20 +1208,20 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         POSIXError(.init(rawValue: errno) ?? .EIO)
     }
 
-    private static func serviceUserID(allowMissing: Bool) throws -> uid_t {
-        guard let user = getpwnam("brewmdm") else {
+    private static func serviceUserID(lookup: RuntimeIdentityLookup, allowMissing: Bool) throws -> uid_t {
+        guard let userID = lookup.userID() else {
             if allowMissing { return uid_t.max }
-            throw posixError()
+            throw BrewCommandPathShimFileSystemError.serviceAccountUnavailable
         }
-        return user.pointee.pw_uid
+        return userID
     }
 
-    private static func serviceGroupID(allowMissing: Bool) throws -> gid_t {
-        guard let group = getgrnam("brewmdm") else {
+    private static func serviceGroupID(lookup: RuntimeIdentityLookup, allowMissing: Bool) throws -> gid_t {
+        guard let groupID = lookup.groupID() else {
             if allowMissing { return gid_t.max }
-            throw posixError()
+            throw BrewCommandPathShimFileSystemError.serviceAccountUnavailable
         }
-        return group.pointee.gr_gid
+        return groupID
     }
 
     private static func legacyRuntimeParentGroupID() throws -> gid_t {
@@ -1777,15 +1794,17 @@ package struct BrewMDMInstallLifecycle: Sendable {
     }
 
     private func reconcileOptionalCommandPathShim() {
+        func recordFailure(_ reason: BrewCommandPathShimFailure) {
+            commandPathShimFailureRecorder(
+                "event=command-path-shim-reconciliation-failed cause=\(reason.rawValue)"
+            )
+        }
+        // The optional shim can refuse during construction, before it runs the probe.
         do {
-            _ = try commandPathShimFactory().reconcile { reason in
-                commandPathShimFailureRecorder(
-                    "event=command-path-shim-reconciliation-failed cause=\(reason.rawValue)"
-                )
-            }
+            _ = try commandPathShimFactory().reconcile(recordFailure: recordFailure)
+        } catch BrewCommandPathShimFileSystemError.serviceAccountUnavailable {
+            recordFailure(.serviceAccountUnavailable)
         } catch {
-            // The shim is optional. Construction includes post-account service
-            // identity lookup, and every failure remains inside this boundary.
             commandPathShimFailureRecorder(
                 "event=command-path-shim-reconciliation-failed error-type=\(String(describing: type(of: error)))"
             )
