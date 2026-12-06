@@ -626,6 +626,33 @@ struct BrewMDMInstallLifecycleTests {
         ])
     }
 
+    @Test("an unavailable shim reports the failed dependency without activating")
+    func shimRefusalNamesFailedDependency() throws {
+        for observerVerified in [false, true] {
+            let failures = FailureMessageFixture()
+            let files = ShimFileSystemFixture()
+            let probe = DarwinBrewCommandPathShimProbe(
+                signingInfo: ShimSigningInfoFixture(),
+                observerURL: URL(fileURLWithPath: "/fixture/observer"),
+                verifyObserver: { _, _ in observerVerified },
+                versionOutput: { throw BrewCommandPathShimProbeError.serviceAccountUnavailable },
+                detectsExternalManager: { _ in false }
+            )
+            try BrewMDMInstallLifecycle(
+                serviceSystem: LifecycleServiceSystemFixture(initialState: .absent),
+                ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: false),
+                stateStore: LifecycleStateStoreFixture(state: nil),
+                commandPathShim: BrewCommandPathShimLifecycle(probe: probe, files: files),
+                commandPathShimFailureRecorder: { failures.record($0) }
+            ).install()
+
+            let cause = observerVerified ? "service-account-unavailable" : "observer-verification-failed"
+            #expect(failures.messages == ["event=command-path-shim-reconciliation-failed cause=\(cause)"])
+            #expect(files.events.contains("marker:collision-check-unavailable"))
+            #expect(!files.events.contains("activate"))
+        }
+    }
+
     @Test("shim probe verifies the packaged observer before applying the existing collision detector")
     func shimProbeRequiresVerifiedObserverAndUsesExistingDetector() throws {
         let signing = ShimSigningInfoFixture()
@@ -1756,6 +1783,7 @@ final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @
     private let boundIdentityStableDeviceID: UInt64?
     private let boundVolumeUUID: UUID
     private let boundInspectionFails: Bool
+    private let includesBrewExecutable: Bool
     private let failApply: Bool
     private let failRestore: Bool
     private var currentOverride: HomebrewOwnershipSnapshot?
@@ -1770,6 +1798,7 @@ final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @
         boundIdentityStableDeviceID: UInt64? = nil,
         boundVolumeUUID: UUID = UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)),
         boundInspectionFails: Bool = false,
+        includesBrewExecutable: Bool = true,
         failApply: Bool = false,
         failRestore: Bool = false
     ) {
@@ -1782,6 +1811,7 @@ final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @
         self.boundIdentityStableDeviceID = boundIdentityStableDeviceID
         self.boundVolumeUUID = boundVolumeUUID
         self.boundInspectionFails = boundInspectionFails
+        self.includesBrewExecutable = includesBrewExecutable
         self.failApply = failApply
         self.failRestore = failRestore
     }
@@ -1824,6 +1854,9 @@ final class LifecycleOwnershipSystemFixture: HomebrewOwnershipMigrationSystem, @
                     .init(deviceID: stableDeviceID, inode: $0.inode)
                 }
             )
+        }
+        if !includesBrewExecutable {
+            entries.removeAll { $0.path == "/opt/homebrew/bin/brew" }
         }
         if includesPostMigrationEntry {
             entries.append(.init(

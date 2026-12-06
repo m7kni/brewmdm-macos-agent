@@ -1021,6 +1021,42 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(!logger.records.contains { $0.event == .inventoryPublicationFailed })
     }
 
+    @Test("dependency edge refusal names invalid brew output before session acquisition")
+    func dependencyEdgesRefusalNamesInvalidBrewOutput() async throws {
+        let formula = try JSONDecoder().decode(
+            HomebrewFormulaIdentityV1.self,
+            from: Data(#"{"tap":"homebrew/core","token":"git"}"#.utf8)
+        )
+        let collector = HomebrewDependencyEdgeCollector(
+            runner: InvalidDependencyOutputFixture(), clock: FixedInventoryClock()
+        )
+        let sessions = NoDependencyPublicationSessionFixture()
+        let origin = try #require(URL(string: "https://device.example.invalid"))
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        let reporter = HomebrewDependencyEdgesReportClient(
+            collect: { try await collector.collect(formulae: [formula]) },
+            sessionAcquirer: sessions,
+            transport: transport
+        )
+        let logger = EndpointLogRecorder()
+        let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { $0 },
+            dependencyEdgesReport: { try await reporter.report() },
+            statusStore: statusStore,
+            logger: logger,
+            now: { 123 }
+        )
+
+        await publisher.publish()
+
+        #expect(await eventually { logger.records.contains { $0.event == .dependencyEdgesPublicationFailed } })
+        let record = try #require(logger.records.first { $0.event == .dependencyEdgesPublicationFailed })
+        #expect(record.message == "event=dependency-edges-publication-failed cause=invalid-dependency-output")
+        #expect(await sessions.requested == false)
+    }
+
     @Test("a custom attribute failure is named without relabelling the snapshot")
     func customAttributeFailureIsNamed() async {
         let logger = EndpointLogRecorder()
@@ -1388,6 +1424,23 @@ private actor PublicationProbe {
 }
 
 private enum PublicationProbeError: Error { case unavailable }
+
+private struct InvalidDependencyOutputFixture: HomebrewDependencyCommandRunning {
+    func dependencies(for formula: String, observation: HomebrewDependencyObservation) async throws -> HomebrewCommandOutput {
+        HomebrewCommandOutput(stdout: Data("invalid/two-components\n".utf8))
+    }
+}
+
+private actor NoDependencyPublicationSessionFixture: DeviceSessionAcquiring {
+    private(set) var requested = false
+
+    func acquireSession() throws -> DeviceSessionCredential {
+        requested = true
+        throw DeviceSessionAcquisitionError.terminal
+    }
+
+    func invalidateSession(rejectedCredential: DeviceSessionCredential) {}
+}
 
 private actor DependencyEdgesPublicationProbe {
     private var failures: [Bool]
