@@ -49,11 +49,19 @@ struct TapGitBoundaryTests {
         environment.merge(TapOperationExecutor.publicGitEnvironment) { _, git in git }
         environment["HOMEBREW_FIXTURE_ORIGIN"] = effectiveOrigin
         let executor = POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(executablePath: launcher.path))
+        defer {
+            if let effectiveOrigin {
+                // A bootstrap error must not count as an origin refusal.
+                let probe = try? String(contentsOf: home.appending(path: "offline-origin"), encoding: .utf8)
+                #expect(probe == "\(admittedOrigin)\n\(effectiveOrigin)\n")
+                #expect(!FileManager.default.fileExists(atPath: home.appending(path: "install-started").path))
+            }
+        }
         let output = try await executor.execute(
             specification: HomebrewProcessSpecification(tapName: "team/tools", remote: admittedOrigin),
             environment: environment
         )
-        return String(decoding: output, as: UTF8.self)
+        return try #require(String(bytes: output, encoding: .utf8))
     }
 }
 
@@ -83,13 +91,19 @@ private let gitProbe = #"""
         # Resolve an HTTPS URL locally. The fixture may then report a different effective origin.
         resolved = IO.popen(["/usr/bin/#{executable}", *args], &:read)
         abort "fixture Git probe failed" unless $?.success?
-        fixture = ENV["HOMEBREW_FIXTURE_ORIGIN"] if args.include?("--get-url")
-        Struct.new(:stdout).new(fixture ? fixture + "\n" : resolved)
+        if args.include?("--get-url") && (fixture = ENV["HOMEBREW_FIXTURE_ORIGIN"])
+          File.write("offline-origin", resolved + fixture + "\n")
+          resolved = fixture + "\n"
+        end
+        Struct.new(:stdout).new(resolved)
       end
     end
     """#
 
 private let gitAvailability = #"""
+    # Homebrew's utils/git loads SystemCommand. Keep that dependency in the fixture.
+    require "system_command"
+
     module Utils
       module Git
         def self.available?; File.executable?("/usr/bin/git"); end
@@ -110,6 +124,7 @@ private let tapFixture = #"""
       def path; Pathname.new("missing-tap"); end
 
       def install(clone_target:, verify:)
+        File.write("install-started", "")
         abort "verification disabled" unless verify
         puts clone_target
         puts IO.popen(["/usr/bin/git", "config", "--get", "brewmdm.fixture"], &:read)
