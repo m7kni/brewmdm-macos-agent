@@ -493,6 +493,69 @@ struct BrewMDMRootHelperDeviceIdentityTests {
         #expect(result.declaredEpochs == [7, 3])
     }
 
+    @Test("prepare refusal keeps the generic XPC failure but logs only a phase and safe class")
+    func prepareRefusalRecordsBoundedDiagnostic() async throws {
+        let request = try BrewMDMPreauthorisedPrepareRequest(
+            mode: .first,
+            instanceId: "11111111-1111-4111-8111-111111111111",
+            authorizationId: "22222222-2222-4222-8222-222222222222",
+            endpointUpdateVariant: "test",
+            proposedDeviceName: "Synthetic diagnostic device",
+            requestNonce: Data(repeating: 0x21, count: 32),
+            capability: Data(repeating: 0x41, count: 32)
+        )
+        let failures: [(
+            any BrewMDMRootHelperDeviceIdentityCustody,
+            any BrewMDMPreauthorisedPrepareEpochProviding,
+            String
+        )] = [
+            (DeviceIdentityUnavailableCustody(probeFailure: .signingStatus(-34567)),
+             StaticPrepareEpochProvider([7]),
+             "stage=prepare-identity cause=signing-failed error-type=keychain-signing-probe"),
+            (DeviceIdentitySigningCustodyFixture(), FailingPrepareEpochProvider(),
+             "stage=prepare-response-trust cause=signing-failed error-type=unclassified"),
+        ]
+
+        for (custody, epochs, diagnostic) in failures {
+            let fixture = try PrepareBindingDirectoryFixture()
+            let logger = EndpointLogRecorder()
+            let service = BrewMDMRootHelperDeviceIdentityXPCService(
+                service: BrewMDMRootHelperDeviceIdentityService(
+                    authorizer: DeviceIdentityAuthorizerFixture(result: true),
+                    custody: custody,
+                    prepareSigner: BrewMDMPreauthorisedPrepareSigner(
+                        custody: custody,
+                        bindingStore: fixture.store(),
+                        epochProvider: epochs
+                    ),
+                    logger: logger
+                ),
+                peer: fixturePeer
+            )
+            let identifier = UUID()
+            let reply = await prepareReply(
+                from: service,
+                request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                    requestIdentifier: identifier,
+                    prepareRequest: request
+                )
+            )
+            #expect(reply.requestIdentifier == identifier)
+            #expect(reply.outcome == .signingFailed)
+            #expect(reply.custodyIdentifier == nil)
+            #expect(reply.publicKeyX963 == nil)
+            #expect(reply.signatureP1363 == nil)
+            #expect(reply.signedFrames == nil)
+            #expect(throws: BrewMDMRootHelperDeviceIdentityClientError.signingFailed) {
+                try BrewMDMRootHelperDeviceIdentityReplyValidator.validatePrepareSignature(
+                    reply, for: identifier, request: request
+                )
+            }
+            #expect(!FileManager.default.fileExists(atPath: fixture.binding.path))
+            #expect(logger.records.map(\.message) == ["event=root-helper-request-refused \(diagnostic)"])
+        }
+    }
+
     @Test("denied, invalid, custody, and signing outcomes record only closed causes")
     func refusedRequestsRecordOnlyClosedCauses() async {
         let logger = EndpointLogRecorder()
@@ -1298,11 +1361,15 @@ private final class DeviceIdentityAuthorizerFixture: BrewMDMRootHelperDeviceIden
 private final class DeviceIdentityUnavailableCustody: BrewMDMRootHelperDeviceIdentityCustody,
     @unchecked Sendable
 {
-    private let error: BrewMDMRootHelperDeviceIdentityCustodyError
+    private let error: any Error
     private(set) var callCount = 0
 
     init(error: BrewMDMRootHelperDeviceIdentityCustodyError = .custodyUnavailable) {
         self.error = error
+    }
+
+    init(probeFailure: BrewMDMSystemKeychainDeviceIdentityRecoveryFailure) {
+        error = probeFailure
     }
 
     func identity() throws -> BrewMDMRootHelperDeviceIdentityResult {
@@ -1349,6 +1416,12 @@ private struct StaticPrepareEpochProvider: BrewMDMPreauthorisedPrepareEpochProvi
     init(_ values: [UInt64]) { self.values = values }
 
     func declaredEpochs() throws -> [UInt64] { values }
+}
+
+private struct FailingPrepareEpochProvider: BrewMDMPreauthorisedPrepareEpochProviding {
+    func declaredEpochs() throws -> [UInt64] {
+        throw NSError(domain: "synthetic-do-not-log", code: 9123)
+    }
 }
 
 private final class PrepareBindingDirectoryFixture {
