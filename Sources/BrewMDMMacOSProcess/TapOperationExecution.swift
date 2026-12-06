@@ -52,17 +52,15 @@ package struct TapOperationExecutor: Sendable {
         guard Self.isCanonicalPublicRemote(remote) else {
             throw TapOperationExecutionError.invalidRemote
         }
-        // `brew tap` receives two fixed, independently constructed argv
-        // elements.  There is no shell and no caller command string.
+        // The tap name and origin are operands, never part of executable code.
         try await launcher.launch(
             arguments: ["tap", name, remote],
             environment: Self.publicGitEnvironment
         )
     }
 
+    // Re-applied inside Homebrew's Ruby; bin/brew drops these at its env reset.
     package static let publicGitEnvironment: [String: String] = [
-        // Prevent Git from consulting the user's global or system config,
-        // including credential helpers and custom trust configuration.
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "https",
@@ -121,5 +119,63 @@ package struct TapOperationExecutor: Sendable {
         else { return false }
         return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
             .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+}
+
+enum TapGitBoundary {
+    // `brew ruby --` passes its remaining arguments to Homebrew's Ruby after
+    // bin/brew's `env -i`. Run the same Tap.install as `brew tap` without ever
+    // starting a second brew (which would discard Git's settings again).
+    static let program = TapOperationExecutor.publicGitEnvironment.sorted { $0.key < $1.key }
+        .map { "ENV['\($0.key)'] = '\($0.value)'" }.joined(separator: "\n") + "\n" + #"""
+        require "tap"
+        require "utils/git"
+
+        abort "Invalid managed tap arguments" unless ARGV.length == 2
+        name, admitted = ARGV
+        tap = Tap.fetch(name)
+        abort "Managed taps cannot reuse a repository" if tap.path.exist? || tap.path.symlink?
+        abort "Managed taps cannot use a core tap" if tap.core_tap? || tap.core_cask_tap?
+
+        # Both the offline Git lookup and Tap.install start in a clean Git
+        # context. Stop repository discovery before reaching the parent home.
+        home = File.realpath(ENV.fetch("HOME"))
+        ENV["GIT_CEILING_DIRECTORIES"] = File.dirname(home)
+        Dir.chdir(home) do
+          abort "Managed taps require an installed Git" unless Utils::Git.available?
+          redirects = SystemCommand.run!("git", args: ["config", "--type=bool", "--get", "http.followRedirects"]).stdout
+          abort "Managed taps require redirects to be disabled" unless redirects == "false\n"
+
+          effective = SystemCommand.run!("git", args: ["ls-remote", "--get-url", "--", admitted]).stdout
+          abort "Managed tap origin did not match its admission" unless effective == admitted + "\n"
+
+          tap.install(clone_target: admitted, verify: true)
+        end
+        """#
+
+    // bin/brew reads brew.env before its reset. Refuse any setting the tap
+    // launch did not choose, including a proxy or a Git tool override.
+    static func validateBrewEnvironment(
+        _ environment: [String: String], locations: HomebrewMirrorBrewEnvironment.Locations
+    ) throws {
+        guard HomebrewMirrorBrewEnvironment.prefixSwitch(locations: locations) == nil,
+              let files = HomebrewMirrorBrewEnvironment.files(childEnvironment: environment, locations: locations)
+        else { throw MacOSHomebrewProcessError.launchFailed }
+        for (_, path) in files {
+            let refusal = HomebrewMirrorBrewEnvironment.inspect(filePath: path) { contents in
+                guard !contents.contains(0) else { return .unpermittedLine }
+                for raw in contents.split(separator: 0x0A) {
+                    guard let text = String(bytes: raw, encoding: .utf8) else { return .unpermittedLine }
+                    let line = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                    if line.isEmpty || line.hasPrefix("#") { continue }
+                    let pair = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    guard pair.count == 2, pair[0].hasPrefix("HOMEBREW_NO_"),
+                          let value = environment[String(pair[0])], value == pair[1]
+                    else { return .unpermittedLine }
+                }
+                return nil
+            }
+            guard refusal == nil else { throw MacOSHomebrewProcessError.launchFailed }
+        }
     }
 }

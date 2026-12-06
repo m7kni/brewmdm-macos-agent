@@ -89,16 +89,18 @@ assigned instead (below). Where `HOMEBREW_ARTIFACT_DOMAIN` is set independently,
 The shipped macOS agent does not execute remote tap operations. You do not need to allow a
 network destination solely because it is configured for a managed tap.
 
-The inactive tap launcher checks that the requested URL is a canonical HTTPS URL and refuses
-pre-existing Git metadata at the expected tap location. Its empty home keeps ordinary user Git
-configuration out of that launch path. The launcher does not verify the origin Git will use
-against the admitted origin before Git connects.
+The inactive managed tap launcher only accepts a canonical HTTPS URL for a new, non-core tap.
+It refuses conflicting Homebrew environment files and refuses to reuse a tap directory. The
+launcher sets the Git policy inside Homebrew, after Homebrew's environment reset. For the tap
+clone, Git skips system and user configuration, cannot prompt for credentials and does not follow
+HTTP redirects. Before starting the clone, the launcher asks Git to resolve the URL without
+connecting and requires an exact match with the admitted URL, including the repository path.
 
-Homebrew's ordinary launcher resets the environment to an allowlist. It drops the supplied `GIT_*`
-variables, so the agent's settings do not prevent Git from reading system Git configuration or
-following redirects. Do not rely on a tap URL as an egress restriction. An isolated launch home
-is not a general Git configuration boundary either: a sandboxed cask Git download can use the
-service account's home instead.
+This check is not a network allowlist. It does not pin DNS or IP addresses, govern Homebrew's own
+startup or tool setup, or apply to later Homebrew runs. In ordinary package operations Homebrew
+can drop the agent's `GIT_*` settings, and a sandboxed cask Git download can use the service
+account's home instead of the isolated launch home. Use your network controls to enforce egress
+restrictions.
 
 ## Customer mirror assignments
 
