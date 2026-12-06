@@ -196,6 +196,7 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         for peer: BrewMDMTrustedPeerIdentity
     ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
         let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        var errorType: BrewMDMEndpointLogErrorType?
         if !authorizer.authorize(peer: peer, operation: .identity, purpose: nil) {
             result = .failure(.denied)
         } else {
@@ -203,9 +204,10 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
                 result = .identity(try custody.identity())
             } catch {
                 result = .failure(.custodyUnavailable)
+                errorType = Self.refusalErrorType(error)
             }
         }
-        recordDeviceIdentityResult(result)
+        recordDeviceIdentityResult(result, stage: .deviceIdentity, errorType: errorType)
         return result
     }
 
@@ -215,6 +217,7 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         for peer: BrewMDMTrustedPeerIdentity
     ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
         let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        var errorType: BrewMDMEndpointLogErrorType?
         if !authorizer.authorize(
             peer: peer,
             operation: .sign,
@@ -226,18 +229,17 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         } else {
             do {
                 result = .signature(try custody.sign(message: message, purpose: purpose))
-            } catch let error as BrewMDMRootHelperDeviceIdentityCustodyError {
-                switch error {
-                case .custodyUnavailable:
+            } catch {
+                switch error as? BrewMDMRootHelperDeviceIdentityCustodyError {
+                case .custodyUnavailable?:
                     result = .failure(.custodyUnavailable)
-                case .signingFailed:
+                case .signingFailed?, nil:
                     result = .failure(.signingFailed)
                 }
-            } catch {
-                result = .failure(.signingFailed)
+                errorType = Self.refusalErrorType(error)
             }
         }
-        recordDeviceIdentityResult(result)
+        recordDeviceIdentityResult(result, stage: .deviceSign, errorType: errorType)
         return result
     }
 
@@ -250,22 +252,28 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         for peer: BrewMDMTrustedPeerIdentity
     ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
         let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        var stage = BrewMDMEndpointLogStage.prepareSign
+        var errorType: BrewMDMEndpointLogErrorType?
         if !authorizer.authorize(peer: peer, operation: .prepareSign, purpose: nil) {
             result = .failure(.denied)
         } else if let prepareSigner {
             do {
-                result = .prepare(try prepareSigner.sign(request))
-            } catch BrewMDMPreauthorisedPrepareBindingError.invalid {
-                result = .failure(.invalidRequest)
-            } catch BrewMDMPreauthorisedPrepareBindingError.unavailable {
-                result = .failure(.custodyUnavailable)
+                result = .prepare(try prepareSigner.sign(request) { stage = $0 })
             } catch {
-                result = .failure(.signingFailed)
+                switch error as? BrewMDMPreauthorisedPrepareBindingError {
+                case .invalid?:
+                    result = .failure(.invalidRequest)
+                case .unavailable?:
+                    result = .failure(.custodyUnavailable)
+                default:
+                    result = .failure(.signingFailed)
+                }
+                errorType = Self.refusalErrorType(error)
             }
         } else {
             result = .failure(.custodyUnavailable)
         }
-        recordDeviceIdentityResult(result)
+        recordDeviceIdentityResult(result, stage: stage, errorType: errorType)
         return result
     }
 
@@ -297,7 +305,7 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         } else {
             result = .failure(.custodyUnavailable)
         }
-        recordDeviceIdentityResult(result)
+        recordDeviceIdentityResult(result, stage: .prepareVerify)
         return result
     }
 
@@ -317,12 +325,30 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         } else {
             result = .failure(.custodyUnavailable)
         }
-        recordDeviceIdentityResult(result)
+        recordDeviceIdentityResult(result, stage: .prepareRelease)
         return result
     }
 
+    private static func refusalErrorType(_ error: any Error) -> BrewMDMEndpointLogErrorType {
+        // Do not include an error's value, description, domain or numeric status.
+        if let custodyError = error as? BrewMDMRootHelperDeviceIdentityCustodyError {
+            switch custodyError {
+            case .custodyUnavailable: return .identityCustodyUnavailable
+            case .signingFailed: return .identitySigningFailed
+            }
+        }
+        switch error {
+        case is BrewMDMSystemKeychainDeviceIdentityRecoveryFailure: return .keychainSigningProbe
+        case is BrewMDMPreauthorisedPrepareBindingError: return .prepareBinding
+        case is BrewMDMEnrollmentResponseTrustError: return .enrollmentResponseTrust
+        default: return .unclassified
+        }
+    }
+
     private func recordDeviceIdentityResult(
-        _ result: BrewMDMRootHelperDeviceIdentityServiceResult
+        _ result: BrewMDMRootHelperDeviceIdentityServiceResult,
+        stage: BrewMDMEndpointLogStage? = nil,
+        errorType: BrewMDMEndpointLogErrorType? = nil
     ) {
         switch result {
         case .identity, .signature, .prepare, .verifiedPrepareResponse,
@@ -349,7 +375,9 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
             logger.record(BrewMDMEndpointLogRecord(
                 component: .rootHelper,
                 event: .rootHelperRequestRefused,
-                cause: cause
+                stage: stage,
+                cause: cause,
+                errorType: errorType
             ))
         }
     }

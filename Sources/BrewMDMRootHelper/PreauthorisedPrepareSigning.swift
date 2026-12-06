@@ -1,3 +1,4 @@
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMXPC
 import CryptoKit
@@ -114,8 +115,10 @@ package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
     }
 
     package func sign(
-        _ request: BrewMDMPreauthorisedPrepareRequest
+        _ request: BrewMDMPreauthorisedPrepareRequest,
+        recordPhase: (BrewMDMEndpointLogStage) -> Void = { _ in }
     ) throws -> BrewMDMPreauthorisedPrepareSigningResult {
+        recordPhase(.prepareIdentity)
         let identity = try custody.identity()
         let publicKey = identity.publicKeyX963
         guard identity.custodyIdentifier
@@ -125,24 +128,30 @@ package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
         else {
             throw BrewMDMPreauthorisedPrepareBindingError.unavailable
         }
+        recordPhase(.prepareResponseTrust)
         let epochs = try epochProvider.declaredEpochs()
         try Self.validateEpochs(epochs)
         let fingerprint = Data(SHA256.hash(data: publicKey))
+        recordPhase(.prepareBinding)
         let stored = try bindingStore.loadOrCreate(
             request: request,
             keyFingerprint: fingerprint,
             publicKeyX963: publicKey
         ) { message in
+            recordPhase(.prepareBindingSign)
             let value = try custody.sign(message: message, purpose: .deviceAuthenticationV2)
             guard value.publicKeyX963 == publicKey else {
                 throw BrewMDMPreauthorisedPrepareBindingError.conflict
             }
+            // A failure after the signing callback returns belongs to the store.
+            recordPhase(.prepareBinding)
             return value.signatureP1363
         }
         guard stored.binding.matches(request, keyFingerprint: fingerprint) else {
             throw BrewMDMPreauthorisedPrepareBindingError.conflict
         }
 
+        recordPhase(.prepareFrames)
         let reconcile = request.mode == .reconcile
         var value: [String: Any] = [
             "messageType": reconcile
@@ -178,6 +187,7 @@ package struct BrewMDMPreauthorisedPrepareSigner: Sendable {
                 DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(capability)
         }
         let frames = try PreauthorisedEnrollmentProtocolV2.buildRequestSignedBytes(value)
+        recordPhase(.prepareFrameSign)
         let signed = try custody.sign(message: frames, purpose: .deviceAuthenticationV2)
         guard signed.publicKeyX963 == publicKey else {
             throw BrewMDMPreauthorisedPrepareBindingError.conflict
