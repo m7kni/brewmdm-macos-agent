@@ -13,7 +13,9 @@ needs the same observation, such as a local Homebrew bootstrap, should reuse it.
 The installed files decide, not the package receipt. Apple's removal instructions delete the
 directory and keep the receipt, so a receipt alone proves nothing. The tools count as installed
 when both programs that Homebrew checks for are there: its runtime looks for `clang` and its
-installer looks for `git`. A path that cannot be inspected is undetermined, never absent.
+installer looks for `git`. If exactly one is present and the other is missing or unusable, the
+companion reports an incomplete installation so an administrator can investigate before deploying
+again. A path that cannot be inspected is undetermined, never evidence of a partial installation.
 
 The local check does not look up a package receipt. An unknown version does not mean the tools are
 missing. Comparing a known version with a minimum is a server decision, because the minimum depends

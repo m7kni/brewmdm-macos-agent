@@ -5,13 +5,10 @@ import Testing
 
 @Suite("Command Line Tools diagnostics")
 struct CommandLineToolsDiagnosticsTests {
-  @Test(arguments: ["installed", "installed-without-receipt", "not-installed", "undetermined"])
+  @Test(arguments: ["installed", "installed-without-receipt", "not-installed", "incomplete", "undetermined"])
   func reportsToolsOnlyOnExplicitRequest(example: String) async throws {
-    let state: BrewMDMCommandLineToolsStatus.State = switch example {
-    case "not-installed": .notInstalled
-    case "undetermined": .undetermined
-    default: .installed
-    }
+    let rawState = example == "installed-without-receipt" ? "installed" : example
+    let state = try #require(BrewMDMCommandLineToolsStatus.State(rawValue: rawState))
     let version = example == "installed" ? "26.1.0.0.1.1760670222" : nil
     let observation = try #require(BrewMDMCommandLineToolsStatus(state: state, version: version))
     let reads = OSAllocatedUnfairLock(initialState: 0)
@@ -106,14 +103,21 @@ struct CommandLineToolsDiagnosticsTests {
     }
   }
 
-  @Test(arguments: ["missing-identifier", "unknown-state", "orphan-version", "invalid-version", "oversize-version"])
+  @Test(arguments: [
+    "missing-identifier", "unknown-state", "orphan-version", "invalid-version", "oversize-version",
+    "incomplete-with-version",
+  ])
   func refusesMalformedToolsReply(fixture: String) throws {
     let archiver = NSKeyedArchiver(requiringSecureCoding: true)
     if fixture != "missing-identifier" {
       archiver.encode(UUID() as NSUUID, forKey: "requestIdentifier")
     }
     if fixture != "orphan-version" {
-      let state = fixture == "unknown-state" ? "unexpected" : "installed"
+      let state = switch fixture {
+      case "unknown-state": "unexpected"
+      case "incomplete-with-version": "incomplete"
+      default: "installed"
+      }
       archiver.encode(state as NSString, forKey: "state")
     }
     let version = switch fixture {

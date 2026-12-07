@@ -320,6 +320,7 @@ let statusListener = BrewMDMDaemonStatusListener(
         let state: BrewMDMCommandLineToolsStatus.State = switch observed.state {
         case .installed: .installed
         case .notInstalled: .notInstalled
+        case .incomplete: .incomplete
         case .undetermined: .undetermined
         }
         return .init(state: state, version: observed.version)
