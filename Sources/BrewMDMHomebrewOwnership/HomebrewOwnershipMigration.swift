@@ -193,16 +193,14 @@ package struct HomebrewOwnershipMigration: Sendable {
         } catch {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
-        guard validatesExactTarget(snapshot) else {
-            throw HomebrewOwnershipMigrationError.preflightFailed
-        }
+        try Self.requireExactTarget(snapshot)
         return snapshot
     }
 
     private func readBack() throws -> HomebrewOwnershipSnapshot {
         do {
             let snapshot = try system.inspectHomebrewOwnership()
-            guard validatesExactTarget(snapshot) else {
+            guard Self.validatesExactTarget(snapshot) else {
                 throw HomebrewOwnershipMigrationError.readbackFailed
             }
             return snapshot
@@ -259,7 +257,14 @@ package struct HomebrewOwnershipMigration: Sendable {
         }
     }
 
-    private func validatesExactTarget(_ snapshot: HomebrewOwnershipSnapshot) -> Bool {
+    /// Refuses an incomplete ownership target without claiming that Homebrew can run.
+    package static func requireExactTarget(_ snapshot: HomebrewOwnershipSnapshot) throws {
+        guard validatesExactTarget(snapshot) else {
+            throw HomebrewOwnershipMigrationError.preflightFailed
+        }
+    }
+
+    private static func validatesExactTarget(_ snapshot: HomebrewOwnershipSnapshot) -> Bool {
         guard !snapshot.entries.isEmpty else { return false }
         guard snapshot.entries.allSatisfy(isWithinExactPrefix) else { return false }
 
@@ -280,7 +285,7 @@ package struct HomebrewOwnershipMigration: Sendable {
         return true
     }
 
-    private func isWithinExactPrefix(_ entry: HomebrewOwnershipEntry) -> Bool {
+    private static func isWithinExactPrefix(_ entry: HomebrewOwnershipEntry) -> Bool {
         guard entry.path == Self.prefix || entry.path.hasPrefix(Self.prefix + "/") else {
             return false
         }
