@@ -6,7 +6,7 @@ import Foundation
 /// It never runs `xcode-select`, `git` or any other developer-tool shim: on a Mac without the tools
 /// those ask the signed-in user to install them.
 package struct CommandLineToolsProbe {
-    package enum State: Equatable { case installed, notInstalled, undetermined }
+    package enum State: Equatable { case installed, notInstalled, incomplete, undetermined }
 
     package struct Observation: Equatable {
         package let state: State
@@ -32,21 +32,21 @@ package struct CommandLineToolsProbe {
     /// Homebrew treats `clang` as the tools being present and its installer treats `git` so; both
     /// must be there, so a Mac this calls installed is one that neither would try to repair.
     static func collect(toolsDirectory: String, receiptInfo: () -> String? = { nil }) -> Observation {
-        let tools = ["clang", "git"].map { tool(atPath: "\(toolsDirectory)/usr/bin/\($0)") }
-        if tools.contains(.missing) {
+        let clang = tool(atPath: "\(toolsDirectory)/usr/bin/clang")
+        let git = tool(atPath: "\(toolsDirectory)/usr/bin/git")
+        switch (clang, git) {
+        case (.present, .present):
+            return Observation(state: .installed, version: receiptVersion(in: receiptInfo()), path: toolsDirectory)
+        case (.present, .missing), (.missing, .present):
+            return Observation(state: .incomplete, version: nil, path: nil)
+        case (.missing, _), (_, .missing):
             return Observation(state: .notInstalled, version: nil, path: nil)
-        }
-        if tools.contains(.undetermined) {
+        default:
             return Observation(state: .undetermined, version: nil, path: nil)
         }
-        return Observation(
-            state: .installed,
-            version: receiptVersion(in: receiptInfo()),
-            path: toolsDirectory
-        )
     }
 
-    private enum Tool: Equatable { case present, missing, undetermined }
+    private enum Tool { case present, missing, undetermined }
 
     private static func tool(atPath path: String) -> Tool {
         var value = stat()

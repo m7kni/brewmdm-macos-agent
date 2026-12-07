@@ -5,6 +5,7 @@ public struct BrewMDMCommandLineToolsStatus: Equatable, Sendable {
   public enum State: String, Sendable {
     case installed
     case notInstalled = "not-installed"
+    case incomplete
     case undetermined
   }
 
