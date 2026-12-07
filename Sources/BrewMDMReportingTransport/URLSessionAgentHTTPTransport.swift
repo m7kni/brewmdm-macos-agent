@@ -55,6 +55,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let catalogueSelfInstallPath = "/agent/v1/catalogue/self-installs"
   private static let cataloguePath = "/agent/v1/catalogue/query"
   private static let catalogueRequestPath = "/agent/v1/catalogue/requests"
+  private static let managedCatalogueQueryPath = "/agent/v1/catalogue/managed-items/query"
+  private static let managedCatalogueRequestPath = "/agent/v1/catalogue/managed-items/requests"
   private static let setupProgressPath = "/agent/v1/setup-progress"
   private static let policyTrustBootstrapPath = "/agent/v1/policy/trust-bootstrap"
   private static let effectivePolicyPath = "/agent/v1/policy/effective"
@@ -343,6 +345,33 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       bodyLimit: Self.operationMessageBodyLimit,
       responseBodyLimit: Self.operationMessageBodyLimit,
       path: Self.catalogueRequestPath,
+      idempotencyKey: idempotencyKey,
+      credential: credential
+    )
+  }
+
+  public func managedCatalogueQuery(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: 2048,
+      responseBodyLimit: CatalogueLimitsV1.managedPageResponseBytesMaximum,
+      path: Self.cataloguePath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func managedCatalogueRequest(
+    body: Data, idempotencyKey: String, credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard Self.isCanonicalIdempotencyKey(idempotencyKey) else {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    return try await send(
+      body: body,
+      bodyLimit: 2048,
+      responseBodyLimit: 32 * 1024,
+      path: Self.managedCatalogueRequestPath,
       idempotencyKey: idempotencyKey,
       credential: credential
     )

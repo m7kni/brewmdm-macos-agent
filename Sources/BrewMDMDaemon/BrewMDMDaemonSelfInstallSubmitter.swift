@@ -7,6 +7,7 @@ import Foundation
 
 package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmitting,
   BrewMDMDaemonCatalogueSubmitting,
+  BrewMDMManagedCatalogueSubmitting,
   Sendable
 {
   private let requestContext:
@@ -182,6 +183,83 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
       ))
       return .unavailable(.transportFailure)
     }
+  }
+
+  package func managedCatalogue(
+    _ query: BrewMDMManagedCatalogueQuery, for user: BrewMDMLocalMacOSUser
+  ) async -> BrewMDMDaemonCataloguePayloadResult {
+    do {
+      let body = try Self.encodeManaged(ManagedCatalogueQueryRequestV1(
+        schemaVersion: 1, localUser: try Self.managedUser(user), search: query.search, cursor: nil
+      ))
+      let (transport, credential) = try await requestContext()
+      let response = try await transport.managedCatalogueQuery(body: body, credential: credential)
+      return Self.managedResult(response, success: [200]) { data in
+        _ = try BrewMDMManagedCataloguePayload.page(data, for: query)
+      }
+    } catch {
+      return Self.managedTransportFailure(error)
+    }
+  }
+
+  package func requestManagedPackage(
+    _ selection: BrewMDMManagedCatalogueSelection, key: UUID, for user: BrewMDMLocalMacOSUser
+  ) async -> BrewMDMDaemonCataloguePayloadResult {
+    do {
+      let body = try Self.encodeManaged(ManagedCatalogueSelectionRequestV1(
+        schemaVersion: 1, source: .signedPackage, itemId: selection.itemID, offerId: selection.offerID,
+        revisionId: selection.revisionID, localUser: try Self.managedUser(user)
+      ))
+      let (transport, credential) = try await requestContext()
+      let response = try await transport.managedCatalogueRequest(
+        body: body, idempotencyKey: key.uuidString.lowercased(), credential: credential
+      )
+      return Self.managedResult(response, success: [201]) { data in
+        _ = try BrewMDMManagedCataloguePayload.result(data, for: selection)
+      }
+    } catch {
+      return Self.managedTransportFailure(error)
+    }
+  }
+
+  private static func managedTransportFailure(_ error: Error) -> BrewMDMDaemonCataloguePayloadResult {
+    switch error as? AgentHTTPTransportError {
+    case .invalidResponse, .responseTooLarge, .invalidRequest, .requestTooLarge:
+      .unavailable(.invalidResponse)
+    default:
+      .unavailable(.transportFailure)
+    }
+  }
+
+  private static func managedResult(
+    _ response: AgentHTTPResponse, success: Set<Int>, validate: (Data) throws -> Void
+  ) -> BrewMDMDaemonCataloguePayloadResult {
+    if response.statusCode == 403 { return .denied }
+    guard success.contains(response.statusCode) else {
+      return .unavailable(.init(httpStatusCode: response.statusCode) ?? .invalidResponse)
+    }
+    guard response.contentType?.split(separator: ";").first?.lowercased() == "application/json" else {
+      return .unavailable(.invalidResponse)
+    }
+    do {
+      try validate(response.body)
+      return .available(response.body)
+    } catch {
+      return .unavailable(.invalidResponse)
+    }
+  }
+
+  private static func encodeManaged(_ request: some Encodable) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let body = try encoder.encode(request)
+    guard body.count <= BrewMDMManagedCataloguePayload.requestBytes else { throw AgentHTTPTransportError.requestTooLarge }
+    return body
+  }
+
+  private static func managedUser(_ user: BrewMDMLocalMacOSUser) throws -> CatalogueLocalMacOSUserV1 {
+    guard valid(user) else { throw AgentHTTPTransportError.invalidRequest }
+    return .init(uid: user.uid, auditSessionId: user.auditSessionID)
   }
 
   private static func logCause(for error: Error) -> BrewMDMEndpointLogCause {
