@@ -24,7 +24,8 @@ struct ManagedCataloguePayloadTests {
     }
     let page = ManagedCatalogueQueryResponseV1(schemaVersion: 1, items: rows, nextCursor: nil)
     let encoded = try JSONEncoder().encode(page)
-    let frame = Data((String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "<", with: #"\u003c"#) + "\n").utf8)
+    let json = try #require(String(bytes: encoded, encoding: .utf8))
+    let frame = Data((json.replacingOccurrences(of: "<", with: #"\u003c"#) + "\n").utf8)
     let query = try BrewMDMManagedCatalogueQuery(search: nil, cursor: nil)
     #expect(try BrewMDMManagedCataloguePayload.page(frame, for: query) == page)
     let oversize = frame + Data(repeating: 32, count: CatalogueLimitsV1.managedPageResponseBytesMaximum - frame.count + 1)
@@ -36,7 +37,11 @@ struct ManagedCataloguePayloadTests {
   @Test("malformed pages and mixed or private records never become available")
   func rejectsMalformedPages() throws {
     let query = try BrewMDMManagedCatalogueQuery(search: nil, cursor: nil)
-    let row = #"{"itemId":"11111111-1111-4111-8111-111111111111","displayName":"Synthetic Utility","offerId":"22222222-2222-4222-8222-222222222222","revisionId":"33333333-3333-4333-8333-333333333333","targetVersion":"2.1","approval":"required","requestAvailable":true,"request":null}"#
+    let row = #"""
+      {"itemId":"11111111-1111-4111-8111-111111111111","displayName":"Synthetic Utility",
+      "offerId":"22222222-2222-4222-8222-222222222222","revisionId":"33333333-3333-4333-8333-333333333333",
+      "targetVersion":"2.1","approval":"required","requestAvailable":true,"request":null}
+      """#
     let page = """
       {"schemaVersion":1,"items":[\(row)], "nextCursor":null}
       """
@@ -66,7 +71,8 @@ struct ManagedCataloguePayloadTests {
     let key = UUID()
     let call = BrewMDMManagedCatalogueSelectionXPC(identifier: UUID(), key: key, selection: selection)
     let archive = try NSKeyedArchiver.archivedData(withRootObject: call, requiringSecureCoding: true)
-    let decoded = try #require(NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMManagedCatalogueSelectionXPC.self, from: archive))
+    let unarchived = try NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMManagedCatalogueSelectionXPC.self, from: archive)
+    let decoded = try #require(unarchived)
     #expect(decoded.selection == selection)
     #expect(decoded.key == key)
     let old = BrewMDMDaemonCatalogueXPCReply(requestIdentifier: decoded.identifier, outcome: .available, payload: Data())
