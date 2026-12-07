@@ -914,6 +914,48 @@ struct BrewMDMInstallLifecycleTests {
         #expect(!executed)
     }
 
+    @Test("a recorded install reports the failed probe HOME operation without activating")
+    func recordedInstallReportsProbeHomeRefusal() throws {
+        let home = try ShimProbeHomeParentFixture(mode: 0o775)
+        let authority = home.authority()
+        let failures = FailureMessageFixture()
+        let files = ShimFileSystemFixture()
+        let probe = DarwinBrewCommandPathShimProbe(
+            signingInfo: ShimSigningInfoFixture(),
+            observerURL: URL(fileURLWithPath: "/fixture/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: {
+                try DarwinBrewCommandPathShimProbe.fixedNativeVersionOutput(
+                    home: authority,
+                    serviceAccountExists: {
+                        Issue.record("probe HOME refusal must precede child preparation")
+                        return false
+                    }
+                )
+            },
+            detectsExternalManager: { _ in false }
+        )
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        ))
+        try BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(),
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: state,
+            commandPathShim: BrewCommandPathShimLifecycle(probe: probe, files: files),
+            commandPathShimFailureRecorder: { failures.record($0) }
+        ).install()
+
+        #expect(failures.messages == [
+            "event=command-path-shim-reconciliation-failed cause=probe-home-unavailable"
+                + " operation=verify-parent reason=metadata-mismatch",
+        ])
+        #expect(files.events.contains("marker:collision-check-unavailable"))
+        #expect(!files.events.contains("activate"))
+        #expect(state.writeCalls == 0)
+    }
+
     @Test("HOME provisioning and malformed version failures remain unavailable")
     func probeFailuresCannotActivate() throws {
         let signing = ShimSigningInfoFixture()
