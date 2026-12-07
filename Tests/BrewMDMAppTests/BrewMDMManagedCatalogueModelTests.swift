@@ -126,26 +126,129 @@ struct BrewMDMManagedCatalogueModelTests {
     #expect(reselected.key != original.key)
   }
 
-  @Test("clearing the view session drops its key and ignores its late result")
-  func viewSessionDoesNotShareIntent() async throws {
+  @Test("leaving and returning to Signed packages while a send is held keeps the original retry key")
+  func retriesAfterPaneReentry() async throws {
     let client = ManagedCatalogueModelClient(holdFirstSubmission: true)
-    let model = BrewMDMManagedCatalogueModel(client: client)
-    await model.browse("")
-    let original = try #require(model.selection(for: ManagedCatalogueModelClient.initial))
-    let sending = Task { await model.request(original) }
+    let owner = BrewMDMStatusViewModel(client: client)
+    let departing = try mountPane(owner)
+    await departing.browse("")
+    let original = try #require(departing.selection(for: ManagedCatalogueModelClient.initial))
+    let sending = Task { await departing.request(original) }
     await client.waitForSubmission()
-    model.clear()
-    await model.browse("newer")
+    defer { client.finishSubmission(error: .connectionUnavailable) }
+    let reading = Task { await departing.browse("older") }
+    await client.waitForOlderLookup()
+
+    unmountPane(departing)
+    client.releaseOlderLookup()
+    await reading.value
+    guard case .idle = departing.presentation else {
+      client.finishSubmission(error: .connectionUnavailable)
+      await sending.value
+      Issue.record("The departed pane retained its rows or accepted its late read")
+      return
+    }
+    let returning = try mountPane(owner)
+    await appear(returning)
+    let row = try #require(readyPage(returning)?.rows.first)
+    if case .submitting? = readyPage(returning)?.action {
+      // The held submission, not the fresh browse, controls request availability.
+    } else {
+      Issue.record("Returning to Signed packages lost the held submission")
+    }
+    #expect(returning.selection(for: row) == nil)
+    await returning.request(original)
+    #expect(client.submissions == [original.key])
+
     client.finishSubmission(error: .connectionUnavailable)
     await sending.value
-
-    let refreshed = try #require(readyPage(model)?.rows.first)
-    let newSession = try #require(model.selection(for: refreshed))
-    await model.request(original)
-    await model.request(newSession)
-    #expect(client.submissions == [original.key, newSession.key])
-    #expect(newSession.key != original.key)
+    guard case .retry(let retry)? = readyPage(returning)?.action else {
+      Issue.record("Returning to Signed packages lost the original retry key")
+      return
+    }
+    #expect(retry.key == original.key)
+    #expect(readyPage(returning)?.rows == [row])
+    #expect(row == ManagedCatalogueModelClient.initial)
+    await returning.request(retry)
+    #expect(client.submissions == [original.key, original.key])
     #expect(client.selections == [original.package, original.package])
+    #expect(readyPage(returning)?.rows.first?.request?.state == .awaitingApproval)
+  }
+
+  @Test("a response recorded while away is not a fresh confirmation on automatic re-entry")
+  func recordedWhileAway() async throws {
+    let client = ManagedCatalogueModelClient(holdFirstSubmission: true)
+    let owner = BrewMDMStatusViewModel(client: client)
+    let departing = try mountPane(owner)
+    await appear(departing)
+    let original = try #require(departing.selection(for: ManagedCatalogueModelClient.initial))
+    let sending = Task { await departing.request(original) }
+    await client.waitForSubmission()
+    unmountPane(departing)
+    client.finishSubmission()
+    await sending.value
+
+    let returning = try mountPane(owner)
+    await appear(returning)
+    let row = try #require(readyPage(returning)?.rows.first)
+    #expect(row == ManagedCatalogueModelClient.initial)
+    if case .recorded? = readyPage(returning)?.action {
+      // Show the outcome, without substituting the departed pane's rows.
+    } else {
+      Issue.record("Automatic re-entry lost the recorded outcome")
+    }
+    #expect(returning.selection(for: row) == nil)
+    #expect(client.submissions == [original.key])
+
+    await returning.browse("")
+    let fresh = try #require(returning.selection(for: row))
+    #expect(fresh.key != original.key)
+  }
+
+  @Test("a replacement status owner and daemon client cannot alias the old key or receive its late result",
+    arguments: [nil, BrewMDMDaemonCatalogueClientError.connectionUnavailable])
+  func replacementClientDoesNotShareIntent(_ error: BrewMDMDaemonCatalogueClientError?) async throws {
+    let oldClient = ManagedCatalogueModelClient(holdFirstSubmission: true)
+    let oldOwner = BrewMDMStatusViewModel(client: oldClient)
+    let departing = try mountPane(oldOwner)
+    await departing.browse("")
+    let original = try #require(departing.selection(for: ManagedCatalogueModelClient.initial))
+    let sending = Task { await departing.request(original) }
+    await oldClient.waitForSubmission()
+    defer { oldClient.finishSubmission() }
+    unmountPane(departing)
+
+    let newClient = ManagedCatalogueModelClient()
+    let newOwner = BrewMDMStatusViewModel(client: newClient)
+    let replacement = try mountPane(newOwner)
+    await replacement.browse("newer")
+    oldClient.finishSubmission(error: error)
+    await sending.value
+
+    let row = try #require(readyPage(replacement)?.rows.first)
+    #expect(row.displayName == "Newer package")
+    #expect(row.request == nil)
+    let fresh = try #require(replacement.selection(for: row))
+    #expect(fresh.key != original.key)
+    #expect(fresh.package == original.package)
+    await replacement.request(original)
+    #expect(newClient.submissions.isEmpty)
+    await replacement.request(fresh)
+    #expect(newClient.submissions == [fresh.key])
+    #expect(newClient.selections == [original.package])
+    #expect(oldClient.submissions == [original.key])
+  }
+
+  private func mountPane(_ owner: BrewMDMStatusViewModel) throws -> BrewMDMManagedCatalogueModel {
+    try #require(owner.managedCatalogueModel)
+  }
+
+  private func unmountPane(_ model: BrewMDMManagedCatalogueModel) {
+    model.invalidatePage()
+  }
+
+  private func appear(_ model: BrewMDMManagedCatalogueModel) async {
+    await model.browseOnAppearance()
   }
 
   private func readyPage(_ model: BrewMDMManagedCatalogueModel) -> BrewMDMManagedCatalogueModel.Page? {
@@ -155,7 +258,9 @@ struct BrewMDMManagedCatalogueModelTests {
 }
 
 @MainActor
-private final class ManagedCatalogueModelClient: BrewMDMManagedCatalogueRequesting {
+private final class ManagedCatalogueModelClient:
+  BrewMDMManagedCatalogueRequesting, BrewMDMDaemonStatusRequesting
+{
   static let initial = item(name: "Initial package")
   private var older: CheckedContinuation<ManagedCatalogueQueryResponseV1, Never>?
   private var started: CheckedContinuation<Void, Never>?
@@ -167,6 +272,10 @@ private final class ManagedCatalogueModelClient: BrewMDMManagedCatalogueRequesti
 
   init(holdFirstSubmission: Bool = false) {
     self.holdFirstSubmission = holdFirstSubmission
+  }
+
+  func status() async throws -> BrewMDMDaemonStatusSnapshot {
+    throw BrewMDMDaemonStatusClientError.connectionUnavailable
   }
 
   func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV1 {

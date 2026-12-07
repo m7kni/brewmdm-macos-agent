@@ -4,12 +4,13 @@ import SwiftUI
 
 @MainActor
 struct BrewMDMManagedCatalogueView: View {
-  @StateObject private var model: BrewMDMManagedCatalogueModel
+  @ObservedObject private var model: BrewMDMManagedCatalogueModel
   @State private var search = ""
   @State private var pending: BrewMDMManagedCatalogueModel.Selection?
+  @State private var lookup: Task<Void, Never>?
 
-  init(client: any BrewMDMManagedCatalogueRequesting) {
-    _model = StateObject(wrappedValue: BrewMDMManagedCatalogueModel(client: client))
+  init(model: BrewMDMManagedCatalogueModel) {
+    self.model = model
   }
 
   var body: some View {
@@ -35,15 +36,9 @@ struct BrewMDMManagedCatalogueView: View {
       }
       .listStyle(.inset)
     }
-    .task { await model.browse("") }
-    .onChange(of: search) { _, _ in
-      pending = nil
-      model.invalidatePage()
-    }
-    .onDisappear {
-      pending = nil
-      model.clear()
-    }
+    .task { await model.browseOnAppearance() }
+    .onChange(of: search) { _, _ in discardPage() }
+    .onDisappear { discardPage() }
     .confirmationDialog(
       "Request this signed package?",
       isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
@@ -104,17 +99,26 @@ struct BrewMDMManagedCatalogueView: View {
       }
     }
     if page.next != nil {
-      Button("Next page") {
-        pending = nil
-        Task { await model.nextPage() }
-      }
+      Button("Next page") { startLookup { [model] in await model.nextPage() } }
     }
   }
 
   private func startSearch() {
-    pending = nil
     let text = search
-    Task { await model.browse(text) }
+    startLookup { [model] in await model.browse(text) }
+  }
+
+  private func startLookup(_ read: @escaping @MainActor () async -> Void) {
+    pending = nil
+    lookup?.cancel()
+    lookup = Task { await read() }
+  }
+
+  private func discardPage() {
+    pending = nil
+    lookup?.cancel()
+    lookup = nil
+    model.invalidatePage()
   }
 
   private func stateName(_ state: ManagedCatalogueStateV1) -> String {

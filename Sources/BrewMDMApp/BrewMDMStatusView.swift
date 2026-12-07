@@ -365,8 +365,8 @@ struct BrewMDMMainView: View {
         .padding([.horizontal, .bottom])
         if !showsSignedPackages {
           catalogueList
-        } else if viewModel.status == .enrolled, let client = viewModel.managedCatalogueClient {
-          BrewMDMManagedCatalogueView(client: client)
+        } else if viewModel.status == .enrolled, let model = viewModel.managedCatalogueModel {
+          BrewMDMManagedCatalogueView(model: model)
         } else {
           Text("The signed package catalogue is unavailable until the daemon is connected and enrolled.")
             .foregroundStyle(.secondary)

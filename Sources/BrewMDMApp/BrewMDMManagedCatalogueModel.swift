@@ -50,23 +50,22 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   private let client: any BrewMDMManagedCatalogueRequesting
   private var search: String?
   private var exchange = UUID()
-  // Memory only, for this view in the companion's XPC caller session.
+  // Memory only, for the companion's fixed client, not for an individual pane.
   private var intent: Intent?
 
   init(client: any BrewMDMManagedCatalogueRequesting) {
     self.client = client
   }
 
-  func clear() {
-    intent = nil
-    invalidatePage()
-  }
-
-  // Editing search invalidates the shown rows and confirmations, not the send.
+  // Leaving the pane or editing search invalidates reads and confirmations, not the send.
   func invalidatePage() {
     exchange = UUID()
     search = nil
     presentation = .idle
+  }
+
+  func browseOnAppearance() async {
+    await load(search: nil, cursor: nil, after: nil, clearsRecordedIntent: false)
   }
 
   func browse(_ text: String) async {
@@ -78,12 +77,15 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     await load(search: search, cursor: cursor, after: last.itemId)
   }
 
-  private func load(search: String?, cursor: String?, after lastItemID: String?) async {
+  private func load(
+    search: String?, cursor: String?, after lastItemID: String?, clearsRecordedIntent: Bool = true
+  ) async {
+    guard !Task.isCancelled else { return }
     let ticket = UUID()
     exchange = ticket
-    // A read begun after success can offer a new request. A read that
-    // overlaps the send must not re-enable the just-submitted selection.
-    if intent?.phase == .recorded { intent = nil }
+    // Only a deliberate read begun after success can offer a fresh request.
+    // Re-entering the pane is not a fresh request or an explicit refresh.
+    if clearsRecordedIntent, intent?.phase == .recorded { intent = nil }
     presentation = .loading
     guard let query = try? BrewMDMManagedCatalogueQuery(search: search, cursor: cursor) else {
       presentation = .failed("The search is too long. Shorten it and try again.")
