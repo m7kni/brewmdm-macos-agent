@@ -225,6 +225,7 @@ public final class BrewMDMDaemonCatalogueXPCReply: NSObject, NSSecureCoding {
     let payload = coder.decodeObject(of: NSData.self, forKey: "payload") as Data?
     let failureReason = Self.decodeFailureReason(coder)
     guard (outcome == .available) == (payload != nil),
+      payload.map({ $0.count <= Self.maximumPayloadBytes }) ?? true,
       (outcome == .unavailable) == (failureReason != nil)
     else { return nil }
     self.requestIdentifier = requestIdentifier
@@ -249,6 +250,11 @@ public final class BrewMDMDaemonCatalogueXPCReply: NSObject, NSSecureCoding {
       break
     }
   }
+
+  private static let maximumPayloadBytes = max(
+    BrewMDMManagedCataloguePayload.pageBytes,
+    min(Int(CommandLimitsV1.ingressBytes), Int(OperationTransportLimitsV1.messageIngressBytes))
+  )
 
   private static func decodeFailureReason(
     _ coder: NSCoder
@@ -495,7 +501,7 @@ public enum BrewMDMDaemonCatalogueReplyValidator {
     return try BrewMDMDaemonCataloguePayloadDecoder.request(payload)
   }
 
-  private static func payload(
+  static func payload(
     _ reply: BrewMDMDaemonCatalogueXPCReply,
     for requestIdentifier: UUID
   ) throws -> Data {

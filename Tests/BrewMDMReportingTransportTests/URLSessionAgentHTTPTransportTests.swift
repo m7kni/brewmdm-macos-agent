@@ -420,6 +420,23 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(configuration.protocolClasses?.count == 1)
   }
 
+  @Test("signed package requests stay separate from Homebrew and carry the replay key")
+  func managedCatalogueRoutes() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: [Data()]))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+    let key = "44444444-4444-4444-8444-444444444444"
+    let body = Data("{}".utf8)
+    _ = try await transport.managedCatalogueQuery(body: body, credential: credential)
+    _ = try await transport.managedCatalogueRequest(body: body, idempotencyKey: key, credential: credential)
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.method) == ["POST", "POST"])
+    #expect(requests.map(\.path) == ["/agent/v1/catalogue/managed-items/query", "/agent/v1/catalogue/managed-items/requests"])
+    #expect(requests.map(\.idempotencyKey) == [nil, key])
+    #expect(requests.map(\.authorization) == Array(repeating: "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", count: 2))
+  }
+
   @Test("operations emit only their fixed method path body and authority headers")
   func fixedOperations() async throws {
     AgentHTTPStubURLProtocol.reset(

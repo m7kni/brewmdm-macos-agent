@@ -209,6 +209,10 @@ final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var statusTransitions: [BrewMDMStatusTransition] = []
 
   private let client: any BrewMDMDaemonStatusRequesting
+
+  var managedCatalogueClient: (any BrewMDMManagedCatalogueRequesting)? {
+    client as? any BrewMDMManagedCatalogueRequesting
+  }
   private let catalogueClient: (any BrewMDMDaemonCatalogueRequesting)?
   private let selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
