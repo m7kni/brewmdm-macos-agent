@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Foundation
 import Testing
 
@@ -7,7 +8,7 @@ import Testing
 struct TapGitBoundaryTests {
     @Test func ignoresSystemGitConfigurationAndKeepsRedirectsOff() async throws {
         let output = try await launchTap()
-        #expect(output == "\(admittedOrigin)\n\nfalse\n")
+        #expect(output == "\(admittedOrigin)\n\nfalse\nabsent\n1\nfalse\nfalse\n")
     }
 
     @Test(arguments: ["https://other.example/team/tools", "https://taps.example/team/other"])
@@ -17,17 +18,72 @@ struct TapGitBoundaryTests {
         }
     }
 
+    @Test func managedSettingSurvivesResetWithoutOverridingTapPolicy() async throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let homes = root.appending(path: "tap-homes")
+        try FileManager.default.createDirectory(
+            at: homes, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        let store = DarwinHomebrewConfigurationStore(testDirectory: root.path)
+        try store.apply(BrewConfigurationProtocolV1.encode(BrewConfigurationV1(
+            hashRevision: BrewConfigurationV1Constants.hashRevision,
+            revision: 1,
+            issuedAt: "2026-11-28T12:00:00Z",
+            settings: [
+                .init(name: "HOMEBREW_NO_AUTO_UPDATE", value: .bool(false)),
+                .init(name: "HOMEBREW_NO_COLOR", value: .bool(true)),
+            ]
+        )))
+        let runner = MacOSHomebrewProcessRunner(
+            executor: fixtureExecutor(root),
+            tapRepositoryConfiguration: TapRepositoryConfiguration(tapsRoot: root.path),
+            makeTapExecutionHome: { try TapExecutionHome(parentPath: homes.path) },
+            tapManagedConfiguration: store
+        )
+        var input = TapOperationExecutor.publicGitEnvironment
+        input["HOMEBREW_FIXTURE_UNRELATED"] = "unrelated"
+        input["https_proxy"] = "http://proxy.example:8080"
+        let output = try await runner.runTap(name: "team/tools", remote: admittedOrigin, gitEnvironment: input)
+        #expect(String(decoding: output, as: UTF8.self) == "\(admittedOrigin)\n\nfalse\n1\n1\nfalse\nfalse\n")
+    }
+
     private let admittedOrigin = "https://taps.example/team/tools"
 
     private func launchTap(effectiveOrigin: String? = nil) async throws -> String {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let root = try makeFixtureRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let home = root.appending(path: "home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        var environment = HomebrewProcessEnvironment.make(
+            accountName: NSUserName(), homeDirectory: home.path, temporaryDirectory: root.path
+        )
+        environment.merge(TapOperationExecutor.publicGitEnvironment) { _, git in git }
+        environment["HOMEBREW_FIXTURE_ORIGIN"] = effectiveOrigin
+        defer {
+            if let effectiveOrigin {
+                // A bootstrap error must not count as an origin refusal.
+                let probe = try? String(contentsOf: home.appending(path: "offline-origin"), encoding: .utf8)
+                #expect(probe == "\(admittedOrigin)\n\(effectiveOrigin)\n")
+                #expect(!FileManager.default.fileExists(atPath: home.appending(path: "install-started").path))
+            }
+        }
+        let output = try await fixtureExecutor(root).execute(
+            specification: HomebrewProcessSpecification(tapName: "team/tools", remote: admittedOrigin),
+            environment: environment
+        )
+        return try #require(String(bytes: output, encoding: .utf8))
+    }
+
+    private func makeFixtureRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        var ready = false
+        defer { if !ready { try? FileManager.default.removeItem(at: root) } }
         let bin = root.appending(path: "bin")
         let library = root.appending(path: "Library/Homebrew")
         let utils = library.appending(path: "utils")
-        for directory in [home, bin, utils] {
+        for directory in [bin, utils] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
 
@@ -43,25 +99,14 @@ struct TapGitBoundaryTests {
         try "[brewmdm]\n  fixture = ambient\n[http]\n  followRedirects = true\n"
             .write(to: root.appending(path: "system.gitconfig"), atomically: true, encoding: .utf8)
 
-        var environment = HomebrewProcessEnvironment.make(
-            accountName: NSUserName(), homeDirectory: home.path, temporaryDirectory: root.path
-        )
-        environment.merge(TapOperationExecutor.publicGitEnvironment) { _, git in git }
-        environment["HOMEBREW_FIXTURE_ORIGIN"] = effectiveOrigin
-        let executor = POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(executablePath: launcher.path))
-        defer {
-            if let effectiveOrigin {
-                // A bootstrap error must not count as an origin refusal.
-                let probe = try? String(contentsOf: home.appending(path: "offline-origin"), encoding: .utf8)
-                #expect(probe == "\(admittedOrigin)\n\(effectiveOrigin)\n")
-                #expect(!FileManager.default.fileExists(atPath: home.appending(path: "install-started").path))
-            }
-        }
-        let output = try await executor.execute(
-            specification: HomebrewProcessSpecification(tapName: "team/tools", remote: admittedOrigin),
-            environment: environment
-        )
-        return try #require(String(bytes: output, encoding: .utf8))
+        ready = true
+        return root
+    }
+
+    private func fixtureExecutor(_ root: URL) -> POSIXHomebrewProcessExecutor {
+        POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(
+            executablePath: root.appending(path: "bin/brew").path
+        ))
     }
 }
 
@@ -129,6 +174,10 @@ private let tapFixture = #"""
         puts clone_target
         puts IO.popen(["/usr/bin/git", "config", "--get", "brewmdm.fixture"], &:read)
         puts IO.popen(["/usr/bin/git", "config", "--get", "http.followRedirects"], &:read)
+        puts ENV.fetch("HOMEBREW_NO_COLOR", "absent")
+        puts ENV.fetch("HOMEBREW_NO_AUTO_UPDATE", "absent")
+        puts ENV.key?("HOMEBREW_FIXTURE_UNRELATED")
+        puts ENV.key?("https_proxy")
       end
     end
     """#

@@ -1048,6 +1048,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         },
         networkBoundary: any HomebrewNetworkBoundaryResolving = NoHomebrewMirrorNetworkBoundary(),
         mirrorBoundaryRoot: String? = nil,
+        tapManagedConfiguration _: any HomebrewManagedConfigurationReading = NoHomebrewManagedConfiguration(),
         readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] },
         brewEnvironment: HomebrewMirrorBrewEnvironmentCheck = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
