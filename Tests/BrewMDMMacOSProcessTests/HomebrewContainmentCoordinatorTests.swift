@@ -2466,6 +2466,41 @@ struct HomebrewContainmentCoordinatorTests {
         }
     }
 
+    @Test("withdrawn mirror assignment does not turn an in-flight formula install into an online install")
+    func withdrawnMirrorAssignmentStopsRemoteFormulaInstallBeforeStart() async throws {
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter()
+        let admission = RecordingMirrorAdmission(
+            decision: .noMirror,
+            networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+        )
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: StateCollector(states: [before, before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: admission,
+            managedConfiguration: NoHomebrewManagedConfiguration(),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
+        )
+
+        let result = try await coordinator.executeRemote(
+            remoteOperation(id: "10000000-0000-4000-8000-000000000297", target: target, policy: policy),
+            committer: committer
+        )
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(await committer.prelaunchFailures == [.mirrorAdmissionUnavailable])
+        #expect(await committer.startCount == 0)
+        #expect(await executor.environments.isEmpty)
+        #expect(await executor.plainCalls == 0)
+    }
+
     @Test("refused or unreachable mirror admission ends a remote formula install before start")
     func refusedOrUnreachableMirrorAdmissionEndsRemoteInstallBeforeStart() async throws {
         let target = reference(.formula, "homebrew/core/wget")

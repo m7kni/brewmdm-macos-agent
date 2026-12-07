@@ -2274,7 +2274,16 @@ package actor HomebrewContainmentCoordinator:
                 target: target
             )) {
             case .noMirror:
-                break
+                // An assignment withdrawn during prediction does not authorise
+                // a switch to a public formula install or upgrade in this run.
+                if case .mirror = networkBoundary,
+                   target.kind == .formula, operation == .install || operation == .upgrade
+                {
+                    return try await persistRemotePrelaunchFailure(
+                        .mirrorAdmissionUnavailable,
+                        outcome: .containmentUnknown
+                    )
+                }
             case .admitted(let environment):
                 // Prediction ran under the boundary established above. An
                 // admission for any other mirror, or under none, means the
