@@ -21,7 +21,11 @@ struct BrewMDMCommandLineToolsView: View {
             Text("Ask your administrator to deploy Apple’s signed Command Line Tools package for this macOS version. Homebrew may need the tools to build software from source.")
               .foregroundStyle(.secondary)
           } else if observation.state == .incomplete {
-            Text("Some standalone tools are present, but not all the tools Homebrew checks for. Ask your administrator to check the installation and deploy Apple’s signed package for this macOS version if needed.")
+            Text("""
+              Some standalone tools are present, but not all the tools Homebrew checks for. \
+              Ask your administrator to check the installation and deploy Apple’s signed package \
+              for this macOS version if needed.
+              """)
               .foregroundStyle(.secondary)
           } else if observation.state == .undetermined {
             Text("The daemon could not inspect the tools. Check again before asking your administrator to investigate.")
