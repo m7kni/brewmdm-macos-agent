@@ -874,7 +874,7 @@ struct BrewMDMInstallLifecycleTests {
             else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         })
 
-        #expect(throws: BrewCommandPathShimProbeHomeError.identity) {
+        #expect(throws: BrewCommandPathShimProbeHomeError(.verifyInitialLink, .metadataMismatch)) {
             try authority.withInitiallyEmptyHome { _ in }
         }
         #expect(FileManager.default.fileExists(atPath: original.path))
@@ -889,7 +889,7 @@ struct BrewMDMInstallLifecycleTests {
             .appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
             .appendingPathComponent("unexpected")
 
-        #expect(throws: BrewCommandPathShimProbeHomeError.residue) {
+        #expect(throws: BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)) {
             try authority.withInitiallyEmptyHome { home in
                 #expect(FileManager.default.createFile(
                     atPath: URL(fileURLWithPath: home).appendingPathComponent("unexpected").path,
@@ -898,7 +898,7 @@ struct BrewMDMInstallLifecycleTests {
             }
         }
         #expect(FileManager.default.fileExists(atPath: residue.path))
-        #expect(throws: BrewCommandPathShimProbeHomeError.alreadyExists) {
+        #expect(throws: BrewCommandPathShimProbeHomeError(.createLeaf, .alreadyExists)) {
             try authority.withInitiallyEmptyHome { _ in }
         }
     }
@@ -908,10 +908,52 @@ struct BrewMDMInstallLifecycleTests {
         let fixture = try ShimProbeHomeParentFixture(mode: 0o775)
         var executed = false
 
-        #expect(throws: BrewCommandPathShimProbeHomeError.parentMetadata) {
+        #expect(throws: BrewCommandPathShimProbeHomeError(.verifyParent, .metadataMismatch)) {
             try fixture.authority().withInitiallyEmptyHome { _ in executed = true }
         }
         #expect(!executed)
+    }
+
+    @Test("a recorded install reports the failed probe HOME operation without activating")
+    func recordedInstallReportsProbeHomeRefusal() throws {
+        let home = try ShimProbeHomeParentFixture(mode: 0o775)
+        let authority = home.authority()
+        let failures = FailureMessageFixture()
+        let files = ShimFileSystemFixture()
+        let probe = DarwinBrewCommandPathShimProbe(
+            signingInfo: ShimSigningInfoFixture(),
+            observerURL: URL(fileURLWithPath: "/fixture/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: {
+                try DarwinBrewCommandPathShimProbe.fixedNativeVersionOutput(
+                    home: authority,
+                    serviceAccountExists: {
+                        Issue.record("probe HOME refusal must precede child preparation")
+                        return false
+                    }
+                )
+            },
+            detectsExternalManager: { _ in false }
+        )
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        ))
+        try BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(),
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: state,
+            commandPathShim: BrewCommandPathShimLifecycle(probe: probe, files: files),
+            commandPathShimFailureRecorder: { failures.record($0) }
+        ).install()
+
+        #expect(failures.messages == [
+            "event=command-path-shim-reconciliation-failed cause=probe-home-unavailable"
+                + " operation=verify-parent reason=metadata-mismatch",
+        ])
+        #expect(files.events.contains("marker:collision-check-unavailable"))
+        #expect(!files.events.contains("activate"))
+        #expect(state.writeCalls == 0)
     }
 
     @Test("HOME provisioning and malformed version failures remain unavailable")
