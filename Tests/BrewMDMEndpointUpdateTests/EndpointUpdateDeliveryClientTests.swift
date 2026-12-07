@@ -249,14 +249,15 @@ struct EndpointUpdateDeliveryClientTests {
   @Test(
     "resolve rejects missing combined or wrong response headers",
     arguments: [
-      (nil, nil, "no-store"),
-      ("application/json, application/json", nil, "no-store"),
-      ("application/json", "identity", "no-store"),
-      ("application/json", nil, "no-cache"),
+      (nil, nil, "no-store", EndpointUpdateDeliveryError.resolveContentTypeMismatch),
+      ("application/json, application/json", nil, "no-store", .resolveContentTypeMismatch),
+      ("application/json", "identity", "no-store", .resolveContentEncodingPresent),
+      ("application/json", nil, "no-cache", .resolveCacheControlMismatch),
     ])
-  func rejectsResolveHeaders(contentType: String?, contentEncoding: String?, cacheControl: String?)
-    async
-  {
+  func rejectsResolveHeaders(
+    contentType: String?, contentEncoding: String?, cacheControl: String?,
+    reason: EndpointUpdateDeliveryError
+  ) async {
     let response = EndpointUpdateHTTPResponse(
       statusCode: 200,
       contentType: contentType,
@@ -269,7 +270,7 @@ struct EndpointUpdateDeliveryClientTests {
     let client = EndpointUpdateDeliveryClient(
       transport: EndpointUpdateTestTransport(response: response))
 
-    await #expect(throws: EndpointUpdateDeliveryError.unexpectedHeaders) {
+    await #expect(throws: reason) {
       try await client.resolve()
     }
   }

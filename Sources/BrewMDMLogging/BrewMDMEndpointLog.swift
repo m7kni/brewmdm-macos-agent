@@ -126,6 +126,11 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case stateUnavailable
     case responseRejected
     case inventoryInvalidReport
+    case invalidDependencyReport
+    case dependencyPackageLimitExceeded
+    case dependencyCommandFailed
+    case invalidDependencyOutput
+    case dependencyCollectionFailed
     case inventoryRequestTooLarge
     case inventoryTerminal
     case inventoryUnavailable
@@ -144,6 +149,10 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case rateLimited
     case transportFailure
     case invalidResponse
+    case resolveContentTypeMismatch
+    case resolveContentEncodingPresent
+    case resolveCacheControlMismatch
+    case resolveWireContract
     case invalidRequest
     case invalidOrigin
     case requestTooLarge
@@ -213,6 +222,11 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .stateUnavailable: "state-unavailable"
         case .responseRejected: "response-rejected"
         case .inventoryInvalidReport: "invalid-report"
+        case .invalidDependencyReport: "invalid-dependency-report"
+        case .dependencyPackageLimitExceeded: "dependency-package-limit-exceeded"
+        case .dependencyCommandFailed: "dependency-command-failed"
+        case .invalidDependencyOutput: "invalid-dependency-output"
+        case .dependencyCollectionFailed: "dependency-collection-failed"
         case .inventoryRequestTooLarge: "request-too-large"
         case .inventoryTerminal: "terminal"
         case .inventoryUnavailable: "unavailable"
@@ -232,6 +246,10 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .rateLimited: "rate-limited"
         case .transportFailure: "transport-failure"
         case .invalidResponse: "invalid-response"
+        case .resolveContentTypeMismatch: "resolve-content-type"
+        case .resolveContentEncodingPresent: "resolve-content-encoding"
+        case .resolveCacheControlMismatch: "resolve-cache-control"
+        case .resolveWireContract: "resolve-wire-contract"
         case .invalidRequest: "invalid-request"
         case .invalidOrigin: "invalid-origin"
         case .requestTooLarge: "request-too-large"

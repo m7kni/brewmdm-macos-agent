@@ -9,6 +9,14 @@ import Testing
 struct BrewMDMEndpointUpdatePollDiagnosticTests {
     private struct UnknownFailure: Error {}
 
+    private struct ResolveFixtureTransport: EndpointUpdateHTTPTransport {
+        let response: EndpointUpdateHTTPResponse
+
+        func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
+            response
+        }
+    }
+
     @Test("every rejection class produces its own reason code")
     func distinctReasonCodePerRejectionClass() {
         // The point of macos-agent#39: these all used to be indistinguishable
@@ -42,7 +50,7 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
             (EndpointUpdatePackageDownloadError.unexpectedStatus(503), .staging, .download, .httpStatus(503)),
             (EndpointUpdatePackageAssessmentError.rejected, .staging, .assessment, .assessmentRejected),
             (EndpointUpdatePackageAssessmentError.persistence, .staging, .assessment, .persistence),
-            (EndpointUpdateDeliveryError.strictDecodeFailed, .resolve, .resolve, .invalidResponse),
+            (EndpointUpdateDeliveryError.strictDecodeFailed, .resolve, .resolve, .resolveWireContract),
             (EndpointUpdateDeliveryError.transportFailed, .resolve, .resolve, .transportFailure),
             (EndpointUpdateDeliveryError.unexpectedStatus(500), .resolve, .resolve, .httpStatus(500)),
             (EndpointUpdateAuthenticationError.unauthorized, .staging, .session, .sessionUnavailable),
@@ -60,6 +68,53 @@ struct BrewMDMEndpointUpdatePollDiagnosticTests {
         // collapse is the defect. Asserting against the case count keeps this
         // true as classes are added.
         #expect(seen.count == cases.count)
+    }
+
+    private struct ResolveRefusalFixture {
+        let response: EndpointUpdateHTTPResponse
+        let expectedCause: String
+
+        init(
+            contentType: String?, contentEncoding: String?, cacheControl: String?,
+            body: Data, expectedCause: String
+        ) {
+            response = EndpointUpdateHTTPResponse(
+                statusCode: 200, contentType: contentType, contentEncoding: contentEncoding,
+                cacheControl: cacheControl, body: body
+            )
+            self.expectedCause = expectedCause
+        }
+    }
+
+    @Test("resolve 200 diagnostics distinguish response checks without retaining response data")
+    func resolveResponseRefusalsAreAttributed() async {
+        let validBody = Data(#"{"assignment":null,"rollbackAssignment":null,"pollAfterSeconds":300}"#.utf8)
+        let cases: [ResolveRefusalFixture] = [
+            .init(contentType: "text/plain", contentEncoding: nil, cacheControl: "no-store",
+                  body: validBody, expectedCause: "resolve-content-type"),
+            .init(contentType: "application/json", contentEncoding: "identity", cacheControl: "no-store",
+                  body: validBody, expectedCause: "resolve-content-encoding"),
+            .init(contentType: "application/json", contentEncoding: nil, cacheControl: "no-cache",
+                  body: validBody, expectedCause: "resolve-cache-control"),
+            .init(contentType: "application/json", contentEncoding: nil, cacheControl: "no-store",
+                  body: Data("synthetic malformed body".utf8), expectedCause: "resolve-wire-contract"),
+        ]
+        for fixture in cases {
+            let client = EndpointUpdateDeliveryClient(transport: ResolveFixtureTransport(response: fixture.response))
+            do {
+                _ = try await client.resolve()
+                Issue.record("resolve should refuse the response")
+            } catch {
+                let diagnostic = BrewMDMEndpointUpdatePollDiagnostic(error: EndpointUpdateStagingStepFailure(
+                    step: .resolve, underlying: error
+                ))
+                #expect(
+                    diagnostic.record.message
+                        == "event=endpoint-update-poll-failed stage=resolve cause=\(fixture.expectedCause)"
+                )
+                #expect(diagnostic.wireFailure == nil)
+            }
+        }
     }
 
     @Test("a staged error reports the phase it was thrown from, not the fallback")

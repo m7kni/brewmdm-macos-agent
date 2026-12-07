@@ -69,7 +69,24 @@ package enum BrewCommandPathShimStatus: String, Equatable, Sendable {
 package enum BrewCommandPathShimCollision: Equatable, Sendable {
     case absent
     case externalManagerPresent
-    case unavailable
+    case unavailable(BrewCommandPathShimFailure)
+}
+
+// Installer diagnostics only. The persisted status stays unchanged and never
+// carries probe errors, child output, or filesystem details.
+package enum BrewCommandPathShimFailure: String, Equatable, Sendable {
+    case lifecycleIdentityUnavailable = "lifecycle-identity-unavailable"
+    case lifecycleIdentityMismatch = "lifecycle-identity-mismatch"
+    case observerIdentityUnavailable = "observer-identity-unavailable"
+    case observerVerificationFailed = "observer-verification-failed"
+    case serviceAccountUnavailable = "service-account-unavailable"
+    case probeHomeUnavailable = "probe-home-unavailable"
+    case nativeVersionUnavailable = "native-version-unavailable"
+    case invalidNativeVersionOutput = "invalid-native-version-output"
+    case collisionProbeUnavailable = "collision-probe-unavailable"
+    case deactivationFailed = "deactivation-failed"
+    case statusPublicationFailed = "status-publication-failed"
+    case activationReconciliationFailed = "activation-reconciliation-failed"
 }
 
 private enum BrewCommandPathShimRuntime {
@@ -94,7 +111,7 @@ private enum BrewCommandPathShimActivation {
 /// implementations must use descriptor-relative no-follow atomic writes and
 /// read back their exact metadata before returning success.
 package protocol BrewCommandPathShimReconciling: Sendable {
-    func reconcile() throws -> BrewCommandPathShimStatus
+    func reconcile(recordFailure: (BrewCommandPathShimFailure) -> Void) throws -> BrewCommandPathShimStatus
     func uninstallToTombstone() throws
 }
 
@@ -353,18 +370,34 @@ package final class DarwinBrewCommandPathShimProbe:
     }
 
     package func collision() throws -> BrewCommandPathShimCollision {
-        let selfIdentity = try signingInfo.selfSigningInfo()
+        guard let selfIdentity = try? signingInfo.selfSigningInfo() else {
+            return .unavailable(.lifecycleIdentityUnavailable)
+        }
         guard selfIdentity.bundleIdentifier
             == "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).install-lifecycle"
-        else { return .unavailable }
-        let observerIdentity = try BrewMDMCodeSigningIdentity(
+        else { return .unavailable(.lifecycleIdentityMismatch) }
+        guard let observerIdentity = try? BrewMDMCodeSigningIdentity(
             teamIdentifier: selfIdentity.teamIdentifier,
             bundleIdentifier: BrewCommandPathShimAssets.observerBundleIdentifier
-        )
-        guard verifyObserver(observerURL, observerIdentity) else { return .unavailable }
-        return try detectsExternalManager(versionOutput())
-            ? .externalManagerPresent
-            : .absent
+        ) else { return .unavailable(.observerIdentityUnavailable) }
+        guard verifyObserver(observerURL, observerIdentity) else {
+            return .unavailable(.observerVerificationFailed)
+        }
+
+        let output: Data
+        do {
+            output = try versionOutput()
+        } catch BrewCommandPathShimProbeError.serviceAccountUnavailable {
+            return .unavailable(.serviceAccountUnavailable)
+        } catch is BrewCommandPathShimProbeHomeError {
+            return .unavailable(.probeHomeUnavailable)
+        } catch {
+            return .unavailable(.nativeVersionUnavailable)
+        }
+        guard let collision = try? detectsExternalManager(output) else {
+            return .unavailable(.invalidNativeVersionOutput)
+        }
+        return collision ? .externalManagerPresent : .absent
     }
 
     private static func verify(
@@ -578,6 +611,7 @@ package protocol BrewCommandPathShimFileSystem: Sendable {
 }
 
 package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
+    case serviceAccountUnavailable
     case unsafePath
     case invalidMetadata
     case readbackFailed
@@ -587,6 +621,21 @@ package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
 /// injectable solely for focused tests; production uses the fixed paths.
 package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFileSystem, @unchecked Sendable {
     private static let maximumAssetBytes = 1024 * 1024
+
+    package struct RuntimeIdentityLookup: Sendable {
+        package let userID: @Sendable () -> uid_t?
+        package let groupID: @Sendable () -> gid_t?
+
+        package init(userID: @escaping @Sendable () -> uid_t?, groupID: @escaping @Sendable () -> gid_t?) {
+            self.userID = userID
+            self.groupID = groupID
+        }
+
+        package static let system = Self(
+            userID: { getpwnam("brewmdm")?.pointee.pw_uid },
+            groupID: { getgrnam("brewmdm")?.pointee.gr_gid }
+        )
+    }
 
     private let rootDescriptor: Int32
     private let expectedUserID: uid_t
@@ -603,6 +652,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         runtimeUserID: uid_t? = nil,
         runtimeGroupID: gid_t? = nil,
         allowMissingRuntimeIdentity: Bool = false,
+        runtimeIdentityLookup: RuntimeIdentityLookup = .system,
         legacyRuntimeParentGroupID: gid_t? = nil,
         legacyRetirementBeforeFinalReadback: @escaping @Sendable () throws -> Void = {}
     ) throws {
@@ -623,9 +673,9 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         let resolvedLegacyParentGroupID: gid_t
         do {
             resolvedRuntimeUserID = try runtimeUserID
-                ?? Self.serviceUserID(allowMissing: allowMissingRuntimeIdentity)
+                ?? Self.serviceUserID(lookup: runtimeIdentityLookup, allowMissing: allowMissingRuntimeIdentity)
             resolvedRuntimeGroupID = try runtimeGroupID
-                ?? Self.serviceGroupID(allowMissing: allowMissingRuntimeIdentity)
+                ?? Self.serviceGroupID(lookup: runtimeIdentityLookup, allowMissing: allowMissingRuntimeIdentity)
             resolvedLegacyParentGroupID = try legacyRuntimeParentGroupID
                 ?? Self.legacyRuntimeParentGroupID()
         } catch {
@@ -1158,20 +1208,20 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         POSIXError(.init(rawValue: errno) ?? .EIO)
     }
 
-    private static func serviceUserID(allowMissing: Bool) throws -> uid_t {
-        guard let user = getpwnam("brewmdm") else {
+    private static func serviceUserID(lookup: RuntimeIdentityLookup, allowMissing: Bool) throws -> uid_t {
+        guard let userID = lookup.userID() else {
             if allowMissing { return uid_t.max }
-            throw posixError()
+            throw BrewCommandPathShimFileSystemError.serviceAccountUnavailable
         }
-        return user.pointee.pw_uid
+        return userID
     }
 
-    private static func serviceGroupID(allowMissing: Bool) throws -> gid_t {
-        guard let group = getgrnam("brewmdm") else {
+    private static func serviceGroupID(lookup: RuntimeIdentityLookup, allowMissing: Bool) throws -> gid_t {
+        guard let groupID = lookup.groupID() else {
             if allowMissing { return gid_t.max }
-            throw posixError()
+            throw BrewCommandPathShimFileSystemError.serviceAccountUnavailable
         }
-        return group.pointee.gr_gid
+        return groupID
     }
 
     private static func legacyRuntimeParentGroupID() throws -> gid_t {
@@ -1192,7 +1242,9 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
         self.files = files
     }
 
-    package func reconcile() throws -> BrewCommandPathShimStatus {
+    package func reconcile(
+        recordFailure: (BrewCommandPathShimFailure) -> Void = { _ in }
+    ) throws -> BrewCommandPathShimStatus {
         // Legacy retirement is independent. A hostile obsolete entry cannot
         // deny a safe fixed-runtime activation, and this optional reconciliation
         // runs only after the core install transaction has committed.
@@ -1203,9 +1255,12 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             switch try probe.collision() {
             case .absent: status = .available
             case .externalManagerPresent: status = .externalManagerPresent
-            case .unavailable: status = .collisionCheckUnavailable
+            case .unavailable(let reason):
+                recordFailure(reason)
+                status = .collisionCheckUnavailable
             }
         } catch {
+            recordFailure(.collisionProbeUnavailable)
             status = .collisionCheckUnavailable
         }
 
@@ -1214,8 +1269,14 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             // provisioning are independent. Any failure stays failure-open for
             // PackageKit, while a known collision still prevents activation.
             var degraded = false
-            do { try files.deactivateActivation() } catch { degraded = true }
-            do { try files.atomicallyWriteMarker(status.markerBytes) } catch { degraded = true }
+            do { try files.deactivateActivation() } catch {
+                recordFailure(.deactivationFailed)
+                degraded = true
+            }
+            do { try files.atomicallyWriteMarker(status.markerBytes) } catch {
+                recordFailure(.statusPublicationFailed)
+                degraded = true
+            }
             try? files.reconcileHandoffRuntimeDirectory()
             return degraded ? .collisionCheckUnavailable : status
         }
@@ -1230,6 +1291,7 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             try files.atomicallyActivatePath(BrewCommandPathShimActivation.bytes)
             return .available
         } catch {
+            recordFailure(.activationReconciliationFailed)
             try? files.deactivateActivation()
             try? files.atomicallyWriteMarker(
                 BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes
@@ -1256,7 +1318,9 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
 }
 
 private struct BrewMDMNoopCommandPathShimLifecycle: BrewCommandPathShimReconciling {
-    func reconcile() throws -> BrewCommandPathShimStatus { .collisionCheckUnavailable }
+    func reconcile(recordFailure: (BrewCommandPathShimFailure) -> Void) throws -> BrewCommandPathShimStatus {
+        .collisionCheckUnavailable
+    }
     func uninstallToTombstone() throws {}
 }
 
@@ -1730,11 +1794,17 @@ package struct BrewMDMInstallLifecycle: Sendable {
     }
 
     private func reconcileOptionalCommandPathShim() {
+        func recordFailure(_ reason: BrewCommandPathShimFailure) {
+            commandPathShimFailureRecorder(
+                "event=command-path-shim-reconciliation-failed cause=\(reason.rawValue)"
+            )
+        }
+        // The optional shim can refuse during construction, before it runs the probe.
         do {
-            _ = try commandPathShimFactory().reconcile()
+            _ = try commandPathShimFactory().reconcile(recordFailure: recordFailure)
+        } catch BrewCommandPathShimFileSystemError.serviceAccountUnavailable {
+            recordFailure(.serviceAccountUnavailable)
         } catch {
-            // The shim is optional. Construction includes post-account service
-            // identity lookup, and every failure remains inside this boundary.
             commandPathShimFailureRecorder(
                 "event=command-path-shim-reconciliation-failed error-type=\(String(describing: type(of: error)))"
             )
