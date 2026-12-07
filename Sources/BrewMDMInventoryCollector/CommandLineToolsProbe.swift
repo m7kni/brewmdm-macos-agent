@@ -3,33 +3,27 @@ import Foundation
 
 /// Apple's Command Line Tools package, as a non-root process can see it.
 ///
-/// The device-facts contract has no member for this yet, so nothing reports it: the collector and
-/// the Homebrew bootstrap take this one detection once the member exists. See
-/// `docs/command-line-tools.md`.
-///
 /// It never runs `xcode-select`, `git` or any other developer-tool shim: on a Mac without the tools
 /// those ask the signed-in user to install them.
-struct CommandLineToolsProbe {
-    enum State: Equatable { case installed, notInstalled, undetermined }
+package struct CommandLineToolsProbe {
+    package enum State: Equatable { case installed, notInstalled, undetermined }
 
-    struct Observation: Equatable {
-        let state: State
+    package struct Observation: Equatable {
+        package let state: State
         /// The receipt's version, unchanged. Nil when the tools have no readable receipt, which
         /// says nothing about whether they work.
-        let version: String?
+        package let version: String?
         /// Nil unless the tools are installed.
-        let path: String?
+        package let path: String?
     }
 
     /// Apple's fixed install location.
     static let toolsDirectory = "/Library/Developer/CommandLineTools"
-    private static let receiptIdentifier = "com.apple.pkg.CLTools_Executables"
     private static let maximumVersionUTF8Bytes = 64
 
-    static func collect() -> Observation {
-        collect(toolsDirectory: toolsDirectory) {
-            fixedCommand("/usr/sbin/pkgutil", ["--pkg-info", receiptIdentifier])
-        }
+    /// Inspect the installed files. A receipt lookup is not needed for the status response.
+    package static func collect() -> Observation {
+        collect(toolsDirectory: toolsDirectory)
     }
 
     /// The installed files decide, not the receipt: Apple's removal instructions delete the
@@ -37,7 +31,7 @@ struct CommandLineToolsProbe {
     ///
     /// Homebrew treats `clang` as the tools being present and its installer treats `git` so; both
     /// must be there, so a Mac this calls installed is one that neither would try to repair.
-    static func collect(toolsDirectory: String, receiptInfo: () -> String?) -> Observation {
+    static func collect(toolsDirectory: String, receiptInfo: () -> String? = { nil }) -> Observation {
         let tools = ["clang", "git"].map { tool(atPath: "\(toolsDirectory)/usr/bin/\($0)") }
         if tools.contains(.missing) {
             return Observation(state: .notInstalled, version: nil, path: nil)

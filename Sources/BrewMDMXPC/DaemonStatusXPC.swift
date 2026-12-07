@@ -547,6 +547,11 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void
   )
 
+  func commandLineTools(
+    _ requestIdentifier: NSUUID,
+    reply: @escaping (BrewMDMCommandLineToolsXPCReply) -> Void
+  )
+
   func selfInstall(
     _ request: BrewMDMDaemonSelfInstallXPCRequest,
     reply: @escaping (BrewMDMDaemonSelfInstallXPCReply) -> Void
@@ -1231,12 +1236,14 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let permitsSelfInstall: Bool
   private let diagnosticsLogProvider: (any BrewMDMDaemonDiagnosticsLogProviding)?
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
+  private let readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)?
   private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
+    readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
     readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
   ) {
     self.provider = provider
@@ -1246,6 +1253,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     permitsSelfInstall = false
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
   }
 
@@ -1264,6 +1272,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    readCommandLineTools = nil
     readSetupProgress = nil
   }
 
@@ -1275,6 +1284,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     permitsSelfInstall: Bool,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
+    readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
     readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
   ) {
     self.provider = provider
@@ -1284,6 +1294,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
   }
 
@@ -1328,6 +1339,17 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
           diagnosticsLog: diagnosticsLogProvider?.diagnosticsLog(),
           appliedPolicyRevision: diagnosticsPolicyRevision?()
         ))
+    }
+  }
+
+  public func commandLineTools(
+    _ requestIdentifier: NSUUID,
+    reply: @escaping (BrewMDMCommandLineToolsXPCReply) -> Void
+  ) {
+    let identifier = requestIdentifier as UUID
+    let replySink = BrewMDMDaemonStatusReplySink(reply)
+    DispatchQueue.global(qos: .utility).async { [readCommandLineTools] in
+      replySink.send(.init(requestIdentifier: identifier, observation: readCommandLineTools?()))
     }
   }
 
@@ -1479,14 +1501,14 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   }
 }
 
-private final class BrewMDMDaemonStatusReplySink: @unchecked Sendable {
-  private let reply: (BrewMDMDaemonStatusXPCReply) -> Void
+private final class BrewMDMDaemonStatusReplySink<Value>: @unchecked Sendable {
+  private let reply: (Value) -> Void
 
-  init(_ reply: @escaping (BrewMDMDaemonStatusXPCReply) -> Void) {
+  init(_ reply: @escaping (Value) -> Void) {
     self.reply = reply
   }
 
-  func send(_ value: BrewMDMDaemonStatusXPCReply) {
+  func send(_ value: Value) {
     reply(value)
   }
 }

@@ -123,7 +123,10 @@ public struct BrewMDMDaemonDiagnostics: Equatable, Sendable {
   /// The persisted effective revision, if available, independent of log availability.
   public let appliedPolicyRevision: UInt64?
 
-  public init(log: BrewMDMDaemonDiagnosticsLogExcerpt? = nil, appliedPolicyRevision: UInt64? = nil) {
+  public init(
+    log: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
+    appliedPolicyRevision: UInt64? = nil
+  ) {
     self.log = log
     self.appliedPolicyRevision = appliedPolicyRevision
   }
