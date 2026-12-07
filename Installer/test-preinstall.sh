@@ -103,4 +103,19 @@ valid_stderr="$temporary_root/valid-prefix.stderr"
 run_homebrew_preflight "$valid_stderr"
 test -d "$installer_state"
 test ! -s "$valid_stderr"
+
+# An executable prefix entry may look usable, but preinstall must only inspect it.
+# Record execution even if a future preinstall ignores the probe's exit status.
+rmdir "$installer_state"
+export BREWMDM_TEST_BREW_EXECUTION_MARKER="$temporary_root/brew-ran"
+printf '#!/bin/sh\n: > "$BREWMDM_TEST_BREW_EXECUTION_MARKER"\n' > "$prefix/bin/brew"
+chmod 700 "$prefix/bin/brew"
+executable_stderr="$temporary_root/executable-prefix.stderr"
+run_homebrew_preflight "$executable_stderr"
+if [ -e "$BREWMDM_TEST_BREW_EXECUTION_MARKER" ]; then
+    echo 'preinstall executed the synthetic brew; the prefix preflight must not run brew' >&2
+    exit 1
+fi
+test -d "$installer_state"
+test ! -s "$executable_stderr"
 echo 'preinstall Homebrew prerequisite policy passed'

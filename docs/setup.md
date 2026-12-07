@@ -2,8 +2,10 @@
 
 ## Before installation
 
-- Use an Apple Silicon Mac running macOS 27 or later. The package installs to
-  the system volume and requires administrator privileges.
+- Use an Apple silicon Mac running macOS 27 or later. The package installs to
+  the system volume and requires administrator privileges. The installer does
+  not support Intel Macs: BrewMDM expects the native `/opt/homebrew` prefix,
+  not the Intel `/usr/local` prefix.
 - Install native Homebrew first. The installer checks for a real `/opt/homebrew`
   directory and a regular `brew` file at `/opt/homebrew/bin/brew`, not symbolic
   links. If Homebrew is absent, [install it first](#install-homebrew-first).
@@ -29,11 +31,13 @@ ordinary BrewMDM installer then checks the prefix and migrates its ownership to
 `brewmdm` where admitted. Do not create a stand-in account or change prefix
 ownership by hand.
 
-Confirm that Homebrew is usable before installing BrewMDM. An MDM acknowledgement
-or app inventory entry does not establish Homebrew prefix readiness, and BrewMDM
-does not automatically order or retry agent delivery after Homebrew. Plan access
-to the approved package host separately; the agent installer does not fetch
-Homebrew or Command Line Tools. See [Homebrew for Mac Admins](https://docs.brew.sh/Homebrew-for-Mac-Admins)
+If the agent package refused because Homebrew was missing, submit it again only
+once Homebrew is usable. The package preflight checks the shape of the prefix
+without running `brew`. Passing it does not prove that `brew` runs or that the
+service account can write to the prefix. An MDM acknowledgement or app inventory
+entry proves neither. BrewMDM does not automatically order or retry agent delivery
+after Homebrew. Plan access to the approved package host separately; the agent
+installer does not fetch Homebrew or Command Line Tools. See [Homebrew for Mac Admins](https://docs.brew.sh/Homebrew-for-Mac-Admins)
 for when developer tools are needed for management jobs.
 
 ## Install, then check enrolment
