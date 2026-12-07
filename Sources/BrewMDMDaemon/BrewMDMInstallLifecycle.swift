@@ -1730,6 +1730,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         stageRecorder.record(.homebrewOwnershipInspection)
         let original = try ownershipSystem.inspectBoundHomebrewOwnership()
         try validateCurrentPrefixIdentity(original)
+        try HomebrewOwnershipMigration.requireExactTarget(original.snapshot)
         stageRecorder.record(.serviceAccountEnsure)
         let accountReceipt = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
         try migrateOwnership(expectedPrefixIdentity: original.prefixIdentity, accountReceipt: accountReceipt)
@@ -1814,6 +1815,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private func reconcileRecordedInstall(_ state: BrewMDMInstallState) throws {
         stageRecorder.record(.homebrewOwnershipInspection)
         let current = try ownershipSystem.inspectBoundHomebrewOwnership()
+        try HomebrewOwnershipMigration.requireExactTarget(current.snapshot)
         let verifiedPrefix = try validateRecordedPrefixIdentity(state, current: current)
         let recordedState = verifiedPrefix.state
         stageRecorder.record(.serviceAccountInspection)
