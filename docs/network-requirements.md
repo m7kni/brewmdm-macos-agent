@@ -54,14 +54,24 @@ To enforce proxy-only access, block direct egress at the network boundary. This 
 verify enrolment transport, agent package downloads, Homebrew traffic, profile-delivered proxy
 settings or authenticated proxies.
 
-To verify a profile-delivered proxy in a lab, use the [Apple Global HTTP Proxy payload](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.proxy.http.global.yaml)
-in manual mode with a test HTTPS origin. Use a proxy that permits `CONNECT` only to that origin,
-with direct access to the origin blocked. Use test credentials and do not intercept TLS. With the
-proxy profile installed, restart the daemon. Confirm that the proxy recorded a tunnel to the test
-origin and that a daemon API request succeeded through it. Remove the profile and temporary network
-rules at the end of the lab window. A `CONNECT` alone does not show that the HTTPS request
-succeeded. A successful HTTPS long poll does not show that the WSS upgrade succeeded. This check
-does not verify PAC or Homebrew downloads.
+To verify a profile-delivered proxy, use a dedicated lab Mac already enrolled against a test
+HTTPS origin. Configure [Apple's Global HTTP Proxy payload](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.proxy.http.global.yaml)
+in manual mode as the only source of proxy settings on that Mac. Keep direct access from the Mac
+to the test origin blocked throughout. Use test credentials and do not intercept TLS.
+
+1. Allow the proxy to tunnel `CONNECT` requests only to the test origin. Restart the `launchd`
+   daemon and match the proxy's tunnel record with a fresh successful device session request in
+   the test control plane's log. A tunnel alone does not show that HTTPS succeeded.
+2. Keep the profile and direct-access block in place. Make the proxy refuse the test origin and
+   restart the daemon again so it cannot reuse a tunnel. In the same observation window, check
+   that the proxy records refusals and no fresh device session succeeds at the origin.
+3. Restore proxy permission and confirm that a fresh device session succeeds again. Record the
+   macOS and agent versions, that the profile supplied the proxy, and the times and outcomes of
+   the proxy and API observations. Do not record credentials. Remove the test profile and
+   temporary network rules at the end of the lab window.
+
+This check covers daemon HTTPS requests. A successful HTTPS request does not verify a WSS upgrade,
+PAC, enrolment, agent package downloads or Homebrew downloads.
 
 ## Homebrew traffic during agent-invoked operations
 
