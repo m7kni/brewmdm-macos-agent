@@ -15,9 +15,9 @@ directory and keep the receipt, so a receipt alone proves nothing. The tools cou
 when both programs that Homebrew checks for are there: its runtime looks for `clang` and its
 installer looks for `git`. A path that cannot be inspected is undetermined, never absent.
 
-The version is the receipt's own string, unchanged. Installed tools can have no receipt, and then
-the version is unknown. Comparing it with a minimum is a server decision, because the minimum
-depends on the macOS release.
+The local check does not look up a package receipt. An unknown version does not mean the tools are
+missing. Comparing a known version with a minimum is a server decision, because the minimum depends
+on the macOS release.
 
 The detection does not cover the tools inside Xcode, and it never runs a developer-tool command.
 On a Mac without the tools, `git` and `xcode-select --install` ask the signed-in user to install

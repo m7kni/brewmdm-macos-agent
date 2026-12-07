@@ -315,7 +315,7 @@ let statusListener = BrewMDMDaemonStatusListener(
       permitsSelfInstall: permitsMutation,
       diagnosticsLog: diagnosticsLogReader,
       diagnosticsPolicyRevision: { policyStore.appliedPolicyRevisionForDiagnostics() },
-      diagnosticsCommandLineTools: {
+      readCommandLineTools: {
         let observed = CommandLineToolsProbe.collect()
         let state: BrewMDMCommandLineToolsStatus.State = switch observed.state {
         case .installed: .installed

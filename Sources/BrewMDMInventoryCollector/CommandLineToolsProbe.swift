@@ -19,13 +19,11 @@ package struct CommandLineToolsProbe {
 
     /// Apple's fixed install location.
     static let toolsDirectory = "/Library/Developer/CommandLineTools"
-    private static let receiptIdentifier = "com.apple.pkg.CLTools_Executables"
     private static let maximumVersionUTF8Bytes = 64
 
+    /// Inspect the installed files. A receipt lookup is not needed for the status response.
     package static func collect() -> Observation {
-        collect(toolsDirectory: toolsDirectory) {
-            fixedCommand("/usr/sbin/pkgutil", ["--pkg-info", receiptIdentifier])
-        }
+        collect(toolsDirectory: toolsDirectory)
     }
 
     /// The installed files decide, not the receipt: Apple's removal instructions delete the
@@ -33,7 +31,7 @@ package struct CommandLineToolsProbe {
     ///
     /// Homebrew treats `clang` as the tools being present and its installer treats `git` so; both
     /// must be there, so a Mac this calls installed is one that neither would try to repair.
-    static func collect(toolsDirectory: String, receiptInfo: () -> String?) -> Observation {
+    static func collect(toolsDirectory: String, receiptInfo: () -> String? = { nil }) -> Observation {
         let tools = ["clang", "git"].map { tool(atPath: "\(toolsDirectory)/usr/bin/\($0)") }
         if tools.contains(.missing) {
             return Observation(state: .notInstalled, version: nil, path: nil)

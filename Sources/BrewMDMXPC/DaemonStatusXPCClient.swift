@@ -33,9 +33,24 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     let reply = try await requestStatus(includeDiagnosticsLog: true)
     return .init(
       log: reply.diagnosticsLog,
-      appliedPolicyRevision: reply.appliedPolicyRevision,
-      commandLineTools: reply.commandLineTools
+      appliedPolicyRevision: reply.appliedPolicyRevision
     )
+  }
+
+  /// Read the standalone tools observation over the authenticated status service.
+  public func commandLineTools() async throws -> BrewMDMCommandLineToolsStatus? {
+    let identifier = UUID()
+    return try await statusRequest { proxy, resolver in
+      proxy.commandLineTools(identifier as NSUUID) { reply in
+        do {
+          resolver.resume(.success(try reply.observation(for: identifier)))
+        } catch let error as BrewMDMDaemonStatusClientError {
+          resolver.resume(.failure(error))
+        } catch {
+          resolver.resume(.failure(.invalidReply))
+        }
+      }
+    }
   }
 
   package func setupProgress() async throws -> BrewMDMSetupProgress? {
@@ -52,6 +67,24 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
       includeDiagnosticsLog: includeDiagnosticsLog,
       includeSetupProgress: includeSetupProgress
     )
+    return try await statusRequest { proxy, resolver in
+      proxy.status(request) { encodedReply in
+        let reply = encodedReply.reply
+        do {
+          _ = try BrewMDMDaemonStatusReplyValidator.validate(reply, for: requestIdentifier)
+          resolver.resume(.success(reply))
+        } catch let error as BrewMDMDaemonStatusClientError {
+          resolver.resume(.failure(error))
+        } catch {
+          resolver.resume(.failure(.invalidReply))
+        }
+      }
+    }
+  }
+
+  private func statusRequest<Value: Sendable>(
+    _ send: (BrewMDMDaemonStatusXPCProtocol, BrewMDMDaemonStatusContinuationResolver<Value>) -> Void
+  ) async throws -> Value {
     let connection = statusConnection()
     return try await withCheckedThrowingContinuation { continuation in
       let resolver = BrewMDMDaemonStatusContinuationResolver(
@@ -73,17 +106,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
         resolver.resume(.failure(.connectionUnavailable))
         return
       }
-      proxy.status(request) { encodedReply in
-        let reply = encodedReply.reply
-        do {
-          _ = try BrewMDMDaemonStatusReplyValidator.validate(reply, for: requestIdentifier)
-          resolver.resume(.success(reply))
-        } catch let error as BrewMDMDaemonStatusClientError {
-          resolver.resume(.failure(error))
-        } catch {
-          resolver.resume(.failure(.invalidReply))
-        }
-      }
+      send(proxy, resolver)
     }
   }
 

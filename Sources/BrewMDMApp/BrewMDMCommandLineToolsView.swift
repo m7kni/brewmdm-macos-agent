@@ -39,11 +39,22 @@ struct BrewMDMCommandLineToolsView: View {
     }
     .task(id: check) {
       guard check != 0, isChecking else { return }
-      let diagnostics = await BrewMDMAppDiagnosticsCollector.collectFromDaemon()
+      let result = await Self.checkThisMac()
       guard !Task.isCancelled else { return }
-      observation = diagnostics.commandLineTools
+      observation = result
       isChecking = false
     }
+  }
+
+  private static func checkThisMac() async -> BrewMDMCommandLineToolsStatus? {
+    guard let configuration = try? BrewMDMAppLaunchConfiguration.make(
+      signingInfo: BrewMDMSecuritySelfSigningInfoProvider()
+    ) else { return nil }
+    let client = BrewMDMDaemonStatusClient(
+      machServiceName: configuration.machServiceName,
+      daemonIdentity: configuration.daemonIdentity
+    )
+    return try? await client.commandLineTools()
   }
 
   private func status(for state: BrewMDMCommandLineToolsStatus.State) -> String {

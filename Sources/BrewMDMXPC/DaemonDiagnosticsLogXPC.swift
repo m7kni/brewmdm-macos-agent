@@ -123,16 +123,12 @@ public struct BrewMDMDaemonDiagnostics: Equatable, Sendable {
   /// The persisted effective revision, if available, independent of log availability.
   public let appliedPolicyRevision: UInt64?
 
-  public let commandLineTools: BrewMDMCommandLineToolsStatus?
-
   public init(
     log: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
-    appliedPolicyRevision: UInt64? = nil,
-    commandLineTools: BrewMDMCommandLineToolsStatus? = nil
+    appliedPolicyRevision: UInt64? = nil
   ) {
     self.log = log
     self.appliedPolicyRevision = appliedPolicyRevision
-    self.commandLineTools = commandLineTools
   }
 }
 
