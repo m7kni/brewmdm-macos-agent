@@ -2178,9 +2178,10 @@ struct HomebrewContainmentCoordinatorTests {
             "HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK": "1",
         ]
         // Admission is only valid under the boundary prediction ran in.
+        let boundary = try MirrorBoundaryFixture.boundary()
         let admission = RecordingMirrorAdmission(
-            decision: .admitted(environment: environment),
-            networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+            decision: .admitted(boundary: boundary),
+            networkBoundary: .mirror(boundary)
         )
         let committer = RecordingRemoteCommitter()
         let coordinator = HomebrewContainmentCoordinator(
@@ -2220,7 +2221,7 @@ struct HomebrewContainmentCoordinatorTests {
         let predictor = PlanPredictor(plan: .init(operation: .install, target: target, references: [target]))
         let stateCollector = StateCollector(states: [before, before, before, before])
         let admission = RecordingMirrorAdmission(
-            decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+            decision: .admitted(boundary: try MirrorBoundaryFixture.boundary()),
             networkBoundary: .unavailable
         )
         let coordinator = HomebrewContainmentCoordinator(
@@ -2296,7 +2297,7 @@ struct HomebrewContainmentCoordinatorTests {
                 executor: executor,
                 reportSink: ReportSink(),
                 mirrorAdmission: RecordingMirrorAdmission(
-                    decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+                    decision: .admitted(boundary: try MirrorBoundaryFixture.boundary()),
                     networkBoundary: boundary
                 ),
                 managedConfiguration: NoHomebrewManagedConfiguration(),
@@ -2311,6 +2312,60 @@ struct HomebrewContainmentCoordinatorTests {
             #expect(await committer.prelaunchFailures == [.mirrorAdmissionUnavailable])
             #expect(await committer.startCount == 0)
             #expect(await executor.environments.isEmpty)
+        }
+    }
+
+    @Test("a new assignment with the same URLs cannot authorise a formula predicted under the old assignment",
+          arguments: [false, true])
+    func mirrorAdmissionMustMatchThePredictionAssignment(_ assignmentChanged: Bool) async throws {
+        let directory = try ContainmentReportLatchDirectoryFixture()
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let operation = remoteOperation(id: "10000000-0000-4000-8000-000000000301", target: target, policy: policy)
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        let first = try MirrorBoundaryFixture.assignment()
+        var assignment = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(first)
+        if assignmentChanged {
+            assignment.assignmentRevision += 1
+            assignment.assignmentId = "018f3f66-2bd9-7b70-8000-000000000102"
+        }
+        let selected = try HomebrewMirrorAssignmentProtocolV1.encodeAssignment(assignment)
+        let store = DarwinHomebrewMirrorAssignmentStore(directory: directory.path)
+        let transport = MirrorAssignmentChangeTransport(first: first, selected: selected, formulaName: target.identity)
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter()
+        let identity = HomebrewMirrorEndpointIdentity(
+            instanceID: assignment.instanceId, deviceID: operation.targetBinding.endpointID
+        )
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: StateCollector(states: [before, before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: HomebrewMirrorAdmissionGate(
+                transport: transport, store: store, identity: { identity }, bottleTag: { "arm64_golden_gate" },
+                now: { Date(timeIntervalSince1970: 1_800_000_000) }
+            ),
+            managedConfiguration: NoHomebrewManagedConfiguration(),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(try store.load()?.assignment == selected)
+        if assignmentChanged {
+            #expect(result.outcome == .containmentUnknown)
+            #expect(await committer.prelaunchFailures == [.mirrorAdmissionUnavailable])
+            #expect(await committer.startCount == 0)
+            #expect(await executor.environments.isEmpty)
+            #expect(await executor.plainCalls == 0)
+        } else {
+            #expect(result.outcome == .executedContained)
+            #expect(await committer.prelaunchFailures.isEmpty)
+            #expect(await committer.startCount == 1)
+            #expect(await executor.environments == [MirrorBoundaryFixture.admissionEnvironment])
         }
     }
 
@@ -2359,9 +2414,10 @@ struct HomebrewContainmentCoordinatorTests {
             let executor = MirrorEnvironmentRecordingExecutor()
             let committer = RecordingRemoteCommitter()
             let stateCollector = StateCollector(states: [before, before, before, before])
+            let boundary = try MirrorBoundaryFixture.boundary()
             let admission = RecordingMirrorAdmission(
-                decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
-                networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+                decision: .admitted(boundary: boundary),
+                networkBoundary: .mirror(boundary)
             )
             let coordinator = HomebrewContainmentCoordinator(
                 policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
@@ -2395,9 +2451,10 @@ struct HomebrewContainmentCoordinatorTests {
         let executor = MirrorEnvironmentRecordingExecutor()
         let committer = RecordingRemoteCommitter()
         let stateCollector = StateCollector(states: [before, before, before, before])
+        let boundary = try MirrorBoundaryFixture.boundary()
         let admission = RecordingMirrorAdmission(
-            decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
-            networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+            decision: .admitted(boundary: boundary),
+            networkBoundary: .mirror(boundary)
         )
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
@@ -2439,7 +2496,7 @@ struct HomebrewContainmentCoordinatorTests {
                 reportSink: ReportSink(),
                 endpointSecrets: FixedEndpointSecrets(context: try MirrorSecretFixture.context(binding: name)),
                 mirrorAdmission: RecordingMirrorAdmission(
-                    decision: .admitted(environment: MirrorBoundaryFixture.admissionEnvironment),
+                    decision: .admitted(boundary: try MirrorBoundaryFixture.boundary()),
                     networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
                 ),
                 managedConfiguration: NoHomebrewManagedConfiguration(),
@@ -4848,6 +4905,57 @@ private actor MirrorWithdrawalTransport: HomebrewMirrorAdmissionTransporting {
     func requestMirrorArtefactAdmission(_: Data) throws -> HomebrewMirrorAdmissionAnswer {
         Issue.record("withdrawn assignment must not request admission")
         throw TestBoundaryError.unavailable
+    }
+}
+
+private actor MirrorAssignmentChangeTransport: HomebrewMirrorAdmissionTransporting {
+    private var first: Data?
+    private let selected: Data
+    private let formulaName: String
+    private var offeredBytes: Data?
+
+    init(first: Data, selected: Data, formulaName: String) {
+        self.first = first
+        self.selected = selected
+        self.formulaName = formulaName
+    }
+
+    func fetchMirrorAssignment() -> HomebrewMirrorAssignmentFetch {
+        defer { first = nil }
+        return .assignment(first ?? selected)
+    }
+
+    func sendMirrorAssignmentReceipt(_: Data) {}
+    func sendMirrorEffectiveReport(_: Data) {}
+
+    func requestMirrorArtefactOffer(_ body: Data) throws -> HomebrewMirrorOfferAnswer {
+        let request = try HomebrewMirrorArtefactAdmissionProtocolV1.decodeOfferRequest(body)
+        let assignment = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(selected)
+        let sha = String(repeating: "a", count: 64)
+        let bytes = try HomebrewMirrorArtefactAdmissionProtocolV1.encode(HomebrewMirrorArtefactAdmissionV1(
+            schemaId: HomebrewMirrorArtefactAdmissionV1Schema.admissionID,
+            protocolVersion: HomebrewMirrorArtefactAdmissionLimitsV1.protocolVersion,
+            operationId: request.operationId,
+            deliveryAttemptId: request.deliveryAttemptId,
+            offerDigest: request.offerDigest,
+            materialisationJobId: "018f3f66-2bd9-7b70-8000-000000000601",
+            materialisationJobDigest: "E2Stb-2Wax_Bns6u3iRSNwatmKOUH0DAgE1pbFUEzrY",
+            assignmentId: assignment.assignmentId,
+            assignmentRevision: assignment.assignmentRevision,
+            assignmentDigest: HomebrewMirrorAssignmentProtocolV1.assignmentDigest(selected),
+            materialisationPlanId: assignment.materialisationPlanId,
+            materialisationPlanDigest: assignment.materialisationPlanDigest,
+            formulaName: formulaName,
+            bottleTag: request.bottleTag,
+            artefactSha256: sha,
+            mirrorUrl: assignment.configuration.artifactBaseURL + "/" + formulaName + "/blobs/sha256:" + sha
+        ))
+        offeredBytes = bytes
+        return .offer(bytes)
+    }
+
+    func requestMirrorArtefactAdmission(_ body: Data) -> HomebrewMirrorAdmissionAnswer {
+        body == offeredBytes ? .admitted : .refused
     }
 }
 

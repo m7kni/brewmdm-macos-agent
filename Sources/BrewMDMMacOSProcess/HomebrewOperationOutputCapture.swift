@@ -7,6 +7,7 @@ package struct HomebrewEndpointSecretContext: Sendable,
   package let environment: [String: String]
   package let redactionValues: [String]
   package let receipt: EndpointSecretReceiptV1?
+  let admittedMirror: HomebrewMirrorNetworkBoundary?
 
   package static let empty = HomebrewEndpointSecretContext(
     environment: [:], redactionValues: [], receipt: nil
@@ -15,11 +16,13 @@ package struct HomebrewEndpointSecretContext: Sendable,
   private init(
     environment: [String: String],
     redactionValues: [String],
-    receipt: EndpointSecretReceiptV1?
+    receipt: EndpointSecretReceiptV1?,
+    admittedMirror: HomebrewMirrorNetworkBoundary? = nil
   ) {
     self.environment = environment
     self.redactionValues = redactionValues
     self.receipt = receipt
+    self.admittedMirror = admittedMirror
   }
 
   package init(delivery: EndpointSecretDeliveryV1, acceptedAt: UInt64) throws {
@@ -57,21 +60,22 @@ package struct HomebrewEndpointSecretContext: Sendable,
     )
   }
 
-  /// Adds the mirror admission environment (HOMEBREW_API_DOMAIN and the
-  /// artefact domain variables). The variables carry no secret, so nothing is
-  /// added to redaction; a secret binding that names one of them is refused
-  /// rather than silently overridden.
-  package func addingMirrorEnvironment(
-    _ mirror: [String: String]
+  /// Carries the admitted assignment to the process boundary, including the
+  /// scope that cannot be inferred from its environment. A secret binding
+  /// that names a coordinate is refused rather than silently overridden.
+  package func addingMirrorBoundary(
+    _ mirror: HomebrewMirrorNetworkBoundary?
   ) throws -> HomebrewEndpointSecretContext {
-    guard !mirror.isEmpty else { return self }
-    guard Set(mirror.keys).isDisjoint(with: environment.keys) else {
+    guard let mirror else { return self }
+    let coordinates = mirror.admissionEnvironment
+    guard Set(coordinates.keys).isDisjoint(with: environment.keys) else {
       throw HomebrewEndpointSecretContextError.invalidDelivery
     }
     return HomebrewEndpointSecretContext(
-      environment: environment.merging(mirror) { current, _ in current },
+      environment: environment.merging(coordinates) { current, _ in current },
       redactionValues: redactionValues,
-      receipt: receipt
+      receipt: receipt,
+      admittedMirror: mirror
     )
   }
 

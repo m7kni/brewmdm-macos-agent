@@ -103,11 +103,12 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.admitted))
         let store = MemoryMirrorStore()
         let decision = await gate(transport, store).admit(Self.request)
-        XCTAssertEqual(decision, .admitted(environment: [
+        guard case .admitted(let boundary) = decision else { return XCTFail("decision = \(decision)") }
+        XCTAssertEqual(boundary.admissionEnvironment, [
             "HOMEBREW_API_DOMAIN": "https://mirror.internal.example:8443/homebrew/api",
             "HOMEBREW_ARTIFACT_DOMAIN": "https://10.20.30.40/homebrew/v2",
             "HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK": "1",
-        ]))
+        ])
         let calls = await transport.calls
         XCTAssertEqual(calls, ["fetch", "receipt", "effective", "offer", "admission"])
         // The admission body is the offer's exact bytes.
@@ -443,13 +444,13 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         XCTAssertEqual(refused, .unavailable)
     }
 
-    func testAdmittedEnvironmentIsTheBoundaryProjection() async throws {
+    func testAdmittedBoundaryIsTheSelectedAssignment() async throws {
         let raw = try Self.assignment()
         let offer = try Self.offer(assignmentRaw: raw)
         let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.admitted))
         let decision = await gate(transport, MemoryMirrorStore()).admit(Self.request)
         let boundary = try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw))
-        XCTAssertEqual(decision, .admitted(environment: boundary.admissionEnvironment))
+        XCTAssertEqual(decision, .admitted(boundary: boundary))
     }
 }
 

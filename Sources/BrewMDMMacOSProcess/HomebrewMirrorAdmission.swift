@@ -124,8 +124,8 @@ package struct HomebrewMirrorAdmissionRequest: Equatable, Sendable {
 package enum HomebrewMirrorAdmissionDecision: Equatable, Sendable {
     /// No mirror applies: the operation runs exactly as before.
     case noMirror
-    /// Admitted: launch Homebrew with exactly this environment overlay.
-    case admitted(environment: [String: String])
+    /// Admitted under this exact assignment, including its cache scope.
+    case admitted(boundary: HomebrewMirrorNetworkBoundary)
     /// The control plane refused, or its offer did not match this device.
     case refused
     /// No answer could be obtained; the operation must not fall back upstream.
@@ -340,7 +340,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         }
         // The same projection every brew child of the operation runs under.
         guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }
-        return .admitted(environment: boundary.admissionEnvironment)
+        return .admitted(boundary: boundary)
     }
 
     package func localOperationPermitted(

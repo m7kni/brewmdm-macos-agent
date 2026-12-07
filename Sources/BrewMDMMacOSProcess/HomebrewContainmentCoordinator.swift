@@ -2273,7 +2273,7 @@ package actor HomebrewContainmentCoordinator:
         // Mirror admission is the last prelaunch decision: the control plane
         // records it against this exact delivery attempt before the start
         // request, and a refused or unreachable answer never launches.
-        var mirrorEnvironment: [String: String] = [:]
+        var admittedMirror: HomebrewMirrorNetworkBoundary? = nil
         if let mirrorRequest {
             switch await mirrorAdmission.admit(mirrorRequest) {
             case .noMirror:
@@ -2287,19 +2287,16 @@ package actor HomebrewContainmentCoordinator:
                         outcome: .containmentUnknown
                     )
                 }
-            case .admitted(let environment):
-                // Prediction ran under the boundary established above. An
-                // admission for any other mirror, or under none, means the
-                // assignment moved mid-operation: nothing launches.
-                guard case .mirror(let boundary) = networkBoundary,
-                      boundary.admissionEnvironment == environment
-                else {
+            case .admitted(let boundary):
+                // Identical URLs can serve a new assignment and plan. Only an
+                // admission under the assignment used for prediction can proceed.
+                guard networkBoundary == .mirror(boundary) else {
                     return try await persistRemotePrelaunchFailure(
                         .mirrorAdmissionUnavailable,
                         outcome: .containmentUnknown
                     )
                 }
-                mirrorEnvironment = environment
+                admittedMirror = boundary
             case .refused:
                 return try await persistRemotePrelaunchFailure(
                     .mirrorAdmissionRefused,
@@ -2574,7 +2571,7 @@ package actor HomebrewContainmentCoordinator:
                 }
                 do {
                     guard let staged else { throw HomebrewEndpointSecretContextError.invalidDelivery }
-                    secretContext = try staged.addingMirrorEnvironment(mirrorEnvironment)
+                    secretContext = try staged.addingMirrorBoundary(admittedMirror)
                 } catch {
                     return try await record(
                         outcome: .containmentUnknown,
