@@ -74,19 +74,38 @@ package enum BrewCommandPathShimCollision: Equatable, Sendable {
 
 // Installer diagnostics only. The persisted status stays unchanged and never
 // carries probe errors, child output, or filesystem details.
-package enum BrewCommandPathShimFailure: String, Equatable, Sendable {
-    case lifecycleIdentityUnavailable = "lifecycle-identity-unavailable"
-    case lifecycleIdentityMismatch = "lifecycle-identity-mismatch"
-    case observerIdentityUnavailable = "observer-identity-unavailable"
-    case observerVerificationFailed = "observer-verification-failed"
-    case serviceAccountUnavailable = "service-account-unavailable"
-    case probeHomeUnavailable = "probe-home-unavailable"
-    case nativeVersionUnavailable = "native-version-unavailable"
-    case invalidNativeVersionOutput = "invalid-native-version-output"
-    case collisionProbeUnavailable = "collision-probe-unavailable"
-    case deactivationFailed = "deactivation-failed"
-    case statusPublicationFailed = "status-publication-failed"
-    case activationReconciliationFailed = "activation-reconciliation-failed"
+package enum BrewCommandPathShimFailure: Equatable, Sendable {
+    case lifecycleIdentityUnavailable
+    case lifecycleIdentityMismatch
+    case observerIdentityUnavailable
+    case observerVerificationFailed
+    case serviceAccountUnavailable
+    case probeHomeUnavailable(BrewCommandPathShimProbeHomeError)
+    case nativeVersionUnavailable
+    case invalidNativeVersionOutput
+    case collisionProbeUnavailable
+    case deactivationFailed
+    case statusPublicationFailed
+    case activationReconciliationFailed
+
+    fileprivate var logFields: String {
+        switch self {
+        case .lifecycleIdentityUnavailable: return "cause=lifecycle-identity-unavailable"
+        case .lifecycleIdentityMismatch: return "cause=lifecycle-identity-mismatch"
+        case .observerIdentityUnavailable: return "cause=observer-identity-unavailable"
+        case .observerVerificationFailed: return "cause=observer-verification-failed"
+        case .serviceAccountUnavailable: return "cause=service-account-unavailable"
+        case .probeHomeUnavailable(let failure):
+            return "cause=probe-home-unavailable operation=\(failure.operation.rawValue)"
+                + " reason=\(failure.reason.rawValue)"
+        case .nativeVersionUnavailable: return "cause=native-version-unavailable"
+        case .invalidNativeVersionOutput: return "cause=invalid-native-version-output"
+        case .collisionProbeUnavailable: return "cause=collision-probe-unavailable"
+        case .deactivationFailed: return "cause=deactivation-failed"
+        case .statusPublicationFailed: return "cause=status-publication-failed"
+        case .activationReconciliationFailed: return "cause=activation-reconciliation-failed"
+        }
+    }
 }
 
 private enum BrewCommandPathShimRuntime {
@@ -125,14 +144,68 @@ package enum BrewCommandPathShimProbeError: Error, Equatable, Sendable {
     case serviceAccountUnavailable
 }
 
-package enum BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
-    case parentMetadata
-    case alreadyExists
-    case creation
-    case metadata
-    case identity
-    case residue
-    case cleanup
+package struct BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
+    package enum Operation: String, Equatable, Sendable {
+        case openParent = "open-parent"
+        case verifyParent = "verify-parent"
+        case createLeaf = "create-leaf"
+        case openLeaf = "open-leaf"
+        case setLeafOwner = "set-leaf-owner"
+        case setLeafMode = "set-leaf-mode"
+        case verifyLeaf = "verify-leaf"
+        case verifyInitialLink = "verify-initial-link"
+        case inspectInitialContents = "inspect-initial-contents"
+        case inspectFinalContents = "inspect-final-contents"
+        case verifyFinalLink = "verify-final-link"
+        case removeLeaf = "remove-leaf"
+        case syncParent = "sync-parent"
+        case verifyRemoval = "verify-removal"
+    }
+
+    package enum Reason: String, Equatable, Sendable {
+        case missing
+        case alreadyExists = "already-exists"
+        case permissionDenied = "permission-denied"
+        case notDirectory = "not-directory"
+        case symlinkRefused = "symlink-refused"
+        case readOnly = "read-only"
+        case noSpace = "no-space"
+        case notEmpty = "not-empty"
+        case unsupported
+        case invalidOperation = "invalid-operation"
+        case systemCallFailed = "system-call-failed"
+        case metadataMismatch = "metadata-mismatch"
+        case unexpectedEntry = "unexpected-entry"
+        case invalidEntryName = "invalid-entry-name"
+        case stillPresent = "still-present"
+    }
+
+    package let operation: Operation
+    package let reason: Reason
+
+    package init(_ operation: Operation, _ reason: Reason) {
+        self.operation = operation
+        self.reason = reason
+    }
+
+    // Classify immediately at the failing call. Never carry raw errno or metadata into the log.
+    fileprivate init(_ operation: Operation, errno code: Int32) {
+        let reason: Reason
+        switch code {
+        case ENOENT: reason = .missing
+        case EEXIST: reason = .alreadyExists
+        case EACCES, EPERM: reason = .permissionDenied
+        case ENOTDIR: reason = .notDirectory
+        case ELOOP: reason = .symlinkRefused
+        case EROFS: reason = .readOnly
+        case ENOSPC, EDQUOT: reason = .noSpace
+        case ENOTEMPTY: reason = .notEmpty
+        case ENOTSUP: reason = .unsupported
+        case EINVAL: reason = .invalidOperation
+        default: reason = .systemCallFailed
+        }
+        self.init(operation, reason)
+    }
 }
 
 /// One fixed, disposable authority directory for the native `brew --version`
@@ -185,52 +258,59 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
         )
         guard parentDescriptor >= 0 else {
-            throw BrewCommandPathShimProbeHomeError.parentMetadata
+            throw BrewCommandPathShimProbeHomeError(.openParent, errno: errno)
         }
         defer { _ = Darwin.close(parentDescriptor) }
 
         var linkedParent = stat()
         var openedParent = stat()
-        guard lstat(parent.path, &linkedParent) == 0,
-              fstat(parentDescriptor, &openedParent) == 0,
-              openedParent.st_dev == linkedParent.st_dev,
+        guard lstat(parent.path, &linkedParent) == 0, fstat(parentDescriptor, &openedParent) == 0 else {
+            throw BrewCommandPathShimProbeHomeError(.verifyParent, errno: errno)
+        }
+        guard openedParent.st_dev == linkedParent.st_dev,
               openedParent.st_ino == linkedParent.st_ino,
               (openedParent.st_mode & S_IFMT) == S_IFDIR,
               openedParent.st_uid == expectedOwnerID,
               openedParent.st_gid == expectedGroupID,
               (openedParent.st_mode & 0o7777) == 0o755
-        else { throw BrewCommandPathShimProbeHomeError.parentMetadata }
+        else { throw BrewCommandPathShimProbeHomeError(.verifyParent, .metadataMismatch) }
 
         guard mkdirat(parentDescriptor, Self.leafName, 0o700) == 0 else {
-            if errno == EEXIST { throw BrewCommandPathShimProbeHomeError.alreadyExists }
-            throw BrewCommandPathShimProbeHomeError.creation
+            throw BrewCommandPathShimProbeHomeError(.createLeaf, errno: errno)
         }
         let directory = openat(
             parentDescriptor,
             Self.leafName,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
         )
-        guard directory >= 0 else { throw BrewCommandPathShimProbeHomeError.creation }
+        guard directory >= 0 else { throw BrewCommandPathShimProbeHomeError(.openLeaf, errno: errno) }
         defer { _ = Darwin.close(directory) }
 
+        guard fchown(directory, leaf.owner, leaf.group) == 0 else {
+            throw BrewCommandPathShimProbeHomeError(.setLeafOwner, errno: errno)
+        }
+        guard fchmod(directory, 0o700) == 0 else {
+            throw BrewCommandPathShimProbeHomeError(.setLeafMode, errno: errno)
+        }
         var opened = stat()
-        guard fchown(directory, leaf.owner, leaf.group) == 0,
-              fchmod(directory, 0o700) == 0,
-              fstat(directory, &opened) == 0,
-              (opened.st_mode & S_IFMT) == S_IFDIR,
+        guard fstat(directory, &opened) == 0 else {
+            throw BrewCommandPathShimProbeHomeError(.verifyLeaf, errno: errno)
+        }
+        guard (opened.st_mode & S_IFMT) == S_IFDIR,
               opened.st_uid == leaf.owner,
               opened.st_gid == leaf.group,
               (opened.st_mode & 0o7777) == 0o700
-        else { throw BrewCommandPathShimProbeHomeError.metadata }
+        else { throw BrewCommandPathShimProbeHomeError(.verifyLeaf, .metadataMismatch) }
 
         try beforeIdentityReadback()
         try requireLinkedIdentity(
             parentDescriptor: parentDescriptor,
             opened: opened,
-            leaf: leaf
+            leaf: leaf,
+            operation: .verifyInitialLink
         )
-        guard try isEmpty(directory) else {
-            throw BrewCommandPathShimProbeHomeError.residue
+        guard try isEmpty(directory, operation: .inspectInitialContents) else {
+            throw BrewCommandPathShimProbeHomeError(.inspectInitialContents, .unexpectedEntry)
         }
 
         let home = parent.appendingPathComponent(Self.leafName, isDirectory: true).path
@@ -241,32 +321,37 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
             result = .failure(error)
         }
 
-        guard try isEmpty(directory) else {
-            throw BrewCommandPathShimProbeHomeError.residue
+        guard try isEmpty(directory, operation: .inspectFinalContents) else {
+            throw BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)
         }
         try requireLinkedIdentity(
             parentDescriptor: parentDescriptor,
             opened: opened,
-            leaf: leaf
+            leaf: leaf,
+            operation: .verifyFinalLink
         )
-        guard unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) == 0,
-              fsync(parentDescriptor) == 0
-        else { throw BrewCommandPathShimProbeHomeError.cleanup }
+        guard unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) == 0 else {
+            throw BrewCommandPathShimProbeHomeError(.removeLeaf, errno: errno)
+        }
+        guard fsync(parentDescriptor) == 0 else {
+            throw BrewCommandPathShimProbeHomeError(.syncParent, errno: errno)
+        }
         var removed = stat()
-        guard fstatat(
-            parentDescriptor,
-            Self.leafName,
-            &removed,
-            AT_SYMLINK_NOFOLLOW
-        ) != 0, errno == ENOENT
-        else { throw BrewCommandPathShimProbeHomeError.cleanup }
+        if fstatat(parentDescriptor, Self.leafName, &removed, AT_SYMLINK_NOFOLLOW) == 0 {
+            throw BrewCommandPathShimProbeHomeError(.verifyRemoval, .stillPresent)
+        }
+        let removalCheckError = errno
+        guard removalCheckError == ENOENT else {
+            throw BrewCommandPathShimProbeHomeError(.verifyRemoval, errno: removalCheckError)
+        }
         return try result.get()
     }
 
     private func requireLinkedIdentity(
         parentDescriptor: Int32,
         opened: stat,
-        leaf: (owner: uid_t, group: gid_t)
+        leaf: (owner: uid_t, group: gid_t),
+        operation: BrewCommandPathShimProbeHomeError.Operation
     ) throws {
         var linked = stat()
         guard fstatat(
@@ -274,35 +359,40 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
             Self.leafName,
             &linked,
             AT_SYMLINK_NOFOLLOW
-        ) == 0,
-              linked.st_dev == opened.st_dev,
+        ) == 0 else { throw BrewCommandPathShimProbeHomeError(operation, errno: errno) }
+        guard linked.st_dev == opened.st_dev,
               linked.st_ino == opened.st_ino,
               (linked.st_mode & S_IFMT) == S_IFDIR,
               linked.st_uid == leaf.owner,
               linked.st_gid == leaf.group,
               (linked.st_mode & 0o7777) == 0o700
-        else { throw BrewCommandPathShimProbeHomeError.identity }
+        else { throw BrewCommandPathShimProbeHomeError(operation, .metadataMismatch) }
     }
 
-    private func isEmpty(_ descriptor: Int32) throws -> Bool {
+    private func isEmpty(
+        _ descriptor: Int32,
+        operation: BrewCommandPathShimProbeHomeError.Operation
+    ) throws -> Bool {
         let streamDescriptor = openat(
             descriptor,
             ".",
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
         )
         guard streamDescriptor >= 0, let directory = fdopendir(streamDescriptor) else {
+            let failure = BrewCommandPathShimProbeHomeError(operation, errno: errno)
             if streamDescriptor >= 0 { _ = Darwin.close(streamDescriptor) }
-            throw BrewCommandPathShimProbeHomeError.metadata
+            throw failure
         }
         defer { _ = closedir(directory) }
         while true {
             errno = 0
             guard let entry = readdir(directory) else {
-                guard errno == 0 else { throw BrewCommandPathShimProbeHomeError.metadata }
+                let readError = errno
+                guard readError == 0 else { throw BrewCommandPathShimProbeHomeError(operation, errno: readError) }
                 return true
             }
             guard let name = Self.directoryEntryName(entry) else {
-                throw BrewCommandPathShimProbeHomeError.metadata
+                throw BrewCommandPathShimProbeHomeError(operation, .invalidEntryName)
             }
             if name == "." || name == ".." { continue }
             return false
@@ -389,8 +479,8 @@ package final class DarwinBrewCommandPathShimProbe:
             output = try versionOutput()
         } catch BrewCommandPathShimProbeError.serviceAccountUnavailable {
             return .unavailable(.serviceAccountUnavailable)
-        } catch is BrewCommandPathShimProbeHomeError {
-            return .unavailable(.probeHomeUnavailable)
+        } catch let failure as BrewCommandPathShimProbeHomeError {
+            return .unavailable(.probeHomeUnavailable(failure))
         } catch {
             return .unavailable(.nativeVersionUnavailable)
         }
@@ -1797,7 +1887,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
     private func reconcileOptionalCommandPathShim() {
         func recordFailure(_ reason: BrewCommandPathShimFailure) {
             commandPathShimFailureRecorder(
-                "event=command-path-shim-reconciliation-failed cause=\(reason.rawValue)"
+                "event=command-path-shim-reconciliation-failed \(reason.logFields)"
             )
         }
         // The optional shim can refuse during construction, before it runs the probe.
