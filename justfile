@@ -50,6 +50,9 @@ lint:
     set -e
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
     violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$report")
+    if [ "$violations" -gt {{ swiftlint_baseline }} ]; then
+        python3 -c 'import json, pathlib, sys; keep = {"MacOSHomebrewProcessRunner.swift", "TapGitBoundaryTests.swift"}; print("\n".join("{}:{}: {}".format(p.name, v["line"], v["rule_id"]) for v in json.load(open(sys.argv[1])) if (p := pathlib.Path(v["file"])).name in keep))' "$report"
+    fi
     test "$violations" -le {{ swiftlint_baseline }}
     printf 'SwiftLint violations: %s (baseline: %s)\n' "$violations" '{{ swiftlint_baseline }}'
 
