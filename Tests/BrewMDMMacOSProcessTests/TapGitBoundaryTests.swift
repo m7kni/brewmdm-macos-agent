@@ -45,7 +45,8 @@ struct TapGitBoundaryTests {
         input["HOMEBREW_FIXTURE_UNRELATED"] = "unrelated"
         input["https_proxy"] = "http://proxy.example:8080"
         let output = try await runner.runTap(name: "team/tools", remote: admittedOrigin, gitEnvironment: input)
-        #expect(String(decoding: output, as: UTF8.self) == "\(admittedOrigin)\n\nfalse\n1\n1\nfalse\nfalse\n")
+        let expected = "\(admittedOrigin)\n\nfalse\n1\n1\nfalse\nfalse\n"
+        #expect(output == Data(expected.utf8))
     }
 
     private let admittedOrigin = "https://taps.example/team/tools"
