@@ -3,8 +3,8 @@ import CryptoKit
 import Foundation
 
 /// Retains the authenticated payload bytes while projecting only policy terms
-/// understood by this endpoint. Future terms remain covered by the signature
-/// and monotonic digest but cannot make the current evaluator reject the bundle.
+/// understood by this endpoint. Unknown terms remain covered by the signature
+/// and monotonic digest. Terms that require a separate policy version are not projected away.
 package struct TolerantEffectivePolicyEnvelope: Sendable {
   package let envelope: EffectivePolicyEnvelopeV2
   package let canonicalPayloadBytes: Data
@@ -51,7 +51,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     guard canonicalPayloadBytes.count <= EffectivePolicyV2Generated.canonicalPayloadBytes else {
       throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
     }
-    let knownPayload = rawPayload.filter { knownV2PayloadKeys.contains($0.key) }
+    let knownPayload = try projectV2Payload(rawPayload)
     let knownPayloadBytes = try canonicalJSON(knownPayload)
     let projectedPayload: EffectivePolicyPayloadV2
     do {
@@ -180,7 +180,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
       else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
       return (
         try EffectivePolicyProtocolV2.decodePayload(
-          from: canonicalJSON(object.filter { knownV2PayloadKeys.contains($0.key) })
+          from: canonicalJSON(projectV2Payload(object))
         ),
         nil
       )
@@ -201,6 +201,15 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     default:
       throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
     }
+  }
+
+  private static func projectV2Payload(_ object: [String: Any]) throws -> [String: Any] {
+    // Tap trust needs its own negotiated envelope. Ignoring the term here could
+    // acknowledge a policy without applying a trust change, including withdrawal.
+    guard !object.keys.contains("tapTrust") else {
+      throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
+    }
+    return object.filter { knownV2PayloadKeys.contains($0.key) }
   }
 
   private static func canonicalJSON(_ object: Any) throws -> Data {
