@@ -36,8 +36,14 @@ struct BrewMDMManagedCatalogueView: View {
       .listStyle(.inset)
     }
     .task { await model.browse("") }
-    .onChange(of: search) { _, _ in clearSelection() }
-    .onDisappear(perform: clearSelection)
+    .onChange(of: search) { _, _ in
+      pending = nil
+      model.invalidatePage()
+    }
+    .onDisappear {
+      pending = nil
+      model.clear()
+    }
     .confirmationDialog(
       "Request this signed package?",
       isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
@@ -65,7 +71,7 @@ struct BrewMDMManagedCatalogueView: View {
       Text("The request result is unknown. Retry the same request or refresh the catalogue.")
       Button("Retry request for \(selection.title)") { Task { await model.request(selection) } }
     case .recorded:
-      Text("Request recorded. See the reported request state below.")
+      Text("Request recorded. Refresh the catalogue for its current state.")
     case .refused:
       Text("The request was refused. Refresh the catalogue before trying again.")
     case .idle:
@@ -93,7 +99,7 @@ struct BrewMDMManagedCatalogueView: View {
         Spacer()
         if row.requestAvailable {
           Button("Request") { pending = model.selection(for: row) }
-            .disabled(!page.action.acceptsNewSelection)
+            .disabled(!model.canSelect(row))
         }
       }
     }
@@ -103,11 +109,6 @@ struct BrewMDMManagedCatalogueView: View {
         Task { await model.nextPage() }
       }
     }
-  }
-
-  private func clearSelection() {
-    pending = nil
-    model.clear()
   }
 
   private func startSearch() {

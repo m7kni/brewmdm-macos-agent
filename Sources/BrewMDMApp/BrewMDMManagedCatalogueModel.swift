@@ -21,16 +21,21 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
 
   enum Action {
     case idle
-    case submitting(Selection)
+    case submitting
     case retry(Selection)
     case recorded
     case refused
+  }
 
-    var acceptsNewSelection: Bool {
-      switch self {
-      case .idle, .recorded: true
-      default: false
-      }
+  private struct Intent {
+    enum Phase { case submitting, retry, recorded }
+
+    let package: BrewMDMManagedCatalogueSelection
+    let key: UUID
+    var phase: Phase = .submitting
+
+    func matches(_ other: BrewMDMManagedCatalogueSelection) -> Bool {
+      package == other && package.targetVersion.utf8.elementsEqual(other.targetVersion.utf8)
     }
   }
 
@@ -45,12 +50,20 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   private let client: any BrewMDMManagedCatalogueRequesting
   private var search: String?
   private var exchange = UUID()
+  // Memory only, for this view in the companion's XPC caller session.
+  private var intent: Intent?
 
   init(client: any BrewMDMManagedCatalogueRequesting) {
     self.client = client
   }
 
   func clear() {
+    intent = nil
+    invalidatePage()
+  }
+
+  // Editing search invalidates the shown rows and confirmations, not the send.
+  func invalidatePage() {
     exchange = UUID()
     search = nil
     presentation = .idle
@@ -68,6 +81,9 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   private func load(search: String?, cursor: String?, after lastItemID: String?) async {
     let ticket = UUID()
     exchange = ticket
+    // A read begun after success can offer a new request. A read that
+    // overlaps the send must not re-enable the just-submitted selection.
+    if intent?.phase == .recorded { intent = nil }
     presentation = .loading
     guard let query = try? BrewMDMManagedCatalogueQuery(search: search, cursor: cursor) else {
       presentation = .failed("The search is too long. Shorten it and try again.")
@@ -77,43 +93,69 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     do {
       let reply = try await client.managedCatalogue(query)
       guard exchange == ticket else { return }
-      guard !Task.isCancelled else { clear(); return }
+      guard !Task.isCancelled else { invalidatePage(); return }
       guard lastItemID.map({ last in reply.items.first.map { $0.itemId > last } ?? true }) ?? true else {
         presentation = .failed("This catalogue page is no longer current. Start a new search.")
         return
       }
-      presentation = .ready(Page(rows: reply.items, next: reply.nextCursor))
+      present(Page(rows: reply.items, next: reply.nextCursor))
     } catch {
       guard exchange == ticket else { return }
-      guard !Task.isCancelled else { clear(); return }
+      guard !Task.isCancelled else { invalidatePage(); return }
       presentation = .failed("The signed package catalogue could not be loaded. Start a new search.")
     }
   }
 
+  func canSelect(_ row: ManagedCatalogueItemV1) -> Bool {
+    selectionPackage(for: row) != nil
+  }
+
   func selection(for row: ManagedCatalogueItemV1) -> Selection? {
-    guard case .ready(let page) = presentation, page.action.acceptsNewSelection,
-      row.requestAvailable, page.rows.contains(row),
-      let package = try? BrewMDMManagedCatalogueSelection(row)
-    else { return nil }
+    guard case .ready(let page) = presentation, let package = selectionPackage(for: row) else { return nil }
     return Selection(pageID: page.id, key: UUID(), package: package, title: row.displayName)
   }
 
+  private func selectionPackage(for row: ManagedCatalogueItemV1) -> BrewMDMManagedCatalogueSelection? {
+    guard case .ready(let page) = presentation, page.rows.contains(row), intent?.phase != .submitting,
+      row.requestAvailable, let package = try? BrewMDMManagedCatalogueSelection(row), intent?.matches(package) != true
+    else { return nil }
+    if case .refused = page.action { return nil }
+    return package
+  }
+
   func request(_ selection: Selection) async {
-    guard case .ready(var page) = presentation, page.id == selection.pageID,
-      page.rows.contains(where: { $0.requestAvailable && (try? BrewMDMManagedCatalogueSelection($0)) == selection.package }),
-      canSubmit(selection, action: page.action)
+    let sending = Intent(package: selection.package, key: selection.key)
+    guard !Task.isCancelled, case .ready(let page) = presentation, page.id == selection.pageID,
+      let row = matchingRow(for: sending, in: page), row.requestAvailable
     else { return }
-    page.action = .submitting(selection)
-    presentation = .ready(page)
-    let ticket = exchange
+    if intent?.matches(selection.package) == true {
+      guard intent?.phase == .retry, intent?.key == selection.key else { return }
+    } else {
+      guard canSelect(row) else { return }
+    }
+    // Only a confirmed distinct selection replaces an unresolved intent.
+    intent = sending
+    present(page)
     do {
-      let request = try await client.requestManagedPackage(selection.package, key: selection.key)
-      guard exchange == ticket else { return }
-      guard !Task.isCancelled else { clear(); return }
-      guard selection.package.matches(request) else {
-        presentation = .failed("The request result did not match your selection. Refresh the catalogue.")
-        return
+      let request = try await client.requestManagedPackage(sending.package, key: sending.key)
+      guard intent?.key == sending.key else { return }
+      if sending.package.matches(request) {
+        record(request, on: selection.pageID)
+      } else {
+        handleRequestFailure(BrewMDMDaemonCatalogueClientError.invalidReply, on: selection.pageID)
       }
+    } catch {
+      guard intent?.key == sending.key else { return }
+      handleRequestFailure(error, on: selection.pageID)
+    }
+  }
+
+  private func record(_ request: ManagedCatalogueRequestSummaryV1, on pageID: UUID) {
+    intent?.phase = .recorded
+    guard case .ready(var page) = presentation else { return }
+    // A late result settles the intent, but only the original page can use
+    // its row data. A newer page retains the catalogue response it loaded.
+    if page.id == pageID {
       page.rows = page.rows.map { row in
         guard row.itemId == request.itemId else { return row }
         return ManagedCatalogueItemV1(
@@ -122,34 +164,53 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
           requestAvailable: false, request: request
         )
       }
-      page.action = .recorded
-      presentation = .ready(page)
-    } catch {
-      guard exchange == ticket else { return }
-      guard !Task.isCancelled else { clear(); return }
-      handleRequestFailure(error, selection: selection, page: page)
     }
+    present(page)
   }
 
-  private func canSubmit(_ selection: Selection, action: Action) -> Bool {
-    switch action {
-    case .idle, .recorded: true
-    case .retry(let pending): pending == selection
-    default: false
-    }
-  }
-
-  private func handleRequestFailure(_ error: Error, selection: Selection, page: Page) {
-    var page = page
+  private func handleRequestFailure(_ error: Error, on pageID: UUID) {
     switch error as? BrewMDMDaemonCatalogueClientError {
-    case .connectionUnavailable, .unavailable(.transportFailure), .unavailable(.httpStatus(503)):
-      page.action = .retry(selection)
     case .denied, .unavailable(.httpStatus(429)):
-      page.action = .refused
+      intent = nil
+      if case .ready(var page) = presentation, page.id == pageID {
+        page.action = .refused
+        presentation = .ready(page)
+        return
+      }
+    case .connectionUnavailable, .unavailable(.transportFailure), .unavailable(.httpStatus(503)):
+      intent?.phase = .retry
     default:
-      presentation = .failed("The request could not be verified. Refresh the catalogue to see its current state.")
-      return
+      intent?.phase = .retry
+      if case .ready(let page) = presentation, page.id == pageID {
+        presentation = .failed("The request could not be verified. Refresh the catalogue to see its current state.")
+        return
+      }
+    }
+    if case .ready(let page) = presentation { present(page) }
+  }
+
+  private func present(_ page: Page) {
+    var page = page
+    page.action = .idle
+    if let intent {
+      switch intent.phase {
+      case .submitting:
+        page.action = .submitting
+      case .retry:
+        if let row = matchingRow(for: intent, in: page), row.requestAvailable {
+          page.action = .retry(Selection(pageID: page.id, key: intent.key, package: intent.package, title: row.displayName))
+        }
+      case .recorded:
+        if matchingRow(for: intent, in: page) != nil { page.action = .recorded }
+      }
     }
     presentation = .ready(page)
+  }
+
+  private func matchingRow(for intent: Intent, in page: Page) -> ManagedCatalogueItemV1? {
+    page.rows.first { row in
+      guard let package = try? BrewMDMManagedCatalogueSelection(row) else { return false }
+      return intent.matches(package)
+    }
   }
 }
