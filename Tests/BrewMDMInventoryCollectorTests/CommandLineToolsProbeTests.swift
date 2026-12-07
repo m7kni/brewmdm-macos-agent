@@ -52,20 +52,28 @@ func commandLineToolsStaleReceipt() throws {
     #expect(fixture.collect() == notInstalled)
 }
 
-@Test("tools that Homebrew or its installer would reject are not an installation", arguments: ["clang", "git"])
+@Test("one usable tool is not the same as no installation", arguments: ["clang", "git"])
 func commandLineToolsIncomplete(tool: String) throws {
+    let absent = try ToolsFixture(tools: [])
+    #expect(absent.collect() == notInstalled)
+
     let missing = try ToolsFixture()
     try FileManager.default.removeItem(atPath: missing.path(tool))
-    #expect(missing.collect() == notInstalled)
 
     let notExecutable = try ToolsFixture()
     try notExecutable.write(tool, mode: 0o644)
-    #expect(notExecutable.collect() == notInstalled)
 
     let directory = try ToolsFixture()
     try FileManager.default.removeItem(atPath: directory.path(tool))
     try FileManager.default.createDirectory(atPath: directory.path(tool), withIntermediateDirectories: false)
-    #expect(directory.collect() == notInstalled)
+
+    for fixture in [missing, notExecutable, directory] {
+        let observation = fixture.collect()
+        #expect(observation.state != .notInstalled)
+        #expect(observation.state != .installed)
+        #expect(observation.version == nil)
+        #expect(observation.path == nil)
+    }
 }
 
 @Test("a tool that cannot be inspected is undetermined, not absent", arguments: ["clang", "git"])
