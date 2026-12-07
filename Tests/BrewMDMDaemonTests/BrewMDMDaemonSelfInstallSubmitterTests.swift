@@ -253,6 +253,75 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         )])
     }
 
+    @Test("managed search and continuation use the device user; an exact request replays without changing its selection")
+    func managedSearchPageAndReplay() async throws {
+        let cursor = "012345678901234567890123456789012345678901234567890123456789abcdeQ"
+        let row = """
+            {"itemId":"11111111-1111-4111-8111-111111111111","displayName":"Synthetic Utility",
+             "offerId":"22222222-2222-4222-8222-222222222222","revisionId":"33333333-3333-4333-8333-333333333333",
+             "targetVersion":"2.1","approval":"required","requestAvailable":true,"request":null}
+            """
+        let first = Data("{\"schemaVersion\":1,\"items\":[\(row)],\"nextCursor\":\"\(cursor)\"}".utf8)
+        let last = Data("""
+            {"schemaVersion":1,"items":[],"nextCursor":null}
+            """.utf8)
+        let result = Data("""
+            {"schemaVersion":1,"request":{"id":"44444444-4444-4444-8444-444444444444",
+              "source":"signed-package","itemId":"11111111-1111-4111-8111-111111111111",
+              "offerId":"22222222-2222-4222-8222-222222222222","revisionId":"33333333-3333-4333-8333-333333333333",
+              "targetVersion":"2.1","state":"awaiting-approval","reason":null,
+              "requestedAt":"2026-01-01T12:30:00Z","stateAt":"2026-01-01T12:30:00Z"}}
+            """.utf8)
+        let transport = CatalogueTransportRecorder(
+            selfInstallResponse: Self.unusedResponse, catalogueResponse: Self.unusedResponse, requestResponse: Self.unusedResponse,
+            managedQueryResponses: [Self.jsonResponse(200, first), Self.jsonResponse(200, last)],
+            managedRequestResponses: [Self.jsonResponse(201, result), Self.jsonResponse(200, result), Self.jsonResponse(200, result)]
+        )
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+        let submitter = BrewMDMDaemonSelfInstallSubmitter { (transport, credential) }
+        let user = BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+        let query = try BrewMDMManagedCatalogueQuery(search: " Synthetic ", cursor: nil)
+        let firstResult = await submitter.managedCatalogue(query, for: user)
+        try #require(firstResult == .available(first))
+        let page = try BrewMDMManagedCataloguePayload.page(first, for: query)
+        let next = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: #require(page.nextCursor))
+        #expect(await submitter.managedCatalogue(next, for: user) == .available(last))
+
+        let selection = try BrewMDMManagedCatalogueSelection(#require(page.items.first))
+        let key = UUID()
+        #expect(await submitter.requestManagedPackage(selection, key: key, for: user) == .available(result))
+        #expect(await submitter.requestManagedPackage(selection, key: key, for: user) == .available(result))
+        let stale = try BrewMDMManagedCatalogueSelection(
+            itemID: selection.itemID, offerID: selection.offerID,
+            revisionID: "55555555-5555-4555-8555-555555555555", targetVersion: selection.targetVersion
+        )
+        #expect(await submitter.requestManagedPackage(stale, key: UUID(), for: user) == .unavailable(.invalidResponse))
+        try await Self.checkManagedCalls(transport, cursor: cursor, key: key)
+    }
+
+    private static func checkManagedCalls(_ transport: CatalogueTransportRecorder, cursor: String, key: UUID) async throws {
+        let calls = await transport.recordedCalls()
+        #expect(calls.map(\.route) == [.managedQuery, .managedQuery, .managedRequest, .managedRequest, .managedRequest])
+        try #require(calls.count == 5)
+        let localUser: [String: Any] = ["kind": "local-macos-user", "uid": 502, "auditSessionId": 77]
+        let first = try encoded(["schemaVersion": 1, "localUser": localUser, "search": "Synthetic"])
+        let second = try encoded(["schemaVersion": 1, "localUser": localUser, "search": "Synthetic", "cursor": cursor])
+        let submission = try encoded([
+            "schemaVersion": 1, "localUser": localUser, "source": "signed-package",
+            "itemId": "11111111-1111-4111-8111-111111111111", "offerId": "22222222-2222-4222-8222-222222222222",
+            "revisionId": "33333333-3333-4333-8333-333333333333",
+        ])
+        #expect(calls[0].body == first)
+        #expect(calls[1].body == second)
+        #expect(calls[2].body == submission)
+        #expect(calls[3] == calls[2])
+        #expect(calls[2].idempotencyKey == key.uuidString.lowercased())
+    }
+
+    private static func jsonResponse(_ code: Int, _ body: Data) -> AgentHTTPResponse {
+        .init(statusCode: code, retryAfter: nil, body: body, contentType: "application/json")
+    }
+
     private static let unusedResponse = AgentHTTPResponse(
         statusCode: 500,
         retryAfter: nil,
@@ -315,17 +384,23 @@ private actor CatalogueTransportRecorder: AgentHTTPTransport {
     private let requestResponse: AgentHTTPResponse
     private let catalogueError: AgentHTTPTransportError?
     private var calls: [CatalogueTransportCall] = []
+    private var managedQueryResponses: [AgentHTTPResponse]
+    private var managedRequestResponses: [AgentHTTPResponse]
 
     init(
         selfInstallResponse: AgentHTTPResponse,
         catalogueResponse: AgentHTTPResponse,
         requestResponse: AgentHTTPResponse,
-        catalogueError: AgentHTTPTransportError? = nil
+        catalogueError: AgentHTTPTransportError? = nil,
+        managedQueryResponses: [AgentHTTPResponse] = [],
+        managedRequestResponses: [AgentHTTPResponse] = []
     ) {
         self.selfInstallResponse = selfInstallResponse
         self.catalogueResponse = catalogueResponse
         self.requestResponse = requestResponse
         self.catalogueError = catalogueError
+        self.managedQueryResponses = managedQueryResponses
+        self.managedRequestResponses = managedRequestResponses
     }
 
     func challenge(body _: Data) async throws -> AgentHTTPResponse {
@@ -385,6 +460,20 @@ private actor CatalogueTransportRecorder: AgentHTTPTransport {
         return requestResponse
     }
 
+    func managedCatalogueQuery(body: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+        calls.append(.init(route: .managedQuery, body: body, idempotencyKey: nil))
+        guard !managedQueryResponses.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+        return managedQueryResponses.removeFirst()
+    }
+
+    func managedCatalogueRequest(
+        body: Data, idempotencyKey: String, credential _: DeviceSessionCredential
+    ) async throws -> AgentHTTPResponse {
+        calls.append(.init(route: .managedRequest, body: body, idempotencyKey: idempotencyKey))
+        guard !managedRequestResponses.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+        return managedRequestResponses.removeFirst()
+    }
+
     func recordedCalls() -> [CatalogueTransportCall] { calls }
 }
 
@@ -393,6 +482,8 @@ private struct CatalogueTransportCall: Equatable, Sendable {
         case catalogue
         case request
         case selfInstall
+        case managedQuery
+        case managedRequest
     }
 
     let route: Route

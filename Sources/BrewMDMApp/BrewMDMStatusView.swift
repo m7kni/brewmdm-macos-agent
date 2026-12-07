@@ -10,6 +10,7 @@ struct BrewMDMMainView: View {
   @State private var catalogueSearch = ""
   @State private var pendingInstall: CatalogueEntryV1?
   @State private var softwareTab = BrewMDMSoftwareTab.catalogue
+  @State private var showsSignedPackages = false
   @State private var requestKind = CataloguePackageKindV1.formula
   @State private var requestIdentity = ""
   @State private var requestJustification = ""
@@ -356,7 +357,21 @@ struct BrewMDMMainView: View {
 
       switch softwareTab {
       case .catalogue:
-        catalogueList
+        Picker("Catalogue source", selection: $showsSignedPackages) {
+          Text("Homebrew").tag(false)
+          Text("Signed packages").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .padding([.horizontal, .bottom])
+        if !showsSignedPackages {
+          catalogueList
+        } else if viewModel.status == .enrolled, let model = viewModel.managedCatalogueModel {
+          BrewMDMManagedCatalogueView(model: model)
+        } else {
+          Text("The signed package catalogue is unavailable until the daemon is connected and enrolled.")
+            .foregroundStyle(.secondary)
+            .padding()
+        }
       case .requests:
         requestList
       }

@@ -266,11 +266,61 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     }
   }
 
+  private func managedCataloguePayload(
+    identifier: UUID,
+    send: (any BrewMDMDaemonStatusXPCProtocol, @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void) -> Void
+  ) async throws -> Data {
+    let connection = statusConnection()
+    return try await withCheckedThrowingContinuation { continuation in
+      let resolver = BrewMDMDaemonCatalogueContinuationResolver(continuation, connection: connection)
+      connection.interruptionHandler = { resolver.resume(.failure(.connectionUnavailable)) }
+      connection.invalidationHandler = { resolver.resume(.failure(.connectionUnavailable)) }
+      connection.activate()
+      guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
+        resolver.resume(.failure(.connectionUnavailable))
+      }) as? BrewMDMDaemonStatusXPCProtocol else {
+        resolver.resume(.failure(.connectionUnavailable))
+        return
+      }
+      send(proxy) { reply in
+        do {
+          resolver.resume(.success(try BrewMDMDaemonCatalogueReplyValidator.payload(reply, for: identifier)))
+        } catch let error as BrewMDMDaemonCatalogueClientError {
+          resolver.resume(.failure(error))
+        } catch {
+          resolver.resume(.failure(.invalidReply))
+        }
+      }
+    }
+  }
+
   private func statusConnection() -> NSXPCConnection {
     let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
     connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
     connection.setCodeSigningRequirement(daemonIdentity.designatedRequirement)
     return connection
+  }
+}
+
+extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
+  package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV1 {
+    let identifier = UUID()
+    let payload = try await managedCataloguePayload(identifier: identifier) { proxy, reply in
+      proxy.managedCatalogue(BrewMDMManagedCatalogueQueryXPC(identifier: identifier, query: query), reply: reply)
+    }
+    return try BrewMDMManagedCataloguePayload.page(payload, for: query)
+  }
+
+  package func requestManagedPackage(
+    _ selection: BrewMDMManagedCatalogueSelection, key: UUID
+  ) async throws -> ManagedCatalogueRequestSummaryV1 {
+    // The operation key survives a retry; the XPC exchange identifier never does.
+    let identifier = UUID()
+    let payload = try await managedCataloguePayload(identifier: identifier) { proxy, reply in
+      proxy.managedCatalogueRequest(
+        BrewMDMManagedCatalogueSelectionXPC(identifier: identifier, key: key, selection: selection), reply: reply)
+    }
+    return try BrewMDMManagedCataloguePayload.result(payload, for: selection)
   }
 }
 

@@ -66,9 +66,25 @@ public protocol AgentHTTPTransport: Sendable {
     idempotencyKey: String,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
+
+  func managedCatalogueQuery(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse
+
+  func managedCatalogueRequest(
+    body: Data, idempotencyKey: String, credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
 }
 
 extension AgentHTTPTransport {
+  public func managedCatalogueQuery(body _: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func managedCatalogueRequest(
+    body _: Data, idempotencyKey _: String, credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
   public func customAttributeDefinitions(credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
   public func customAttributeValues(body: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse { guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }; throw AgentHTTPTransportError.invalidRequest }
   public func dependencyEdges(

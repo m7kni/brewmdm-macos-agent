@@ -566,6 +566,16 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     _ request: BrewMDMDaemonCatalogueRequestXPCRequest,
     reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
   )
+
+  func managedCatalogue(
+    _ request: BrewMDMManagedCatalogueQueryXPC,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  )
+
+  func managedCatalogueRequest(
+    _ request: BrewMDMManagedCatalogueSelectionXPC,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  )
 }
 
 public final class BrewMDMDaemonSelfInstallXPCRequest: NSObject, NSSecureCoding {
@@ -1425,6 +1435,47 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     Task {
       let result = await catalogueSubmitter.submitCatalogueRequest(submission)
       replySink.send(Self.catalogueReply(requestIdentifier, result: result))
+    }
+  }
+
+  public func managedCatalogue(
+    _ request: BrewMDMManagedCatalogueQueryXPC,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  ) {
+    let query = request.query
+    performManagedCatalogue(request.identifier, reply: reply) { submitter, user in
+      await submitter.managedCatalogue(query, for: user)
+    }
+  }
+
+  public func managedCatalogueRequest(
+    _ request: BrewMDMManagedCatalogueSelectionXPC,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  ) {
+    let selection = request.selection
+    let key = request.key
+    performManagedCatalogue(request.identifier, reply: reply) { submitter, user in
+      await submitter.requestManagedPackage(selection, key: key, for: user)
+    }
+  }
+
+  private func performManagedCatalogue(
+    _ identifier: UUID,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void,
+    operation: @escaping @Sendable (any BrewMDMManagedCatalogueSubmitting, BrewMDMLocalMacOSUser) async
+      -> BrewMDMDaemonCataloguePayloadResult
+  ) {
+    guard permitsSelfInstall, let peer,
+      let submitter = catalogueSubmitter as? any BrewMDMManagedCatalogueSubmitting
+    else {
+      reply(Self.catalogueReply(identifier, result: .denied))
+      return
+    }
+    let user = Self.localUser(peer)
+    let replySink = BrewMDMDaemonCatalogueReplySink(reply)
+    Task {
+      let result = await operation(submitter, user)
+      replySink.send(Self.catalogueReply(identifier, result: result))
     }
   }
 

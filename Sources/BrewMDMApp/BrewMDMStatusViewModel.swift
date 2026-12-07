@@ -209,6 +209,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var statusTransitions: [BrewMDMStatusTransition] = []
 
   private let client: any BrewMDMDaemonStatusRequesting
+  // The app owns this status owner and its fixed client for one companion
+  // process. Each XPC exchange still lets the daemon attest the caller.
+  let managedCatalogueModel: BrewMDMManagedCatalogueModel?
   private let catalogueClient: (any BrewMDMDaemonCatalogueRequesting)?
   private let selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
@@ -254,6 +257,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
   ) {
     self.client = client
+    managedCatalogueModel = (client as? any BrewMDMManagedCatalogueRequesting)
+      .map { BrewMDMManagedCatalogueModel(client: $0) }
     self.catalogueClient =
       catalogueClient
       ?? (client as? any BrewMDMDaemonCatalogueRequesting)
