@@ -653,6 +653,39 @@ struct BrewMDMInstallLifecycleTests {
         }
     }
 
+    @Test("shim filesystem construction names a missing service user or group", arguments: [true, false])
+    func shimFactoryRefusalNamesMissingServiceIdentity(missingUser: Bool) throws {
+        let fixture = try ShimRootFixture()
+        let root = fixture.root
+        let state = LifecycleStateStoreFixture(state: nil)
+        let failures = FailureMessageFixture()
+        try BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(initialState: .absent),
+            ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: false),
+            stateStore: state,
+            commandPathShimFactory: {
+                BrewCommandPathShimLifecycle(
+                    probe: ThrowingShimProbeFixture(),
+                    files: try DarwinBrewCommandPathShimFileSystem(
+                        root: root,
+                        expectedUserID: getuid(),
+                        expectedGroupID: getgid(),
+                        runtimeIdentityLookup: .init(
+                            userID: { missingUser ? nil : getuid() },
+                            groupID: { missingUser ? getgid() : nil }
+                        ),
+                        legacyRuntimeParentGroupID: getgid()
+                    )
+                )
+            },
+            commandPathShimFailureRecorder: { failures.record($0) }
+        ).install()
+
+        #expect(failures.messages == ["event=command-path-shim-reconciliation-failed cause=service-account-unavailable"])
+        #expect(try state.read().createdAccount)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("private/etc/paths.d/00-brewmdm").path))
+    }
+
     @Test("shim probe verifies the packaged observer before applying the existing collision detector")
     func shimProbeRequiresVerifiedObserverAndUsesExistingDetector() throws {
         let signing = ShimSigningInfoFixture()
