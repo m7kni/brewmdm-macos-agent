@@ -196,12 +196,20 @@ refused with the reason `mirror-admission-unavailable` before any brew run.
 ## Homebrew behind a proxy
 
 Homebrew does not use the daemon's Foundation sessions or inherit proxy variables from a
-signed-in user's shell. For inventory, metadata and package operations that use public Homebrew,
-the agent can pass macOS's static HTTP and HTTPS forward proxies as `http_proxy` and `https_proxy`,
-each for its own destination scheme. It adds these defaults only if the child has no explicit proxy variables and
-it can rule out proxy settings in the `brew.env` files Homebrew would load. It does not translate
-PAC, automatic discovery, SOCKS settings or proxy exceptions. If those are configured, it does not
-add the defaults. Managed Homebrew settings do not yet accept proxy URLs or PAC settings.
+signed-in user's shell. For public Homebrew runs, including inventory, metadata, read-only commands
+and package operations, the agent can pass macOS's static HTTP and HTTPS forward proxies as
+`http_proxy` and `https_proxy`, each for its own destination scheme. It does not translate PAC,
+automatic discovery, SOCKS settings or proxy exceptions, including macOS's setting to exclude
+simple hostnames. If any of those are configured, it adds neither default. Managed Homebrew
+settings do not yet accept proxy URLs or PAC settings.
+
+An explicit proxy setting for the child or in any `brew.env` file Homebrew would load suppresses
+both system defaults, not just the one for the matching scheme. For example, adding just `no_proxy`
+to `/etc/homebrew/brew.env` does not add exceptions to the system proxy. It stops the agent from
+passing either default, even if the `no_proxy` value is empty. Set the required proxy variables
+and any exceptions together using the explicit settings below. If the agent cannot check which files
+Homebrew will load or read those files, it also omits both defaults. The public run can still
+start, so enforce proxy-only access at the network boundary.
 
 This is a child environment default, not an egress policy. The launch fixture checks the variables
 received by a child without downloading anything. It does not show that Homebrew, Git or a
