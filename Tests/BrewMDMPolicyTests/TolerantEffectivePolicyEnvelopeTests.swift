@@ -78,6 +78,35 @@ struct TolerantEffectivePolicyEnvelopeTests {
     #expect(projected.administratorContact?.email == email, "projection")
   }
 
+  @Test("v2 refuses tap-trust terms rather than silently discarding them",
+        arguments: ["[]", "null"])
+  func refusesUnnegotiatedTapTrust(term: String) throws {
+    let vectors = try policyVectors()
+    var bundle = try #require(vectors["bundle"] as? [String: Any])
+    var payload = try #require(bundle["payload"] as? [String: Any])
+    // Neither an apparent withdrawal nor a malformed term belongs on a v2 envelope.
+    payload["tapTrust"] = try JSONSerialization.jsonObject(
+      with: Data(term.utf8), options: [.fragmentsAllowed]
+    )
+    let canonical = try JSONSerialization.data(
+      withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]
+    )
+    bundle["payload"] = payload
+    bundle["canonicalPayloadLength"] = canonical.count
+    bundle["canonicalPayloadSha256"] = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+      Data(SHA256.hash(data: canonical))
+    )
+    let ingress = try JSONSerialization.data(withJSONObject: bundle)
+
+    // Use the pinned vector's signature shape; this tests the decoder, not verification.
+    #expect(throws: TolerantEffectivePolicyEnvelopeError.invalidEnvelope) {
+      _ = try TolerantEffectivePolicyEnvelope.decode(ingress)
+    }
+    #expect(throws: TolerantEffectivePolicyEnvelopeError.invalidEnvelope) {
+      _ = try TolerantEffectivePolicyEnvelope.projectKnownPayload(from: canonical)
+    }
+  }
+
   private func policyVectors() throws -> [String: Any] {
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
