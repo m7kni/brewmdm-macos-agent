@@ -675,7 +675,7 @@ private actor WorkerBodies {
 
 private enum WorkerFixtureError: Error { case unavailable }
 
-private func workerFailureReceipt(for bytes: Data) throws -> Data {
+func workerFailureReceipt(for bytes: Data) throws -> Data {
     let request = try decodeOperationFailureRequestV1(bytes)
     return try JSONSerialization.data(withJSONObject: [
         "schemaId": OperationSchemaIDsV1.operation_failure_receipt,

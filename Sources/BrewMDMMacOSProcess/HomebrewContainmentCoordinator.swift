@@ -1999,9 +1999,23 @@ package actor HomebrewContainmentCoordinator:
         // launch) is confined to the mirror by the process runner. Establish
         // it before the first of them, so a remote operation refuses with a
         // named reason rather than failing somewhere inside one of those runs.
-        let networkBoundary = await mirrorAdmission.networkBoundary(
-            converging: activeRemoteOperation != nil
-        )
+        let mirrorRequest = activeRemoteOperation.map { remoteOperation in
+            HomebrewMirrorAdmissionRequest(
+                operationID: remoteOperation.operationID.uuidString.lowercased(),
+                deliveryAttemptID: remoteOperation.deliveryAttemptID.uuidString.lowercased(),
+                offerDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                    remoteOperation.canonicalOfferDigest
+                ),
+                operation: operation,
+                target: target
+            )
+        }
+        let networkBoundary: HomebrewNetworkBoundary
+        if let mirrorRequest {
+            networkBoundary = await mirrorAdmission.networkBoundary(for: mirrorRequest)
+        } else {
+            networkBoundary = await mirrorAdmission.networkBoundary(converging: false)
+        }
         // The mirror is formula-bottle-only: a cask install or upgrade cannot
         // be served by it and is refused atomically (protocol batch
         // 2026-08-17 section 4). A managed configuration that would take
@@ -2014,12 +2028,9 @@ package actor HomebrewContainmentCoordinator:
         } else {
             mirrorRefusesTarget = false
         }
-        if activeRemoteOperation != nil {
+        if let mirrorRequest {
             if networkBoundary == .unavailable {
-                return try await persistRemotePrelaunchFailure(
-                    .mirrorAdmissionUnavailable,
-                    outcome: .containmentUnknown
-                )
+                return try await refuseUnavailableMirror(for: mirrorRequest)
             }
             if mirrorRefusesTarget {
                 return try await persistRemotePrelaunchFailure(
@@ -2263,18 +2274,19 @@ package actor HomebrewContainmentCoordinator:
         // records it against this exact delivery attempt before the start
         // request, and a refused or unreachable answer never launches.
         var mirrorEnvironment: [String: String] = [:]
-        if let remoteOperation = activeRemoteOperation {
-            switch await mirrorAdmission.admit(HomebrewMirrorAdmissionRequest(
-                operationID: remoteOperation.operationID.uuidString.lowercased(),
-                deliveryAttemptID: remoteOperation.deliveryAttemptID.uuidString.lowercased(),
-                offerDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-                    remoteOperation.canonicalOfferDigest
-                ),
-                operation: operation,
-                target: target
-            )) {
+        if let mirrorRequest {
+            switch await mirrorAdmission.admit(mirrorRequest) {
             case .noMirror:
-                break
+                // An assignment withdrawn during prediction does not authorise
+                // a switch to a public formula install or upgrade in this run.
+                if case .mirror = networkBoundary,
+                   target.kind == .formula, operation == .install || operation == .upgrade
+                {
+                    return try await persistRemotePrelaunchFailure(
+                        .mirrorAdmissionUnavailable,
+                        outcome: .containmentUnknown
+                    )
+                }
             case .admitted(let environment):
                 // Prediction ran under the boundary established above. An
                 // admission for any other mirror, or under none, means the
@@ -2294,10 +2306,7 @@ package actor HomebrewContainmentCoordinator:
                     outcome: .targetDenied
                 )
             case .unavailable:
-                return try await persistRemotePrelaunchFailure(
-                    .mirrorAdmissionUnavailable,
-                    outcome: .containmentUnknown
-                )
+                return try await refuseUnavailableMirror(for: mirrorRequest)
             }
         }
 
@@ -3114,6 +3123,14 @@ package actor HomebrewContainmentCoordinator:
             outcome: .containmentUnknown,
             report: nil
         )
+    }
+
+    private func refuseUnavailableMirror(
+        for request: HomebrewMirrorAdmissionRequest
+    ) async throws -> HomebrewContainmentExecutionResult {
+        let result = try await persistRemotePrelaunchFailure(.mirrorAdmissionUnavailable, outcome: .containmentUnknown)
+        await mirrorAdmission.completeWithdrawalAfterRefusal(for: request)
+        return result
     }
 
     private func persistRemotePrelaunchFailure(
