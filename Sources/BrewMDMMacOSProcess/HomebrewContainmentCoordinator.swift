@@ -2273,7 +2273,7 @@ package actor HomebrewContainmentCoordinator:
         // Mirror admission is the last prelaunch decision: the control plane
         // records it against this exact delivery attempt before the start
         // request, and a refused or unreachable answer never launches.
-        var admittedMirror: HomebrewMirrorNetworkBoundary? = nil
+        var admittedMirror: HomebrewMirrorNetworkBoundary?
         if let mirrorRequest {
             switch await mirrorAdmission.admit(mirrorRequest) {
             case .noMirror:

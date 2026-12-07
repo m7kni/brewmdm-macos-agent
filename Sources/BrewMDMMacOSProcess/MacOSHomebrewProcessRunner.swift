@@ -1320,7 +1320,7 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
       try environment.merge(runner.launchBoundaryEnvironment(
         serviceHomeDirectory: context.homeDirectory, secretContext: secretContext,
         childEnvironment: environment, protectedNames: Set(protectedEnvironment.keys),
-        operation: operation, target: target
+        launchTarget: .init(operation: operation, target: target)
       )) { _, boundary in boundary }
       try executionHome.validateImmediatelyBeforeSpawn()
       guard let capturing = runner.outputCapturingExecutor else {
@@ -1375,7 +1375,7 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
       try environment.merge(runner.launchBoundaryEnvironment(
         serviceHomeDirectory: context.homeDirectory, secretContext: secretContext,
         childEnvironment: environment, protectedNames: Set(protectedEnvironment.keys),
-        operation: operation, target: target
+        launchTarget: .init(operation: operation, target: target)
       )) { _, boundary in boundary }
       try executionHome.validateImmediatelyBeforeSpawn()
       guard let capturing = runner.launchBoundOutputCapturingExecutor else {
@@ -1461,6 +1461,11 @@ package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExec
 }
 
 extension MacOSHomebrewProcessRunner {
+  fileprivate struct LaunchTarget {
+    let operation: HomebrewPolicyOperationV1
+    let target: HomebrewPackageReferenceV1
+  }
+
   /// The boundary overlay for a launch. The admitted assignment must still
   /// be retained, even if a newer assignment uses the same coordinates.
   fileprivate func launchBoundaryEnvironment(
@@ -1468,13 +1473,13 @@ extension MacOSHomebrewProcessRunner {
     secretContext: HomebrewEndpointSecretContext,
     childEnvironment: [String: String],
     protectedNames: Set<String>,
-    operation: HomebrewPolicyOperationV1,
-    target: HomebrewPackageReferenceV1
+    launchTarget: LaunchTarget
   ) throws -> [String: String] {
+    let operation = launchTarget.operation
     let expectedBoundary: HomebrewNetworkBoundary?
     if let admittedMirror = secretContext.admittedMirror {
       expectedBoundary = .mirror(admittedMirror)
-    } else if target.kind == .formula, operation == .install || operation == .upgrade {
+    } else if launchTarget.target.kind == .formula, operation == .install || operation == .upgrade {
       // A formula without mirror admission can launch only on the public path.
       expectedBoundary = .publicDefault
     } else {
