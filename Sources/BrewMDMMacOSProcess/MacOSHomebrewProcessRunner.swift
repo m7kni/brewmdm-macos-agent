@@ -1010,6 +1010,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
     private let executor: any HomebrewProcessExecuting
     private let tapRepositoryConfiguration: TapRepositoryConfiguration
     private let makeTapExecutionHome: @Sendable () throws -> TapExecutionHome
+    private let tapManagedConfiguration: any HomebrewManagedConfigurationReading
     fileprivate let makePackageExecutionHome: @Sendable () throws -> HomebrewPackageExecutionHome
     /// Where every package brew child's network may go (owner decision P6).
     let networkBoundary: any HomebrewNetworkBoundaryResolving
@@ -1025,6 +1026,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         executor = POSIXHomebrewProcessExecutor()
         tapRepositoryConfiguration = TapRepositoryConfiguration()
         makeTapExecutionHome = { try TapExecutionHome() }
+        tapManagedConfiguration = DarwinHomebrewConfigurationStore()
         makePackageExecutionHome = { try HomebrewPackageExecutionHome() }
         // The daemon's durable assignment state, the store mirror admission
         // converges, so every production runner is confined while a mirror
@@ -1048,6 +1050,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         },
         networkBoundary: any HomebrewNetworkBoundaryResolving = NoHomebrewMirrorNetworkBoundary(),
         mirrorBoundaryRoot: String? = nil,
+        tapManagedConfiguration: any HomebrewManagedConfigurationReading = NoHomebrewManagedConfiguration(),
         readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] },
         brewEnvironment: HomebrewMirrorBrewEnvironmentCheck = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
@@ -1056,6 +1059,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         self.executor = executor
         self.tapRepositoryConfiguration = tapRepositoryConfiguration
         self.makeTapExecutionHome = makeTapExecutionHome
+        self.tapManagedConfiguration = tapManagedConfiguration
         self.makePackageExecutionHome = makePackageExecutionHome
         self.networkBoundary = networkBoundary
         self.mirrorBoundaryRoot = mirrorBoundaryRoot
@@ -1192,9 +1196,18 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         environment["HOMEBREW_NO_SUDO"] = "1"
         // brew.sh otherwise persists its first developer command to the brew repo.
         environment["HOMEBREW_DEV_CMD_RUN"] = "1"
-        // This overlay is not inherited from ProcessInfo. The tap programme
-        // also sets its Git policy after bin/brew drops GIT_* at the reset.
-        environment.merge(gitEnvironment) { _, configured in configured }
+        // bin/brew keeps HOMEBREW_* across its reset. Only the non-network
+        // settings may travel from managed configuration; the tap baseline wins.
+        let configured = try tapManagedConfiguration.managedEnvironment().filter {
+            HomebrewMirrorNetworkBoundary.permittedManagedSettingNames.contains($0.key)
+        }
+        environment.merge(configured) { protected, _ in protected }
+        // The tap programme re-applies the fixed Git policy after the reset.
+        // Do not let the launcher's Git input alter Homebrew's own environment.
+        let fixedGitEnvironment = TapOperationExecutor.publicGitEnvironment
+        environment.merge(gitEnvironment.filter { fixedGitEnvironment[$0.key] == $0.value }) { protected, _ in
+            protected
+        }
         try TapGitBoundary.validateBrewEnvironment(environment, locations: .homebrew)
         try tapHome.validateImmediatelyBeforeSpawn()
         return try await executor.execute(
