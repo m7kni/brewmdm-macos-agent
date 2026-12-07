@@ -1,10 +1,12 @@
 # Command Line Tools
 
-The agent has one detection of Apple's Command Line Tools package, in
-`Sources/BrewMDMInventoryCollector/CommandLineToolsProbe.swift`. Nothing reports it yet: the
-device-facts contract is closed, so an extra member would make the whole report invalid until the
-protocol defines one. Any other code that needs the state, such as a Homebrew bootstrap, uses this
-detection rather than a second one.
+In the companion, open Diagnostics and choose **Check this Mac** under Command Line Tools.
+The check asks the daemon what it can see as its non-root service account. It does not install
+anything or send the observation to the fleet console. Fleet reporting needs a protocol change:
+an extra field would make the current device-facts report invalid.
+
+The detector lives in `Sources/BrewMDMInventoryCollector/CommandLineToolsProbe.swift`. Code that
+needs the same observation, such as a local Homebrew bootstrap, should reuse it.
 
 ## What the detection means
 
@@ -13,9 +15,9 @@ directory and keep the receipt, so a receipt alone proves nothing. The tools cou
 when both programs that Homebrew checks for are there: its runtime looks for `clang` and its
 installer looks for `git`. A path that cannot be inspected is undetermined, never absent.
 
-The version is the receipt's own string, unchanged. Installed tools can have no receipt, and then
-the version is unknown. Comparing it with a minimum is a server decision, because the minimum
-depends on the macOS release.
+The local check does not look up a package receipt. An unknown version does not mean the tools are
+missing. Comparing a known version with a minimum is a server decision, because the minimum depends
+on the macOS release.
 
 The detection does not cover the tools inside Xcode, and it never runs a developer-tool command.
 On a Mac without the tools, `git` and `xcode-select --install` ask the signed-in user to install

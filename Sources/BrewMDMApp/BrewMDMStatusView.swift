@@ -686,6 +686,7 @@ struct BrewMDMMainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
+      BrewMDMCommandLineToolsView()
       exportDiagnosticsBundleButton
       copyAllDiagnosticsButton
     }
