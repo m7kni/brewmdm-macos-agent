@@ -65,7 +65,7 @@ package struct HomebrewMirrorAssignmentRecord: Codable, Equatable, Sendable {
     package var clearedDelivered: Bool
     // Only one package offer can be active in the worker's journal. Keep its
     // mirror requirement in this existing store before any brew run.
-    fileprivate var mirrorRequiredOfferDigest: String? = nil
+    fileprivate var mirrorRequiredOfferDigest: String?
 
     package init(
         highestRevisions: [String: UInt64] = [:],
