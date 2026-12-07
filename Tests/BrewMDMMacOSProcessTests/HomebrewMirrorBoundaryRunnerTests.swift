@@ -396,6 +396,22 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(spawner.environments.count == 1)
     }
 
+    @Test("a formula capture cannot use a retained mirror without a matching admission")
+    func formulaCaptureWithoutMirrorAdmissionSpawnsNothing() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let spawner = EnvironmentRecordingSpawner()
+        let runner = root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner),
+            store: MirrorBoundaryMemoryStore(assignment: try MirrorBoundaryFixture.assignment())
+        )
+        let result = await MacOSHomebrewFixedOperationExecutor(runner: runner).executeCapturing(
+            operation: .install, target: HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        )
+        #expect(!result.succeeded)
+        #expect(spawner.environments.isEmpty)
+    }
+
     @Test("a launch whose secret binding names another Homebrew setting never spawns under a mirror")
     func wideningSecretBindingNeverSpawns() async throws {
         let root = try BoundaryRoot()
