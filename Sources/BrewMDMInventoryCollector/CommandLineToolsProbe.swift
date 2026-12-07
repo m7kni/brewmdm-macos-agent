@@ -3,22 +3,18 @@ import Foundation
 
 /// Apple's Command Line Tools package, as a non-root process can see it.
 ///
-/// The device-facts contract has no member for this yet, so nothing reports it: the collector and
-/// the Homebrew bootstrap take this one detection once the member exists. See
-/// `docs/command-line-tools.md`.
-///
 /// It never runs `xcode-select`, `git` or any other developer-tool shim: on a Mac without the tools
 /// those ask the signed-in user to install them.
-struct CommandLineToolsProbe {
-    enum State: Equatable { case installed, notInstalled, undetermined }
+package struct CommandLineToolsProbe {
+    package enum State: Equatable { case installed, notInstalled, undetermined }
 
-    struct Observation: Equatable {
-        let state: State
+    package struct Observation: Equatable {
+        package let state: State
         /// The receipt's version, unchanged. Nil when the tools have no readable receipt, which
         /// says nothing about whether they work.
-        let version: String?
+        package let version: String?
         /// Nil unless the tools are installed.
-        let path: String?
+        package let path: String?
     }
 
     /// Apple's fixed install location.
@@ -26,7 +22,7 @@ struct CommandLineToolsProbe {
     private static let receiptIdentifier = "com.apple.pkg.CLTools_Executables"
     private static let maximumVersionUTF8Bytes = 64
 
-    static func collect() -> Observation {
+    package static func collect() -> Observation {
         collect(toolsDirectory: toolsDirectory) {
             fixedCommand("/usr/sbin/pkgutil", ["--pkg-info", receiptIdentifier])
         }

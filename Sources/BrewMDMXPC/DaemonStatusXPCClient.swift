@@ -31,7 +31,11 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
 
   public func diagnostics() async throws -> BrewMDMDaemonDiagnostics {
     let reply = try await requestStatus(includeDiagnosticsLog: true)
-    return .init(log: reply.diagnosticsLog, appliedPolicyRevision: reply.appliedPolicyRevision)
+    return .init(
+      log: reply.diagnosticsLog,
+      appliedPolicyRevision: reply.appliedPolicyRevision,
+      commandLineTools: reply.commandLineTools
+    )
   }
 
   package func setupProgress() async throws -> BrewMDMSetupProgress? {

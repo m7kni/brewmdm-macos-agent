@@ -420,6 +420,7 @@ public struct BrewMDMDaemonStatusReply: Equatable, Sendable {
   public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
   /// Display-only persisted effective revision. Never included in a plain status poll.
   public let appliedPolicyRevision: UInt64?
+  public let commandLineTools: BrewMDMCommandLineToolsStatus?
   public let setupProgress: BrewMDMSetupProgress?
 
   public init(
@@ -427,12 +428,14 @@ public struct BrewMDMDaemonStatusReply: Equatable, Sendable {
     snapshot: BrewMDMDaemonStatusSnapshot,
     diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
     appliedPolicyRevision: UInt64? = nil,
+    commandLineTools: BrewMDMCommandLineToolsStatus? = nil,
     setupProgress: BrewMDMSetupProgress? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
     self.diagnosticsLog = diagnosticsLog
     self.appliedPolicyRevision = appliedPolicyRevision
+    self.commandLineTools = commandLineTools
     self.setupProgress = setupProgress
   }
 }
@@ -764,6 +767,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   public let snapshot: BrewMDMDaemonStatusSnapshot
   public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
   public let appliedPolicyRevision: UInt64?
+  public let commandLineTools: BrewMDMCommandLineToolsStatus?
   public let setupProgress: BrewMDMSetupProgress?
 
   public init(
@@ -771,12 +775,14 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     snapshot: BrewMDMDaemonStatusSnapshot,
     diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
     appliedPolicyRevision: UInt64? = nil,
+    commandLineTools: BrewMDMCommandLineToolsStatus? = nil,
     setupProgress: BrewMDMSetupProgress? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
     self.diagnosticsLog = diagnosticsLog
     self.appliedPolicyRevision = appliedPolicyRevision
+    self.commandLineTools = commandLineTools
     self.setupProgress = snapshot.state.canReadSetupProgress ? setupProgress : nil
   }
 
@@ -949,6 +955,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     snapshot = decoded
     diagnosticsLog = diagnostics.log
     appliedPolicyRevision = diagnostics.appliedPolicyRevision
+    commandLineTools = Self.decodeCommandLineTools(coder)
     let progressKey = BrewMDMSetupProgress.archiveKey
     if state.canReadSetupProgress, coder.containsValue(forKey: progressKey),
       let data = coder.decodeObject(of: NSData.self, forKey: progressKey) as Data?
@@ -1004,11 +1011,35 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     if let appliedPolicyRevision {
       coder.encode(String(appliedPolicyRevision) as NSString, forKey: "diagnostics.appliedPolicyRevision")
     }
+    if let commandLineTools {
+      coder.encode(commandLineTools.state.rawValue as NSString, forKey: "diagnostics.commandLineTools.state")
+      if let version = commandLineTools.version {
+        coder.encode(version as NSString, forKey: "diagnostics.commandLineTools.version")
+      }
+    }
     if let setupProgress, let data = try? JSONEncoder().encode(setupProgress),
       data.count <= BrewMDMSetupProgress.maximumArchiveBytes
     {
       coder.encode(data as NSData, forKey: BrewMDMSetupProgress.archiveKey)
     }
+  }
+
+  private static func decodeCommandLineTools(_ coder: NSCoder) -> BrewMDMCommandLineToolsStatus? {
+    let stateKey = "diagnostics.commandLineTools.state"
+    let versionKey = "diagnostics.commandLineTools.version"
+    guard coder.containsValue(forKey: stateKey),
+      let raw = coder.decodeObject(of: NSString.self, forKey: stateKey) as String?,
+      let state = BrewMDMCommandLineToolsStatus.State(rawValue: raw)
+    else { return nil }
+    let version: String?
+    if coder.containsValue(forKey: versionKey) {
+      guard let rawVersion = coder.decodeObject(of: NSString.self, forKey: versionKey) as String?
+      else { return nil }
+      version = rawVersion
+    } else {
+      version = nil
+    }
+    return .init(state: state, version: version)
   }
 
   private static func decodeDiagnostics(_ coder: NSCoder) -> BrewMDMDaemonDiagnostics? {
@@ -1216,6 +1247,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       snapshot: snapshot,
       diagnosticsLog: diagnosticsLog,
       appliedPolicyRevision: appliedPolicyRevision,
+      commandLineTools: commandLineTools,
       setupProgress: setupProgress
     )
   }
@@ -1231,12 +1263,14 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let permitsSelfInstall: Bool
   private let diagnosticsLogProvider: (any BrewMDMDaemonDiagnosticsLogProviding)?
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
+  private let diagnosticsCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)?
   private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
+    diagnosticsCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
     readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
   ) {
     self.provider = provider
@@ -1246,6 +1280,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     permitsSelfInstall = false
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    self.diagnosticsCommandLineTools = diagnosticsCommandLineTools
     self.readSetupProgress = readSetupProgress
   }
 
@@ -1264,6 +1299,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    diagnosticsCommandLineTools = nil
     readSetupProgress = nil
   }
 
@@ -1275,6 +1311,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     permitsSelfInstall: Bool,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
+    diagnosticsCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
     readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
   ) {
     self.provider = provider
@@ -1284,6 +1321,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
+    self.diagnosticsCommandLineTools = diagnosticsCommandLineTools
     self.readSetupProgress = readSetupProgress
   }
 
@@ -1310,7 +1348,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     // Only diagnostics requests read the service home or run the bounded log read, off the XPC
     // delivery thread. The excerpt and revision are read-only and convey no policy authority.
     guard request.includeDiagnosticsLog,
-      diagnosticsLogProvider != nil || diagnosticsPolicyRevision != nil
+      diagnosticsLogProvider != nil || diagnosticsPolicyRevision != nil || diagnosticsCommandLineTools != nil
     else {
       reply(
         BrewMDMDaemonStatusXPCReply(
@@ -1320,13 +1358,15 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
       return
     }
     let replySink = BrewMDMDaemonStatusReplySink(reply)
-    DispatchQueue.global(qos: .utility).async { [diagnosticsLogProvider, diagnosticsPolicyRevision] in
+    DispatchQueue.global(qos: .utility).async {
+      [diagnosticsLogProvider, diagnosticsPolicyRevision, diagnosticsCommandLineTools] in
       replySink.send(
         BrewMDMDaemonStatusXPCReply(
           requestIdentifier: requestIdentifier,
           snapshot: snapshot,
           diagnosticsLog: diagnosticsLogProvider?.diagnosticsLog(),
-          appliedPolicyRevision: diagnosticsPolicyRevision?()
+          appliedPolicyRevision: diagnosticsPolicyRevision?(),
+          commandLineTools: diagnosticsCommandLineTools?()
         ))
     }
   }
