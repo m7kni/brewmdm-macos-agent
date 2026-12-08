@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 package protocol HomebrewContainmentInvocationLease: AnyObject, Sendable {
     func release()
@@ -94,13 +95,12 @@ package struct DarwinHomebrewContainmentInvocationGate:
 }
 
 private final class DarwinHomebrewContainmentInvocationLease:
-    HomebrewContainmentInvocationLease, @unchecked Sendable
+    HomebrewContainmentInvocationLease, Sendable
 {
-    private let lock = NSLock()
-    private var descriptor: Int32
+    private let descriptor: Mutex<Int32>
 
     init(descriptor: Int32) {
-        self.descriptor = descriptor
+        self.descriptor = Mutex(descriptor)
     }
 
     deinit {
@@ -108,11 +108,11 @@ private final class DarwinHomebrewContainmentInvocationLease:
     }
 
     func release() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard descriptor >= 0 else { return }
-        _ = flock(descriptor, LOCK_UN)
-        _ = close(descriptor)
-        descriptor = -1
+        descriptor.withLock { descriptor in
+            guard descriptor >= 0 else { return }
+            _ = flock(descriptor, LOCK_UN)
+            _ = close(descriptor)
+            descriptor = -1
+        }
     }
 }

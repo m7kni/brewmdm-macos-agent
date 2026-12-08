@@ -1,7 +1,7 @@
 import BrewMDMProtocol
 import Foundation
 
-public final class BrewMDMRootHelperClient: BrewMDMRootHelperStatusRequesting, @unchecked Sendable {
+public final class BrewMDMRootHelperClient: BrewMDMRootHelperStatusRequesting, Sendable {
     private let machServiceName: BrewMDMRootHelperMachServiceName
     private let rootHelperIdentity: BrewMDMCodeSigningIdentity
 
@@ -54,7 +54,7 @@ public final class BrewMDMRootHelperClient: BrewMDMRootHelperStatusRequesting, @
 }
 
 public final class BrewMDMRootHelperDeviceIdentityClient:
-    BrewMDMRootHelperDeviceIdentityRequesting, @unchecked Sendable
+    BrewMDMRootHelperDeviceIdentityRequesting, Sendable
 {
     private let machServiceName: BrewMDMRootHelperDeviceIdentityMachServiceName
     private let rootHelperIdentity: BrewMDMCodeSigningIdentity

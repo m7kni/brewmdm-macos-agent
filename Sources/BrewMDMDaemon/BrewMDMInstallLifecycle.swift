@@ -7,6 +7,7 @@ import BrewMDMXPC
 import Darwin
 import Foundation
 import Security
+import Synchronization
 
 package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case admission
@@ -215,7 +216,7 @@ package struct BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
 /// is still the linked pathname, requires it to be empty before and after the
 /// child, and removes it durably. Unexpected residue is retained and makes all
 /// later probes unavailable rather than being traversed or silently reused.
-package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
+package final class DarwinBrewCommandPathShimProbeHome: Sendable {
     package static let productionParentPath = "/Library/Application Support/BrewMDM"
     package static let leafName = ".brew-command-path-shim-probe-home"
 
@@ -414,7 +415,7 @@ package final class DarwinBrewCommandPathShimProbeHome: @unchecked Sendable {
 /// signs code, accepts a caller-provided path, or executes user input.
 package final class DarwinBrewCommandPathShimProbe:
     BrewCommandPathShimProbe,
-    @unchecked Sendable
+    Sendable
 {
     package typealias ObserverVerifier = @Sendable (URL, BrewMDMCodeSigningIdentity) -> Bool
     package typealias VersionOutput = @Sendable () throws -> Data
@@ -643,46 +644,41 @@ package final class DarwinBrewCommandPathShimProbe:
     }
 }
 
-private final class BoundedProcessOutputState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var output = Data()
-    private var overflow = false
-    private var readFailure = false
+private final class BoundedProcessOutputState: Sendable {
+    private struct State: Sendable {
+        var output = Data()
+        var overflow = false
+        var readFailure = false
+    }
+
+    private let state = Mutex(State())
 
     func append(_ bytes: Data, maximumBytes: Int) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !overflow else { return false }
-        guard output.count + bytes.count <= maximumBytes else {
-            overflow = true
-            return true
+        state.withLock { state in
+            guard !state.overflow else { return false }
+            guard state.output.count + bytes.count <= maximumBytes else {
+                state.overflow = true
+                return true
+            }
+            state.output.append(bytes)
+            return false
         }
-        output.append(bytes)
-        return false
     }
 
     func recordReadFailure() {
-        lock.lock()
-        readFailure = true
-        lock.unlock()
+        state.withLock { $0.readFailure = true }
     }
 
     var bytes: Data {
-        lock.lock()
-        defer { lock.unlock() }
-        return output
+        state.withLock { $0.output }
     }
 
     var didOverflow: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return overflow
+        state.withLock { $0.overflow }
     }
 
     var didFailRead: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return readFailure
+        state.withLock { $0.readFailure }
     }
 }
 
@@ -709,7 +705,7 @@ package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
 
 /// Darwin implementation used by the lifecycle executable.  The root is
 /// injectable solely for focused tests; production uses the fixed paths.
-package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFileSystem, @unchecked Sendable {
+package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFileSystem, Sendable {
     private static let maximumAssetBytes = 1024 * 1024
 
     package struct RuntimeIdentityLookup: Sendable {
@@ -1455,7 +1451,7 @@ package enum BrewMDMSystemKeychainDeviceIdentityKeyRemovalError: Error, Equatabl
 
 package final class DarwinBrewMDMSystemKeychainDeviceIdentityKeyRemover:
     BrewMDMDeviceIdentityKeyRemoving,
-    @unchecked Sendable
+    Sendable
 {
     package init() {}
 
@@ -1490,21 +1486,20 @@ package protocol BrewMDMInstallLifecycleStageRecording: Sendable {
 
 package final class BrewMDMInstallLifecycleStageRecorder:
     BrewMDMInstallLifecycleStageRecording,
-    @unchecked Sendable
+    Sendable
 {
-    private let lock = NSLock()
-    private var storedStage: BrewMDMInstallLifecycleStage
+    private let storedStage: Mutex<BrewMDMInstallLifecycleStage>
 
     package init(initialStage: BrewMDMInstallLifecycleStage = .admission) {
-        storedStage = initialStage
+        storedStage = Mutex(initialStage)
     }
 
     package var stage: BrewMDMInstallLifecycleStage {
-        lock.withLock { storedStage }
+        storedStage.withLock { $0 }
     }
 
     package func record(_ stage: BrewMDMInstallLifecycleStage) {
-        lock.withLock { storedStage = stage }
+        storedStage.withLock { $0 = stage }
     }
 }
 

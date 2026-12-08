@@ -2,11 +2,12 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// Crash-durable storage for already-signed receipts. A retry uses precisely
 /// the persisted envelope: it never changes the receipt ID, clock, or signature.
 package final class DarwinVersionLockApplicationReceiptJournal:
-  VersionLockApplicationReceiptJournal, @unchecked Sendable
+  VersionLockApplicationReceiptJournal, Sendable
 {
   package static let shared = DarwinVersionLockApplicationReceiptJournal()
   private static let directory = "/private/var/db/brewmdm"
@@ -20,7 +21,7 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   // Keep a small rolling window so pending receipts retain nearly the entire
   // journal budget and a long-lived endpoint cannot grow this file forever.
   private static let deliveredRetentionLimit = 32
-  private static let processLock = NSLock()
+  private static let processLock = Mutex(())
 
   private let directory: String
   private let owner: uid_t
@@ -85,22 +86,22 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   }
 
   private func withLock<Result>(_ body: () throws -> Result) throws -> Result {
-    Self.processLock.lock()
-    defer { Self.processLock.unlock() }
-    return try withDirectory { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor, Self.lockName,
-        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
-      guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
-      defer { _ = close(descriptor) }
-      var status = stat()
-      guard fchown(descriptor, owner, group) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-        fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
-        status.st_uid == owner, status.st_gid == group,
-        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-        flock(descriptor, LOCK_EX) == 0
-      else { throw AgentHTTPTransportError.transportFailed }
-      return try body()
+    try Self.processLock.withLock { _ in
+      try withDirectory { directoryDescriptor in
+        let descriptor = openat(
+          directoryDescriptor, Self.lockName,
+          O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fchown(descriptor, owner, group) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+          fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
+          status.st_uid == owner, status.st_gid == group,
+          (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+          flock(descriptor, LOCK_EX) == 0
+        else { throw AgentHTTPTransportError.transportFailed }
+        return try body()
+      }
     }
   }
 

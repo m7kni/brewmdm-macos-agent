@@ -183,7 +183,7 @@ package enum BrewMDMPreauthorisedTransitionJournalFaultPoint: String, CaseIterab
     case afterRenameBeforeDirectoryFsync
 }
 
-package struct DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls: @unchecked Sendable {
+package struct DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls: Sendable {
     let shouldInterrupt: @Sendable (BrewMDMPreauthorisedTransitionJournalFaultPoint) -> Bool
 
     package static let live = Self(shouldInterrupt: { _ in false })

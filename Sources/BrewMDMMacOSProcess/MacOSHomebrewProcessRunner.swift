@@ -436,7 +436,7 @@ package struct DarwinHomebrewBrewEnvironmentRefusalReporter: HomebrewBrewEnviron
 
 // A tap never inherits the service account's Home. Both descriptors remain
 // open through spawn so a pathname swap cannot turn this into ambient config.
-package final class TapExecutionHome: @unchecked Sendable {
+package final class TapExecutionHome: Sendable {
     private let parentFD: Int32
     private let childFD: Int32
     private let childName: String

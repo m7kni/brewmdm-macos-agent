@@ -4,6 +4,7 @@ import BrewMDMBuild
 import Darwin
 import Foundation
 import Security
+import Synchronization
 
 public enum BrewMDMRootHelperOperation: String, Codable, Equatable, Sendable {
     case status
@@ -170,16 +171,15 @@ public protocol BrewMDMRootHelperStatusRequesting: Sendable {
     func status() async throws -> BrewMDMRootHelperOutcome
 }
 
-final class BrewMDMRootHelperSingleResolution: @unchecked Sendable {
-    private let lock = NSLock()
-    private var resolved = false
+final class BrewMDMRootHelperSingleResolution: Sendable {
+    private let resolved = Mutex(false)
 
     func claim() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !resolved else { return false }
-        resolved = true
-        return true
+        resolved.withLock {
+            guard !$0 else { return false }
+            $0 = true
+            return true
+        }
     }
 }
 

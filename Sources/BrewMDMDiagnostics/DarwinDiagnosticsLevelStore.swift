@@ -5,7 +5,7 @@ import Foundation
 
 /// The only cross-process diagnostics surface.  Its value is strictly bounded
 /// protocol JSON; it is never a source of commands, paths, or authority.
-public final class DarwinDiagnosticsLevelStore: @unchecked Sendable {
+public final class DarwinDiagnosticsLevelStore: Sendable {
     private static let recordName = "diagnostics-levels.json"
     private static let temporaryName = ".diagnostics-levels.json.tmp"
     private let directory: String

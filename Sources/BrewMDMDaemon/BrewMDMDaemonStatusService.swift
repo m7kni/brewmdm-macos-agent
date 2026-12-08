@@ -3,6 +3,7 @@ import BrewMDMDiagnostics
 import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
+import Synchronization
 
 /// Runs the system log reader on behalf of the daemon status XPC. The daemon is the only component that
 /// launches it: the companion app and the CLI ask the daemon for the excerpt instead.
@@ -96,13 +97,12 @@ struct BrewMDMDaemonLogProcessRunner: BrewMDMDaemonLogCommandRunning {
 /// read of the agent subsystem, and the closed-vocabulary redaction. One read runs at a time; a request
 /// that arrives while another is running is refused rather than queued, so a client cannot stack
 /// process launches.
-package final class BrewMDMDaemonDiagnosticsLogReader: BrewMDMDaemonDiagnosticsLogProviding, @unchecked Sendable {
+package final class BrewMDMDaemonDiagnosticsLogReader: BrewMDMDaemonDiagnosticsLogProviding, Sendable {
   private let levelSource: @Sendable (UInt64) -> AgentDiagnosticsConfigurationV1?
   private let runner: any BrewMDMDaemonLogCommandRunning
   private let subsystem: String
   private let now: @Sendable () -> UInt64
-  private let lock = NSLock()
-  private var reading = false
+  private let reading = Mutex(false)
 
   package init(subsystem: String = BrewMDMAgentBuild.variant.productIdentifierPrefix) {
     let store = DarwinDiagnosticsLevelStore()
@@ -146,18 +146,13 @@ package final class BrewMDMDaemonDiagnosticsLogReader: BrewMDMDaemonDiagnosticsL
   }
 
   package func diagnosticsLog() -> BrewMDMDaemonDiagnosticsLogExcerpt? {
-    lock.lock()
-    guard !reading else {
-      lock.unlock()
-      return nil
+    let acquired = reading.withLock {
+      guard !$0 else { return false }
+      $0 = true
+      return true
     }
-    reading = true
-    lock.unlock()
-    defer {
-      lock.lock()
-      reading = false
-      lock.unlock()
-    }
+    guard acquired else { return nil }
+    defer { reading.withLock { $0 = false } }
 
     let level = currentLevel()
     let output = runner.run(

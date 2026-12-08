@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 package enum EndpointUpdateStoreError: Error, Equatable, Sendable {
     case persistence
@@ -11,64 +12,54 @@ package protocol EndpointUpdateStagedPackageReading: Sendable {
     func read() throws -> EndpointUpdateStagedPackage?
 }
 
-package final class InMemoryEndpointUpdateStore: EndpointUpdateStagingStore, @unchecked Sendable {
-    private var staged: EndpointUpdateStagedPackage?
-    private let lock = NSLock()
+package final class InMemoryEndpointUpdateStore: EndpointUpdateStagingStore, Sendable {
+    private let staged = Mutex<EndpointUpdateStagedPackage?>(nil)
 
     package init() {}
 
     package func replace(_ staged: EndpointUpdateStagedPackage) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        self.staged = staged
+        self.staged.withLock { $0 = staged }
     }
 
     package func read() throws -> EndpointUpdateStagedPackage? {
-        lock.lock()
-        defer { lock.unlock() }
-        return staged
+        staged.withLock { $0 }
     }
 
     package func clear() throws {
-        lock.lock()
-        defer { lock.unlock() }
-        staged = nil
+        staged.withLock { $0 = nil }
     }
 }
 
-package final class InMemoryEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, @unchecked Sendable {
-    private var floor: UInt64?
-    private let lock = NSLock()
+package final class InMemoryEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, Sendable {
+    private let floor = Mutex<UInt64?>(nil)
 
     package init() {}
 
     package func advance(to candidate: UInt64) throws -> EndpointUpdateRollbackFloorAcceptance {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let floor else {
-            self.floor = candidate
+        floor.withLock { floor in
+            guard let current = floor else {
+                floor = candidate
+                return .advanced
+            }
+            guard candidate >= current else { return .rejected }
+            guard candidate != current else { return .unchanged }
+            floor = candidate
             return .advanced
         }
-        guard candidate >= floor else { return .rejected }
-        guard candidate != floor else { return .unchanged }
-        self.floor = candidate
-        return .advanced
     }
 
     package func current() throws -> UInt64? {
-        lock.lock()
-        defer { lock.unlock() }
-        return floor
+        floor.withLock { $0 }
     }
 }
 
-package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unchecked Sendable {
+package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Sendable {
     private static let packageName = "endpoint-update-stage-v1.pkg"
     private static let packageTemporaryName = ".endpoint-update-stage-v1.pkg.tmp"
     private static let recordName = "endpoint-update-stage-v1.json"
     private static let recordTemporaryName = ".endpoint-update-stage-v1.json.tmp"
     private static let lockName = ".endpoint-update-stage-v1.lock"
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -177,8 +168,12 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
     }
 
     private func withExclusiveDirectoryLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
-        Self.processLock.lock()
-        defer { Self.processLock.unlock() }
+        try Self.processLock.withLock { _ in
+            try withExclusiveDirectoryLockUnlocked(body)
+        }
+    }
+
+    private func withExclusiveDirectoryLockUnlocked<Result>(_ body: (Int32) throws -> Result) throws -> Result {
         let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
         defer { _ = close(directoryDescriptor) }
@@ -330,7 +325,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, @unch
 /// resolves the service identity instead of binding ownership to geteuid().
 package final class DarwinEndpointUpdateRootStagedPackageReader:
     EndpointUpdateStagedPackageReading,
-    @unchecked Sendable
+    Sendable
 {
     private let store: DarwinEndpointUpdateStore
 
@@ -368,11 +363,11 @@ package final class DarwinEndpointUpdateRootStagedPackageReader:
     }
 }
 
-package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, @unchecked Sendable {
+package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollbackFloorStore, Sendable {
     private static let recordName = "endpoint-update-rollback-floor-v1"
     private static let temporaryName = ".endpoint-update-rollback-floor-v1.tmp"
     private static let lockName = ".endpoint-update-rollback-floor-v1.lock"
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -408,8 +403,12 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
     }
 
     private func withExclusiveLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
-        Self.processLock.lock()
-        defer { Self.processLock.unlock() }
+        try Self.processLock.withLock { _ in
+            try withExclusiveLockUnlocked(body)
+        }
+    }
+
+    private func withExclusiveLockUnlocked<Result>(_ body: (Int32) throws -> Result) throws -> Result {
         let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
         defer { _ = close(directoryDescriptor) }

@@ -9,7 +9,7 @@ package enum BrewMDMDaemonDeviceIdentityConfigurationError: Error, Equatable,
 }
 
 package final class DarwinBrewMDMDaemonDeviceIdentityKeyProvider: DeviceIdentityKeyProvider,
-    @unchecked Sendable
+    Sendable
 {
     private let provider: ProductionDeviceIdentityKeyProvider
 

@@ -87,7 +87,7 @@ public protocol PreauthorisedEnrollmentRequestAuthorizing: Sendable {
 
 public final class PreauthorisedPendingEnrollmentCapability:
   CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable,
-  @unchecked Sendable
+  Sendable
 {
   let backing: any EnrollmentCapabilityBacking
   let preapproved: Bool

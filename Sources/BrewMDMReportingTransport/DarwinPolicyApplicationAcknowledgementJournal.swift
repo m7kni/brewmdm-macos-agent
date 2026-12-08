@@ -2,12 +2,13 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// A descriptor-relative, crash-durable endpoint-reporting journal. The
 /// acknowledgement is persisted before transport and its delivery bit is the
 /// local dedup boundary for later idempotent policy refreshes.
 package final class DarwinPolicyApplicationAcknowledgementJournal:
-  PolicyApplicationAcknowledgementJournal, @unchecked Sendable
+  PolicyApplicationAcknowledgementJournal, Sendable
 {
   package static let shared = DarwinPolicyApplicationAcknowledgementJournal()
 
@@ -27,7 +28,7 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   // rolling window so pending entries retain nearly the whole payload budget
   // and a long-lived endpoint cannot grow this file until every write is refused.
   private static let deliveredRetentionLimit = 32
-  private static let processLock = NSLock()
+  private static let processLock = Mutex(())
 
   private let directory: String
   private let expectedOwnerID: uid_t
@@ -181,30 +182,30 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   }
 
   private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
-    Self.processLock.lock()
-    defer { Self.processLock.unlock() }
-    return try withDirectory { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor,
-        Self.lockName,
-        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-        S_IRUSR | S_IWUSR
-      )
-      guard descriptor >= 0 else {
-        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
+    try Self.processLock.withLock { _ in
+      try withDirectory { directoryDescriptor in
+        let descriptor = openat(
+          directoryDescriptor,
+          Self.lockName,
+          O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+          S_IRUSR | S_IWUSR
+        )
+        guard descriptor >= 0 else {
+          throw PolicyApplicationAcknowledgementDeliveryError.unavailable
+        }
+        defer { _ = close(descriptor) }
+        var status = stat()
+        guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+          fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+          fstat(descriptor, &status) == 0,
+          (status.st_mode & S_IFMT) == S_IFREG,
+          status.st_uid == expectedOwnerID,
+          status.st_gid == expectedGroupID,
+          (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+          flock(descriptor, LOCK_EX) == 0
+        else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
+        return try body()
       }
-      defer { _ = close(descriptor) }
-      var status = stat()
-      guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
-        fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-        fstat(descriptor, &status) == 0,
-        (status.st_mode & S_IFMT) == S_IFREG,
-        status.st_uid == expectedOwnerID,
-        status.st_gid == expectedGroupID,
-        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-        flock(descriptor, LOCK_EX) == 0
-      else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      return try body()
     }
   }
 

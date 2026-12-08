@@ -2,6 +2,7 @@ import BrewMDMXPC
 import BrewMDMLogging
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 
 public protocol BrewMDMRootHelperAuthorizing: Sendable {
     func authorize(_ peer: BrewMDMTrustedPeerIdentity, for operation: BrewMDMRootHelperOperation) -> Bool
@@ -607,15 +608,14 @@ public final class BrewMDMRootHelperDeviceIdentityXPCService: NSObject,
     }
 }
 
-final class BrewMDMRootHelperRequestGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var used = false
+final class BrewMDMRootHelperRequestGate: Sendable {
+    private let used = Mutex(false)
 
     func claim() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !used else { return false }
-        used = true
-        return true
+        used.withLock {
+            guard !$0 else { return false }
+            $0 = true
+            return true
+        }
     }
 }

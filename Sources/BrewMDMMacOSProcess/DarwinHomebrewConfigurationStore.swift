@@ -5,7 +5,7 @@ import Foundation
 /// Persists only a strictly decoded, closed-vocabulary configuration. The
 /// replacement is fully synced before rename, so every Homebrew invocation
 /// observes either the prior complete configuration or the successor.
-public final class DarwinHomebrewConfigurationStore: @unchecked Sendable {
+public final class DarwinHomebrewConfigurationStore: Sendable {
     private static let recordName = "brew-configuration.v1.json"
     private static let temporaryName = ".brew-configuration.v1.json.tmp"
     private let directory: String

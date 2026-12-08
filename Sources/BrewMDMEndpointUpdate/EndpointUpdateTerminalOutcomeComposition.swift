@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 
 package struct EndpointUpdateApplyFailureDrop: Equatable, Sendable {
     package let manifestID: String
@@ -37,36 +38,35 @@ package protocol EndpointUpdateApplyFailureStoring: Sendable {
 
 package final class InMemoryEndpointUpdateApplyFailureStore:
     EndpointUpdateApplyFailureStoring,
-    @unchecked Sendable
+    Sendable
 {
-    private let lock = NSLock()
-    private var drop: EndpointUpdateApplyFailureDrop?
+    private let drop: Mutex<EndpointUpdateApplyFailureDrop?>
 
     package init(_ drop: EndpointUpdateApplyFailureDrop? = nil) {
-        self.drop = drop
+        self.drop = Mutex(drop)
     }
 
     package func read() throws -> EndpointUpdateApplyFailureDrop? {
-        lock.withLock { drop }
+        drop.withLock { $0 }
     }
 
     package func write(_ drop: EndpointUpdateApplyFailureDrop) throws {
-        lock.withLock { self.drop = drop }
+        self.drop.withLock { $0 = drop }
     }
 
     package func clear() throws {
-        lock.withLock { drop = nil }
+        drop.withLock { $0 = nil }
     }
 }
 
 package final class DarwinEndpointUpdateApplyFailureStore:
     EndpointUpdateApplyFailureStoring,
-    @unchecked Sendable
+    Sendable
 {
     private static let recordName = "endpoint-update-apply-failure-v1.json"
     private static let temporaryName = ".endpoint-update-apply-failure-v1.json.tmp"
     private static let lockName = ".endpoint-update-apply-failure-v1.lock"
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -156,7 +156,7 @@ package final class DarwinEndpointUpdateApplyFailureStore:
     private func withExclusiveLock<Result>(
         _ body: (Int32) throws -> Result
     ) throws -> Result {
-        try Self.processLock.withLock {
+        try Self.processLock.withLock { _ in
             let directoryDescriptor = open(
                 directory,
                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY

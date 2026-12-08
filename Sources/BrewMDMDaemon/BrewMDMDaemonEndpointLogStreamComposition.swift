@@ -5,6 +5,7 @@ import BrewMDMReportingTransport
 import BrewMDMXPC
 import CoreFoundation
 import Foundation
+import Synchronization
 
 package enum BrewMDMEndpointLogStreamStore {
     package static let location = URL(
@@ -154,7 +155,7 @@ private func endpointLogStreamConstructionAttempt<Value: Sendable>(
     }
 }
 
-private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
+private final class EndpointLogAdmissionBuffer: Sendable {
     struct LossWork: Sendable {
         let record: BrewMDMEndpointLogRecord
         let count: Int
@@ -166,13 +167,16 @@ private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
         let losses: [LossWork]
     }
 
+    private struct State: Sendable {
+        var records: [BrewMDMEndpointLogRecord] = []
+        var lossExemplars: [BrewMDMEndpointLogRecord?] = [nil, nil, nil]
+        var lossCounts = [0, 0, 0]
+        var inFlight: Work?
+        var wakePending = false
+    }
+
     private let capacity: Int
-    private let lock = NSLock()
-    private var records: [BrewMDMEndpointLogRecord] = []
-    private var lossExemplars: [BrewMDMEndpointLogRecord?] = [nil, nil, nil]
-    private var lossCounts = [0, 0, 0]
-    private var inFlight: Work?
-    private var wakePending = false
+    private let state = Mutex(State())
     let stream: AsyncStream<Void>
     private let continuation: AsyncStream<Void>.Continuation
 
@@ -183,50 +187,50 @@ private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
     }
 
     func admit(_ record: BrewMDMEndpointLogRecord) {
-        let shouldWake = lock.withLock {
-            if records.count < capacity {
-                records.append(record)
+        let shouldWake = state.withLock { state in
+            if state.records.count < capacity {
+                state.records.append(record)
             } else {
                 let index = Self.lossIndex(record.level)
-                lossExemplars[index] = lossExemplars[index] ?? record
-                if lossCounts[index] < Int.max { lossCounts[index] += 1 }
+                state.lossExemplars[index] = state.lossExemplars[index] ?? record
+                if state.lossCounts[index] < Int.max { state.lossCounts[index] += 1 }
             }
-            guard !wakePending else { return false }
-            wakePending = true
+            guard !state.wakePending else { return false }
+            state.wakePending = true
             return true
         }
         if shouldWake { continuation.yield(()) }
     }
 
     func take() -> Work? {
-        lock.withLock {
-            guard inFlight == nil else { return nil }
-            guard !records.isEmpty || lossCounts.contains(where: { $0 > 0 }) else {
-                wakePending = false
+        state.withLock { state in
+            guard state.inFlight == nil else { return nil }
+            guard !state.records.isEmpty || state.lossCounts.contains(where: { $0 > 0 }) else {
+                state.wakePending = false
                 return nil
             }
             let work = Work(
                 id: UUID(),
-                records: records,
-                losses: lossExemplars.enumerated().compactMap { index, exemplar in
-                    guard let exemplar, lossCounts[index] > 0 else { return nil }
-                    return LossWork(record: exemplar, count: lossCounts[index])
+                records: state.records,
+                losses: state.lossExemplars.enumerated().compactMap { index, exemplar in
+                    guard let exemplar, state.lossCounts[index] > 0 else { return nil }
+                    return LossWork(record: exemplar, count: state.lossCounts[index])
                 }
             )
-            records.removeAll(keepingCapacity: true)
-            lossExemplars = [nil, nil, nil]
-            lossCounts = [0, 0, 0]
-            inFlight = work
+            state.records.removeAll(keepingCapacity: true)
+            state.lossExemplars = [nil, nil, nil]
+            state.lossCounts = [0, 0, 0]
+            state.inFlight = work
             return work
         }
     }
 
     func complete(_ work: Work) {
-        lock.withLock {
-            guard inFlight?.id == work.id else { return }
-            inFlight = nil
-            if records.isEmpty && !lossCounts.contains(where: { $0 > 0 }) {
-                wakePending = false
+        state.withLock { state in
+            guard state.inFlight?.id == work.id else { return }
+            state.inFlight = nil
+            if state.records.isEmpty && !state.lossCounts.contains(where: { $0 > 0 }) {
+                state.wakePending = false
             }
         }
     }
@@ -240,15 +244,15 @@ private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
         losses workLosses: [LossWork],
         id: UUID? = nil
     ) {
-        lock.withLock {
+        state.withLock { state in
             if let id {
-                guard inFlight?.id == id else { return }
+                guard state.inFlight?.id == id else { return }
             }
             guard !workRecords.isEmpty || !workLosses.isEmpty else {
-                if id != nil { inFlight = nil }
+                if id != nil { state.inFlight = nil }
                 return
             }
-            records.insert(contentsOf: workRecords, at: 0)
+            state.records.insert(contentsOf: workRecords, at: 0)
             // Requeue must reapply the aggregate bound. `take` empties `records`
             // into the in-flight work, so `admit` refills it to `capacity` while
             // that work is outstanding; without this trim, a failed drain merges
@@ -261,23 +265,23 @@ private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
             // and `admit` above refuses the *newest* record when full. Trimming
             // the head instead would make the two paths disagree about which
             // record survives.
-            if records.count > capacity {
-                let overflow = records.count - capacity
-                for record in records.suffix(overflow) {
+            if state.records.count > capacity {
+                let overflow = state.records.count - capacity
+                for record in state.records.suffix(overflow) {
                     let index = Self.lossIndex(record.level)
-                    lossExemplars[index] = lossExemplars[index] ?? record
-                    if lossCounts[index] < Int.max { lossCounts[index] += 1 }
+                    state.lossExemplars[index] = state.lossExemplars[index] ?? record
+                    if state.lossCounts[index] < Int.max { state.lossCounts[index] += 1 }
                 }
-                records.removeLast(overflow)
+                state.records.removeLast(overflow)
             }
             for loss in workLosses {
                 let index = Self.lossIndex(loss.record.level)
-                lossExemplars[index] = lossExemplars[index] ?? loss.record
-                let (sum, overflow) = lossCounts[index].addingReportingOverflow(loss.count)
-                lossCounts[index] = overflow ? Int.max : sum
+                state.lossExemplars[index] = state.lossExemplars[index] ?? loss.record
+                let (sum, overflow) = state.lossCounts[index].addingReportingOverflow(loss.count)
+                state.lossCounts[index] = overflow ? Int.max : sum
             }
-            if id != nil { inFlight = nil }
-            wakePending = true
+            if id != nil { state.inFlight = nil }
+            state.wakePending = true
         }
     }
 
@@ -286,7 +290,7 @@ private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
     /// this guards against is invisible to a conservation check, because `admit`
     /// keeps shedding to the loss ledger while retention grows behind it.
     func retainedRecordCount() -> Int {
-        lock.withLock { records.count }
+        state.withLock { $0.records.count }
     }
 
     private static func lossIndex(_ level: BrewMDMEndpointLogLevel) -> Int {
@@ -298,22 +302,25 @@ private final class EndpointLogAdmissionBuffer: @unchecked Sendable {
     }
 }
 
-package final class BrewMDMEndpointLogStreamRecorderCell: @unchecked Sendable {
+package final class BrewMDMEndpointLogStreamRecorderCell: Sendable {
+    private struct State: Sendable {
+        var recorder: (any EndpointLogStreamRecording)?
+        var drainTask: Task<Void, Never>?
+        var drainStarted = false
+    }
+
     private let buffer: EndpointLogAdmissionBuffer
-    private let lock = NSLock()
-    private var recorder: (any EndpointLogStreamRecording)?
-    private var drainTask: Task<Void, Never>?
-    private var drainStarted = false
+    private let state = Mutex(State())
 
     package init(admissionCapacity: Int = EndpointLogStreamLimitsV1.outboxRecords) {
         buffer = EndpointLogAdmissionBuffer(capacity: admissionCapacity)
     }
 
     package func install(_ recorder: any EndpointLogStreamRecording) async {
-        let shouldStart = lock.withLock {
-            self.recorder = recorder
-            guard !drainStarted else { return false }
-            drainStarted = true
+        let shouldStart = state.withLock { state in
+            state.recorder = recorder
+            guard !state.drainStarted else { return false }
+            state.drainStarted = true
             return true
         }
         guard shouldStart else { return }
@@ -321,7 +328,7 @@ package final class BrewMDMEndpointLogStreamRecorderCell: @unchecked Sendable {
             guard let self else { return }
             await self.drain()
         }
-        lock.withLock { drainTask = task }
+        state.withLock { $0.drainTask = task }
         buffer.continuationSignal()
     }
 
@@ -342,7 +349,7 @@ package final class BrewMDMEndpointLogStreamRecorderCell: @unchecked Sendable {
     private func drain() async {
         for await _ in buffer.stream {
             while let work = buffer.take() {
-                guard let recorder = lock.withLock({ self.recorder }) else {
+                guard let recorder = state.withLock({ $0.recorder }) else {
                     buffer.requeue(work)
                     return
                 }
@@ -384,9 +391,9 @@ package final class BrewMDMEndpointLogStreamRecorderCell: @unchecked Sendable {
 
 private extension EndpointLogAdmissionBuffer {
     func continuationSignal() {
-        let shouldWake = lock.withLock {
-            guard !wakePending else { return false }
-            wakePending = true
+        let shouldWake = state.withLock { state in
+            guard !state.wakePending else { return false }
+            state.wakePending = true
             return true
         }
         if shouldWake { continuation.yield(()) }

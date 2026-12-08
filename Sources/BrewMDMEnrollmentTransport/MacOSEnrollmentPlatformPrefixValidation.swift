@@ -89,8 +89,8 @@ struct ProductionMacOSEnrollmentPlatformPrefixValidator:
   }
 }
 
-final class DarwinMacOSHomebrewPrefixTopology: @unchecked Sendable {
-  private struct Identity: Equatable {
+final class DarwinMacOSHomebrewPrefixTopology: Sendable {
+  private struct Identity: Equatable, Sendable {
     let device: dev_t
     let inode: ino_t
     let type: mode_t
