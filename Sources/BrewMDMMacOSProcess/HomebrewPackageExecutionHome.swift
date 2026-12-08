@@ -4,7 +4,7 @@ import Foundation
 // Package execution never inherits the service account's persistent HOME.
 // The descriptors remain open through spawn so a pathname replacement cannot
 // redirect Homebrew to ambient configuration.
-package final class HomebrewPackageExecutionHome: @unchecked Sendable {
+package final class HomebrewPackageExecutionHome: Sendable {
     private let parentFD: Int32
     private let childFD: Int32
     private let childName: String

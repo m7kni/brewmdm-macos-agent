@@ -133,7 +133,7 @@ package extension BrewMDMEnrollmentBindingStoring {
 }
 
 package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindingStoring,
-    @unchecked Sendable
+    Sendable
 {
     private static let productionDirectory = "/private/var/db/brewmdm"
     private static let bindingName = "enrollment-binding.v4"

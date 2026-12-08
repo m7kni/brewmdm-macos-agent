@@ -229,7 +229,7 @@ protocol EnrollmentCapabilityBacking: Sendable {
 }
 
 public final class PendingEnrollmentCapability: CustomStringConvertible,
-  CustomDebugStringConvertible, CustomReflectable, @unchecked Sendable
+  CustomDebugStringConvertible, CustomReflectable, Sendable
 {
   public let presentation: EnrollmentPresentation
   let backing: any EnrollmentCapabilityBacking

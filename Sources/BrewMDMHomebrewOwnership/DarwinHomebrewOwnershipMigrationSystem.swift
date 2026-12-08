@@ -43,7 +43,7 @@ enum HomebrewOwnershipInspectionProbe: Equatable, Sendable {
 /// prove the inode's whole recorded link group is still in place before any
 /// change, change it through its first path, prove the group again, and only
 /// re-verify the other paths.
-package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMigrationSystem, @unchecked Sendable {
+package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMigrationSystem, Sendable {
     private struct VolumeAttributes {
         var length: UInt32 = 0
         var uuid: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)

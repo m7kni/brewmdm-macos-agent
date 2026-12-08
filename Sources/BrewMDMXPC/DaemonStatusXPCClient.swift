@@ -1,12 +1,13 @@
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 
 public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   BrewMDMDaemonDiagnosticsLogRequesting,
   BrewMDMDaemonSelfInstallRequesting,
   BrewMDMDaemonCatalogueRequesting,
   BrewMDMSetupProgressRequesting,
-  @unchecked Sendable
+  Sendable
 {
   private let machServiceName: BrewMDMDaemonStatusMachServiceName
   private let daemonIdentity: BrewMDMCodeSigningIdentity
@@ -324,16 +325,15 @@ extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
   }
 }
 
-private final class BrewMDMDaemonStatusResolution: @unchecked Sendable {
-  private let lock = NSLock()
-  private var resolved = false
+private final class BrewMDMDaemonStatusResolution: Sendable {
+  private let resolved = Mutex(false)
 
   func claim() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    guard !resolved else { return false }
-    resolved = true
-    return true
+    resolved.withLock {
+      guard !$0 else { return false }
+      $0 = true
+      return true
+    }
   }
 }
 

@@ -1,12 +1,13 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 
 /// Durable mirror assignment state in the service-account home. The
 /// replacement is fully synced before rename, so a crash leaves either the
 /// prior complete state or the successor (the pattern of
 /// DarwinHomebrewConfigurationStore).
-package final class DarwinHomebrewMirrorAssignmentStore: HomebrewMirrorAssignmentPersisting, @unchecked Sendable {
+package final class DarwinHomebrewMirrorAssignmentStore: HomebrewMirrorAssignmentPersisting, Sendable {
     private static let recordName = "homebrew-mirror-assignment.v1.json"
     private static let temporaryName = ".homebrew-mirror-assignment.v1.json.tmp"
     // The record holds one assignment body and three report bodies, each
@@ -16,33 +17,33 @@ package final class DarwinHomebrewMirrorAssignmentStore: HomebrewMirrorAssignmen
         HomebrewMirrorAssignmentLimitsV1.assignmentIngressBytes + 3 * HomebrewMirrorAssignmentLimitsV1.reportIngressBytes
     ) * 2
     private let directory: String
-    private let lock = NSLock()
+    private let lock = Mutex(())
 
     package init(directory: String = "/private/var/db/brewmdm") {
         self.directory = directory
     }
 
     package func load() throws -> HomebrewMirrorAssignmentRecord? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let bytes = try readBytes() else { return nil }
-        do {
-            return try JSONDecoder().decode(HomebrewMirrorAssignmentRecord.self, from: bytes)
-        } catch {
-            throw DarwinHomebrewMirrorAssignmentStoreError.unreadable
+        try lock.withLock { _ in
+            guard let bytes = try readBytes() else { return nil }
+            do {
+                return try JSONDecoder().decode(HomebrewMirrorAssignmentRecord.self, from: bytes)
+            } catch {
+                throw DarwinHomebrewMirrorAssignmentStoreError.unreadable
+            }
         }
     }
 
     package func save(_ record: HomebrewMirrorAssignmentRecord) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let bytes = try encoder.encode(record)
-        guard bytes.count <= Self.maximumRecordBytes else {
-            throw DarwinHomebrewMirrorAssignmentStoreError.persistenceFailure
+        try lock.withLock { _ in
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let bytes = try encoder.encode(record)
+            guard bytes.count <= Self.maximumRecordBytes else {
+                throw DarwinHomebrewMirrorAssignmentStoreError.persistenceFailure
+            }
+            try persist(bytes)
         }
-        try persist(bytes)
     }
 
     private func persist(_ bytes: Data) throws {

@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 
 package enum EndpointUpdateApplyAttemptStoreError: Error, Equatable, Sendable {
     case persistence
@@ -27,12 +28,12 @@ package protocol EndpointUpdateApplyAttemptStoring: Sendable {
 
 package final class DarwinEndpointUpdateApplyAttemptStore:
     EndpointUpdateApplyAttemptStoring,
-    @unchecked Sendable
+    Sendable
 {
     private static let recordName = "endpoint-update-apply-attempts-v1.json"
     private static let temporaryName = ".endpoint-update-apply-attempts-v1.json.tmp"
     private static let lockName = ".endpoint-update-apply-attempts-v1.lock"
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -93,10 +94,10 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         }
     }
 
-    private func withExclusiveLock<Result>(
-        _ body: (Int32) throws -> Result
+    private func withExclusiveLock<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
     ) throws -> Result {
-        try Self.processLock.withLock {
+        try Self.processLock.withLock { _ in
             let directoryDescriptor = open(
                 directory,
                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY

@@ -2,11 +2,12 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// Crash-durable storage for already-signed receipts. A retry uses precisely
 /// the persisted envelope: it never changes the receipt ID, clock, or signature.
 package final class DarwinVersionLockApplicationReceiptJournal:
-  VersionLockApplicationReceiptJournal, @unchecked Sendable
+  VersionLockApplicationReceiptJournal, Sendable
 {
   package static let shared = DarwinVersionLockApplicationReceiptJournal()
   private static let directory = "/private/var/db/brewmdm"
@@ -20,7 +21,7 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   // Keep a small rolling window so pending receipts retain nearly the entire
   // journal budget and a long-lived endpoint cannot grow this file forever.
   private static let deliveredRetentionLimit = 32
-  private static let processLock = NSLock()
+  private static let processLock = Mutex(())
 
   private let directory: String
   private let owner: uid_t
@@ -44,11 +45,11 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   }
 
   package func enqueue(_ receipt: Data) throws -> Data? {
-    let decoded = try VersionLockProtocolV1.decodeReceipt(receipt)
+    let receiptID = try VersionLockProtocolV1.decodeReceipt(receipt).receiptId
     let incoming = VersionLockApplicationReceiptJournalEntry(receipt: receipt, delivered: false)
     return try withLock {
       var entries = try readEntries()
-      if let existing = entries.first(where: { $0.receiptID == decoded.receiptId }) {
+      if let existing = entries.first(where: { $0.receiptID == receiptID }) {
         guard existing.receipt == receipt else { throw AgentHTTPTransportError.invalidRequest }
         return existing.delivered ? nil : existing.receipt
       }
@@ -84,10 +85,14 @@ package final class DarwinVersionLockApplicationReceiptJournal:
     }
   }
 
-  private func withLock<Result>(_ body: () throws -> Result) throws -> Result {
-    Self.processLock.lock()
-    defer { Self.processLock.unlock() }
-    return try withDirectory { directoryDescriptor in
+  private func withLock<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
+    try Self.processLock.withLock { _ in
+      try withLockUnlocked(body)
+    }
+  }
+
+  private func withLockUnlocked<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
+    try withDirectory { directoryDescriptor in
       let descriptor = openat(
         directoryDescriptor, Self.lockName,
         O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
@@ -104,7 +109,7 @@ package final class DarwinVersionLockApplicationReceiptJournal:
     }
   }
 
-  private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+  private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
     let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
     guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
     defer { _ = close(descriptor) }

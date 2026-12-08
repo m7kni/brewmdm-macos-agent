@@ -2,12 +2,13 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// A descriptor-relative, crash-durable endpoint-reporting journal. The
 /// acknowledgement is persisted before transport and its delivery bit is the
 /// local dedup boundary for later idempotent policy refreshes.
 package final class DarwinPolicyApplicationAcknowledgementJournal:
-  PolicyApplicationAcknowledgementJournal, @unchecked Sendable
+  PolicyApplicationAcknowledgementJournal, Sendable
 {
   package static let shared = DarwinPolicyApplicationAcknowledgementJournal()
 
@@ -27,7 +28,7 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   // rolling window so pending entries retain nearly the whole payload budget
   // and a long-lived endpoint cannot grow this file until every write is refused.
   private static let deliveredRetentionLimit = 32
-  private static let processLock = NSLock()
+  private static let processLock = Mutex(())
 
   private let directory: String
   private let expectedOwnerID: uid_t
@@ -180,10 +181,18 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     }
   }
 
-  private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
-    Self.processLock.lock()
-    defer { Self.processLock.unlock() }
-    return try withDirectory { directoryDescriptor in
+  private func withExclusiveLock<Result: Sendable>(
+    _ body: @Sendable () throws -> Result
+  ) throws -> Result {
+    try Self.processLock.withLock { _ in
+      try withExclusiveLockUnlocked(body)
+    }
+  }
+
+  private func withExclusiveLockUnlocked<Result: Sendable>(
+    _ body: @Sendable () throws -> Result
+  ) throws -> Result {
+    try withDirectory { directoryDescriptor in
       let descriptor = openat(
         directoryDescriptor,
         Self.lockName,
@@ -208,7 +217,7 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     }
   }
 
-  private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+  private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
     let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
     guard descriptor >= 0 else {
       throw PolicyApplicationAcknowledgementDeliveryError.unavailable

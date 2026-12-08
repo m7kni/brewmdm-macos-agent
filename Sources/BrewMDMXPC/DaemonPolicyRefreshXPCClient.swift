@@ -1,7 +1,7 @@
 import Foundation
 
 public final class BrewMDMDaemonPolicyRefreshClient: BrewMDMDaemonPolicyRefreshRequesting,
-    @unchecked Sendable
+    Sendable
 {
     private let machServiceName: BrewMDMDaemonPolicyRefreshMachServiceName
     private let daemonIdentity: BrewMDMCodeSigningIdentity

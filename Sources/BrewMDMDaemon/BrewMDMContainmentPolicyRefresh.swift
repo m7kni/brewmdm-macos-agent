@@ -1,6 +1,7 @@
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
+import Synchronization
 
 package enum BrewMDMContainmentPolicyRefreshError: Error, Equatable, Sendable {
     case unavailable
@@ -112,32 +113,36 @@ package struct BrewMDMDaemonPolicyRefreshPerformer: BrewMDMDaemonPolicyRefreshPe
     }
 }
 
-private final class DeadlineResolution: @unchecked Sendable {
-    private let lock = NSLock()
-    private var resolved = false
-    private var continuation: CheckedContinuation<Void, Error>?
-    private var pending: Result<Void, Error>?
+private final class DeadlineResolution: Sendable {
+    private struct State: Sendable {
+        var resolved = false
+        var continuation: CheckedContinuation<Void, Error>?
+        var pending: Result<Void, Error>?
+    }
+
+    private let state = Mutex(State())
 
     /// A cancellation handler can fire before the continuation exists. Deliver
     /// whatever was recorded in that window rather than dropping it, which
     /// would leave the continuation resolved-but-never-resumed and hang.
     func install(_ continuation: CheckedContinuation<Void, Error>) {
-        lock.lock()
-        guard let pending else {
-            self.continuation = continuation
-            lock.unlock()
-            return
+        let pending = state.withLock { state -> Result<Void, Error>? in
+            guard let pending = state.pending else {
+                state.continuation = continuation
+                return nil
+            }
+            state.pending = nil
+            return pending
         }
-        self.pending = nil
-        lock.unlock()
-        Self.deliver(pending, to: continuation)
+        if let pending { Self.deliver(pending, to: continuation) }
     }
 
     func claim() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !resolved else { return false }
-        resolved = true
-        return true
+        state.withLock { state in
+            guard !state.resolved else { return false }
+            state.resolved = true
+            return true
+        }
     }
 
     func resume(_ result: Result<Void, Error>) {
@@ -146,15 +151,15 @@ private final class DeadlineResolution: @unchecked Sendable {
     }
 
     func resumeClaimed(_ result: Result<Void, Error>) {
-        lock.lock()
-        guard let continuation else {
-            pending = result
-            lock.unlock()
-            return
+        let continuation = state.withLock { state -> CheckedContinuation<Void, Error>? in
+            guard let continuation = state.continuation else {
+                state.pending = result
+                return nil
+            }
+            state.continuation = nil
+            return continuation
         }
-        self.continuation = nil
-        lock.unlock()
-        Self.deliver(result, to: continuation)
+        if let continuation { Self.deliver(result, to: continuation) }
     }
 
     private static func deliver(
@@ -168,28 +173,30 @@ private final class DeadlineResolution: @unchecked Sendable {
     }
 }
 
-private final class DeadlineTaskHandles: @unchecked Sendable {
-    private let lock = NSLock()
-    private var handles: [Task<Void, Never>] = []
-    private var cancelled = false
+private final class DeadlineTaskHandles: Sendable {
+    private struct State: Sendable {
+        var handles: [Task<Void, Never>] = []
+        var cancelled = false
+    }
+
+    private let state = Mutex(State())
 
     func store(_ handle: Task<Void, Never>) {
-        lock.lock()
-        guard !cancelled else {
-            lock.unlock()
-            handle.cancel()
-            return
+        let shouldCancel = state.withLock { state in
+            guard !state.cancelled else { return true }
+            state.handles.append(handle)
+            return false
         }
-        handles.append(handle)
-        lock.unlock()
+        if shouldCancel { handle.cancel() }
     }
 
     func cancelAll() {
-        lock.lock()
-        let outstanding = handles
-        handles = []
-        cancelled = true
-        lock.unlock()
+        let outstanding = state.withLock { state -> [Task<Void, Never>] in
+            let outstanding = state.handles
+            state.handles = []
+            state.cancelled = true
+            return outstanding
+        }
         for handle in outstanding { handle.cancel() }
     }
 }

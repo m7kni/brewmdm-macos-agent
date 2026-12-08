@@ -19,7 +19,13 @@
 # Line length moves to 190/350: its current 632-character test fixture is an
 # explicit outlier, not a reason to leave the whole codebase at 200/400.
 # The 2026-08-19 baseline is 234 violations (71 errors) across Sources and
-# Tests; CI accepts no increase.
+# Tests; CI accepts no increase. Strict mode treats every warning as an error;
+# `just lint` enforces the 234 whole-tree ceiling and rejects any violation on
+# changed Swift lines when git diff history is available. `@unchecked Sendable`
+# count is ratcheted separately by `Scripts/check-unchecked-sendable.sh` in
+# `just policy`.
+
+strict: true
 
 excluded:
   - .build

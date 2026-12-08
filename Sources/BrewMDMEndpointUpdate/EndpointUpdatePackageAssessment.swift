@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import Darwin
 import Foundation
 import Security
+import Synchronization
 import zlib
 
 package enum EndpointUpdatePackageAssessmentError: Error, Equatable, Sendable {
@@ -118,11 +119,11 @@ private func BrewMDMSecAssessmentCopyResult(
 
 package struct DarwinEndpointUpdateGatekeeperAssessor:
     EndpointUpdateGatekeeperAssessing,
-    @unchecked Sendable
+    Sendable
 {
     private static let temporaryName = ".endpoint-update-assessment-v1.pkg"
     private static let lockName = ".endpoint-update-assessment-v1.lock"
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     // Values are the public SecAssessment flags from Apple's Security source.
     private static let requestOriginFlag: UInt64 = 1 << 0
@@ -222,12 +223,19 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
         return team
     }
 
-    private func withTemporaryPackage<Result>(
+    private func withTemporaryPackage<Result: Sendable>(
         _ packageData: Data,
-        body: (URL) throws -> Result
+        body: @Sendable (URL) throws -> Result
     ) throws -> Result {
-        Self.processLock.lock()
-        defer { Self.processLock.unlock() }
+        try Self.processLock.withLock { _ in
+            try withTemporaryPackageUnlocked(packageData, body: body)
+        }
+    }
+
+    private func withTemporaryPackageUnlocked<Result: Sendable>(
+        _ packageData: Data,
+        body: @Sendable (URL) throws -> Result
+    ) throws -> Result {
 
         let directoryDescriptor = open(
             directory,

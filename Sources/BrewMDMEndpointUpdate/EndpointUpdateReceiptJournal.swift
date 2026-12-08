@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 
 /// The sole durable receipt slot for endpoint-update delivery. It deliberately
 /// contains no package, command, or application state.
@@ -34,23 +35,18 @@ package protocol EndpointUpdateReceiptStoring: Sendable {
     ) throws -> Bool
 }
 
-package final class InMemoryEndpointUpdateReceiptStore: EndpointUpdateReceiptStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var state: EndpointUpdateReceiptState?
+package final class InMemoryEndpointUpdateReceiptStore: EndpointUpdateReceiptStoring, Sendable {
+    private let state = Mutex<EndpointUpdateReceiptState?>(nil)
 
     package init() {}
 
     package func read() throws -> EndpointUpdateReceiptState? {
-        lock.lock()
-        defer { lock.unlock() }
-        return state
+        state.withLock { $0 }
     }
 
     package func write(_ state: EndpointUpdateReceiptState?) throws {
         try validateStoredState(state)
-        lock.lock()
-        defer { lock.unlock() }
-        self.state = state
+        self.state.withLock { $0 = state }
     }
 
     package func compareAndSet(
@@ -59,11 +55,11 @@ package final class InMemoryEndpointUpdateReceiptStore: EndpointUpdateReceiptSto
     ) throws -> Bool {
         try validateStoredState(expected)
         try validateStoredState(successor)
-        lock.lock()
-        defer { lock.unlock() }
-        guard state == expected else { return false }
-        state = successor
-        return true
+        return state.withLock { state in
+            guard state == expected else { return false }
+            state = successor
+            return true
+        }
     }
 }
 
@@ -189,11 +185,11 @@ private extension EndpointUpdateReceiptState {
 /// A fixed, service-identity-owned, single-record receipt store. Its JSON codec is
 /// closed: unknown fields, malformed identities, and non-canonical phases are
 /// rejected rather than recovered or ignored.
-package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStoring, @unchecked Sendable {
+package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStoring, Sendable {
     private static let recordName = "endpoint-update-receipt-v1.json"
     private static let temporaryName = ".endpoint-update-receipt-v1.json.tmp"
     private static let lockName = ".endpoint-update-receipt-v1.lock"
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -261,9 +257,17 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         }
     }
 
-    private func withExclusiveLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
-        Self.processLock.lock()
-        defer { Self.processLock.unlock() }
+    private func withExclusiveLock<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
+        try Self.processLock.withLock { _ in
+            try withExclusiveLockUnlocked(body)
+        }
+    }
+
+    private func withExclusiveLockUnlocked<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard directoryDescriptor >= 0 else { throw EndpointUpdateReceiptJournalError.persistence }
         defer { _ = close(directoryDescriptor) }

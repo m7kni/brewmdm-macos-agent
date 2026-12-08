@@ -2,8 +2,9 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
-struct DarwinAtomicPolicyTrustStoreSystemCalls: @unchecked Sendable {
+struct DarwinAtomicPolicyTrustStoreSystemCalls: Sendable {
     let read: @Sendable (Int32, UnsafeMutableRawPointer?, Int) -> Int
     let fsync: @Sendable (Int32) -> Int32
     let rename: @Sendable (Int32, Int32) -> Int32
@@ -22,7 +23,7 @@ struct DarwinAtomicPolicyTrustStoreSystemCalls: @unchecked Sendable {
     )
 }
 
-package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked Sendable {
+package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
     private static let productionDirectory = "/private/var/db/brewmdm"
     private static let recordName = "policy-trust-state.v2"
     private static let temporaryName = ".policy-trust-state.v2.tmp"
@@ -31,7 +32,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
     private static let digestBytes = EffectivePolicyV2Generated.payloadDigestBytes
     private static let maximumFileBytes = magic.count + MemoryLayout<UInt32>.size
         + VerifiedPolicyStateCodec.maximumRecordBytes + digestBytes
-    private static let processLock = NSLock()
+    private static let processLock = Mutex(())
 
     private let directory: String
     private let expectedOwnerID: uid_t
@@ -192,10 +193,18 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
         }
     }
 
-    private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
-        Self.processLock.lock()
-        defer { Self.processLock.unlock() }
-        return try withDirectory { directoryDescriptor in
+    private func withExclusiveLock<Result: Sendable>(
+        _ body: @Sendable () throws -> Result
+    ) throws -> Result {
+        try Self.processLock.withLock { _ in
+            try withExclusiveLockUnlocked(body)
+        }
+    }
+
+    private func withExclusiveLockUnlocked<Result: Sendable>(
+        _ body: @Sendable () throws -> Result
+    ) throws -> Result {
+        try withDirectory { directoryDescriptor in
             let descriptor = openat(
                 directoryDescriptor,
                 Self.lockName,
@@ -220,7 +229,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, @unchecked S
         }
     }
 
-    private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
         let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard descriptor >= 0 else { throw PolicyTrustStoreError.persistenceFailure }
         defer { _ = close(descriptor) }

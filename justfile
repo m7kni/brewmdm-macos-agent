@@ -36,7 +36,7 @@ fmt-check:
         git diff --check
     fi
 
-# enforce the SwiftLint whole-tree violation baseline
+# enforce the SwiftLint strict ratchet and whole-tree violation baseline
 [group('check')]
 [no-exit-message]
 [script('bash')]
@@ -49,9 +49,7 @@ lint:
     swiftlint_status=$?
     set -e
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
-    violations=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$report")
-    test "$violations" -le {{ swiftlint_baseline }}
-    printf 'SwiftLint violations: %s (baseline: %s)\n' "$violations" '{{ swiftlint_baseline }}'
+    Scripts/check-swiftlint-report.py "$report" '{{ swiftlint_baseline }}'
 
 # lint every GitHub Actions workflow
 [group('check')]
@@ -73,6 +71,8 @@ policy:
     Scripts/signing-trust.test.sh
     Scripts/check-containment-composition.test.sh
     Scripts/check-preauthorisation-composition.test.sh
+    Scripts/check-unchecked-sendable.test.sh
+    Scripts/check-swiftlint-report.test.sh
     Scripts/check-license.sh
 
 # run the policy checkers that need macOS tools (plutil, xcrun, codesign)

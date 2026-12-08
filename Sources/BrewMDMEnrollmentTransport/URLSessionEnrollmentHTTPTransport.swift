@@ -252,7 +252,7 @@ private struct ClaimAuthority {
   let secret: DeviceClaimSecret
 }
 
-private final class EnrollmentHTTPDispatchState: @unchecked Sendable {
+private final class EnrollmentHTTPDispatchState: Sendable {
   private let state = Mutex(false)
 
   func begin() -> Bool {
