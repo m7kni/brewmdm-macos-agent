@@ -167,13 +167,17 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
         }
     }
 
-    private func withExclusiveDirectoryLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withExclusiveDirectoryLock<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         try Self.processLock.withLock { _ in
             try withExclusiveDirectoryLockUnlocked(body)
         }
     }
 
-    private func withExclusiveDirectoryLockUnlocked<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withExclusiveDirectoryLockUnlocked<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
         defer { _ = close(directoryDescriptor) }
@@ -402,13 +406,17 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
         try withExclusiveLock { try currentUnlocked(directoryDescriptor: $0) }
     }
 
-    private func withExclusiveLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withExclusiveLock<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         try Self.processLock.withLock { _ in
             try withExclusiveLockUnlocked(body)
         }
     }
 
-    private func withExclusiveLockUnlocked<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withExclusiveLockUnlocked<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard directoryDescriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
         defer { _ = close(directoryDescriptor) }

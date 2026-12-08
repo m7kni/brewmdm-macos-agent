@@ -181,35 +181,43 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     }
   }
 
-  private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
+  private func withExclusiveLock<Result: Sendable>(
+    _ body: @Sendable () throws -> Result
+  ) throws -> Result {
     try Self.processLock.withLock { _ in
-      try withDirectory { directoryDescriptor in
-        let descriptor = openat(
-          directoryDescriptor,
-          Self.lockName,
-          O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-          S_IRUSR | S_IWUSR
-        )
-        guard descriptor >= 0 else {
-          throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-        }
-        defer { _ = close(descriptor) }
-        var status = stat()
-        guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
-          fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-          fstat(descriptor, &status) == 0,
-          (status.st_mode & S_IFMT) == S_IFREG,
-          status.st_uid == expectedOwnerID,
-          status.st_gid == expectedGroupID,
-          (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-          flock(descriptor, LOCK_EX) == 0
-        else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-        return try body()
-      }
+      try withExclusiveLockUnlocked(body)
     }
   }
 
-  private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+  private func withExclusiveLockUnlocked<Result: Sendable>(
+    _ body: @Sendable () throws -> Result
+  ) throws -> Result {
+    try withDirectory { directoryDescriptor in
+      let descriptor = openat(
+        directoryDescriptor,
+        Self.lockName,
+        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+        S_IRUSR | S_IWUSR
+      )
+      guard descriptor >= 0 else {
+        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
+      }
+      defer { _ = close(descriptor) }
+      var status = stat()
+      guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
+        fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+        fstat(descriptor, &status) == 0,
+        (status.st_mode & S_IFMT) == S_IFREG,
+        status.st_uid == expectedOwnerID,
+        status.st_gid == expectedGroupID,
+        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+        flock(descriptor, LOCK_EX) == 0
+      else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
+      return try body()
+    }
+  }
+
+  private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
     let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
     guard descriptor >= 0 else {
       throw PolicyApplicationAcknowledgementDeliveryError.unavailable

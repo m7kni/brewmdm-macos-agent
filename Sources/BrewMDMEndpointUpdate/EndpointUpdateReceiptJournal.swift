@@ -257,13 +257,17 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         }
     }
 
-    private func withExclusiveLock<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withExclusiveLock<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         try Self.processLock.withLock { _ in
             try withExclusiveLockUnlocked(body)
         }
     }
 
-    private func withExclusiveLockUnlocked<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+    private func withExclusiveLockUnlocked<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
+    ) throws -> Result {
         let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard directoryDescriptor >= 0 else { throw EndpointUpdateReceiptJournalError.persistence }
         defer { _ = close(directoryDescriptor) }

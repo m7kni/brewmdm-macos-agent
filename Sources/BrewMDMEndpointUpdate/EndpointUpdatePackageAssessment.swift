@@ -223,18 +223,18 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
         return team
     }
 
-    private func withTemporaryPackage<Result>(
+    private func withTemporaryPackage<Result: Sendable>(
         _ packageData: Data,
-        body: (URL) throws -> Result
+        body: @Sendable (URL) throws -> Result
     ) throws -> Result {
         try Self.processLock.withLock { _ in
             try withTemporaryPackageUnlocked(packageData, body: body)
         }
     }
 
-    private func withTemporaryPackageUnlocked<Result>(
+    private func withTemporaryPackageUnlocked<Result: Sendable>(
         _ packageData: Data,
-        body: (URL) throws -> Result
+        body: @Sendable (URL) throws -> Result
     ) throws -> Result {
 
         let directoryDescriptor = open(

@@ -45,11 +45,11 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   }
 
   package func enqueue(_ receipt: Data) throws -> Data? {
-    let decoded = try VersionLockProtocolV1.decodeReceipt(receipt)
+    let receiptID = try VersionLockProtocolV1.decodeReceipt(receipt).receiptId
     let incoming = VersionLockApplicationReceiptJournalEntry(receipt: receipt, delivered: false)
     return try withLock {
       var entries = try readEntries()
-      if let existing = entries.first(where: { $0.receiptID == decoded.receiptId }) {
+      if let existing = entries.first(where: { $0.receiptID == receiptID }) {
         guard existing.receipt == receipt else { throw AgentHTTPTransportError.invalidRequest }
         return existing.delivered ? nil : existing.receipt
       }
@@ -85,27 +85,31 @@ package final class DarwinVersionLockApplicationReceiptJournal:
     }
   }
 
-  private func withLock<Result>(_ body: () throws -> Result) throws -> Result {
+  private func withLock<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
     try Self.processLock.withLock { _ in
-      try withDirectory { directoryDescriptor in
-        let descriptor = openat(
-          directoryDescriptor, Self.lockName,
-          O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
-        guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
-        defer { _ = close(descriptor) }
-        var status = stat()
-        guard fchown(descriptor, owner, group) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-          fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
-          status.st_uid == owner, status.st_gid == group,
-          (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-          flock(descriptor, LOCK_EX) == 0
-        else { throw AgentHTTPTransportError.transportFailed }
-        return try body()
-      }
+      try withLockUnlocked(body)
     }
   }
 
-  private func withDirectory<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+  private func withLockUnlocked<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
+    try withDirectory { directoryDescriptor in
+      let descriptor = openat(
+        directoryDescriptor, Self.lockName,
+        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
+      guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
+      defer { _ = close(descriptor) }
+      var status = stat()
+      guard fchown(descriptor, owner, group) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
+        fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
+        status.st_uid == owner, status.st_gid == group,
+        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
+        flock(descriptor, LOCK_EX) == 0
+      else { throw AgentHTTPTransportError.transportFailed }
+      return try body()
+    }
+  }
+
+  private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
     let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
     guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
     defer { _ = close(descriptor) }

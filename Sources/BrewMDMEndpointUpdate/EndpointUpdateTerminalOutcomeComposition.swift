@@ -153,8 +153,8 @@ package final class DarwinEndpointUpdateApplyFailureStore:
         }
     }
 
-    private func withExclusiveLock<Result>(
-        _ body: (Int32) throws -> Result
+    private func withExclusiveLock<Result: Sendable>(
+        _ body: @Sendable (Int32) throws -> Result
     ) throws -> Result {
         try Self.processLock.withLock { _ in
             let directoryDescriptor = open(
