@@ -241,9 +241,11 @@ test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          ref: $core_revision" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 7 || fail
+test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 8 || fail
 # The policy job's formatting step compares against the base branch, so its clone carries history.
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '          fetch-depth: 0')" -eq 1 || fail
+# The installer job's SwiftLint step compares against the base branch, so its clone carries history.
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '          fetch-depth: 0')" -eq 1 || fail
 test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "          path: .private-dependencies/agent-core-$core_revision" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 3 || fail
