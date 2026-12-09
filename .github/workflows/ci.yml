@@ -310,6 +310,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The SwiftLint step compares the pull request against its base, which needs the base
+          # branch and a merge base in the clone.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Assert macOS 27 floor

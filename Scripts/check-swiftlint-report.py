@@ -14,6 +14,10 @@ import sys
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
+class DiffBaseError(RuntimeError):
+    """Raised when a pull-request diff base cannot be resolved."""
+
+
 def parse_unified_diff(diff_text: str) -> dict[str, set[int]]:
     changed: dict[str, set[int]] = {}
     current_file: str | None = None
@@ -66,27 +70,48 @@ def collect_changed_lines(
     if diff_file is not None:
         return parse_unified_diff(diff_file.read_text(encoding="utf-8")), set(), None
 
+    base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
     if not git_succeeds(repo_root, "rev-parse", "--is-inside-work-tree"):
+        if base_ref:
+            raise DiffBaseError(
+                f"cannot resolve PR diff base origin/{base_ref}: "
+                f"{repo_root} is not a git worktree"
+            )
         return {}, set(), "not a git worktree; changed-line strict check skipped"
 
-    base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
     if base_ref:
         remote_ref = f"origin/{base_ref}"
-        if not git_succeeds(repo_root, "rev-parse", "--verify", "--quiet", remote_ref):
-            return (
-                {},
-                set(),
-                f"{remote_ref} unavailable in shallow clone; changed-line strict check skipped",
-            )
-        diff_text = git_output(
+        full_remote_ref = f"refs/remotes/{remote_ref}"
+        if not git_succeeds(
             repo_root,
-            "diff",
-            "-U0",
-            "--no-renames",
-            f"{remote_ref}...HEAD",
-            "--",
-            "*.swift",
-        )
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{full_remote_ref}^{{commit}}",
+        ):
+            raise DiffBaseError(
+                f"cannot resolve PR diff base {remote_ref} (GITHUB_BASE_REF={base_ref!r})"
+            )
+        if not git_succeeds(repo_root, "merge-base", full_remote_ref, "HEAD"):
+            raise DiffBaseError(
+                f"cannot resolve merge-base between {remote_ref} and HEAD "
+                f"(GITHUB_BASE_REF={base_ref!r})"
+            )
+        try:
+            diff_text = git_output(
+                repo_root,
+                "diff",
+                "-U0",
+                "--no-renames",
+                f"{full_remote_ref}...HEAD",
+                "--",
+                "*.swift",
+            )
+        except subprocess.CalledProcessError as exc:
+            raise DiffBaseError(
+                f"git diff failed for {remote_ref}...HEAD (exit {exc.returncode})"
+            ) from exc
         return parse_unified_diff(diff_text), set(), None
 
     diff_text = git_output(
@@ -143,9 +168,13 @@ def main(argv: list[str]) -> int:
         return 1
 
     resolved_root = os.path.realpath(args.repo_root)
-    changed_lines, untracked_files, skip_note = collect_changed_lines(
-        args.repo_root, args.diff_file
-    )
+    try:
+        changed_lines, untracked_files, skip_note = collect_changed_lines(
+            args.repo_root, args.diff_file
+        )
+    except DiffBaseError as exc:
+        print(f"SwiftLint PR diff base error: {exc}", file=sys.stderr)
+        return 1
     if skip_note is not None:
         print(f"note: {skip_note}")
 

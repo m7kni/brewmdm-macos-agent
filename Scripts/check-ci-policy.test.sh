@@ -342,6 +342,11 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(  policy:\n(?:.*\n)*?)          fetch-depth: 0\n/$1/' "$temporary_root/ci.yml"
 expect_failure policy-checkout-without-history "$temporary_root/ci.yml"
 
+# The SwiftLint step compares a pull request with its base, which needs history in the clone.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(  installer:\n(?:.*\n)*?)          fetch-depth: 0\n/$1/' "$temporary_root/ci.yml"
+expect_failure installer-checkout-without-history "$temporary_root/ci.yml"
+
 # A release-path regression must fail the policy job before CI allocates the
 # signing runner: a plain checkout name cannot resolve a revision-named mirror.
 cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
