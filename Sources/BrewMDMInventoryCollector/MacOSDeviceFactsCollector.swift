@@ -153,9 +153,7 @@ public struct MacOSDeviceFactsCollector: Sendable {
 // blocks without this wrapper (for example profiles) are omitted when unavailable.
 @propertyWrapper
 private struct RequiredNullable<Value: Encodable>: Encodable {
-    var wrappedValue: Value?
-
-    init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
+    let wrappedValue: Value?
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
