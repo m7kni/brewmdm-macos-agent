@@ -1907,6 +1907,14 @@ private func macOSFactsProtocolVector() throws -> MacOSDeviceFactsV3 {
 
 private func macOSFactsFixtureCollector(uncollected: Bool) throws -> MacOSDeviceFactsCollector {
   let vector = try macOSFactsProtocolVector()
+  let encoder = JSONEncoder()
+  let decoder = JSONDecoder()
+  let privacyGrants = try decoder.decode(
+    DaemonPrivacyGrantsPayload.self, from: encoder.encode(vector.security.daemonPrivacyGrants)
+  )
+  let profiles = try vector.configurationProfiles.map {
+    try decoder.decode([ConfigurationProfilesSnapshotRecord].self, from: encoder.encode($0))
+  }
   return MacOSDeviceFactsCollector(probe: DeviceFactsHostProbe(
     now: { Date(timeIntervalSince1970: 1_788_696_000) },
     operatingSystem: { ("26.6.2", "25G84") },
@@ -1926,16 +1934,8 @@ private func macOSFactsFixtureCollector(uncollected: Bool) throws -> MacOSDevice
     firewallEnabled: { false },
     secureBoot: { uncollected ? nil : .full },
     xprotectVersion: { "5301" },
-    daemonPrivacyGrants: { .init(fullDiskAccess: .denied, appManagement: .undetermined) },
-    configurationProfiles: {
-      guard !uncollected else { return nil }
-      return vector.configurationProfiles?.map { profile in
-        ConfigurationProfilesSnapshotRecord(
-          identifier: profile.identifier, uuid: profile.uuid, displayName: profile.displayName,
-          organization: profile.organization, installedAt: profile.installedAt, scope: profile.scope
-        )
-      }
-    }
+    daemonPrivacyGrants: { privacyGrants },
+    configurationProfiles: { uncollected ? nil : profiles }
   ))
 }
 
