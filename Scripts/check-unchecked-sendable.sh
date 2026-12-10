@@ -3,7 +3,7 @@ set -eu
 
 # Ratcheted ceiling for `@unchecked Sendable` annotations across Sources and Tests.
 # Lower this ceiling as usages are burned down to actor/value/Mutex isolation; never raise it.
-ceiling=243
+ceiling=241
 
 fail() {
     echo "unchecked Sendable ceiling policy failed: $1" >&2
