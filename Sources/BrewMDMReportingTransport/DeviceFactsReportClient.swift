@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
 
@@ -10,7 +11,7 @@ public enum DeviceFactsReportError: Error, Equatable, Sendable {
 }
 
 public struct DeviceFactsReportClient: Sendable {
-  private let collect: @Sendable () throws -> DeviceFactsV1
+  private let makeBody: @Sendable () throws -> Data
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any AgentHTTPTransport
 
@@ -19,7 +20,41 @@ public struct DeviceFactsReportClient: Sendable {
     sessionAcquirer: any DeviceSessionAcquiring,
     transport: any AgentHTTPTransport
   ) {
-    self.collect = collect
+    self.init(
+      makeBody: {
+        let body = try DeviceFactsWireEncoder.encode(collect())
+        _ = try DeviceFactsProtocolV1.decode(body)
+        return body
+      },
+      sessionAcquirer: sessionAcquirer,
+      transport: transport
+    )
+  }
+
+  package init(
+    macOSCollector: MacOSDeviceFactsCollector,
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport
+  ) {
+    self.init(
+      makeBody: {
+        let body = try DeviceFactsWireEncoder.encode(macOSCollector.collectMacOSV3())
+        guard case .macos = try DeviceFactsProtocolV3.decode(body) else {
+          throw DeviceFactsReportError.invalidFacts
+        }
+        return body
+      },
+      sessionAcquirer: sessionAcquirer,
+      transport: transport
+    )
+  }
+
+  private init(
+    makeBody: @escaping @Sendable () throws -> Data,
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport
+  ) {
+    self.makeBody = makeBody
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport
   }
@@ -27,8 +62,7 @@ public struct DeviceFactsReportClient: Sendable {
   public func report() async throws {
     let body: Data
     do {
-      body = try DeviceFactsWireEncoder.encode(collect())
-      _ = try DeviceFactsProtocolV1.decode(body)
+      body = try makeBody()
     } catch {
       throw DeviceFactsReportError.invalidFacts
     }
@@ -68,7 +102,7 @@ public struct DeviceFactsReportClient: Sendable {
 }
 
 private enum DeviceFactsWireEncoder {
-  static func encode(_ facts: DeviceFactsV1) throws -> Data {
+  static func encode(_ facts: some Encodable) throws -> Data {
     let body = try JSONEncoder().encode(facts)
     guard body.count <= Int(DeviceFactsLimitsV1.outerIngressBytes) else {
       throw DeviceFactsReportError.invalidFacts

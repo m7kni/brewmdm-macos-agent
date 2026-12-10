@@ -65,6 +65,22 @@ func deviceFactsCollectorReadsHostFacts() throws {
     #expect(facts.configurationProfiles?.map(\.identifier) == ["com.example.device"])
 }
 
+@Test("ambiguous and unreadable security replies never mean disabled or enabled")
+func macOSFactsSecurityStatusNeedsAnObservation() {
+    let sip = DeviceFactsSecurityStatus.sip
+    #expect(sip.parse("System Integrity Protection status: enabled.") == true)
+    #expect(sip.parse("System Integrity Protection status: disabled.") == false)
+    #expect(sip.parse("System Integrity Protection status: unknown (Custom Configuration).\nDebugging Restrictions: enabled") == nil)
+    #expect(DeviceFactsSecurityStatus.fileVault.parse("FileVault is Off.") == false)
+    #expect(DeviceFactsSecurityStatus.fileVault.parse("FileVault status is unavailable.") == nil)
+    #expect(DeviceFactsSecurityStatus.gatekeeper.parse("assessments disabled") == false)
+    #expect(DeviceFactsSecurityStatus.gatekeeper.parse(nil) == nil)
+    #expect(DeviceFactsSecurityStatus.firewall.parse("Firewall is enabled. (State = 1)") == true)
+    #expect(DeviceFactsSecurityStatus.firewall.parse("Firewall is disabled. (State = 0)") == false)
+    #expect(DeviceFactsSecurityStatus.secureBoot("Full Security") == .full)
+    #expect(DeviceFactsSecurityStatus.secureBoot("Reduced Security") == nil)
+}
+
 @Test("live device facts collector reads the macOS host")
 func liveDeviceFactsCollectorReadsHost() throws {
     // Some CI runners (notably the macOS jobs' VM, which cannot supply real

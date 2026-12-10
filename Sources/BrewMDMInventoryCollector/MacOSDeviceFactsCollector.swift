@@ -86,12 +86,38 @@ public struct MacOSDeviceFactsCollector: Sendable {
     package init(probe: DeviceFactsHostProbe) { self.probe = probe }
 
     public func collect() throws -> DeviceFactsV1 {
+        let payload = try collectPayload(hashRevision: "brewmdm.device-facts/v1")
+        do {
+            return try DeviceFactsProtocolV1.decode(JSONEncoder().encode(payload))
+        } catch {
+            throw MacOSDeviceFactsCollectorError.unavailable
+        }
+    }
+
+    package func collectMacOSV3() throws -> MacOSDeviceFactsV3 {
+        // This Mac collector has no observations of the two Homebrew prefixes.
+        let payload = try collectPayload(hashRevision: "brewmdm.device-facts/v3", platform: .macos)
+        do {
+            guard case .macos(let facts) = try DeviceFactsProtocolV3.decode(JSONEncoder().encode(payload)) else {
+                throw MacOSDeviceFactsCollectorError.unavailable
+            }
+            return facts
+        } catch {
+            throw MacOSDeviceFactsCollectorError.unavailable
+        }
+    }
+
+    private func collectPayload(
+        hashRevision: String,
+        platform: DeviceFactsPlatformV3? = nil
+    ) throws -> DeviceFactsPayload {
         let now = try probe.now()
         let os = try probe.operatingSystem()
         let storage = try probe.storage()
         let uptime = try probe.uptimeSeconds()
-        let payload = DeviceFactsPayload(
-            hashRevision: "brewmdm.device-facts/v1",
+        return DeviceFactsPayload(
+            hashRevision: hashRevision,
+            platform: platform,
             collectedAt: Self.timestamp(now),
             operatingSystem: .init(name: "macOS", version: os.version, build: os.build),
             hardware: .init(
@@ -113,11 +139,6 @@ public struct MacOSDeviceFactsCollector: Sendable {
             ),
             configurationProfiles: try probe.configurationProfiles()?.map(DeviceFactsPayload.ConfigurationProfile.init)
         )
-        do {
-            return try DeviceFactsProtocolV1.decode(JSONEncoder().encode(payload))
-        } catch {
-            throw MacOSDeviceFactsCollectorError.unavailable
-        }
     }
 
     private static func timestamp(_ date: Date) -> String {
@@ -128,8 +149,28 @@ public struct MacOSDeviceFactsCollector: Sendable {
     }
 }
 
+// These keys are required even when the daemon has no observation. Optional
+// blocks without this wrapper (for example profiles) are omitted when unavailable.
+@propertyWrapper
+private struct RequiredNullable<Value: Encodable>: Encodable {
+    var wrappedValue: Value?
+
+    init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let wrappedValue {
+            try container.encode(wrappedValue)
+        } else {
+            try container.encodeNil()
+        }
+    }
+}
+
 private struct DeviceFactsPayload: Encodable {
-    let hashRevision, collectedAt: String
+    let hashRevision: String
+    let platform: DeviceFactsPlatformV3?
+    let collectedAt: String
     let operatingSystem: OperatingSystem
     let hardware: Hardware
     let runtime: Runtime
@@ -137,17 +178,28 @@ private struct DeviceFactsPayload: Encodable {
     let configurationProfiles: [ConfigurationProfile]?
     struct OperatingSystem: Encodable { let name, version, build: String }
     struct Hardware: Encodable {
-        let modelIdentifier, marketingName: String?
+        @RequiredNullable var modelIdentifier: String?
+        @RequiredNullable var marketingName: String?
         let architecture: DeviceArchitectureV1
-        let chip: String?
-        let physicalMemoryBytes, storageCapacityBytes, storageFreeBytes: UInt64?
-        let serialNumber: String?
+        @RequiredNullable var chip: String?
+        @RequiredNullable var physicalMemoryBytes: UInt64?
+        @RequiredNullable var storageCapacityBytes: UInt64?
+        @RequiredNullable var storageFreeBytes: UInt64?
+        @RequiredNullable var serialNumber: String?
     }
-    struct Runtime: Encodable { let uptimeSeconds: UInt64?; let lastBootAt, locale, timeZone: String? }
+    struct Runtime: Encodable {
+        @RequiredNullable var uptimeSeconds: UInt64?
+        @RequiredNullable var lastBootAt: String?
+        @RequiredNullable var locale: String?
+        @RequiredNullable var timeZone: String?
+    }
     struct Security: Encodable {
-        let systemIntegrityProtectionEnabled, fileVaultEnabled, gatekeeperEnabled, firewallEnabled: Bool?
-        let secureBoot: SecureBootStateV1?
-        let xprotectVersion: String?
+        @RequiredNullable var systemIntegrityProtectionEnabled: Bool?
+        @RequiredNullable var fileVaultEnabled: Bool?
+        @RequiredNullable var gatekeeperEnabled: Bool?
+        @RequiredNullable var firewallEnabled: Bool?
+        @RequiredNullable var secureBoot: SecureBootStateV1?
+        @RequiredNullable var xprotectVersion: String?
         let daemonPrivacyGrants: DaemonPrivacyGrantsPayload
     }
     struct ConfigurationProfile: Encodable {
@@ -205,16 +257,12 @@ private extension DeviceFactsHostProbe {
             locale: { nonempty(Locale.current.identifier) },
             timeZone: { nonempty(TimeZone.current.identifier) },
             serialNumber: { platformSerialNumber() },
-            systemIntegrityProtectionEnabled: { fixedCommand("/usr/bin/csrutil", ["status"])?.localizedCaseInsensitiveContains("enabled") },
-            fileVaultEnabled: { fixedCommand("/usr/bin/fdesetup", ["status"])?.localizedCaseInsensitiveContains("FileVault is On") },
-            gatekeeperEnabled: { fixedCommand("/usr/sbin/spctl", ["--status"])?.localizedCaseInsensitiveContains("assessments enabled") },
-            firewallEnabled: { fixedCommand("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"])?.localizedCaseInsensitiveContains("enabled") },
+            systemIntegrityProtectionEnabled: { DeviceFactsSecurityStatus.sip.parse(fixedCommand("/usr/bin/csrutil", ["status"])) },
+            fileVaultEnabled: { DeviceFactsSecurityStatus.fileVault.parse(fixedCommand("/usr/bin/fdesetup", ["status"])) },
+            gatekeeperEnabled: { DeviceFactsSecurityStatus.gatekeeper.parse(fixedCommand("/usr/sbin/spctl", ["--status"])) },
+            firewallEnabled: { DeviceFactsSecurityStatus.firewall.parse(fixedCommand("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"])) },
             secureBoot: {
-                guard let value = field("Secure Boot", in: fixedCommand("/usr/sbin/system_profiler", ["SPiBridgeDataType", "-detailLevel", "mini"]))?.lowercased() else { return nil }
-                if value.contains("full") { return .full }
-                if value.contains("medium") || value.contains("reduced") { return .medium }
-                if value.contains("none") || value.contains("permissive") { return SecureBootStateV1.none }
-                return nil
+                DeviceFactsSecurityStatus.secureBoot(field("Secure Boot", in: fixedCommand("/usr/sbin/system_profiler", ["SPiBridgeDataType", "-detailLevel", "mini"])))
             },
             xprotectVersion: {
                 for path in ["/Library/Apple/System/Library/CoreServices/XProtect.bundle", "/System/Library/CoreServices/XProtect.bundle"] {
@@ -232,6 +280,41 @@ private extension DeviceFactsHostProbe {
                 try? ConfigurationProfilesSnapshot().readFresh()
             }
         )
+    }
+}
+
+package enum DeviceFactsSecurityStatus {
+    case sip, fileVault, gatekeeper, firewall
+
+    package func parse(_ output: String?) -> Bool? {
+        guard let line = output?.split(whereSeparator: \.isNewline).first else { return nil }
+        // A successful command with an unexpected reply says nothing about state.
+        switch (self, line.trimmingCharacters(in: .whitespaces).lowercased()) {
+        case (.sip, "system integrity protection status: enabled."),
+             (.fileVault, "filevault is on."),
+             (.gatekeeper, "assessments enabled"),
+             (.firewall, "firewall is enabled."),
+             (.firewall, "firewall is enabled. (state = 1)"),
+             (.firewall, "firewall is enabled. (state = 2)"):
+            return true
+        case (.sip, "system integrity protection status: disabled."),
+             (.fileVault, "filevault is off."),
+             (.gatekeeper, "assessments disabled"),
+             (.firewall, "firewall is disabled."),
+             (.firewall, "firewall is disabled. (state = 0)"):
+            return false
+        default:
+            return nil
+        }
+    }
+
+    package static func secureBoot(_ value: String?) -> SecureBootStateV1? {
+        switch value?.lowercased() {
+        case "full", "full security": return .full
+        case "medium", "medium security": return .medium
+        case "none", "no security": return SecureBootStateV1.none
+        default: return nil
+        }
     }
 }
 
