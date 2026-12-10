@@ -120,7 +120,10 @@ struct URLSessionAgentHTTPTransportTests {
 
   @Test("companion notice routes admit only the paired JSON success and matching receipt")
   func companionNoticeWireContract() async throws {
-    let queryBody = Data(#"{"schemaVersion":1,"messages":[],"messagesTruncated":false,"pendingChanges":{"osUpdateState":"unknown","osUpdates":[],"operations":[],"operationsTruncated":false}}"#.utf8)
+    let queryBody = Data((
+      #"{"schemaVersion":1,"messages":[],"messagesTruncated":false,"pendingChanges":{"osUpdateState":"unknown","# +
+      #""osUpdates":[],"operations":[],"operationsTruncated":false}}"#
+    ).utf8)
     let receiptBody = Data(#"{"schemaVersion":1,"receipt":{"messageId":"11111111-1111-4111-8111-111111111111","displayedAt":"2032-02-29T12:00:00Z","acknowledgedAt":null}}"#.utf8)
     let headers = ["Content-Type": "application/json", "Cache-Control": "no-store"]
     let transport = try URLSessionAgentHTTPTransport(

@@ -27,8 +27,9 @@ struct BrewMDMDaemonNoticesTests {
     #expect(snapshot.osUpdateState == .unknown && snapshot.osUpdates.first?.deadlineLocal == "2032-02-29T12:00:00")
     #expect(snapshot.operations.first?.packageIdentity == "example/fixtures/sample")
     #expect(snapshot.operations.first?.state == .running && snapshot.operationsTruncated)
-    #expect(!String(decoding: bytes, as: UTF8.self).contains(NoticeServiceFixture.messageID))
-    #expect(!String(decoding: bytes, as: UTF8.self).contains("44444444-4444-4444-8444-444444444444"))
+    let payload = try #require(String(bytes: bytes, encoding: .utf8))
+    #expect(!payload.contains(NoticeServiceFixture.messageID))
+    #expect(!payload.contains("44444444-4444-4444-8444-444444444444"))
     #expect(await edge.queries == [.init(uid: 501, auditSessionId: 23)])
 
     let repeated = try #require(await reader.noticePayload(for: user))
