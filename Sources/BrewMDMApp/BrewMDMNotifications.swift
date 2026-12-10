@@ -43,6 +43,15 @@ final class BrewMDMNotificationPreferences: @unchecked Sendable {
 protocol BrewMDMNotificationDelivering: Sendable {
     func prepare() async
     func deliver(_ notification: BrewMDMCompanionNotification) async
+    func deliverNotice(_ message: BrewMDMNoticeSnapshot.Message) async -> Bool
+    func removeNotices(_ handles: [UUID]) async
+    func clearNoticeAlerts() async
+}
+
+extension BrewMDMNotificationDelivering {
+    func deliverNotice(_: BrewMDMNoticeSnapshot.Message) async -> Bool { false }
+    func removeNotices(_: [UUID]) async {}
+    func clearNoticeAlerts() async {}
 }
 
 struct BrewMDMNoopNotificationDelivery: BrewMDMNotificationDelivering {
@@ -60,6 +69,15 @@ protocol BrewMDMNotificationCenterProviding: Sendable {
     func authorization() async -> BrewMDMNotificationAuthorization
     func requestAuthorization() async throws -> Bool
     func deliver(_ notification: BrewMDMCompanionNotification) async throws
+    func deliverNotice(_ message: BrewMDMNoticeSnapshot.Message) async throws
+    func removeNotices(_ handles: [UUID]) async
+    func clearNoticeAlerts() async
+}
+
+extension BrewMDMNotificationCenterProviding {
+    func deliverNotice(_: BrewMDMNoticeSnapshot.Message) async throws { throw CancellationError() }
+    func removeNotices(_: [UUID]) async {}
+    func clearNoticeAlerts() async {}
 }
 
 actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
@@ -93,11 +111,28 @@ actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
         }
         try? await center.deliver(notification)
     }
+
+    func deliverNotice(_ message: BrewMDMNoticeSnapshot.Message) async -> Bool {
+        guard preferences.isEnabled(.status), await center.authorization() == .authorized,
+              message.expiresAt > Date() else { return false }
+        do {
+            try await center.deliverNotice(message)
+            if message.expiresAt <= Date() { await center.removeNotices([message.id]) }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func removeNotices(_ handles: [UUID]) async { await center.removeNotices(handles) }
+
+    func clearNoticeAlerts() async { await center.clearNoticeAlerts() }
 }
 
 private final class BrewMDMSystemNotificationCenter: BrewMDMNotificationCenterProviding,
     @unchecked Sendable
 {
+    private static let noticePrefix = "brewmdm.notice."
     private let center: UNUserNotificationCenter
     private let notificationDelegate: BrewMDMNotificationDelegate
 
@@ -135,6 +170,41 @@ private final class BrewMDMSystemNotificationCenter: BrewMDMNotificationCenterPr
             content: content,
             trigger: nil
         ))
+    }
+
+    func deliverNotice(_ message: BrewMDMNoticeSnapshot.Message) async throws {
+        let content = UNMutableNotificationContent()
+        content.title = message.title
+        content.body = message.body
+        if let deadline = message.deadlineText { content.subtitle = deadline }
+        content.sound = .default
+        try await center.add(UNNotificationRequest(
+            identifier: Self.noticePrefix + message.id.uuidString, content: content, trigger: nil
+        ))
+    }
+
+    func removeNotices(_ handles: [UUID]) async {
+        removeNoticeIdentifiers(handles.map { Self.noticePrefix + $0.uuidString })
+    }
+
+    func clearNoticeAlerts() async {
+        let pending: [String] = await withCheckedContinuation { continuation in
+            center.getPendingNotificationRequests { requests in
+                continuation.resume(returning: requests.map(\.identifier))
+            }
+        }
+        let delivered: [String] = await withCheckedContinuation { continuation in
+            center.getDeliveredNotifications { notifications in
+                continuation.resume(returning: notifications.map(\.request.identifier))
+            }
+        }
+        removeNoticeIdentifiers((pending + delivered).filter { $0.hasPrefix(Self.noticePrefix) })
+    }
+
+    private func removeNoticeIdentifiers(_ identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 }
 

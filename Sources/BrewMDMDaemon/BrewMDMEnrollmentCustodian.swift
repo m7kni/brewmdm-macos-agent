@@ -499,7 +499,14 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private var activeSession: DeviceSessionCredential? {
         didSet {
             activeSessionLastHandedOutAt = activeSession == nil ? nil : now()
+            activeSessionBinding = nil
         }
+    }
+    private var activeSessionBinding: BrewMDMEnrollmentBinding?
+
+    private func retainSession(_ session: DeviceSessionCredential, for binding: BrewMDMEnrollmentBinding) {
+        activeSession = session
+        activeSessionBinding = binding
     }
 
     private let lifecycleBoundary: @Sendable (String) throws -> Void
@@ -593,10 +600,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 if durableTransition?.phase == .enrolled {
                     try transitionJournal?.removeAfterTerminal()
                 }
-                activeSession = try await mintSession(
-                    binding: binding,
-                    signingKey: signingKey
-                )
+                let session = try await mintSession(binding: binding, signingKey: signingKey)
+                retainSession(session, for: binding)
                 runState = .established
                 statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                     state: .enrolled,
@@ -740,6 +745,19 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
+    /// Notice traffic must not use a cached session minted for a different signed binding.
+    func acquireNoticeSession(for binding: BrewMDMEnrollmentBinding) async throws -> DeviceSessionCredential {
+        let credential = try await acquireSession()
+        guard try await verifiedReportingContext().binding == binding, activeSession === credential else {
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+        guard activeSessionBinding == binding else {
+            activeSession = nil
+            throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+        }
+        return credential
+    }
+
     package func acquireSession() async throws -> DeviceSessionCredential {
         guard runState == .established else {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
@@ -796,7 +814,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 binding: binding,
                 signingKey: signingKey
             )
-            activeSession = session
+            retainSession(session, for: binding)
             finishSharedSessionMint(.success(session), ledBy: leader)
             return session
         } catch {
@@ -997,13 +1015,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     try transitionJournal?.removeAfterTerminal()
                 }
                 if let session = result.sessionCredential {
-                    activeSession = session
+                    retainSession(session, for: binding)
                 } else {
                     statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
-                    activeSession = try await mintSession(
-                        binding: binding,
-                        signingKey: signingKey
-                    )
+                    let session = try await mintSession(binding: binding, signingKey: signingKey)
+                    retainSession(session, for: binding)
                 }
                 return result.approvalProvenance
             }

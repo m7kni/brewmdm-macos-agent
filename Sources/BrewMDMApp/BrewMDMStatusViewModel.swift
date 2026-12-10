@@ -215,6 +215,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
   private let catalogueClient: (any BrewMDMDaemonCatalogueRequesting)?
   private let selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
+  let notices: BrewMDMNoticesModel
   private let sleep: @Sendable (UInt64) async throws -> Void
   private let now: @Sendable () -> Date
   private let installedAgentVersion: () -> String?
@@ -266,6 +267,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       selfInstallClient
       ?? (client as? any BrewMDMDaemonSelfInstallRequesting)
     self.notifications = notifications
+    notices = BrewMDMNoticesModel(client: client as? any BrewMDMNoticeRequesting, notifications: notifications, now: now)
     self.now = now
     self.installedAgentVersion = installedAgentVersion
     self.previousAgentVersion = previousAgentVersion

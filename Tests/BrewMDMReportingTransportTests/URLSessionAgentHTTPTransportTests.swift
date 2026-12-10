@@ -118,6 +118,55 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.idempotencyKey == nil)
   }
 
+  @Test("companion notice routes admit only the paired JSON success and matching receipt")
+  func companionNoticeWireContract() async throws {
+    let queryBody = Data(#"{"schemaVersion":1,"messages":[],"messagesTruncated":false,"pendingChanges":{"osUpdateState":"unknown","osUpdates":[],"operations":[],"operationsTruncated":false}}"#.utf8)
+    let receiptBody = Data(#"{"schemaVersion":1,"receipt":{"messageId":"11111111-1111-4111-8111-111111111111","displayedAt":"2032-02-29T12:00:00Z","acknowledgedAt":null}}"#.utf8)
+    let headers = ["Content-Type": "application/json", "Cache-Control": "no-store"]
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://device.example.invalid")),
+      protocolClasses: [AgentHTTPStubURLProtocol.self]
+    )
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    let user = CatalogueLocalMacOSUserV1(uid: 501, auditSessionId: 23)
+    let input = CompanionNoticesReceiptRequestV1(
+      schemaVersion: 1, messageId: "11111111-1111-4111-8111-111111111111", event: .displayed, localUser: user
+    )
+    defer { AgentHTTPStubURLProtocol.reset() }
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: headers, bodyChunks: [queryBody]))
+    let snapshot = try await transport.queryCompanionNotices(for: user, credential: credential)
+    #expect(snapshot.pendingChanges.osUpdateState == .unknown)
+    let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(request.path == "/agent/v1/notices/query")
+    #expect(request.method == "POST")
+    #expect(request.query == nil && request.idempotencyKey == nil && request.contentEncoding == nil)
+    #expect(request.contentType == "application/json" && request.acceptEncoding == "identity")
+    #expect(request.authorization?.hasPrefix("Bearer ") == true)
+    #expect(try CompanionNoticesProtocolV1.decodeQueryRequest(request.body).localUser == user)
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: headers, bodyChunks: [receiptBody]))
+    let receipt = try await transport.reportCompanionNotice(input, credential: credential)
+    #expect(receipt.messageId == input.messageId && receipt.acknowledgedAt == nil)
+    let receiptRequest = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(receiptRequest.path == "/agent/v1/notices/receipts")
+    #expect(try CompanionNoticesProtocolV1.decodeReceiptRequest(receiptRequest.body) == input)
+    let foreign = CompanionNoticesReceiptRequestV1(
+      schemaVersion: 1, messageId: "22222222-2222-4222-8222-222222222222", event: .displayed, localUser: user
+    )
+    await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      _ = try await transport.reportCompanionNotice(foreign, credential: credential)
+    }
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 401, headers: headers, bodyChunks: [queryBody]))
+    await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
+      _ = try await transport.queryCompanionNotices(for: user, credential: credential)
+    }
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 404, headers: headers, bodyChunks: [queryBody]))
+    await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      _ = try await transport.queryCompanionNotices(for: user, credential: credential)
+    }
+  }
+
   @Test("endpoint log streaming uses the fixed authenticated GET and gzip POST routes")
   func endpointLogStreamingWireContract() async throws {
     let responseHeaders = ["Content-Type": "application/json", "Cache-Control": "no-store"]
@@ -1622,6 +1671,7 @@ private struct CapturedAgentHTTPRequest: Sendable {
   let query: String?
   let contentType: String?
   let contentEncoding: String?
+  let acceptEncoding: String?
   let idempotencyKey: String?
   let authorization: String?
   let timeout: TimeInterval
@@ -1633,6 +1683,7 @@ private struct CapturedAgentHTTPRequest: Sendable {
     query = request.url?.query
     contentType = request.value(forHTTPHeaderField: "Content-Type")
     contentEncoding = request.value(forHTTPHeaderField: "Content-Encoding")
+    acceptEncoding = request.value(forHTTPHeaderField: "Accept-Encoding")
     idempotencyKey = request.value(forHTTPHeaderField: "Idempotency-Key")
     authorization = request.value(forHTTPHeaderField: "Authorization")
     timeout = request.timeoutInterval

@@ -38,6 +38,7 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
   case overview
   case software
   case activity
+  case notices
   case enrollment
   case diagnostics
   case settings
@@ -49,6 +50,7 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
     case .overview: "Overview"
     case .software: "Software"
     case .activity: "Activity"
+    case .notices: "Notices"
     case .enrollment: "Enrollment"
     case .diagnostics: "Diagnostics"
     case .settings: "Settings"
@@ -60,6 +62,7 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
     case .overview: "checkmark.shield"
     case .software: "shippingbox"
     case .activity: "waveform.path.ecg"
+    case .notices: "bell"
     case .enrollment: "person.badge.key"
     case .diagnostics: "stethoscope"
     case .settings: "gearshape"
@@ -70,6 +73,7 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
     status: BrewMDMAppStatus,
     connection: BrewMDMDaemonConnectionPresentation
   ) -> Bool {
+    if self == .notices { return true }
     if connection == .disconnected {
       return self == .overview || self == .diagnostics || self == .settings
     }

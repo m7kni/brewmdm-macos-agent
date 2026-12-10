@@ -126,6 +126,8 @@ struct BrewMDMMainView: View {
       softwarePane
     case .activity:
       scrollablePane { activityPane }
+    case .notices:
+      BrewMDMNoticesView(model: viewModel.notices)
     case .enrollment:
       scrollablePane { enrollmentPane }
     case .diagnostics:

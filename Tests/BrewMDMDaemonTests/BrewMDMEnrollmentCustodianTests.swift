@@ -543,6 +543,36 @@ struct BrewMDMEnrollmentCustodianTests {
             == Data(repeating: 0x66, count: DeviceAuthenticationV2Limits.credentialBytes))
     }
 
+    @Test("notice traffic never receives the cached credential of a replaced binding")
+    func noticeSessionDoesNotCrossBindingReplacement() async throws {
+        let signingKey = SigningKeyFixture()
+        let original = try await binding(signingKey: signingKey)
+        let replacement = try BrewMDMEnrollmentBinding(
+            origin: original.origin, instanceID: original.instanceID, deviceID: "99999999-9999-4999-8999-999999999999",
+            keyID: original.keyID, keyFingerprint: original.keyFingerprint, deviceAuthorityVersion: original.deviceAuthorityVersion,
+            expectedPolicyKeyEpoch: original.expectedPolicyKeyEpoch, platform: original.platform, homebrewPrefix: original.homebrewPrefix
+        )
+        let store = BindingStoreFixture(original)
+        let first = try credential(0x55)
+        let second = try credential(0x66)
+        let minter = SessionMinterFixture(results: [.success(first), .success(second)])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()), keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]), bindingStore: store, sessionMinter: minter,
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in }
+        )
+        try await custodian.establishSession()
+        let current = try await custodian.acquireNoticeSession(for: original)
+        #expect(current === first)
+
+        store.simulateReplacement(replacement)
+        await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
+            _ = try await custodian.acquireNoticeSession(for: replacement)
+        }
+        let reminted = try await custodian.acquireNoticeSession(for: replacement)
+        #expect(reminted === second)
+    }
+
     @Test("a cached session is not handed out once its server-side idle timer could have run out")
     func cachedSessionIsNotReusedPastTheIdleWindow() async throws {
         // macos-agent#46: the endpoint-update poll interval and the device
@@ -1489,6 +1519,10 @@ private final class BindingStoreFixture: BrewMDMEnrollmentBindingStoring, @unche
 
     var binding: BrewMDMEnrollmentBinding? {
         lock.withLock { stored }
+    }
+
+    func simulateReplacement(_ replacement: BrewMDMEnrollmentBinding) {
+        lock.withLock { stored = replacement }
     }
 
     func read(verifyingWith _: Data) throws -> BrewMDMEnrollmentBinding {

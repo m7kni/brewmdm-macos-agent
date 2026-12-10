@@ -295,11 +295,43 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     }
   }
 
+  private func noticePayload<Value: Decodable & Sendable>(
+    _ type: Value.Type,
+    send: (BrewMDMDaemonStatusXPCProtocol, @escaping (NSData?) -> Void) -> Void
+  ) async throws -> Value {
+    try await statusRequest { proxy, resolver in
+      send(proxy) { reply in
+        guard let reply else { resolver.resume(.failure(.connectionUnavailable)); return }
+        guard let value = try? JSONDecoder().decode(type, from: reply as Data) else {
+          resolver.resume(.failure(.invalidReply))
+          return
+        }
+        resolver.resume(.success(value))
+      }
+    }
+  }
+
   private func statusConnection() -> NSXPCConnection {
     let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
     connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
     connection.setCodeSigningRequirement(daemonIdentity.designatedRequirement)
     return connection
+  }
+}
+
+extension BrewMDMDaemonStatusClient: BrewMDMNoticeRequesting {
+  package func notices() async throws -> BrewMDMNoticeSnapshot {
+    try await noticePayload(BrewMDMNoticeSnapshot.self) { $0.notices($1) }
+  }
+
+  package func noticeReceipt(_ handle: UUID, acknowledge: Bool) async throws -> BrewMDMNoticeReceipt {
+    let receipt = try await noticePayload(BrewMDMNoticeReceipt.self) {
+      $0.noticeReceipt(handle as NSUUID, acknowledge: acknowledge, reply: $1)
+    }
+    guard receipt.handle == handle, !acknowledge || receipt.acknowledged else {
+      throw BrewMDMDaemonStatusClientError.invalidReply
+    }
+    return receipt
   }
 }
 

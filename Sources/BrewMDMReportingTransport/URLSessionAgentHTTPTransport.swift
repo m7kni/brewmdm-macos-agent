@@ -888,6 +888,48 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  package func queryCompanionNotices(
+    for localUser: CatalogueLocalMacOSUserV1, credential: DeviceSessionCredential
+  ) async throws -> CompanionNoticesQueryResponseV1 {
+    let body = try JSONEncoder().encode(CompanionNoticesQueryRequestV1(
+      schemaVersion: CompanionNoticesLimitsV1.formatVersion, localUser: localUser
+    ))
+    _ = try CompanionNoticesProtocolV1.decodeQueryRequest(body)
+    let bytes = try await sendNotice(body, path: "/agent/v1/notices/query", credential: credential)
+    return try CompanionNoticesProtocolV1.decodeQueryResponse(bytes)
+  }
+
+  package func reportCompanionNotice(
+    _ request: CompanionNoticesReceiptRequestV1, credential: DeviceSessionCredential
+  ) async throws -> CompanionNoticesReceiptV1 {
+    let body = try JSONEncoder().encode(request)
+    _ = try CompanionNoticesProtocolV1.decodeReceiptRequest(body)
+    let bytes = try await sendNotice(body, path: "/agent/v1/notices/receipts", credential: credential)
+    let receipt = try CompanionNoticesProtocolV1.decodeReceiptResponse(bytes).receipt
+    guard receipt.messageId == request.messageId,
+          request.event != .acknowledged || receipt.acknowledgedAt != nil else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    return receipt
+  }
+
+  private func sendNotice(_ body: Data, path: String, credential: DeviceSessionCredential) async throws -> Data {
+    let response = try await send(
+      body: body, bodyLimit: Self.controlBodyLimit,
+      responseBodyLimit: Int(CompanionNoticesLimitsV1.responseBytes), path: path,
+      acceptsIdentityOnly: true, idempotencyKey: nil, credential: credential,
+      timeoutInterval: 10, resourceTimeoutInterval: 15
+    )
+    if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+    guard response.statusCode == 200,
+          response.contentType == "application/json",
+          response.contentEncoding == nil || response.contentEncoding == "identity",
+          response.cacheControl == "no-store" else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
+    return response.body
+  }
+
   static func makeConfiguration(
     protocolClasses: [AnyClass]? = nil,
     requestTimeoutInterval: TimeInterval = 30,
@@ -915,6 +957,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     queryItems: [URLQueryItem] = [],
     sendsJSON: Bool = true,
     contentEncoding: String? = nil,
+    acceptsIdentityOnly: Bool = false,
     idempotencyKey: String?,
     credential: DeviceSessionCredential?,
     timeoutInterval: TimeInterval = 30,
@@ -936,6 +979,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
     if let contentEncoding {
       request.setValue(contentEncoding, forHTTPHeaderField: "Content-Encoding")
+    }
+    if acceptsIdentityOnly {
+      request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
     }
     if let body {
       request.httpBody = body

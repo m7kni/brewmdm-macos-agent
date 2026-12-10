@@ -576,6 +576,9 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     _ request: BrewMDMManagedCatalogueSelectionXPC,
     reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
   )
+
+  func notices(_ reply: @escaping (NSData?) -> Void)
+  func noticeReceipt(_ handle: NSUUID, acknowledge: Bool, reply: @escaping (NSData?) -> Void)
 }
 
 public final class BrewMDMDaemonSelfInstallXPCRequest: NSObject, NSSecureCoding {
@@ -1248,6 +1251,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
   private let readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)?
   private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
+  private let noticeProvider: (any BrewMDMDaemonNoticeProviding)?
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
@@ -1265,6 +1269,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
+    noticeProvider = nil
   }
 
   public init(
@@ -1284,6 +1289,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     readCommandLineTools = nil
     readSetupProgress = nil
+    noticeProvider = nil
   }
 
   public init(
@@ -1295,7 +1301,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
     readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
-    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
+    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil,
+    noticeProvider: (any BrewMDMDaemonNoticeProviding)? = nil
   ) {
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
@@ -1306,6 +1313,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
+    self.noticeProvider = noticeProvider
   }
 
   public func status(
@@ -1456,6 +1464,31 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     let key = request.key
     performManagedCatalogue(request.identifier, reply: reply) { submitter, user in
       await submitter.requestManagedPackage(selection, key: key, for: user)
+    }
+  }
+
+  public func notices(_ reply: @escaping (NSData?) -> Void) {
+    performNotices(reply) { provider, user in await provider.noticePayload(for: user) }
+  }
+
+  public func noticeReceipt(_ handle: NSUUID, acknowledge: Bool, reply: @escaping (NSData?) -> Void) {
+    let id = handle as UUID
+    performNotices(reply) { provider, user in
+      await provider.noticeReceiptPayload(id, acknowledge: acknowledge, for: user)
+    }
+  }
+
+  private func performNotices(
+    _ reply: @escaping (NSData?) -> Void,
+    operation: @escaping @Sendable (any BrewMDMDaemonNoticeProviding, BrewMDMLocalMacOSUser) async -> Data?
+  ) {
+    // Use the existing companion-only signing check, never the broader status audience.
+    guard permitsSelfInstall, let noticeProvider, let peer else { reply(nil); return }
+    let user = Self.localUser(peer)
+    let replySink = BrewMDMDaemonStatusReplySink(reply)
+    Task {
+      let data = await operation(noticeProvider, user)
+      replySink.send(data.map { $0 as NSData })
     }
   }
 
