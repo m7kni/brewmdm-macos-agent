@@ -410,18 +410,17 @@ struct BrewMDMNativePresentationTests {
         == Set(BrewMDMMainDestination.allCases)
     )
     #expect(
-      enabledDestinations(status: .starting, connection: .connected)
-        == [.overview, .enrollment, .diagnostics, .settings]
+      Set(enabledDestinations(status: .starting, connection: .connected).map(\.rawValue))
+        == ["overview", "notices", "enrollment", "diagnostics", "settings"]
     )
     #expect(
-      enabledDestinations(
-        status: .notConverging(.policyTrustUnavailable),
-        connection: .connected
-      ) == [.overview, .activity, .enrollment, .diagnostics, .settings]
+      Set(enabledDestinations(
+        status: .notConverging(.policyTrustUnavailable), connection: .connected
+      ).map(\.rawValue)) == ["overview", "activity", "notices", "enrollment", "diagnostics", "settings"]
     )
     #expect(
-      enabledDestinations(status: .unavailable, connection: .disconnected)
-        == [.overview, .diagnostics, .settings]
+      Set(enabledDestinations(status: .unavailable, connection: .disconnected).map(\.rawValue))
+        == ["overview", "notices", "diagnostics", "settings"]
     )
   }
 
