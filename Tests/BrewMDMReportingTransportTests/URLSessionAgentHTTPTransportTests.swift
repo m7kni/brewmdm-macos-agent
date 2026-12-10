@@ -1635,14 +1635,14 @@ private struct InFlightRecordingUserOriginTestTransport: AgentHTTPTransport {
   }
 }
 
-private final class UserOriginTestClock: @unchecked Sendable {
-  private let lock = NSLock()
-  private var seconds: TimeInterval = 1_785_744_000
+private final class UserOriginTestClock: Sendable {
+  private let seconds = Mutex<TimeInterval>(1_785_744_000)
 
   func now() -> Date {
-    lock.lock(); defer { lock.unlock() }
-    defer { seconds += 300 }
-    return Date(timeIntervalSince1970: seconds)
+    seconds.withLock { seconds in
+      defer { seconds += 300 }
+      return Date(timeIntervalSince1970: seconds)
+    }
   }
 }
 
