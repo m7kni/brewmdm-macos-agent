@@ -203,6 +203,19 @@ mirror assignment. When the endpoint cannot tell, because it cannot identify its
 assignment route and holds no assignment, or when the boundary cannot be set up, the operation is
 refused with the reason `mirror-admission-unavailable` before any brew run.
 
+A selected mirror also blocks local and scheduled formula installs and upgrades. Those operations
+have no remote delivery attempt to admit. If the mirror first appears at launch, the process runner
+refuses the launch rather than starting Homebrew under either the mirror or the public defaults.
+Formula uninstall does not fetch a bottle and can still run under the retained mirror boundary.
+
+The current online exchange admits a specific object at the control plane. It does not prove which
+bytes Homebrew installs: the child receives the formula name and assignment coordinates, not the
+admitted URL and digest. The control plane checks materialisation expiry when it admits the object,
+but the response does not give the Mac that deadline to check later. Do not treat this path as
+exact-object offline admission. That requires an enforceable deadline and a consumer that uses only
+the admitted object, verifies its bytes and refuses on mismatch rather than letting Homebrew choose
+a replacement.
+
 ## Homebrew behind a proxy
 
 Homebrew does not use the daemon's Foundation sessions or inherit proxy variables from a

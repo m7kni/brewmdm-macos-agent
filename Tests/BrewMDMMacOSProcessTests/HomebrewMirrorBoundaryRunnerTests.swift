@@ -415,6 +415,38 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(spawner.environments.isEmpty)
     }
 
+    @Test("a plain formula mutation cannot inherit a mirror without admission", arguments: [
+        HomebrewPolicyOperationV1.install, .upgrade,
+    ])
+    func plainFormulaMutationWithoutMirrorAdmissionSpawnsNothing(_ operation: HomebrewPolicyOperationV1) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let spawner = EnvironmentRecordingSpawner()
+        let processExecutor = POSIXHomebrewProcessExecutor(spawner: spawner)
+        let unassigned = MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+            executor: processExecutor, store: MirrorBoundaryMemoryStore()
+        ))
+        let assigned = MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+            executor: processExecutor, store: MirrorBoundaryMemoryStore(assignment: try MirrorBoundaryFixture.assignment())
+        ))
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+
+        try await unassigned.execute(operation: operation, target: target)
+        try #require(spawner.environments.count == 1)
+        #expect(spawner.environments.first?["HOMEBREW_ARTIFACT_DOMAIN"] == nil)
+
+        // A retained assignment can appear after the caller's earlier check.
+        // The plain process path has no remote admission to pass down.
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            try await assigned.execute(operation: operation, target: target)
+        }
+        #expect(spawner.environments.count == 1)
+
+        try await assigned.execute(operation: .uninstall, target: target)
+        #expect(spawner.environments.count == 2)
+        #expect(spawner.environments.last?["HOMEBREW_ARTIFACT_DOMAIN"] == MirrorBoundaryFixture.artifactBaseURL)
+    }
+
     @Test("a launch whose secret binding names another Homebrew setting never spawns under a mirror")
     func wideningSecretBindingNeverSpawns() async throws {
         let root = try BoundaryRoot()
