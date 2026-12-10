@@ -18,7 +18,17 @@ public struct HomebrewDependencyEdgesReportClient: Sendable {
   private let collect: @Sendable () async throws -> HomebrewDependencyEdgesV1
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any AgentHTTPTransport
-  public init(collect: @escaping @Sendable () async throws -> HomebrewDependencyEdgesV1, sessionAcquirer: any DeviceSessionAcquiring, transport: any AgentHTTPTransport) { self.collect = collect; self.sessionAcquirer = sessionAcquirer; self.transport = transport }
+
+  public init(
+    collect: @escaping @Sendable () async throws -> HomebrewDependencyEdgesV1,
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport
+  ) {
+    self.collect = collect
+    self.sessionAcquirer = sessionAcquirer
+    self.transport = transport
+  }
+
   public func report() async throws {
     let report: HomebrewDependencyEdgesV1
     do {
