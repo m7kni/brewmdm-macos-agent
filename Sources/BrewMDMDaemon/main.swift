@@ -481,9 +481,8 @@ let daemonRuntime = Task {
           sessionAcquirer: custodian,
           transport: transport
         )
-        let deviceFactsCollector = MacOSDeviceFactsCollector()
         let deviceFactsReporter = DeviceFactsReportClient(
-          collect: { try deviceFactsCollector.collect() },
+          macOSCollector: MacOSDeviceFactsCollector(),
           sessionAcquirer: custodian,
           transport: transport
         )

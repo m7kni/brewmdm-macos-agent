@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
 
@@ -22,6 +23,18 @@ public struct DeviceFactsReportClient: Sendable {
     self.collect = collect
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport
+  }
+
+  package init(
+    macOSCollector: MacOSDeviceFactsCollector,
+    sessionAcquirer: any DeviceSessionAcquiring,
+    transport: any AgentHTTPTransport
+  ) {
+    self.init(
+      collect: { try macOSCollector.collect() },
+      sessionAcquirer: sessionAcquirer,
+      transport: transport
+    )
   }
 
   public func report() async throws {
