@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import CryptoKit
 import Foundation
@@ -9,6 +10,41 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
+  @Test("authenticated Mac facts match the shared v3 contract, including uncollected values", arguments: [false, true])
+  func macOSFactsReportWireContract(uncollected: Bool) async throws {
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let client = DeviceFactsReportClient(
+      macOSCollector: try macOSFactsFixtureCollector(uncollected: uncollected),
+      sessionAcquirer: MacOSFactsFixtureSession(credential: credential),
+      transport: try makeTransport()
+    )
+
+    try await client.report()
+
+    let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(request.method == "POST")
+    #expect(request.path == "/agent/v1/device-facts")
+    #expect(request.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+    #expect(request.contentType == "application/json")
+    #expect(request.idempotencyKey == nil)
+    let json = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+    try #require(json["hashRevision"] as? String == "brewmdm.device-facts/v3")
+    var expected = try macOSFactsProtocolVector()
+    // The daemon has no read surface for the pair, regardless of its enrolment prefix.
+    expected.homebrewPrefixObservations = nil
+    if uncollected {
+      expected.hardware.serialNumber = nil
+      expected.runtime.uptimeSeconds = nil
+      expected.runtime.lastBootAt = nil
+      expected.security.fileVaultEnabled = nil
+      expected.security.secureBoot = nil
+      expected.configurationProfiles = nil
+    }
+    #expect(try DeviceFactsProtocolV3.decode(request.body) == .macos(expected))
+  }
+
   @Test("synthetic post-enrolment challenge refusals separate HTTP evidence from endpoint rejection")
   func syntheticPostEnrollmentRefusalAttribution() async throws {
     let transport = try URLSessionAgentHTTPTransport(
@@ -1854,6 +1890,58 @@ private final class AgentWebSocketStubConnection: AgentWebSocketConnection,
       )
     }
   }
+}
+
+private func macOSFactsProtocolVector() throws -> MacOSDeviceFactsV3 {
+  let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
+    .map { URL(fileURLWithPath: $0) }
+    ?? repository.appendingPathComponent(".build/checkouts/protocol")
+  let bytes = try Data(contentsOf: protocolRoot.appendingPathComponent("vectors/valid/device-facts-macos-v3.json"))
+  guard case .macos(let vector) = try DeviceFactsProtocolV3.decode(bytes) else {
+    throw DeviceInventoryProtocolError.invalidRecord
+  }
+  return vector
+}
+
+private func macOSFactsFixtureCollector(uncollected: Bool) throws -> MacOSDeviceFactsCollector {
+  let vector = try macOSFactsProtocolVector()
+  let encoder = JSONEncoder()
+  let decoder = JSONDecoder()
+  let privacyGrants = try decoder.decode(
+    DaemonPrivacyGrantsPayload.self, from: encoder.encode(vector.security.daemonPrivacyGrants)
+  )
+  let profiles = try vector.configurationProfiles.map {
+    try decoder.decode([ConfigurationProfilesSnapshotRecord].self, from: encoder.encode($0))
+  }
+  return MacOSDeviceFactsCollector(probe: DeviceFactsHostProbe(
+    now: { Date(timeIntervalSince1970: 1_788_696_000) },
+    operatingSystem: { ("26.6.2", "25G84") },
+    modelIdentifier: { "VirtualMac2,1" },
+    marketingName: { "Apple Virtual Machine 1" },
+    architecture: { .arm64 },
+    chip: { "Apple M4 Pro" },
+    physicalMemoryBytes: { 8_589_934_592 },
+    storage: { (107_374_182_400, 60_000_000_000) },
+    uptimeSeconds: { uncollected ? nil : 3_600 },
+    locale: { "en_GB" },
+    timeZone: { "Europe/London" },
+    serialNumber: { uncollected ? nil : vector.hardware.serialNumber },
+    systemIntegrityProtectionEnabled: { true },
+    fileVaultEnabled: { uncollected ? nil : false },
+    gatekeeperEnabled: { true },
+    firewallEnabled: { false },
+    secureBoot: { uncollected ? nil : .full },
+    xprotectVersion: { "5301" },
+    daemonPrivacyGrants: { privacyGrants },
+    configurationProfiles: { uncollected ? nil : profiles }
+  ))
+}
+
+private struct MacOSFactsFixtureSession: DeviceSessionAcquiring {
+  let credential: DeviceSessionCredential
+  func acquireSession() throws -> DeviceSessionCredential { credential }
 }
 
 private struct RefusalFixtureSigningKey: DeviceIdentitySigningKey {
