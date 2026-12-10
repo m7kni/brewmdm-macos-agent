@@ -3,7 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # SwiftLint whole-tree violation ceiling. A regression baseline, not a target:
 # lower it as the backlog is paid down, never raise it. Enforced inline in
 # .github/workflows/ci.yml before this justfile existed.
-swiftlint_baseline := "234"
+swiftlint_baseline := "232"
 
 # show the task surface
 default:
