@@ -1150,7 +1150,10 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         return HomebrewCommandOutput(stdout: stdout)
     }
 
-    func execute(specification: HomebrewProcessSpecification) async throws -> Data {
+    func execute(
+        specification: HomebrewProcessSpecification,
+        expectedBoundary: HomebrewNetworkBoundary? = nil
+    ) async throws -> Data {
         let context = try CurrentMacOSHost.context()
         try MacOSHostSupport.validate(
             effectiveUserID: context.effectiveUserID,
@@ -1170,7 +1173,8 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
             try networkBoundaryEnvironment(
                 serviceHomeDirectory: context.homeDirectory,
                 childEnvironment: environment,
-                protectedNames: Set(protectedEnvironment.keys)
+                protectedNames: Set(protectedEnvironment.keys),
+                expectedBoundary: expectedBoundary
             ).environment
         ) { _, boundary in boundary }
         try executionHome.validateImmediatelyBeforeSpawn()
@@ -1254,12 +1258,16 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         target: HomebrewPackageReferenceV1,
         caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
     ) async throws {
+        let launch = MacOSHomebrewProcessRunner.LaunchTarget(operation: operation, target: target)
+        // This path has no remote admission. The launch must not inherit a
+        // mirror selected after local or scheduled authorization.
         _ = try await runner.execute(
             specification: HomebrewProcessSpecification(
                 operation: operation,
                 target: target,
                 caskUpgradePolicy: caskUpgradePolicy
-            )
+            ),
+            expectedBoundary: launch.requiresFormulaAdmission ? .publicDefault : nil
         )
     }
 
@@ -1477,6 +1485,10 @@ extension MacOSHomebrewProcessRunner {
   fileprivate struct LaunchTarget {
     let operation: HomebrewPolicyOperationV1
     let target: HomebrewPackageReferenceV1
+
+    var requiresFormulaAdmission: Bool {
+      target.kind == .formula && (operation == .install || operation == .upgrade)
+    }
   }
 
   /// The boundary overlay for a launch. The admitted assignment must still
@@ -1492,7 +1504,7 @@ extension MacOSHomebrewProcessRunner {
     let expectedBoundary: HomebrewNetworkBoundary?
     if let admittedMirror = secretContext.admittedMirror {
       expectedBoundary = .mirror(admittedMirror)
-    } else if launchTarget.target.kind == .formula, operation == .install || operation == .upgrade {
+    } else if launchTarget.requiresFormulaAdmission {
       // A formula without mirror admission can launch only on the public path.
       expectedBoundary = .publicDefault
     } else {
