@@ -1,27 +1,31 @@
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 
 /// Bounded aggregate telemetry for commands executed by BrewMDM. It never
 /// retains command arguments or package names: only protocol vocabulary keys.
-public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
-  private struct State: Codable {
+public final class BrewCommandTelemetryRecorder: Sendable {
+  private struct Window: Codable, Sendable {
     var windowStartedAt: Date
     var truncated: Bool
     var counters: [String: Counter]
   }
-  private struct Counter: Codable {
+  private struct Counter: Codable, Sendable {
     var subcommand: BrewMDMBrewSubcommand
     var argumentShape: BrewMDMBrewArgumentShape
     var invocationCount: UInt64
     var lastRunAt: Date
   }
 
+  private struct State: Sendable {
+    var window: Window
+    var mutationVersion: UInt64 = 0
+    var lastTruncationVersion: UInt64?
+  }
+
   private let url: URL
-  private let lock = NSLock()
   private let now: @Sendable () -> Date
-  private var state: State
-  private var mutationVersion: UInt64 = 0
-  private var lastTruncationVersion: UInt64?
+  private let state: Mutex<State>
 
   fileprivate struct ReportSnapshot: Sendable {
     fileprivate let telemetry: BrewCommandTelemetryV1
@@ -30,10 +34,12 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
   }
 
   public init(directory: URL, filename: String = "brew-command-telemetry.v1.json", now: @escaping @Sendable () -> Date = Date.init) {
-    self.url = directory.appendingPathComponent(filename)
+    let url = directory.appendingPathComponent(filename)
+    self.url = url
     self.now = now
     let current = now()
-    self.state = Self.load(from: url) ?? State(windowStartedAt: current, truncated: false, counters: [:])
+    let window = Self.load(from: url) ?? Window(windowStartedAt: current, truncated: false, counters: [:])
+    state = Mutex(State(window: window))
   }
 
   /// User-origin state is intentionally physically distinct from commands the
@@ -53,23 +59,24 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
   /// Records a command best-effort. A local telemetry write failure is dropped
   /// telemetry and cannot affect the caller's command execution.
   public func record(command: String, arguments: [String]) {
-    lock.lock(); defer { lock.unlock() }
-    mutationVersion &+= 1
-    let subcommand = BrewMDMBrewSubcommand(rawValue: command) ?? .other
-    let shape = Self.argumentShape(arguments)
-    let key = "\(subcommand.rawValue)|\(shape.rawValue)"
-    let current = now()
-    if var counter = state.counters[key] {
-      counter.invocationCount &+= 1
-      counter.lastRunAt = current
-      state.counters[key] = counter
-    } else if state.counters.count < Int(BrewCommandTelemetryLimitsV1.maximumCounterRecords) {
-      state.counters[key] = Counter(subcommand: subcommand, argumentShape: shape, invocationCount: 1, lastRunAt: current)
-    } else {
-      state.truncated = true
-      lastTruncationVersion = mutationVersion
+    state.withLock { state in
+      state.mutationVersion &+= 1
+      let subcommand = BrewMDMBrewSubcommand(rawValue: command) ?? .other
+      let shape = Self.argumentShape(arguments)
+      let key = "\(subcommand.rawValue)|\(shape.rawValue)"
+      let current = now()
+      if var counter = state.window.counters[key] {
+        counter.invocationCount &+= 1
+        counter.lastRunAt = current
+        state.window.counters[key] = counter
+      } else if state.window.counters.count < Int(BrewCommandTelemetryLimitsV1.maximumCounterRecords) {
+        state.window.counters[key] = Counter(subcommand: subcommand, argumentShape: shape, invocationCount: 1, lastRunAt: current)
+      } else {
+        state.window.truncated = true
+        state.lastTruncationVersion = state.mutationVersion
+      }
+      try? persist(state.window)
     }
-    try? persist()
   }
 
   /// Records the fixed containment CLI shape only when execution reached the
@@ -93,26 +100,26 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
   }
 
   public func snapshot() -> BrewCommandTelemetryV1 {
-    lock.lock(); defer { lock.unlock() }
-    return snapshot(endedAt: now())
+    state.withLock { Self.snapshot(window: $0.window, endedAt: now()) }
   }
 
   fileprivate func reportSnapshot() -> ReportSnapshot {
-    lock.lock(); defer { lock.unlock() }
-    let endedAt = now()
-    return ReportSnapshot(
-      telemetry: snapshot(endedAt: endedAt),
-      version: mutationVersion,
-      endedAt: endedAt
-    )
+    state.withLock { state in
+      let endedAt = now()
+      return ReportSnapshot(
+        telemetry: Self.snapshot(window: state.window, endedAt: endedAt),
+        version: state.mutationVersion,
+        endedAt: endedAt
+      )
+    }
   }
 
-  private func snapshot(endedAt: Date) -> BrewCommandTelemetryV1 {
-    return BrewCommandTelemetryV1(
-      windowStartedAt: Self.timestamp(state.windowStartedAt),
+  private static func snapshot(window: Window, endedAt: Date) -> BrewCommandTelemetryV1 {
+    BrewCommandTelemetryV1(
+      windowStartedAt: Self.timestamp(window.windowStartedAt),
       windowEndedAt: Self.timestamp(endedAt),
-      truncated: state.truncated,
-      counters: state.counters.values.map {
+      truncated: window.truncated,
+      counters: window.counters.values.map {
         BrewCommandCounterV1(subcommand: $0.subcommand, argumentShape: $0.argumentShape, invocationCount: $0.invocationCount, lastRunAt: Self.timestamp($0.lastRunAt))
       }.sorted { ($0.subcommand.rawValue, $0.argumentShape.rawValue) < ($1.subcommand.rawValue, $1.argumentShape.rawValue) }
     )
@@ -126,41 +133,34 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
   /// Callers which use this for an Owner disable must keep the receiver closed
   /// until this succeeds.
   public func purge() throws {
-    lock.lock(); defer { lock.unlock() }
-    let previous = state
-    state = State(windowStartedAt: now(), truncated: false, counters: [:])
-    do {
-      try persist()
-      mutationVersion &+= 1
-      lastTruncationVersion = nil
-    } catch {
-      state = previous
-      throw error
+    try state.withLock { state in
+      let empty = Window(windowStartedAt: now(), truncated: false, counters: [:])
+      try persist(empty)
+      state.window = empty
+      state.mutationVersion &+= 1
+      state.lastTruncationVersion = nil
     }
   }
 
   /// Removes only counters represented by the acknowledged snapshot. Records
   /// appended while the request was in flight remain in the active window.
   fileprivate func acknowledge(_ report: ReportSnapshot) throws {
-    lock.lock(); defer { lock.unlock() }
-    let previous = state
-    for acknowledged in report.telemetry.counters {
-      let key = "\(acknowledged.subcommand.rawValue)|\(acknowledged.argumentShape.rawValue)"
-      guard var current = state.counters[key] else { continue }
-      if current.invocationCount <= acknowledged.invocationCount {
-        state.counters.removeValue(forKey: key)
-      } else {
-        current.invocationCount -= acknowledged.invocationCount
-        state.counters[key] = current
+    try state.withLock { state in
+      var window = state.window
+      for acknowledged in report.telemetry.counters {
+        let key = "\(acknowledged.subcommand.rawValue)|\(acknowledged.argumentShape.rawValue)"
+        guard var current = window.counters[key] else { continue }
+        if current.invocationCount <= acknowledged.invocationCount {
+          window.counters.removeValue(forKey: key)
+        } else {
+          current.invocationCount -= acknowledged.invocationCount
+          window.counters[key] = current
+        }
       }
-    }
-    state.truncated = lastTruncationVersion.map { $0 > report.version } ?? false
-    state.windowStartedAt = state.counters.isEmpty && !state.truncated ? now() : report.endedAt
-    do {
-      try persist()
-    } catch {
-      state = previous
-      throw error
+      window.truncated = state.lastTruncationVersion.map { $0 > report.version } ?? false
+      window.windowStartedAt = window.counters.isEmpty && !window.truncated ? now() : report.endedAt
+      try persist(window)
+      state.window = window
     }
   }
 
@@ -186,14 +186,17 @@ public final class BrewCommandTelemetryRecorder: @unchecked Sendable {
     }
   }
 
-  private static func load(from url: URL) -> State? {
-    guard let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(State.self, from: data), decoded.counters.count <= Int(BrewCommandTelemetryLimitsV1.maximumCounterRecords) else { return nil }
-    return decoded
+  private static func load(from url: URL) -> Window? {
+    guard let data = try? Data(contentsOf: url),
+      let window = try? JSONDecoder().decode(Window.self, from: data),
+      window.counters.count <= Int(BrewCommandTelemetryLimitsV1.maximumCounterRecords)
+    else { return nil }
+    return window
   }
 
-  private func persist() throws {
+  private func persist(_ window: Window) throws {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let data = try JSONEncoder().encode(state)
+    let data = try JSONEncoder().encode(window)
     try data.write(to: url, options: .atomic)
   }
 
