@@ -565,6 +565,51 @@ struct BrewMDMRootHelperDeviceIdentityTests {
         }
     }
 
+    @Test("prepare release refusal reports the binding error class without releasing custody",
+          arguments: [false, true])
+    func prepareReleaseRefusalRecordsBoundedDiagnostic(blockedLock: Bool) async throws {
+        let fixture = try PrepareBindingDirectoryFixture()
+        let sentinel = Data("synthetic unreleased binding".utf8)
+        try sentinel.write(to: fixture.binding)
+        // With no terminal record the store must refuse release. A directory at
+        // the lock path instead makes the store fail before it checks the record.
+        if blockedLock {
+            let lock = fixture.directory.appending(path: BrewMDMPreauthorisedCustodyLayout.prepareLockName)
+            try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        }
+        let trustFixture = try EnrollmentResponseTrustDirectoryFixture()
+        let custody = DeviceIdentityUnavailableCustody()
+        let logger = EndpointLogRecorder()
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: DeviceIdentityAuthorizerFixture(result: true),
+                custody: custody,
+                prepareVerifier: BrewMDMPreauthorisedResponseVerifier(
+                    trust: trustFixture.store(roots: []),
+                    bindingStore: fixture.store()
+                ),
+                logger: logger
+            ),
+            peer: fixturePeer
+        )
+        let identifier = UUID()
+        let request = BrewMDMRootHelperDeviceIdentityXPCRequest(
+            releasePrepareBindingAfterTerminal: identifier
+        )
+        let reply: BrewMDMRootHelperDeviceIdentityXPCReply = await withCheckedContinuation { continuation in
+            service.releasePrepareBindingAfterTerminal(request) { continuation.resume(returning: $0) }
+        }
+
+        #expect(throws: BrewMDMRootHelperDeviceIdentityClientError.custodyUnavailable) {
+            try BrewMDMRootHelperDeviceIdentityReplyValidator.validatePrepareRelease(reply, for: identifier)
+        }
+        #expect(custody.callCount == 0)
+        #expect(try Data(contentsOf: fixture.binding) == sentinel)
+        let errorClass = blockedLock ? "prepare-binding-persistence" : "prepare-binding-conflict"
+        let refusal = "event=root-helper-request-refused stage=prepare-release cause=custody-unavailable"
+        #expect(logger.records.map(\.message) == ["\(refusal) error-type=\(errorClass)"])
+    }
+
     @Test("denied, invalid, custody, and signing outcomes record only closed causes")
     func refusedRequestsRecordOnlyClosedCauses() async {
         let logger = EndpointLogRecorder()
