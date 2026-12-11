@@ -36,13 +36,29 @@ public_key=$(
         | /usr/bin/tr -d '='
 )
 roots="$temporary_directory/roots.json"
-/bin/cp "$roots_source" "$roots"
-/bin/chmod 0600 "$roots"
-# `active` is a list carrying one root per eligibility. Assert which slot the
-# test-only lineage occupies rather than assuming, so a reordered file fails
-# loudly here instead of quietly signing under the production root.
-test "$(/usr/bin/plutil -extract official.projectRelease.active.0.eligibility raw -o - "$roots")" = test-only
-/usr/bin/plutil -replace official.projectRelease.active.0.publicKey -string "$public_key" "$roots"
+# Put production first to catch positional selection of the project-release root.
+# Substitute only the test project-release public key; production stays intact.
+expected_test_root_id=$(python3 -I - "$roots_source" "$roots" "$public_key" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    artifact = json.load(source)
+for role in ("projectRelease", "rollback"):
+    active = artifact["official"][role]["active"]
+    if sum(root["eligibility"] == "production" for root in active) != 1:
+        sys.exit(f"expected one active production {role} root in the fixture")
+    active.sort(key=lambda root: root["eligibility"] != "production")
+project_active = artifact["official"]["projectRelease"]["active"]
+test_roots = [root for root in project_active if root["eligibility"] == "test-only"]
+if len(test_roots) != 1:
+    sys.exit("expected one active test-only projectRelease root in the fixture")
+test_roots[0]["publicKey"] = sys.argv[3]
+with open(sys.argv[2], "w") as fixture:
+    json.dump(artifact, fixture)
+print(test_roots[0]["id"])
+PY
+)
 
 run_signer() {
     BREWMDM_RELEASE_PACKAGE="$package" \
@@ -83,7 +99,7 @@ done
 unset test_rollout_ring
 BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY=1 run_signer
 test "$(/usr/bin/plutil -extract projectTrustRootId raw -o - "$temporary_directory/manifest.json")" = \
-    "$(/usr/bin/plutil -extract official.projectRelease.active.0.id raw -o - "$roots")"
+    "$expected_test_root_id"
 test "$(/usr/bin/plutil -extract packageIdentifier raw -o - "$temporary_directory/manifest.json")" = \
     uk.brewmdm.agent.test
 test "$(/usr/bin/plutil -extract releaseVersion raw -o - "$temporary_directory/manifest.json")" = \
