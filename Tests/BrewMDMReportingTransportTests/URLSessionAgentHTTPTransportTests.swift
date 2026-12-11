@@ -644,6 +644,46 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.body.isEmpty)
   }
 
+  @Test("only the existing empty non-cacheable mirror reply admits the submitted offer")
+  func mirrorAdmissionResponseEnvelope() async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://control.example.invalid")),
+      protocolClasses: [AgentHTTPStubURLProtocol.self]
+    )
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    let offerRequest = try HomebrewMirrorArtefactAdmissionProtocolV1.encode(HomebrewMirrorArtefactOfferRequestV1(
+      schemaId: HomebrewMirrorArtefactAdmissionV1Schema.offerRequestID,
+      protocolVersion: 1,
+      operationId: "10000000-0000-4000-8000-000000000001",
+      deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+      offerDigest: Self.digest,
+      bottleTag: "arm64_tahoe"
+    ))
+    let offer = try mirrorOfferResponseBytes()
+    let noStore = ["Cache-Control": "no-store"]
+    AgentHTTPStubURLProtocol.reset(plansByRequestBody: [
+      offerRequest: .http(statusCode: 200, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"], bodyChunks: [offer]),
+      offer: .http(statusCode: 204, headers: noStore, bodyChunks: []),
+    ])
+
+    let offeredBytes = try #require(try await transport.mirrorArtefactOffer(offerRequest, credential: credential))
+    #expect(try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential))
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.path) == ["/agent/v1/homebrew-mirror-artefact-offers", "/agent/v1/homebrew-mirror-artefact-admissions"])
+    #expect(requests.map(\.body) == [offerRequest, offer])
+
+    for headers in [[:], ["Cache-Control": "public, max-age=60"], ["Cache-Control": "no-store", "Content-Encoding": "identity"]] {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, headers: headers, bodyChunks: []))
+      await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+        _ = try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential)
+      }
+    }
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 409, headers: noStore, bodyChunks: []))
+    #expect(try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential) == false)
+  }
+
   @Test("remote operation poll cancellation invalidates the URLSession with a fixed error")
   func remoteOperationPollCancellation() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
@@ -1490,6 +1530,28 @@ struct URLSessionAgentHTTPTransportTests {
       protocolClasses: [AgentHTTPStubURLProtocol.self],
       webSocketConnectionFactory: factory.makeConnection
     )
+  }
+
+  private func mirrorOfferResponseBytes() throws -> Data {
+    // Independent JSON fixture; the client must POST these bytes unchanged, not re-encode them.
+    try JSONSerialization.data(withJSONObject: [
+      "schemaId": "urn:brewmdm:protocol:homebrew-mirror-artefact-admission:v1",
+      "protocolVersion": 1,
+      "operationId": "10000000-0000-4000-8000-000000000001",
+      "deliveryAttemptId": "20000000-0000-4000-8000-000000000001",
+      "offerDigest": Self.digest,
+      "materialisationJobId": "30000000-0000-4000-8000-000000000001",
+      "materialisationJobDigest": Self.digest,
+      "assignmentId": "40000000-0000-4000-8000-000000000001",
+      "assignmentRevision": 1,
+      "assignmentDigest": Self.digest,
+      "materialisationPlanId": "50000000-0000-4000-8000-000000000001",
+      "materialisationPlanDigest": Self.digest,
+      "formulaName": "homebrew/core/example",
+      "bottleTag": "arm64_tahoe",
+      "artefactSha256": String(repeating: "a", count: 64),
+      "mirrorUrl": "https://mirror.example.invalid/bottles/example",
+    ], options: [.prettyPrinted, .sortedKeys])
   }
 
   private func acknowledgementBytes() throws -> Data {
