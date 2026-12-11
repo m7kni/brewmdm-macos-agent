@@ -72,6 +72,12 @@ struct BrewMDMInstallLifecycleMain {
                     stages.record(.preauthorisationCustody)
                     try DarwinBrewMDMPreauthorisationHandoff().uninstall()
                 }
+            case .prepareHomebrew:
+                stages.record(.homebrewPreparation)
+                try BrewMDMHomebrewPreparation(
+                    serviceSystem: serviceAccounts,
+                    stateStore: DarwinBrewMDMInstallStateStore()
+                ).prepare()
             }
             let message = BrewMDMInstallLifecycleConsoleMessage.success(command: command)
             FileHandle.standardOutput.write(Data((message + "\n").utf8))

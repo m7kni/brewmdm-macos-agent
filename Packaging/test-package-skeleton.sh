@@ -19,6 +19,35 @@ trap 'status=$?; rm -rf -- "$temporary_root"; exit "$status"' EXIT HUP INT TERM
 
 production_gap_status=0
 
+# Exercise the very same payload-free assembly used by protected releases.
+# The extracted script only ever executes the synthetic lifecycle below.
+preparation_builder="$repo_root/Packaging/homebrew-preparation-package.sh"
+if [ ! -f "$preparation_builder" ]; then
+    echo 'missing opt-in Homebrew preparation package assembly' >&2
+    exit 1
+fi
+. "$preparation_builder"
+preparation_lifecycle="$temporary_root/synthetic-lifecycle"
+/usr/bin/printf '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = prepare-homebrew ] || exit 64\nexit 42\n' > "$preparation_lifecycle"
+preparation_package="$temporary_root/preparation.pkg"
+build_homebrew_preparation_package "$temporary_root/preparation-scripts" \
+    "$preparation_lifecycle" app.brewmdm.agent.production 1.2.3 "$preparation_package"
+/usr/sbin/pkgutil --expand-full "$preparation_package" "$temporary_root/preparation-expanded"
+preparation_expanded="$temporary_root/preparation-expanded"
+test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/@identifier)' "$preparation_expanded/PackageInfo")" = \
+    app.brewmdm.agent.production.homebrew-preparation
+test ! -e "$preparation_expanded/Payload"
+test -f "$preparation_expanded/Scripts/postinstall"
+test -x "$preparation_expanded/Scripts/brewmdm-install-lifecycle"
+/usr/bin/sed 's|/usr/bin/id -u|printf 0|' "$preparation_expanded/Scripts/postinstall" \
+    > "$preparation_expanded/Scripts/test-postinstall"
+preparation_status=0
+/bin/sh "$preparation_expanded/Scripts/test-postinstall" ignored ignored / || preparation_status=$?
+test "$preparation_status" -eq 42
+preparation_status=0
+/bin/sh "$preparation_expanded/Scripts/test-postinstall" ignored ignored /Volumes/synthetic || preparation_status=$?
+test "$preparation_status" -eq 64
+
 assert_no_tree_literal() {
     literal=$1
     shift

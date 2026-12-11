@@ -213,3 +213,18 @@ BREWMDM_SOURCE_REVISION="$BREWMDM_SOURCE_REVISION" \
 BREWMDM_BUILD_TIMESTAMP="$BREWMDM_BUILD_TIMESTAMP" \
 BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \
     "$repo_root/Packaging/generate-release-metadata.sh"
+
+# The distinct preparation receipt is never an endpoint-update target. It
+# carries only PackageKit scripts and the already-signed fixed lifecycle tool.
+. "$repo_root/Packaging/homebrew-preparation-package.sh"
+preparation_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-Homebrew-Preparation-$package_version.pkg"
+build_homebrew_preparation_package \
+    "$compiled_variant_directory/preparation-scripts" \
+    "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" \
+    "$package_identifier" "$package_version" "$preparation_pkg" \
+    $brewmdm_keychain_option --sign "$BREWMDM_SIGNING_IDENTITY"
+notarise_homebrew_preparation_package "$preparation_pkg"
+(
+    cd "$BREWMDM_PACKAGE_OUTPUT"
+    /usr/bin/shasum -a 256 "${preparation_pkg##*/}" > "${preparation_pkg##*/}.sha256"
+)
