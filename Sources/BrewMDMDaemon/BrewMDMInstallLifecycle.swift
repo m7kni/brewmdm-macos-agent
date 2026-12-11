@@ -17,6 +17,7 @@ package enum BrewMDMInstallLifecycleStage: String, Equatable, Sendable {
     case serviceAccountInspection = "service-account-inspection"
     case serviceAccountEnsure = "service-account-ensure"
     case preauthorisationCustody = "pre-authorisation-custody"
+    case homebrewPreparation = "homebrew-preparation"
     case homebrewOwnershipInspection = "homebrew-ownership-inspection"
     case homebrewOwnershipMigration = "homebrew-ownership-migration"
     case homebrewOwnershipRestorationPlanning = "homebrew-ownership-restoration-planning"

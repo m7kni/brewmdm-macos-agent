@@ -1,6 +1,7 @@
 package enum BrewMDMInstallLifecycleCommand: Equatable, Sendable {
     case install
     case uninstall
+    case prepareHomebrew
 
     package static func parse(_ arguments: [String]) -> Self? {
         switch arguments {
@@ -8,6 +9,8 @@ package enum BrewMDMInstallLifecycleCommand: Equatable, Sendable {
             .install
         case ["uninstall"]:
             .uninstall
+        case ["prepare-homebrew"]:
+            .prepareHomebrew
         default:
             nil
         }
@@ -17,6 +20,7 @@ package enum BrewMDMInstallLifecycleCommand: Equatable, Sendable {
         switch self {
         case .install: "install"
         case .uninstall: "uninstall"
+        case .prepareHomebrew: "prepare-homebrew"
         }
     }
 }
@@ -58,6 +62,8 @@ package enum BrewMDMInstallLifecycleConsoleMessage {
             "BrewMDM install completed."
         case .uninstall:
             "BrewMDM uninstall completed; no managed install state remains."
+        case .prepareHomebrew:
+            "BrewMDM Homebrew preparation completed. No agent services or Homebrew were installed."
         }
     }
 }

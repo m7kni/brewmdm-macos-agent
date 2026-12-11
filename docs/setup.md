@@ -8,8 +8,9 @@
   not the Intel `/usr/local` prefix.
 - Install native Homebrew first. The installer checks for a real `/opt/homebrew`
   directory and a regular `brew` file at `/opt/homebrew/bin/brew`, not symbolic
-  links. If Homebrew is absent, [install it first](#install-homebrew-first).
-  The agent package does not bootstrap Homebrew.
+  links. If Homebrew is absent, [install it first](#install-homebrew-first),
+  or use the separate [MDM preparation package](#prepare-a-fresh-mac-through-mdm).
+  The ordinary agent package never installs Homebrew.
 - Use the signed BrewMDM package and enrolment configuration supplied by your
   organisation. The installer refuses to overwrite a different build variant.
   If installation is refused, ask the administrator to check which package
@@ -23,13 +24,11 @@ signature and pinned SHA-256 before installing it separately from BrewMDM. If
 `/opt/homebrew` already exists but is incomplete, linked or managed by another
 system, ask your administrator to review it rather than installing over it.
 
-Homebrew's `HOMEBREW_PKG_USER` preference selects an existing non-root account.
-Do not set it to `brewmdm` on a fresh Mac: the ordinary BrewMDM install creates
-and checks that service account only after the prefix preflight passes. For an
-administrator-led install, use an eligible existing account for Homebrew. The
-ordinary BrewMDM installer then checks the prefix and migrates its ownership to
-`brewmdm` where admitted. Do not create a stand-in account or change prefix
-ownership by hand.
+For an administrator-led install, use an eligible existing account for Homebrew.
+The ordinary BrewMDM installer then checks the prefix and migrates its ownership
+to `brewmdm` where admitted. Do not create a stand-in account or change ownership
+by hand. To start with a `brewmdm`-owned prefix instead, use the MDM preparation
+sequence below.
 
 If the agent package refused because Homebrew was missing, submit it again only
 once Homebrew is usable. The package preflight checks the shape of the prefix
@@ -39,6 +38,43 @@ entry proves neither. BrewMDM does not automatically order or retry agent delive
 after Homebrew. Plan access to the approved package host separately; the agent
 installer does not fetch Homebrew or Command Line Tools. See [Homebrew for Mac Admins](https://docs.brew.sh/Homebrew-for-Mac-Admins)
 for when developer tools are needed for management jobs.
+
+## Prepare a fresh Mac through MDM
+
+This is an opt-in sequence for Apple silicon Macs without Homebrew. Don't assign
+it to Macs with an existing prefix, including a partial installation or link.
+The Owner approves each package and its digest. Do not queue all three packages
+at once: an MDM acknowledgement only tells you the Mac received the command.
+
+1. Deliver the signed `BrewMDM-Homebrew-Preparation-<version>-<variant>.pkg`
+   from the matching agent release. This separate package creates or checks the
+   fixed `brewmdm` service account and writes Homebrew's `HOMEBREW_PKG_USER`
+   preference to `/private/var/tmp/.homebrew_pkg_user.plist`. The preference is
+   root:wheel, mode `0600`, with no ACL. No agent or Homebrew is installed,
+   no enrolment starts and no network request is made by the script. Check
+   the preparation receipt and the local preference before queuing Homebrew;
+   this package has no app for MDM app inventory to verify.
+2. Deliver the unmodified [official signed Homebrew package](https://docs.brew.sh/Installation)
+   through your MDM. Verify its installer signature and pin its SHA-256 in
+   the delivery. The Mac must be able to reach the approved package host.
+   Review the pinned vendor release's own network needs separately; the agent
+   does not fetch the installer, bypass the digest, or install developer tools.
+3. Check that `/opt/homebrew` is a real directory owned by `brewmdm`, that
+   `/opt/homebrew/bin/brew` is a real executable file, and that the account can
+   write the prefix (`sudo -u brewmdm -H /bin/test -w /opt/homebrew`). Verify
+   Homebrew starts as that account before delivering the ordinary agent package.
+   If the agent install was already attempted and refused, submit it again only
+   after those checks pass. BrewMDM does not infer those checks from a receipt,
+   app inventory or an MDM acknowledgement, or automatically order the packages.
+
+If preparation fails, investigate the refusal and retry it while the prefix is
+still absent. It can reuse the exact service account and never replaces a foreign
+preference, touches the prefix or starts Homebrew. If the vendor package leaves a
+partial prefix, stop and review the vendor failure rather than reinstalling over
+it. After successful provisioning or if you cancel the rollout, remove the owner
+preference if it still exists and is the file this package supplied. The
+provisioned account is the Homebrew owner, not owned by the ordinary agent
+receipt; uninstalling the agent does not remove that account.
 
 ## Install, then check enrolment
 

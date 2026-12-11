@@ -545,6 +545,8 @@ jobs:
           done
           cp "$product_package" "$product_package.sha256" "$product_package.provenance.json" \
             "$artifact_output/"
+          preparation_package="$package_output/BrewMDM-Homebrew-Preparation-$BREWMDM_VERSION_INPUT-$BREWMDM_BUILD_VARIANT.pkg"
+          cp "$preparation_package" "$preparation_package.sha256" "$artifact_output/"
 
       - name: Upload protected package artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
