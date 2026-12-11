@@ -105,18 +105,26 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(fileManaged["https_proxy"] == nil)
     }
 
-    @Test("the install child receives static proxy defaults without going on the network")
-    func installChildReceivesStaticProxyEnvironment() async throws {
+    @Test("the install child receives static proxy defaults unless brew.env exports a proxy", arguments: [
+        "", "HTTPS_PROXY=http://ignored.example:3128\n", "https_proxy=http://configured.example:3128\n",
+    ])
+    func installChildReceivesStaticProxyEnvironment(brewEnv: String) async throws {
         let root = try BoundaryRoot()
         defer { root.remove() }
+        if !brewEnv.isEmpty { try root.write(brewEnv, to: root.locations.systemFile) }
+        // Homebrew's file loader exports lower-case proxy names only. The
+        // child should get neither default when Homebrew will load a proxy.
+        let staticDefault = !brewEnv.hasPrefix("https_proxy=")
+        let expectedHTTP = staticDefault ? "http://proxy.example:3128" : "unset"
+        let expectedHTTPS = staticDefault ? "http://[2001:db8::1]:8080" : "unset"
         let brew = root.path + "-brewenv/brew"
         // No downloads, host proxy reads or environment dumps. The fixture
         // exits unsuccessfully if the install process did not get the proxy.
         try root.write("""
             #!/bin/sh
             test "$1" = install &&
-              test "$http_proxy" = 'http://proxy.example:3128' &&
-              test "$https_proxy" = 'http://[2001:db8::1]:8080' &&
+              test "${http_proxy-unset}" = '\(expectedHTTP)' &&
+              test "${https_proxy-unset}" = '\(expectedHTTPS)' &&
               test -z "${all_proxy+x}"
             """ + "\n", to: brew)
         try #require(chmod(brew, 0o700) == 0)

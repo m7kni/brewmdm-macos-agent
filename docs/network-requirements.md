@@ -44,15 +44,20 @@ use their own ephemeral sessions, with the same proxy default. Ephemeral session
 cookie and credential persistence. They do not mean that requests bypass a proxy. A configuration
 fixture can show that a session leaves the proxy unset, but not that a daemon uses a given proxy.
 
-On macOS 27.3, the `launchd` daemon of a wave.7 test agent followed both a fixed system proxy and a
-PAC configuration set with `networksetup`, not with a configuration profile. The daemon did not
-fall back to direct egress in the fixed-proxy test. With PAC, the daemon could use direct egress
-when the proxy refused the connection in that test. These observations are not a guarantee for
-other configurations.
+The wave.7 test agent ran under `launchd` as the non-login service account on macOS 27.3. A
+fixed system proxy and a PAC file were configured separately with `networksetup`, not with a
+configuration profile. What was observed:
 
-To enforce proxy-only access, block direct egress at the network boundary. This test did not
-verify enrolment transport, agent package downloads, Homebrew traffic, profile-delivered proxy
-settings or authenticated proxies.
+| Path | Proxy evidence |
+|---|---|
+| Device session, inventory, device facts, configuration reads and update resolve | Requests succeeded via the fixed proxy and via PAC. When the fixed proxy refused the connection, no agent request reached the origin. When the PAC-selected proxy refused it, requests still reached the origin directly. |
+| Operation WebSocket | A long-lived tunnel matched the duration of the stream with both fixed proxy and PAC. This suggests, but does not independently verify, that the WSS upgrade used that tunnel. |
+| Enrolment and agent package downloads | Use Foundation defaults, but neither an enrolment request nor an actual package transfer was exercised. Resolving an update is not downloading a package. |
+| Homebrew | Uses separate proxy settings, described below. The daemon experiment did not exercise Homebrew downloads. |
+
+The experiment did not cover profile-delivered settings, authenticated proxies or an unreachable
+PAC file. Treat the results as observations, not guarantees. To enforce proxy-only access, block
+direct egress at the network boundary.
 
 To verify a profile-delivered proxy, use a dedicated lab Mac already enrolled against a test
 HTTPS origin. Configure [Apple's Global HTTP Proxy payload](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.proxy.http.global.yaml)
@@ -227,17 +232,18 @@ automatic discovery, SOCKS settings or proxy exceptions, including macOS's setti
 simple hostnames. If any of those are configured, it adds neither default. Managed Homebrew
 settings do not yet accept proxy URLs or PAC settings.
 
-An explicit proxy setting for the child or in any `brew.env` file Homebrew would load suppresses
-both system defaults, not just the one for the matching scheme. For example, adding just `no_proxy`
-to `/etc/homebrew/brew.env` does not add exceptions to the system proxy. It stops the agent from
-passing either default, even if the `no_proxy` value is empty. Set the required proxy variables
-and any exceptions together using the explicit settings below. If the agent cannot check which files
-Homebrew will load or read those files, it also omits both defaults. The public run can still
-start, so enforce proxy-only access at the network boundary.
+An explicit proxy setting for the child or a lower-case proxy assignment in a `brew.env` file
+Homebrew would load suppresses both system defaults, not just the one for the matching scheme.
+For example, setting only `no_proxy` in `/etc/homebrew/brew.env` does not add exceptions to the
+system proxy. It stops the agent from passing either default, even if `no_proxy` is empty. Set
+the required proxy variables and exceptions together. On a PAC-only network, configure a fixed
+forward proxy for Homebrew separately; passing a PAC URL as a proxy variable does not work. If
+the agent cannot identify or read the files Homebrew would load, it also omits both defaults.
+The public run can still start, so enforce proxy-only access at the network boundary.
 
 This is a child environment default, not an egress policy. The launch fixture checks the variables
-received by a child without downloading anything. It does not show that Homebrew, Git or a
-vendor's downloader actually used a proxy. Customer mirror assignments do not get this default.
+received by an install child. It does not show that Homebrew, Git or a vendor's downloader actually
+used a proxy. Customer mirror assignments do not get this default.
 
 For explicit settings used by `curl` or Git, configure Homebrew separately from the agent API.
 [Homebrew 7.0.17's launcher](https://github.com/Homebrew/brew/blob/7.0.17/bin/brew) keeps the names
@@ -250,7 +256,8 @@ below when it filters its environment, but not every download tool uses them.
 | `all_proxy` | Proxy for any scheme without its own variable, usually SOCKS5. |
 | `no_proxy` | Comma-separated hosts and domains reached directly. |
 
-Use the lower-case names: Homebrew drops `HTTP_PROXY` and `NO_PROXY`.
+Use the lower-case names. Homebrew does not load upper-case proxy names from `brew.env`, even
+when it would keep some of those names from the inherited child environment.
 
 **A proxy without a credential:** deploy the lines in `/etc/homebrew/brew.env` with the tool that
 manages files on the Mac. Homebrew reads this file for inventory, metadata, dependency prediction,
@@ -261,9 +268,10 @@ https_proxy=http://proxy.example.com:3128
 no_proxy=localhost,.example.com
 ```
 
-Do not set the same name in the prefix's `brew.env` or in a user file. Homebrew normally loads
-those after the system file. A signed-in user's file does not configure the service, and package
-runs have their own isolated home. Never put credentials in `brew.env`.
+Set each proxy variable in one file only. Homebrew normally loads the prefix and user files after
+the system file, but can reload the system file last when `HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY`
+is set there. A signed-in user's file does not configure the service, and package runs have their
+own isolated home. Never put credentials in `brew.env`.
 
 **A proxy URL that holds a credential:** create an endpoint secret in the control plane with the
 variable name (for example `https_proxy`) and the whole URL as its value. The agent holds it in memory

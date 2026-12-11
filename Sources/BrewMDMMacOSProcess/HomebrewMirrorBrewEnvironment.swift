@@ -380,7 +380,9 @@ package struct HomebrewMirrorBrewEnvironmentCheck: Sendable {
                     let line = rawLine.drop { $0 == 0x20 || $0 == 0x09 }
                     guard let equals = line.firstIndex(of: 0x3D) else { continue }
                     guard let name = String(bytes: line[..<equals], encoding: .utf8) else { continue }
-                    if proxyNames.contains(name.lowercased()) { return .unpermittedLine }
+                    // Unlike the child environment allowlist, bin/brew's file
+                    // loader exports only lower-case proxy names.
+                    if proxyNames.contains(name) { return .unpermittedLine }
                     // bin/brew reads both global files before selecting the
                     // user file. Do not guess where an override will send it.
                     if fallsBackToHomebrewXDG, (file == .system || file == .prefix),
