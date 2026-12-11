@@ -123,11 +123,18 @@ private struct HomebrewPreparationFixture {
     }
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-            .appendingPathComponent("brewmdm-preparation-\(UUID().uuidString)")
+        // Use the same symlink-free scratch parent as the install-state tests.
+        directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-preparation-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
+        // Darwin inherits the parent's group; the state store requires the fixture's effective group.
+        guard chown(directory.path, geteuid(), getegid()) == 0, chmod(directory.path, S_IRWXU) == 0 else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
         state = DarwinBrewMDMInstallStateStore(testDirectory: directory.path)
     }
 
