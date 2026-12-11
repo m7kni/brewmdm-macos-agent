@@ -20,6 +20,10 @@ package enum BrewMDMEndpointLogErrorType: String, Equatable, Sendable {
     case identitySigningFailed = "identity-signing-failed"
     case keychainSigningProbe = "keychain-signing-probe"
     case prepareBinding = "prepare-binding"
+    case prepareBindingConflict = "prepare-binding-conflict"
+    case prepareBindingCorrupt = "prepare-binding-corrupt"
+    case prepareBindingUnsafeRecord = "prepare-binding-unsafe-record"
+    case prepareBindingPersistence = "prepare-binding-persistence"
     case enrollmentResponseTrust = "enrollment-response-trust"
     case unclassified
 

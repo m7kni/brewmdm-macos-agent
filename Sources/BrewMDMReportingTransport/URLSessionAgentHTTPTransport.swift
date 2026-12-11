@@ -583,7 +583,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
   }
 
-  /// True when admitted (204), false when refused (409).
+  /// True for the control plane's empty, non-cacheable admission (204), false for refusal (409).
   package func mirrorArtefactAdmission(
     _ body: Data,
     credential: DeviceSessionCredential
@@ -597,7 +597,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       credential: credential
     )
     switch response.statusCode {
-    case 204:
+    case 204 where response.body.isEmpty && response.contentEncoding == nil && response.cacheControl == "no-store":
       return true
     case 409:
       return false

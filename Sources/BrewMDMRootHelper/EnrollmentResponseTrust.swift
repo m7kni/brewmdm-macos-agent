@@ -558,6 +558,9 @@ package struct BrewMDMPreauthorisedResponseVerifier: Sendable {
         }
         do {
             try bindingStore.releaseAfterVerifiedTerminal()
+        } catch let error as BrewMDMPreauthorisedPrepareBindingError {
+            // Preserve the closed local class for diagnostics. XPC still returns custody-unavailable.
+            throw error
         } catch {
             throw BrewMDMEnrollmentResponseTrustError.persistence
         }

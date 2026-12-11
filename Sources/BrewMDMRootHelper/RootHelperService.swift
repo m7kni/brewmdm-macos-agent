@@ -314,6 +314,7 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         for peer: BrewMDMTrustedPeerIdentity
     ) -> BrewMDMRootHelperDeviceIdentityServiceResult {
         let result: BrewMDMRootHelperDeviceIdentityServiceResult
+        var errorType: BrewMDMEndpointLogErrorType?
         if !authorizer.authorize(peer: peer, operation: .prepareRelease, purpose: nil) {
             result = .failure(.denied)
         } else if let prepareVerifier {
@@ -322,12 +323,23 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
                 result = .releasedPrepareBinding
             } catch {
                 result = .failure(.custodyUnavailable)
+                errorType = Self.releaseRefusalErrorType(error)
             }
         } else {
             result = .failure(.custodyUnavailable)
         }
-        recordDeviceIdentityResult(result, stage: .prepareRelease)
+        recordDeviceIdentityResult(result, stage: .prepareRelease, errorType: errorType)
         return result
+    }
+
+    private static func releaseRefusalErrorType(_ error: any Error) -> BrewMDMEndpointLogErrorType {
+        switch error as? BrewMDMPreauthorisedPrepareBindingError {
+        case .conflict?: return .prepareBindingConflict
+        case .corrupt?: return .prepareBindingCorrupt
+        case .unsafeRecord?: return .prepareBindingUnsafeRecord
+        case .persistence?: return .prepareBindingPersistence
+        default: return refusalErrorType(error)
+        }
     }
 
     private static func refusalErrorType(_ error: any Error) -> BrewMDMEndpointLogErrorType {
