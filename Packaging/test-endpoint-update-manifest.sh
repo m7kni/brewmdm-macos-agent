@@ -36,12 +36,28 @@ public_key=$(
         | /usr/bin/tr -d '='
 )
 roots="$temporary_directory/roots.json"
-/bin/cp "$roots_source" "$roots"
-/bin/chmod 0600 "$roots"
+# Exercise a valid dual-variant artifact with production listed first.
+python3 -I - "$roots_source" "$roots" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    artifact = json.load(source)
+for role in ("projectRelease", "rollback"):
+    active = artifact["official"][role]["active"]
+    if sum(root["eligibility"] == "production" for root in active) != 1:
+        sys.exit(f"expected one active production {role} root in the fixture")
+    active.sort(key=lambda root: root["eligibility"] != "production")
+with open(sys.argv[2], "w") as fixture:
+    json.dump(artifact, fixture)
+PY
 # `active` is a list carrying one root per eligibility. Assert which slot the
 # test-only lineage occupies rather than assuming, so a reordered file fails
 # loudly here instead of quietly signing under the production root.
-test "$(/usr/bin/plutil -extract official.projectRelease.active.0.eligibility raw -o - "$roots")" = test-only
+test "$(/usr/bin/plutil -extract official.projectRelease.active.0.eligibility raw -o - "$roots")" = test-only || {
+    echo 'base fixture requires test-only projectRelease at active index 0' >&2
+    exit 1
+}
 /usr/bin/plutil -replace official.projectRelease.active.0.publicKey -string "$public_key" "$roots"
 
 run_signer() {
