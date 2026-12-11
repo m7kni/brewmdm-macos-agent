@@ -152,8 +152,8 @@ struct BrewMDMHomebrewOwnerPreference {
     private static func hasNoACL(_ file: Int32) -> Bool {
         errno = 0
         guard let acl = acl_get_fd(file) else { return errno == ENOENT }
-        defer { _ = acl_free(acl) }
+        defer { _ = acl_free(UnsafeMutableRawPointer(acl)) }
         var entry: acl_entry_t?
-        return acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == -1 && errno == EINVAL
+        return acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == -1 && errno == EINVAL
     }
 }
