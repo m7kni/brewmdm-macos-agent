@@ -36,6 +36,13 @@ enum BrewMDMCLIExecutable {
                     machServiceName: configuration.machServiceName,
                     daemonIdentity: configuration.daemonIdentity
                 )
+            },
+        localHomebrewClientFactory: @Sendable (BrewMDMCLILaunchConfiguration) ->
+            any BrewMDMDaemonLocalHomebrewRequesting = { configuration in
+                BrewMDMDaemonStatusClient(
+                    machServiceName: configuration.machServiceName,
+                    daemonIdentity: configuration.daemonIdentity
+                )
             }
     ) async -> BrewMDMEnrollmentStatusCLIResult {
         guard let command = try? BrewMDMCLICommand.parse(arguments: arguments) else {
@@ -46,6 +53,11 @@ enum BrewMDMCLIExecutable {
         }
         do {
             let configuration = try BrewMDMCLILaunchConfiguration.make(signingInfo: signingInfo)
+            if case .brew(let brewArguments) = command {
+                return await BrewMDMLocalBrewCLI(
+                    client: localHomebrewClientFactory(configuration)
+                ).run(arguments: brewArguments)
+            }
             let client = clientFactory(configuration)
             switch command {
             case .status:
@@ -56,8 +68,20 @@ enum BrewMDMCLIExecutable {
                 return await BrewMDMDoctorCLI(client: client, json: true).run()
             case .exportDiagnostics:
                 return await BrewMDMDiagnosticsBundleCLI(client: client).run()
+            case .brew:
+                return BrewMDMEnrollmentStatusCLIResult(
+                    standardOutput: "invalid invocation\n",
+                    exitStatus: EXIT_FAILURE
+                )
             }
         } catch {
+            if case .brew = command {
+                return BrewMDMEnrollmentStatusCLIResult(
+                    standardOutput: BrewMDMLocalBrewCommand.managedPrefix
+                        + " The BrewMDM service is not available right now, so nothing was changed.\n",
+                    exitStatus: EXIT_FAILURE
+                )
+            }
             return BrewMDMEnrollmentStatusCLIResult(
                 standardOutput: "unavailable\n",
                 exitStatus: EXIT_FAILURE

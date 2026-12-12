@@ -576,6 +576,11 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     _ request: BrewMDMManagedCatalogueSelectionXPC,
     reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
   )
+
+  func localHomebrew(
+    _ request: BrewMDMDaemonLocalHomebrewXPCRequest,
+    reply: @escaping (BrewMDMDaemonLocalHomebrewXPCReply) -> Void
+  )
 }
 
 public final class BrewMDMDaemonSelfInstallXPCRequest: NSObject, NSSecureCoding {
@@ -1248,6 +1253,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
   private let readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)?
   private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
+  private let localHomebrewRunner: (any BrewMDMDaemonLocalHomebrewRunning)?
+  private let permitsLocalHomebrew: Bool
 
   public init(
     provider: any BrewMDMDaemonStatusProviding,
@@ -1265,6 +1272,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
+    localHomebrewRunner = nil
+    permitsLocalHomebrew = false
   }
 
   public init(
@@ -1284,6 +1293,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     readCommandLineTools = nil
     readSetupProgress = nil
+    localHomebrewRunner = nil
+    permitsLocalHomebrew = false
   }
 
   public init(
@@ -1295,7 +1306,9 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
     readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
-    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
+    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil,
+    localHomebrewRunner: (any BrewMDMDaemonLocalHomebrewRunning)? = nil,
+    permitsLocalHomebrew: Bool = false
   ) {
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
@@ -1306,6 +1319,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
+    self.localHomebrewRunner = localHomebrewRunner
+    self.permitsLocalHomebrew = permitsLocalHomebrew
   }
 
   public func status(
@@ -1476,6 +1491,28 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     Task {
       let result = await operation(submitter, user)
       replySink.send(Self.catalogueReply(identifier, result: result))
+    }
+  }
+
+  /// A signed-in user's mutating `brew` command, forwarded by the signed CLI.
+  /// The listener decides `permitsLocalHomebrew` from the connection's code
+  /// signature and kernel peer credentials; nothing in the request names a
+  /// user, path, environment or argument. The runner executes the one fixed
+  /// containment invocation for the validated request.
+  public func localHomebrew(
+    _ request: BrewMDMDaemonLocalHomebrewXPCRequest,
+    reply: @escaping (BrewMDMDaemonLocalHomebrewXPCReply) -> Void
+  ) {
+    let requestIdentifier = request.requestIdentifier
+    guard permitsLocalHomebrew, let localHomebrewRunner else {
+      reply(BrewMDMDaemonLocalHomebrewXPCReply(requestIdentifier: requestIdentifier, outcome: .notPermitted))
+      return
+    }
+    let localRequest = request.request
+    let replySink = BrewMDMDaemonStatusReplySink(reply)
+    Task {
+      let outcome = await localHomebrewRunner.run(localRequest)
+      replySink.send(BrewMDMDaemonLocalHomebrewXPCReply(requestIdentifier: requestIdentifier, outcome: outcome))
     }
   }
 

@@ -17,6 +17,8 @@ package struct HomebrewContainmentLocalInvocation: Equatable, Sendable {
         switch commandArguments[0] {
         case "install":
             operation = .install
+        case "upgrade":
+            operation = .upgrade
         case "uninstall":
             operation = .uninstall
         default:
@@ -24,6 +26,11 @@ package struct HomebrewContainmentLocalInvocation: Equatable, Sendable {
         }
 
         guard let kind = HomebrewPackageKindV1(rawValue: commandArguments[1]) else {
+            throw HomebrewContainmentLocalInvocationError.invalidInvocation
+        }
+        // A user's forwarded `brew upgrade` (macos-agent #440) names a formula.
+        // Cask upgrade stays a policy-admitted remote operation only.
+        guard !(operation == .upgrade && kind == .cask) else {
             throw HomebrewContainmentLocalInvocationError.invalidInvocation
         }
         let target = HomebrewPackageReferenceV1(
@@ -58,8 +65,13 @@ package struct HomebrewContainmentCommandPresentation: Equatable, Sendable {
         reportDeliveryPending: Bool = false
     ) {
         standardOutput = "\(outcome.rawValue)\n"
-        exitStatus = outcome == .executedContained && !reportDeliveryPending
-            ? EXIT_SUCCESS : EXIT_FAILURE
+        // A pending report means this change, or an earlier one whose outcome
+        // is printed, is not yet recorded; it gets its own status.
+        if reportDeliveryPending {
+            exitStatus = EX_TEMPFAIL
+        } else {
+            exitStatus = outcome == .executedContained ? EXIT_SUCCESS : EXIT_FAILURE
+        }
     }
 }
 

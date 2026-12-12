@@ -51,6 +51,11 @@ struct DaemonLaunchGateTests {
             configuration.mutationClientIdentity.designatedRequirement
                 == "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and identifier \"\(BrewMDMExecutableContract.appBundleIdentifier)\""
         )
+        // Only the signed CLI forwards a local user's brew command (macos-agent #440).
+        #expect(
+            configuration.localHomebrewClientIdentity.designatedRequirement
+                == "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\" and identifier \"\(BrewMDMExecutableContract.cliBundleIdentifier)\""
+        )
         #expect(
             configuration.policyRefreshConfiguration.machServiceName.rawValue
                 == BrewMDMDaemonPolicyRefreshContract.machServiceName

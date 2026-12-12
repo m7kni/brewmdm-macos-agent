@@ -11,6 +11,7 @@ struct HomebrewContainmentLocalInvocationTests {
     @Test(arguments: [
         ("install", "formula", HomebrewContainmentOperation.install, HomebrewPackageKindV1.formula),
         ("install", "cask", HomebrewContainmentOperation.install, HomebrewPackageKindV1.cask),
+        ("upgrade", "formula", HomebrewContainmentOperation.upgrade, HomebrewPackageKindV1.formula),
         ("uninstall", "formula", HomebrewContainmentOperation.uninstall, HomebrewPackageKindV1.formula),
         ("uninstall", "cask", HomebrewContainmentOperation.uninstall, HomebrewPackageKindV1.cask),
     ])
@@ -39,7 +40,8 @@ struct HomebrewContainmentLocalInvocationTests {
         ["install"],
         ["install", "formula"],
         ["/usr/local/bin/brewmdm-containment", "install", "formula", "homebrew/core/git"],
-        ["upgrade", "formula", "homebrew/core/git"],
+        ["upgrade", "cask", "homebrew/cask/firefox"],
+        ["update", "formula", "homebrew/core/git"],
         ["install", "package", "homebrew/core/git"],
         ["install", "formula", "--force"],
         ["install", "formula", "/tmp/local.rb"],
@@ -180,6 +182,9 @@ struct HomebrewContainmentLocalInvocationTests {
 
         #expect(presentation.standardOutput == "executed-contained\n")
         #expect(presentation.exitStatus != EXIT_SUCCESS)
+        // A distinct status, so a caller that reads only the outcome line
+        // cannot mistake an unrecorded or unexecuted change for success.
+        #expect(presentation.exitStatus == EX_TEMPFAIL)
     }
 }
 

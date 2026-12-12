@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import BrewMDMCLI
+@testable import BrewMDMXPC
+
+/// macos-agent #440: the managed `brew` launcher hands mutating subcommands
+/// to the CLI, which forwards a closed request to the daemon and prints the
+/// managed-prefix guidance, never Homebrew's ownership advice.
+@Suite("managed local brew forwarding CLI")
+struct BrewMDMLocalBrewCLITests {
+    @Test("update and upgrade forward closed requests; options and cask changes do not")
+    func planMapsTheSupportedForms() throws {
+        let update = try #require(BrewMDMLocalHomebrewRequest(action: .update))
+        let upgradeAll = try #require(BrewMDMLocalHomebrewRequest(action: .upgradeAll))
+        let upgradeTool = try #require(BrewMDMLocalHomebrewRequest(action: .upgrade, operand: "fixture-tool"))
+        let upgradeLib = try #require(BrewMDMLocalHomebrewRequest(action: .upgrade, operand: "fixture-lib"))
+        let install = try #require(BrewMDMLocalHomebrewRequest(action: .install, operand: "fixture-tool"))
+        let uninstallCask = try #require(
+            BrewMDMLocalHomebrewRequest(action: .uninstall, operand: "fixture-app", cask: true)
+        )
+        #expect(BrewMDMLocalBrewCommand.plan(["update"]) == .forward([update]))
+        #expect(BrewMDMLocalBrewCommand.plan(["upgrade"]) == .forward([upgradeAll]))
+        #expect(
+            BrewMDMLocalBrewCommand.plan(["upgrade", "fixture-tool", "--formula", "fixture-lib"])
+                == .forward([upgradeTool, upgradeLib])
+        )
+        #expect(BrewMDMLocalBrewCommand.plan(["install", "fixture-tool"]) == .forward([install]))
+        #expect(BrewMDMLocalBrewCommand.plan(["rm", "--cask", "fixture-app"]) == .forward([uninstallCask]))
+
+        for arguments in [
+            [], ["update", "--force"], ["upgrade", "--cask"], ["upgrade", "--greedy"], ["install"],
+            ["install", "--cask", "fixture-app"], ["install", "--HEAD", "fixture-tool"],
+            ["install", "Fixture-Tool"], ["uninstall", "--cask", "--formula", "fixture-tool"],
+            ["reinstall", "fixture-tool"], ["tap", "fixture-org/tools"], ["cleanup"], ["pin", "fixture-tool"],
+            ["services", "start", "fixture-tool"],
+        ] {
+            guard case .refuse(let message) = BrewMDMLocalBrewCommand.plan(arguments) else {
+                Issue.record("expected a refusal for \(arguments)")
+                continue
+            }
+            #expect(message.hasPrefix(BrewMDMLocalBrewCommand.managedPrefix))
+            #expect(message.contains("prefix is managed"))
+            #expect(!message.contains("chown"))
+            #expect(!message.contains("sudo"))
+        }
+    }
+
+    @Test("a local user's brew update and brew upgrade succeed through the daemon")
+    func updateAndUpgradeSucceed() async {
+        let client = LocalBrewClientFixture(outcomes: [.succeeded, .succeeded])
+        let cli = BrewMDMLocalBrewCLI(client: client)
+
+        let update = await cli.run(arguments: ["update"])
+        let upgrade = await cli.run(arguments: ["upgrade"])
+
+        #expect(update.exitStatus == EXIT_SUCCESS)
+        #expect(update.standardOutput == "BrewMDM updated Homebrew.\n")
+        #expect(upgrade.exitStatus == EXIT_SUCCESS)
+        #expect(upgrade.standardOutput == "BrewMDM upgraded the outdated formulae your policy allows.\n")
+        #expect(await client.actions() == [.update, .upgradeAll])
+    }
+
+    @Test("a denied formula is refused with the managed-prefix message and stops the command")
+    func deniedFormulaIsRefused() async {
+        let client = LocalBrewClientFixture(outcomes: [.succeeded, .refusedByPolicy, .succeeded])
+        let result = await BrewMDMLocalBrewCLI(client: client).run(
+            arguments: ["upgrade", "fixture-tool", "fixture-denied", "fixture-later"]
+        )
+
+        #expect(result.exitStatus == EXIT_FAILURE)
+        #expect(result.standardOutput == "BrewMDM upgraded fixture-tool.\n"
+            + BrewMDMLocalBrewCommand.managedPrefix
+            + " Your organisation's package policy does not allow this change. Contact your administrator.\n")
+        #expect(!result.standardOutput.contains("chown"))
+        #expect(await client.actions() == [.upgrade, .upgrade])
+    }
+
+    @Test(arguments: [
+        BrewMDMLocalHomebrewOutcome.refusedByPolicy, .policyUnavailable, .notPermitted, .busy, .recordingPending, .failed,
+        .unavailable,
+    ])
+    func everyUnsuccessfulOutcomeIsManagedGuidance(_ outcome: BrewMDMLocalHomebrewOutcome) async {
+        let result = await BrewMDMLocalBrewCLI(client: LocalBrewClientFixture(outcomes: [outcome])).run(
+            arguments: ["install", "fixture-tool"]
+        )
+
+        #expect(result.exitStatus == EXIT_FAILURE)
+        #expect(result.standardOutput.hasPrefix(BrewMDMLocalBrewCommand.managedPrefix))
+        #expect(!result.standardOutput.contains("chown"))
+    }
+
+    @Test("a daemon that cannot be reached is reported, not bypassed")
+    func unreachableDaemonIsUnavailable() async {
+        let result = await BrewMDMLocalBrewCLI(client: LocalBrewClientFixture(outcomes: [])).run(arguments: ["update"])
+
+        #expect(result.exitStatus == EXIT_FAILURE)
+        #expect(result.standardOutput == BrewMDMLocalBrewCommand.managedPrefix
+            + " The BrewMDM service is not available right now, so nothing was changed.\n")
+    }
+
+    @Test("the executable routes brew arguments to the forwarding client")
+    func executableRoutesBrew() async throws {
+        #expect(try BrewMDMCLICommand.parse(arguments: ["brew", "update"]) == .brew(["update"]))
+        let client = LocalBrewClientFixture(outcomes: [.succeeded])
+        let result = await BrewMDMCLIExecutable.run(
+            arguments: ["brew", "update"],
+            signingInfo: LocalBrewSigningInfoFixture(),
+            localHomebrewClientFactory: { _ in client }
+        )
+
+        #expect(result.exitStatus == EXIT_SUCCESS)
+        #expect(result.standardOutput == "BrewMDM updated Homebrew.\n")
+        #expect(await client.actions() == [.update])
+    }
+}
+
+private actor LocalBrewClientFixture: BrewMDMDaemonLocalHomebrewRequesting {
+    private var outcomes: [BrewMDMLocalHomebrewOutcome]
+    private var recorded: [BrewMDMLocalHomebrewAction] = []
+
+    init(outcomes: [BrewMDMLocalHomebrewOutcome]) {
+        self.outcomes = outcomes
+    }
+
+    func localHomebrew(_ request: BrewMDMLocalHomebrewRequest) async throws -> BrewMDMLocalHomebrewOutcome {
+        recorded.append(request.action)
+        guard !outcomes.isEmpty else { throw BrewMDMDaemonStatusClientError.connectionUnavailable }
+        return outcomes.removeFirst()
+    }
+
+    func actions() -> [BrewMDMLocalHomebrewAction] { recorded }
+}
+
+private struct LocalBrewSigningInfoFixture: BrewMDMSelfSigningInfoProviding {
+    func selfSigningInfo() throws -> BrewMDMSelfSigningInfo {
+        .init(teamIdentifier: "ABCDE12345", bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier)
+    }
+}

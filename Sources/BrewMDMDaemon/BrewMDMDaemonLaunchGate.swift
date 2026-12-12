@@ -14,6 +14,9 @@ package struct BrewMDMDaemonStatusLaunchConfiguration: Sendable {
     package let machServiceName: BrewMDMDaemonStatusMachServiceName
     package let clientIdentities: BrewMDMCodeSigningIdentitySet
     package let mutationClientIdentity: BrewMDMCodeSigningIdentity
+    /// The signed CLI, which the managed `brew` launcher runs to forward a
+    /// local user's mutating command (macos-agent #440).
+    package let localHomebrewClientIdentity: BrewMDMCodeSigningIdentity
     package let policyRefreshConfiguration: BrewMDMDaemonPolicyRefreshLaunchConfiguration
 
     package static func make(
@@ -38,6 +41,10 @@ package struct BrewMDMDaemonStatusLaunchConfiguration: Sendable {
             mutationClientIdentity: BrewMDMCodeSigningIdentity(
                 teamIdentifier: selfIdentity.teamIdentifier,
                 bundleIdentifier: BrewMDMExecutableContract.appBundleIdentifier
+            ),
+            localHomebrewClientIdentity: BrewMDMCodeSigningIdentity(
+                teamIdentifier: selfIdentity.teamIdentifier,
+                bundleIdentifier: BrewMDMExecutableContract.cliBundleIdentifier
             ),
             policyRefreshConfiguration: try BrewMDMDaemonPolicyRefreshLaunchConfiguration.make(
                 signingInfo: signingInfo

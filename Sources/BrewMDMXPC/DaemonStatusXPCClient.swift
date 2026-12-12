@@ -7,6 +7,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   BrewMDMDaemonSelfInstallRequesting,
   BrewMDMDaemonCatalogueRequesting,
   BrewMDMSetupProgressRequesting,
+  BrewMDMDaemonLocalHomebrewRequesting,
   Sendable
 {
   private let machServiceName: BrewMDMDaemonStatusMachServiceName
@@ -45,6 +46,32 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
       proxy.commandLineTools(identifier as NSUUID) { reply in
         do {
           resolver.resume(.success(try reply.observation(for: identifier)))
+        } catch let error as BrewMDMDaemonStatusClientError {
+          resolver.resume(.failure(error))
+        } catch {
+          resolver.resume(.failure(.invalidReply))
+        }
+      }
+    }
+  }
+
+  /// Forward one validated local Homebrew request and wait for its closed outcome.
+  /// A managed operation can take minutes; the connection stays open until the
+  /// daemon replies or the connection fails.
+  public func localHomebrew(
+    _ request: BrewMDMLocalHomebrewRequest
+  ) async throws -> BrewMDMLocalHomebrewOutcome {
+    let requestIdentifier = UUID()
+    let encoded = BrewMDMDaemonLocalHomebrewXPCRequest(
+      requestIdentifier: requestIdentifier,
+      request: request
+    )
+    return try await statusRequest { proxy, resolver in
+      proxy.localHomebrew(encoded) { reply in
+        do {
+          resolver.resume(.success(
+            try BrewMDMDaemonLocalHomebrewReplyValidator.outcome(reply, for: requestIdentifier)
+          ))
         } catch let error as BrewMDMDaemonStatusClientError {
           resolver.resume(.failure(error))
         } catch {

@@ -9,6 +9,47 @@ commands. It carries forward the decisions on
 not change the telemetry vocabulary or payload, grant command authority, or
 make command analytics audit evidence.
 
+## Managed prefix and local changes
+
+After migration the `brewmdm` service account owns the Homebrew prefix, so
+every package change is checked against the device's verified package policy
+and recorded ([macOS-agent issue 440](https://github.com/m7kni/brewmdm-macos-agent/issues/440)).
+A signed-in user still runs `brew update`, `brew upgrade`, `brew install` and
+`brew uninstall` as usual. The launcher hands these subcommands to the signed
+CLI, `/usr/local/bin/brewmdm brew`, which forwards one closed request over the
+daemon's existing status XPC service. The daemon accepts it only from the
+signed CLI, run by an ordinary local account (never root or the service
+account), and runs it through the containment executor as the service account:
+
+- `update` runs native `brew update`, including Homebrew's own formula and cask
+  migrations, with the policy's prohibited formulae and casks passed as
+  `HOMEBREW_FORBIDDEN_FORMULAE` and `HOMEBREW_FORBIDDEN_CASKS`. Any package that
+  appears during the update is checked against the policy's package admission
+  afterwards; one the policy does not admit ends the request as a containment
+  breach, which the endpoint log records. The containment report vocabulary has
+  no update operation yet, so an update sends no containment report.
+- `upgrade` with no names upgrades each installed, outdated formula the policy
+  admits, one at a time. `upgrade <formula>`, `install <formula>` and
+  `uninstall [--cask] <name>` each run as one policy-checked containment
+  operation.
+- Cask install stays fail-closed, and cask upgrade stays an operation the
+  administrator sends from the console. Other mutating subcommands (`reinstall`,
+  `tap`, `cleanup`, `link`, `pin` and similar) and options are refused.
+
+A refused or failed request prints one line that starts "This Homebrew prefix
+is managed by BrewMDM." and says what to do next. It never shows native
+Homebrew's output or its advice to change the prefix's ownership. Do not
+change the ownership: that bypasses policy and is not a repair. Read-only
+subcommands such as `list`,
+`info` and `outdated` still go straight to native Homebrew.
+
+In a fresh login shell, `command -v brew` shows whether you reached the
+installed launcher. An absolute path to native Homebrew bypasses it and fails
+on the managed prefix. So does an option written before the subcommand (for
+example `brew --verbose install`), because the launcher only reads the first
+argument. If the launcher is missing, ask your administrator to check the
+signed agent installation.
+
 An already-open macOS Bash 3.2 process can retain the old wrapper path in
 its command cache. Uninstall leaves a forwarding tombstone at that path
 so those invocations can still reach native Homebrew without the observer.
@@ -60,11 +101,14 @@ LaunchAgent, LaunchDaemon, XPC registration, or Mach service.
 ## Invocation and exec mechanics
 
 The PATH launcher is deliberately not the telemetry binary. It is a fixed
-POSIX `sh` program with only two top-level actions:
+POSIX `sh` program with only three top-level actions:
 
 1. start an isolated background pipeline that offers the original argument
    vector to the signed observer on standard input as NUL-delimited fields;
-2. unconditionally execute `exec /opt/homebrew/bin/brew "$@"` as the final
+2. when the first argument is one of the fixed mutating subcommands, execute
+   `exec /usr/local/bin/brewmdm brew "$@"` (see "Managed prefix and local
+   changes");
+3. otherwise execute `exec /opt/homebrew/bin/brew "$@"` as the final
    foreground statement.
 
 The pipeline has fixed executable paths, closes its terminal-facing standard
@@ -308,7 +352,8 @@ Tests must assert both acceptance and refusal paths. Static packaging checks
 must reject set-user-ID/set-group-ID bits, unexpected entitlements, a new Mach
 service, a new LaunchAgent/LaunchDaemon, a new root-helper responsibility,
 shell-profile mutation, a second external-manager detector, or any executable
-authority other than `/opt/homebrew/bin/brew`.
+authority other than `/opt/homebrew/bin/brew` and, for the fixed mutating
+subcommands, the signed CLI at `/usr/local/bin/brewmdm`.
 
 ## Signed-package live proof boundary
 
@@ -337,8 +382,9 @@ install, upgrade or uninstall result is claimed by this design.
   the consumer-owned HTTP route and recorder instance by observation origin is
   application composition, not a schema or generated-binding change.
 - **New Mach service: no.** The handoff is a bounded filesystem Unix datagram
-  socket. No XPC interface, launchd MachServices entry or new service process is
-  introduced.
+  socket. Local change forwarding adds one method to the daemon's existing status
+  XPC service; no launchd MachServices entry or new service process is
+  introduced, and the root helper still only signs.
 
 The shipped uninstall path keeps the inactive forwarding tombstone rather
 than removing the prefix immediately. This describes the packaged lifecycle,
