@@ -388,6 +388,21 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
               offer.materialisationPlanDigest == selected.assignment.materialisationPlanDigest,
               offer.mirrorUrl.hasPrefix(configuration.artifactBaseURL + "/")
         else { return .refused }
+        // The same projection every brew child of the operation runs under.
+        guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }
+        // The offer names one object by digest, but Homebrew pours the bottle
+        // its own metadata selects and verifies against that metadata. Read it
+        // under this exact assignment, from the cache the launch will read, and
+        // admit only when it is the offered object; otherwise the install could
+        // pour a different artefact from the same mirror.
+        do {
+            let metadata = try await formulaMetadata.formulaMetadata(for: request.target, under: boundary)
+            guard try HomebrewMirrorBottleSelection.sha256(
+                metadata: metadata, target: request.target, bottleTag: tag
+            ) == offer.artefactSha256 else { return .refused }
+        } catch {
+            return .unavailable
+        }
         do {
             switch try await transport.requestMirrorArtefactAdmission(offerBytes) {
             case .refused: return .refused
@@ -396,8 +411,6 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         } catch {
             return .unavailable
         }
-        // The same projection every brew child of the operation runs under.
-        guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }
         return .admitted(boundary: boundary)
     }
 

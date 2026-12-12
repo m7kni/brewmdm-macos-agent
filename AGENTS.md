@@ -167,6 +167,12 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
   agent's own value for a setting or baseline name. The prefix is bin/brew's choice, not the agent's: a
   `/usr/local/bin/brew` link into the `/opt/homebrew` repository switches it to `/usr/local`, so that
   refuses too.
+- **Mirror admission binds the offered object to the bottle Homebrew pours.** After the offer checks and
+  before the admission POST, `HomebrewMirrorAdmissionGate` reads `brew info --json=v2 --formula` for the
+  target under the exact selected boundary and admits only when Homebrew's selected bottle (exact tag,
+  else `all`) has the offered `artefactSha256`. The install reads the same assignment-scoped API cache,
+  which Homebrew does not refresh while `HOMEBREW_NO_AUTO_UPDATE` is set (`api.rb` `fetch_api_files!`).
+  Dependency bottles are not admitted one by one (protocol batch 2026-11-29 section 8).
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
 - Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in
