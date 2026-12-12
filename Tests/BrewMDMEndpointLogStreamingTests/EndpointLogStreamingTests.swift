@@ -1172,7 +1172,7 @@ private func jsonDepth(_ value: Any, containerDepth: Int = 0) -> Int {
     return containerDepth
 }
 
-private func gunzip(_ data: Data) throws -> Data {
+func gunzip(_ data: Data) throws -> Data {
     var stream = z_stream()
     guard inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
         throw POSIXError(.EINVAL)
