@@ -37,6 +37,35 @@ struct DarwinPolicyApplicationAcknowledgementJournalTests {
     #expect(try readJournalEntries(directory) == entries)
   }
 
+  @Test("delivery-ID entries past the retention window never fill the payload cap")
+  func deliveryIDEntriesStayWithinPayloadCap() throws {
+    let directory = try makeJournalTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    let cap = Int(PolicyApplicationAcknowledgementLimitsV1.outerIngressBytes) * 4_096
+
+    let pending = acknowledgement(revision: 1_000)
+    #expect(try journal.enqueue(.init(pending)) == .init(pending))
+    for revision in 1...80 {
+      let item = acknowledgement(revision: UInt64(revision))
+      let delivery = try #require(PolicyDeliveryID(
+        wireValue: String(format: "b0000000-0000-4000-8000-%012d", revision)
+      ))
+      let report = PolicyAcknowledgementReport(item, deliveryID: delivery)
+      #expect(try journal.enqueue(report) == report, "enqueue \(revision) must not be refused")
+      try journal.markDelivered(acknowledgementID: item.acknowledgementId)
+    }
+
+    let bytes = try Data(contentsOf: directory.appendingPathComponent(Self.recordName))
+    #expect(bytes.count - 12 - SHA256.Digest.byteCount <= cap)
+    let entries = try readJournalEntries(directory)
+    #expect(entries.filter { !$0.delivered }.map(\.acknowledgement) == [pending])
+    let retained = entries.filter(\.delivered).map(\.acknowledgement.effectiveRevision)
+    #expect(retained.last == 80)
+    #expect(retained == retained.sorted())
+    #expect(try journal.pending() == [.init(pending)])
+  }
+
   @Test("a journal file written before the retention window decodes unchanged")
   func existingJournalFileDecodes() throws {
     let directory = try makeJournalTestDirectory()
