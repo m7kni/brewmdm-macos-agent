@@ -331,7 +331,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
 }
 
 extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
-  package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV1 {
+  package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV2 {
     let identifier = UUID()
     let payload = try await managedCataloguePayload(identifier: identifier) { proxy, reply in
       proxy.managedCatalogue(BrewMDMManagedCatalogueQueryXPC(identifier: identifier, query: query), reply: reply)

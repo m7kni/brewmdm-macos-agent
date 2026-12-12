@@ -3,7 +3,7 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "bc278f90c630028834b00bf731aa9094d94c57a1"
+let protocolRevision = "5925e5bd08d0b8e6e90acc788f568a1e70817c83"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
@@ -56,7 +56,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "v0.1.23"
+            revision: "v0.1.24"
         ),
     ] as [Package.Dependency],
     targets: [

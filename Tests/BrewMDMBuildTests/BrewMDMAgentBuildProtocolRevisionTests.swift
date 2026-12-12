@@ -1,8 +1,8 @@
 import BrewMDMBuild
 import Testing
 
-#if BREWMDM_PROTOCOL_REVISION_bc278f90c630028834b00bf731aa9094d94c57a1
-private let productProtocolRevision = "bc278f90c630028834b00bf731aa9094d94c57a1"
+#if BREWMDM_PROTOCOL_REVISION_5925e5bd08d0b8e6e90acc788f568a1e70817c83
+private let productProtocolRevision = "5925e5bd08d0b8e6e90acc788f568a1e70817c83"
 #else
 #error("A product protocol revision must be selected by Package.swift")
 #endif

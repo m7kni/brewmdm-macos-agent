@@ -3,16 +3,22 @@ import Foundation
 
 package struct BrewMDMManagedCatalogueQuery: Equatable, Sendable {
   package let search: String?
+  /// An exact category filter. Absent browses every category; it is never trimmed,
+  /// because the protocol refuses an empty or untrimmed category instead of browsing.
+  package let category: String?
   package let cursor: String?
 
-  package init(search: String?, cursor: String?) throws {
+  package init(search: String?, category: String? = nil, cursor: String?) throws {
     guard search.map({ $0.utf8.count <= CatalogueLimitsV1.managedSearchUtf8BytesMaximum }) ?? true,
+      category.map(BrewMDMManagedCataloguePayload.validCategory) ?? true,
       cursor.map(BrewMDMManagedCataloguePayload.validCursor) ?? true
     else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
     let trimmed = search?.trimmingCharacters(in: .whitespacesAndNewlines)
     self.search = trimmed?.isEmpty == false ? trimmed : nil
+    self.category = category
     self.cursor = cursor
   }
+
 }
 
 package struct BrewMDMManagedCatalogueSelection: Equatable, Sendable {
@@ -31,7 +37,7 @@ package struct BrewMDMManagedCatalogueSelection: Equatable, Sendable {
     self.targetVersion = targetVersion
   }
 
-  package init(_ item: ManagedCatalogueItemV1) throws {
+  package init(_ item: ManagedCatalogueItemV2) throws {
     try self.init(itemID: item.itemId, offerID: item.offerId, revisionID: item.revisionId, targetVersion: item.targetVersion)
   }
 
@@ -42,24 +48,28 @@ package struct BrewMDMManagedCatalogueSelection: Equatable, Sendable {
 }
 
 package enum BrewMDMManagedCataloguePayload {
-  // Only the page has the 2 MiB frame. A selection result contains one summary;
+  // Only the page has the 4 MiB v2 frame. A selection result contains one summary;
   // 32 KiB fits its maximum 4096-byte reason even escaped six-fold.
-  package static let pageBytes = CatalogueLimitsV1.managedPageResponseBytesMaximum
+  package static let pageBytes = CatalogueLimitsV1.managedPageV2ResponseBytesMaximum
   package static let resultBytes = 32 * 1024
   package static let requestBytes = 2048
   private static let itemKeys: Set<String> = [
     "itemId", "displayName", "offerId", "revisionId", "targetVersion", "approval", "requestAvailable", "request",
   ]
+  // Each presentation member is optional: absent means the administrator set no value.
+  private static let presentationKeys: Set<String> = ["description", "category", "iconPng"]
   private static let summaryKeys: Set<String> = [
     "id", "source", "itemId", "offerId", "revisionId", "targetVersion", "requestedAt", "state", "stateAt", "reason",
   ]
 
-  package static func page(_ data: Data, for query: BrewMDMManagedCatalogueQuery) throws -> ManagedCatalogueQueryResponseV1 {
-    let object = try root(data, keys: ["schemaVersion", "items", "nextCursor"], limit: pageBytes, depth: 4)
+  /// Reads a managed catalogue v2 page. A v1 page is refused: the companion only sends v2 queries.
+  package static func page(_ data: Data, for query: BrewMDMManagedCatalogueQuery) throws -> ManagedCatalogueQueryResponseV2 {
+    let object = try root(data, keys: ["schemaVersion", "items", "nextCursor"], limit: pageBytes, depth: 4, version: 2)
     guard let rows = object["items"] as? [[String: Any]], rows.count <= CatalogueLimitsV1.managedPageSizeMaximum,
-      rows.allSatisfy({ Set($0.keys) == itemKeys && ($0["request"] is NSNull || exactSummary($0["request"])) }),
-      let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV1.self, from: data),
-      page.schemaVersion == 1, page.items.allSatisfy(validItem),
+      rows.allSatisfy(exactItem),
+      let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV2.self, from: data),
+      page.schemaVersion == 2, page.items.allSatisfy(validItem),
+      query.category.map({ category in page.items.allSatisfy { sameCategory($0.category, category) } }) ?? true,
       zip(page.items, page.items.dropFirst()).allSatisfy({ $0.0.itemId < $0.1.itemId }),
       page.nextCursor.map({ validCursor($0) && $0 != query.cursor && !page.items.isEmpty }) ?? true
     else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
@@ -67,7 +77,7 @@ package enum BrewMDMManagedCataloguePayload {
   }
 
   package static func result(_ data: Data, for selection: BrewMDMManagedCatalogueSelection) throws -> ManagedCatalogueRequestSummaryV1 {
-    let object = try root(data, keys: ["schemaVersion", "request"], limit: resultBytes, depth: 2)
+    let object = try root(data, keys: ["schemaVersion", "request"], limit: resultBytes, depth: 2, version: 1)
     guard exactSummary(object["request"]),
       let result = try? JSONDecoder().decode(ManagedCatalogueSelectionResultV1.self, from: data),
       result.schemaVersion == 1, validSummary(result.request), selection.matches(result.request)
@@ -90,9 +100,66 @@ package enum BrewMDMManagedCataloguePayload {
       && cursor.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
   }
 
-  private static func validItem(_ item: ManagedCatalogueItemV1) -> Bool {
+  fileprivate static func validCategory(_ value: String) -> Bool {
+    value.utf8.count <= CatalogueLimitsV1.managedCategoryUtf8BytesMaximum
+      && validPresentationText(value) { !isControl($0) }
+  }
+
+  /// The protocol compares categories by code point, without normalisation; Swift's
+  /// String equality is canonical equivalence, so compare the UTF-8 bytes.
+  fileprivate static func sameCategory(_ lhs: String?, _ rhs: String?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): true
+    case (let lhs?, let rhs?): lhs.utf8.elementsEqual(rhs.utf8)
+    default: false
+    }
+  }
+
+  private static func validItem(_ item: ManagedCatalogueItemV2) -> Bool {
     (try? BrewMDMManagedCatalogueSelection(item)) != nil && validText(item.displayName)
       && (item.request.map { $0.itemId == item.itemId && validSummary($0) } ?? true)
+      && (item.description.map(validDescription) ?? true)
+      && (item.category.map(validCategory) ?? true)
+      && (item.iconPng.map(validIcon) ?? true)
+  }
+
+  private static func exactItem(_ row: [String: Any]) -> Bool {
+    let keys = Set(row.keys)
+    return itemKeys.isSubset(of: keys) && keys.isSubset(of: itemKeys.union(presentationKeys))
+      && (row["request"] is NSNull || exactSummary(row["request"]))
+  }
+
+  private static func validDescription(_ value: String) -> Bool {
+    value.utf8.count <= CatalogueLimitsV1.managedDescriptionUtf8BytesMaximum
+      && validPresentationText(value) { $0 == "\n" || !isControl($0) }
+  }
+
+  /// Present presentation text is never empty and has no leading or trailing Unicode White_Space.
+  private static func validPresentationText(_ value: String, allows: (Unicode.Scalar) -> Bool) -> Bool {
+    guard let first = value.unicodeScalars.first, let last = value.unicodeScalars.last else { return false }
+    return !first.properties.isWhitespace && !last.properties.isWhitespace && value.unicodeScalars.allSatisfy(allows)
+  }
+
+  private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+    scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)
+  }
+
+  /// Canonical padded standard base64 of a PNG whose header sizes are within the limits.
+  /// Re-encoding the decoded bytes refuses line breaks, the URL-safe alphabet, a data: prefix,
+  /// missing padding and non-zero padding bits in one comparison.
+  private static func validIcon(_ value: String) -> Bool {
+    let encodedMaximum = (CatalogueLimitsV1.managedIconPngBytesMaximum + 2) / 3 * 4
+    guard value.utf8.count <= encodedMaximum, let data = Data(base64Encoded: value),
+      data.base64EncodedString() == value, data.count <= CatalogueLimitsV1.managedIconPngBytesMaximum,
+      data.count >= 24
+    else { return false }
+    let bytes = Array(data)
+    let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    guard bytes[0..<8].elementsEqual(signature), bytes[12..<16].elementsEqual(Array("IHDR".utf8)) else { return false }
+    let width = bytes[16..<20].reduce(0) { $0 << 8 | Int($1) }
+    let height = bytes[20..<24].reduce(0) { $0 << 8 | Int($1) }
+    let pixels = 1...CatalogueLimitsV1.managedIconDimensionPixelsMaximum
+    return pixels.contains(width) && pixels.contains(height)
   }
 
   private static func exactSummary(_ value: Any?) -> Bool {
@@ -120,9 +187,9 @@ package enum BrewMDMManagedCataloguePayload {
     return (try? format.parse(value)) != nil
   }
 
-  private static func root(_ data: Data, keys: Set<String>, limit: Int, depth: Int) throws -> [String: Any] {
+  private static func root(_ data: Data, keys: Set<String>, limit: Int, depth: Int, version: UInt8) throws -> [String: Any] {
     guard data.count <= limit, String(data: data, encoding: .utf8) != nil,
-      ManagedCatalogueJSONMembers.valid(data, depth: depth),
+      ManagedCatalogueJSONMembers.valid(data, depth: depth, version: version),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       Set(object.keys) == keys
     else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
@@ -133,7 +200,7 @@ package enum BrewMDMManagedCataloguePayload {
 /// Foundation checks JSON grammar and field types, but both decoders can discard duplicate
 /// keys. Walk the original member names (including escapes) before either decoder sees them.
 private enum ManagedCatalogueJSONMembers {
-  static func valid(_ data: Data, depth: Int) -> Bool {
+  static func valid(_ data: Data, depth: Int, version: UInt8) -> Bool {
     let bytes = Array(data)
     var frames: [Set<String>?] = []
     var arraySeparators = 0
@@ -161,7 +228,7 @@ private enum ManagedCatalogueJSONMembers {
         index = end
         let next = afterWhitespace(bytes, from: end + 1)
         if next < bytes.count, bytes[next] == 58 {
-          guard addMember(bytes, from: start, through: end, colon: next, frames: &frames) else { return false }
+          guard addMember(bytes, name: start...end, colon: next, version: version, frames: &frames) else { return false }
         }
       default:
         break
@@ -172,16 +239,17 @@ private enum ManagedCatalogueJSONMembers {
   }
 
   private static func addMember(
-    _ bytes: [UInt8], from start: Int, through end: Int, colon: Int, frames: inout [Set<String>?]
+    _ bytes: [UInt8], name: ClosedRange<Int>, colon: Int, version: UInt8, frames: inout [Set<String>?]
   ) -> Bool {
-    // The longest member name is shorter than 32 bytes even before JSON escaping.
-    guard end - start <= 192, let frame = frames.indices.last, frames[frame] != nil,
-      let key = try? JSONDecoder().decode(String.self, from: Data(bytes[start...end])),
-      (frames[frame]?.count ?? 0) < 10
+    // The longest member name is shorter than 32 bytes even before JSON escaping,
+    // and a v2 item, with eleven members, is the widest record.
+    guard name.count <= 193, let frame = frames.indices.last, frames[frame] != nil,
+      let key = try? JSONDecoder().decode(String.self, from: Data(bytes[name])),
+      (frames[frame]?.count ?? 0) < 11
     else { return false }
     if key == "schemaVersion" {
       let value = afterWhitespace(bytes, from: colon + 1)
-      guard value + 1 < bytes.count, bytes[value] == 49,
+      guard value + 1 < bytes.count, bytes[value] == 48 + version,
         [9, 10, 13, 32, 44, 125].contains(bytes[value + 1])
       else { return false }
     }

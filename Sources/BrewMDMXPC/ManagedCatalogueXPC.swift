@@ -10,7 +10,7 @@ package protocol BrewMDMManagedCatalogueSubmitting: Sendable {
 }
 
 package protocol BrewMDMManagedCatalogueRequesting: Sendable {
-  func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV1
+  func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV2
   func requestManagedPackage(_ selection: BrewMDMManagedCatalogueSelection, key: UUID) async throws -> ManagedCatalogueRequestSummaryV1
 }
 
@@ -27,8 +27,9 @@ public final class BrewMDMManagedCatalogueQueryXPC: NSObject, NSSecureCoding {
   public required init?(coder: NSCoder) {
     guard let identifier = coder.decodeObject(of: NSUUID.self, forKey: "identifier") as UUID?,
       let search = Self.optionalString(coder, key: "search"),
+      let category = Self.optionalString(coder, key: "category"),
       let cursor = Self.optionalString(coder, key: "cursor"),
-      let query = try? BrewMDMManagedCatalogueQuery(search: search, cursor: cursor)
+      let query = try? BrewMDMManagedCatalogueQuery(search: search, category: category, cursor: cursor)
     else { return nil }
     self.identifier = identifier
     self.query = query
@@ -37,6 +38,7 @@ public final class BrewMDMManagedCatalogueQueryXPC: NSObject, NSSecureCoding {
   public func encode(with coder: NSCoder) {
     coder.encode(identifier as NSUUID, forKey: "identifier")
     if let search = query.search { coder.encode(search as NSString, forKey: "search") }
+    if let category = query.category { coder.encode(category as NSString, forKey: "category") }
     if let cursor = query.cursor { coder.encode(cursor as NSString, forKey: "cursor") }
   }
 
