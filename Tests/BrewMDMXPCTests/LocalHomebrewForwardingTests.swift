@@ -178,6 +178,9 @@ private struct LocalHomebrewReplyValue: Sendable {
     let outcome: BrewMDMLocalHomebrewOutcome
 }
 
+// A stable Objective-C name: an NSCoding class needs one, and the archive
+// maps it to the request class's name anyway.
+@objc(BrewMDMLocalHomebrewForgedRequestFixture)
 private final class ForgedLocalHomebrewRequest: NSObject, NSSecureCoding {
     static let supportsSecureCoding = true
     let action: String
