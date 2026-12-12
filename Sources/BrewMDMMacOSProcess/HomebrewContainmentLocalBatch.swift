@@ -124,17 +124,21 @@ package struct HomebrewLocalUpdatePolicy: Sendable {
 /// package Homebrew installs is allowed, refused up front when the verified
 /// deny lists name it, and checked against the full verified policy afterwards.
 /// A package that appears and is not admitted is a containment breach. The
-/// whole run holds the containment invocation lease.
+/// whole run holds the containment invocation lease, and, as the coordinator
+/// does before any mutation, nothing runs while a containment report still
+/// awaits delivery or recovery: the prefix must not change under it.
 package struct HomebrewContainmentLocalUpdateRunner: Sendable {
     private let policy: @Sendable () async throws -> HomebrewLocalUpdatePolicy
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
     private let updater: any HomebrewLocalUpdateRunning
     private let invocationGate: any HomebrewContainmentInvocationGating
+    private let reportLatch: any HomebrewContainmentReportLatching
 
     package init(
         policyProvider: any HomebrewPolicyEnforcementContextProviding,
         stateCollector: any HomebrewAuthoritativeStateCollecting,
         updater: any HomebrewLocalUpdateRunning,
+        reportLatch: any HomebrewContainmentReportLatching,
         invocationGate: any HomebrewContainmentInvocationGating =
             DarwinHomebrewContainmentInvocationGate()
     ) {
@@ -147,7 +151,8 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
             },
             stateCollector: stateCollector,
             updater: updater,
-            invocationGate: invocationGate
+            invocationGate: invocationGate,
+            reportLatch: reportLatch
         )
     }
 
@@ -155,17 +160,30 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
         policy: @escaping @Sendable () async throws -> HomebrewLocalUpdatePolicy,
         stateCollector: any HomebrewAuthoritativeStateCollecting,
         updater: any HomebrewLocalUpdateRunning,
-        invocationGate: any HomebrewContainmentInvocationGating
+        invocationGate: any HomebrewContainmentInvocationGating,
+        reportLatch: any HomebrewContainmentReportLatching = VolatileHomebrewContainmentReportLatch()
     ) {
         self.policy = policy
         self.stateCollector = stateCollector
         self.updater = updater
         self.invocationGate = invocationGate
+        self.reportLatch = reportLatch
     }
 
-    package func run() async throws -> HomebrewContainmentOutcomeV1 {
+    package func run() async throws -> HomebrewContainmentExecutionResult {
         let lease = try invocationGate.acquire()
         defer { lease.release() }
+        if let pending = try reportLatch.pendingReport() {
+            return HomebrewContainmentExecutionResult(
+                outcome: pending.outcome,
+                report: pending,
+                reportDeliveryPending: true
+            )
+        }
+        return HomebrewContainmentExecutionResult(outcome: try await update(), report: nil)
+    }
+
+    private func update() async throws -> HomebrewContainmentOutcomeV1 {
         let admitted: HomebrewLocalUpdatePolicy
         do {
             admitted = try await policy()

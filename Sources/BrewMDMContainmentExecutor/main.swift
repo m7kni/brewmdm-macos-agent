@@ -179,22 +179,24 @@ enum BrewMDMContainmentExecutorMain {
         stateCollector: HomebrewInventoryAuthoritativeStateCollector,
         processRunner: MacOSHomebrewProcessRunner
     ) async throws -> HomebrewContainmentExecutionResult {
-        let outcome = try await HomebrewContainmentLocalUpdateRunner(
+        let result = try await HomebrewContainmentLocalUpdateRunner(
             policyProvider: HomebrewPolicyEnforcementContextProvider {
                 try await currentPolicyContext(store: policyStore)
             },
             stateCollector: stateCollector,
-            updater: processRunner
+            updater: processRunner,
+            reportLatch: DarwinHomebrewContainmentReportLatch()
         ).run()
         // Best-effort command telemetry, only once native update ran.
-        if [.executedContained, .executionFailedContained, .containmentBreach, .containmentUnknown]
-            .contains(outcome)
+        if !result.reportDeliveryPending,
+           [.executedContained, .executionFailedContained, .containmentBreach, .containmentUnknown]
+            .contains(result.outcome)
         {
             BrewCommandTelemetryRecorder(
                 directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
             ).record(command: "update", arguments: [])
         }
-        return HomebrewContainmentExecutionResult(outcome: outcome, report: nil)
+        return result
     }
 
     /// A forwarded `brew upgrade` with no operand: each outdated formula as

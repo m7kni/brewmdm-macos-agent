@@ -73,14 +73,14 @@ struct HomebrewContainmentLocalBatchTests {
         let updater = RecordingLocalUpdater(succeeds: true)
         let gate = CountingLocalGate()
 
-        let outcome = try await HomebrewContainmentLocalUpdateRunner(
+        let result = try await HomebrewContainmentLocalUpdateRunner(
             policy: { HomebrewLocalUpdatePolicy(deny: deny) { _ in true } },
             stateCollector: FixedLocalStateCollector(states: [state, state]),
             updater: updater,
             invocationGate: gate
         ).run()
 
-        #expect(outcome == .executedContained)
+        #expect(result.outcome == .executedContained)
         #expect(await updater.denies() == [deny])
         #expect(gate.acquisitions() == 1)
         #expect(gate.releases() == 1)
@@ -99,7 +99,7 @@ struct HomebrewContainmentLocalBatchTests {
         let deny = try #require(HomebrewLocalUpdateDenyProjection(prohibitedFormulae: [], prohibitedCasks: []))
         let checked = CheckedReferences()
 
-        let outcome = try await HomebrewContainmentLocalUpdateRunner(
+        let result = try await HomebrewContainmentLocalUpdateRunner(
             policy: {
                 HomebrewLocalUpdatePolicy(deny: deny) { references in
                     checked.record(references)
@@ -111,21 +111,61 @@ struct HomebrewContainmentLocalBatchTests {
             invocationGate: CountingLocalGate()
         ).run()
 
-        #expect(outcome == .containmentBreach)
+        #expect(result.outcome == .containmentBreach)
         #expect(checked.values() == [[replacement]])
+    }
+
+    @Test("brew update waits while a containment report awaits delivery or recovery")
+    func updateWaitsForPendingReport() async throws {
+        let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x41, count: Int(HomebrewContainmentReportV1Limits.digestBytes))
+        )
+        let pending = HomebrewContainmentReportV1(
+            executionId: "20000000-0000-4000-8000-000000000102",
+            operation: .install,
+            target: Self.formula("fixture-tool"),
+            effectiveRevision: 1,
+            authenticatedEnvelopeDigest: digest,
+            planDigest: digest,
+            preStateDigest: digest,
+            postStateDigest: nil,
+            outcome: .containmentUnknown,
+            unexpectedChanges: []
+        )
+        let latch = VolatileHomebrewContainmentReportLatch()
+        try latch.retain(pending, origin: .remote(operationID: nil))
+        let updater = RecordingLocalUpdater(succeeds: true)
+        let deny = try #require(HomebrewLocalUpdateDenyProjection(prohibitedFormulae: [], prohibitedCasks: []))
+        let gate = CountingLocalGate()
+
+        let result = try await HomebrewContainmentLocalUpdateRunner(
+            policy: { HomebrewLocalUpdatePolicy(deny: deny) { _ in true } },
+            stateCollector: FixedLocalStateCollector(states: []),
+            updater: updater,
+            invocationGate: gate,
+            reportLatch: latch
+        ).run()
+
+        #expect(result.outcome == .containmentUnknown)
+        #expect(result.reportDeliveryPending)
+        #expect(result.report == pending)
+        #expect(await updater.denies().isEmpty)
+        #expect(gate.releases() == 1)
+        // The pending report stays for its own delivery or recovery.
+        #expect(latch.pendingReport() == pending)
     }
 
     @Test("brew update without verified policy refuses before running native Homebrew")
     func updateRefusesWithoutPolicy() async throws {
         let updater = RecordingLocalUpdater(succeeds: true)
-        let outcome = try await HomebrewContainmentLocalUpdateRunner(
+        let result = try await HomebrewContainmentLocalUpdateRunner(
             policy: { throw HomebrewContainmentCoordinatorError.invalidState },
             stateCollector: FixedLocalStateCollector(states: []),
             updater: updater,
             invocationGate: CountingLocalGate()
         ).run()
 
-        #expect(outcome == .policyUnavailableOrCorrupt)
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
         #expect(await updater.denies().isEmpty)
     }
 
@@ -133,14 +173,14 @@ struct HomebrewContainmentLocalBatchTests {
     func failedUpdateIsContainedFailure() async throws {
         let state = try HomebrewAuthoritativePackageState(entries: [])
         let deny = try #require(HomebrewLocalUpdateDenyProjection(prohibitedFormulae: [], prohibitedCasks: []))
-        let outcome = try await HomebrewContainmentLocalUpdateRunner(
+        let result = try await HomebrewContainmentLocalUpdateRunner(
             policy: { HomebrewLocalUpdatePolicy(deny: deny) { _ in true } },
             stateCollector: FixedLocalStateCollector(states: [state, state]),
             updater: RecordingLocalUpdater(succeeds: false),
             invocationGate: CountingLocalGate()
         ).run()
 
-        #expect(outcome == .executionFailedContained)
+        #expect(result.outcome == .executionFailedContained)
     }
 
     @Test("every package a brew update brings in must pass the verified policy's package admission")
