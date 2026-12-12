@@ -64,9 +64,11 @@ HTTPS origin. Configure [Apple's Global HTTP Proxy payload](https://github.com/a
 in manual mode as the only source of proxy settings on that Mac. Keep direct access from the Mac
 to the test origin blocked throughout. Use test credentials and do not intercept TLS.
 
-1. Allow the proxy to tunnel `CONNECT` requests only to the test origin. Restart the `launchd`
-   daemon and match the proxy's tunnel record with a fresh successful device session request in
-   the test control plane's log. A tunnel alone does not show that HTTPS succeeded.
+1. Allow the proxy to tunnel `CONNECT` requests only to the test origin. Record the output of
+   `scutil --proxy`, which shows the system proxy settings the agent reads for Homebrew, including
+   any bypass list the profile adds. Restart the `launchd` daemon and match the proxy's tunnel
+   record with a fresh successful device session request in the test control plane's log. A tunnel
+   alone does not show that HTTPS succeeded.
 2. Keep the profile and direct-access block in place. Make the proxy refuse the test origin and
    restart the daemon again so it cannot reuse a tunnel. In the same observation window, check
    that the proxy records refusals and no fresh device session succeeds at the origin.
@@ -227,18 +229,28 @@ a replacement.
 Homebrew does not use the daemon's Foundation sessions or inherit proxy variables from a
 signed-in user's shell. For public Homebrew runs, including inventory, metadata, read-only commands
 and package operations, the agent can pass macOS's static HTTP and HTTPS forward proxies as
-`http_proxy` and `https_proxy`, each for its own destination scheme. It does not translate PAC,
-automatic discovery, SOCKS settings or proxy exceptions, including macOS's setting to exclude
-simple hostnames. If any of those are configured, it adds neither default. Managed Homebrew
-settings do not yet accept proxy URLs or PAC settings.
+`http_proxy` and `https_proxy`, each for its own destination scheme, with the list of hosts and
+domains that bypass the proxy as `no_proxy`. macOS keeps `*.local` and `169.254/16` in that list
+by default, which Homebrew receives as `no_proxy=local,169.254.0.0/16`.
+
+The bypass list is rewritten in the form curl reads. curl matches a listed name and every name
+beneath it, so `*.example.com` and `.example.com` both become `example.com`, which also covers
+`example.com` itself. An IPv4 range in the short form macOS accepts (`10/8`) is written out in full
+(`10.0.0.0/8`), and IPv6 addresses lose their brackets. curl reads address ranges from version 7.86.0;
+an older curl treats one as a host name that never matches and sends that address to the proxy.
+
+The agent does not translate PAC, automatic discovery, SOCKS settings, macOS's setting to exclude
+simple hostnames, or a bypass entry curl cannot express, such as a wildcard inside a name, a port or
+a scoped IPv6 address. If any of those are configured, it adds no proxy default at all. Managed
+Homebrew settings do not yet accept proxy URLs or PAC settings.
 
 An explicit proxy setting for the child or a lower-case proxy assignment in a `brew.env` file
-Homebrew would load suppresses both system defaults, not just the one for the matching scheme.
+Homebrew would load suppresses every system default, not just the one for the matching scheme.
 For example, setting only `no_proxy` in `/etc/homebrew/brew.env` does not add exceptions to the
-system proxy. It stops the agent from passing either default, even if `no_proxy` is empty. Set
+system proxy. It stops the agent from passing any default, even if `no_proxy` is empty. Set
 the required proxy variables and exceptions together. On a PAC-only network, configure a fixed
 forward proxy for Homebrew separately; passing a PAC URL as a proxy variable does not work. If
-the agent cannot identify or read the files Homebrew would load, it also omits both defaults.
+the agent cannot identify or read the files Homebrew would load, it also omits every default.
 The public run can still start, so enforce proxy-only access at the network boundary.
 
 This is a child environment default, not an egress policy. The launch fixture checks the variables
