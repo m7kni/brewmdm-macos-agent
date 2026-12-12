@@ -190,7 +190,7 @@ struct HomebrewMirrorBoundaryRunnerTests {
 
     @Test("unsupported or unsafe system proxy settings are not given to Homebrew", arguments: [
         "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable", "SOCKSEnable", "ExcludeSimpleHostnames",
-        "ExceptionsList", "HTTPProxy", "HTTPPort",
+        "ExceptionsList", "HTTPProxy", "HTTPPort", "HTTPSProxy",
     ])
     func unsupportedSystemProxySettings(_ key: String) async throws {
         let root = try BoundaryRoot()
@@ -199,9 +199,12 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let runner = root.runner(executor: executor, store: MirrorBoundaryMemoryStore(), readSystemProxies: {
             var settings = Self.staticProxySettings()
             switch key {
-            case "ExceptionsList": settings[key] = ["*.example"]
+            // One entry curl cannot express spoils the whole bypass list.
+            case "ExceptionsList": settings[key] = ["*.local", "proxy.example:8080"]
             case "HTTPProxy": settings[key] = "http://synthetic@proxy.example"
             case "HTTPPort": settings[key] = 65_536
+            // A zone suffix would need percent-encoding in the proxy URL.
+            case "HTTPSProxy": settings[key] = "fe80::1%en0"
             default: settings[key] = 1
             }
             return settings
@@ -228,6 +231,57 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(environment["http_proxy"] == (httpEnabled ? "http://proxy.example:3128" : nil))
         #expect(environment["https_proxy"] == (httpEnabled ? nil : "http://[2001:db8::1]:8080"))
         #expect(environment["all_proxy"] == nil)
+    }
+
+    @Test("the stock macOS bypass list reaches public Homebrew as no_proxy beside the static proxies")
+    func stockBypassListBecomesNoProxy() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        // System Settings and networksetup keep these two entries whether or
+        // not a proxy is switched on.
+        let runner = root.runner(executor: executor, store: MirrorBoundaryMemoryStore(), readSystemProxies: {
+            var settings = Self.staticProxySettings()
+            settings["ExceptionsList"] = ["*.local", "169.254/16"]
+            return settings
+        })
+        _ = try await runner.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["http_proxy"] == "http://proxy.example:3128")
+        #expect(environment["https_proxy"] == "http://[2001:db8::1]:8080")
+        #expect(environment["no_proxy"] == "local,169.254.0.0/16")
+        #expect(environment["all_proxy"] == nil)
+    }
+
+    @Test("macOS bypass entries become the curl no_proxy entries that match the same hosts", arguments: [
+        (["*.example.com", ".corp.example", "host.example.", "Host-1.Example"],
+         "example.com,corp.example,host.example,Host-1.Example"),
+        (["10/8", "172.16/12", "192.168.1.0/24", "192.0.2.7", "fd00::/8", "[2001:db8::2]", "2001:db8::3"],
+         "10.0.0.0/8,172.16.0.0/12,192.168.1.0/24,192.0.2.7,fd00::/8,2001:db8::2,2001:db8::3"),
+        (["  *.local ", "", "local", ".local"], "local"),
+    ])
+    func bypassEntriesTranslate(exceptions: [String], noProxy: String) {
+        var settings = Self.staticProxySettings()
+        settings["ExceptionsList"] = exceptions
+        let environment = HomebrewSystemProxy.environment(settings: settings)
+        #expect(environment["https_proxy"] == "http://[2001:db8::1]:8080")
+        #expect(environment["no_proxy"] == noProxy)
+    }
+
+    @Test("a bypass entry curl cannot express keeps both defaults off", arguments: [
+        "*", "*example.com", "example.*", "10.1", "10.0.0.0/33", "300.1/8", "fd00::/129", "10/+8",
+        "fe80::1%en0", "host.example:8080", "<local>", "under_score.example", "1.2.3.4.5",
+    ])
+    func untranslatableBypassEntry(_ entry: String) {
+        var settings = Self.staticProxySettings()
+        settings["ExceptionsList"] = ["*.local", entry]
+        #expect(HomebrewSystemProxy.environment(settings: settings).isEmpty)
+    }
+
+    @Test("a bypass list without an enabled proxy adds nothing")
+    func bypassListAloneAddsNothing() {
+        let settings: [String: Any] = ["HTTPEnable": 0, "HTTPSEnable": 0, "ExceptionsList": ["*.local", "169.254/16"]]
+        #expect(HomebrewSystemProxy.environment(settings: settings).isEmpty)
     }
 
     private static func staticProxySettings() -> [String: Any] {
