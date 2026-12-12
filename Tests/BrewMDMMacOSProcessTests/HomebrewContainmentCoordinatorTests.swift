@@ -2345,7 +2345,9 @@ struct HomebrewContainmentCoordinatorTests {
             executor: executor,
             reportSink: ReportSink(),
             mirrorAdmission: HomebrewMirrorAdmissionGate(
-                transport: transport, store: store, identity: { identity }, bottleTag: { "arm64_golden_gate" },
+                transport: transport, store: store,
+                formulaMetadata: try RecordingFormulaMetadataReader(bottles: ["arm64_golden_gate": String(repeating: "a", count: 64)]),
+                identity: { identity }, bottleTag: { "arm64_golden_gate" },
                 now: { Date(timeIntervalSince1970: 1_800_000_000) }
             ),
             managedConfiguration: NoHomebrewManagedConfiguration(),
@@ -2367,6 +2369,52 @@ struct HomebrewContainmentCoordinatorTests {
             #expect(await committer.startCount == 1)
             #expect(await executor.environments == [MirrorBoundaryFixture.admissionEnvironment])
         }
+    }
+
+    @Test("an admitted offer for an object Homebrew would not pour on this Mac ends the remote install before start")
+    func mirrorOfferMustBeTheBottleHomebrewWouldPour() async throws {
+        let directory = try ContainmentReportLatchDirectoryFixture()
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let operation = remoteOperation(id: "10000000-0000-4000-8000-000000000302", target: target, policy: policy)
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x52)])
+        let raw = try MirrorBoundaryFixture.assignment()
+        let assignment = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(raw)
+        let store = DarwinHomebrewMirrorAssignmentStore(directory: directory.path)
+        // The control plane offers and would admit the object whose SHA-256 is all "a".
+        let transport = MirrorAssignmentChangeTransport(first: raw, selected: raw, formulaName: target.identity)
+        // The mirror's own metadata, which Homebrew installs from, names another bottle.
+        let metadata = try RecordingFormulaMetadataReader(bottles: ["arm64_golden_gate": String(repeating: "b", count: 64)])
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter()
+        let identity = HomebrewMirrorEndpointIdentity(
+            instanceID: assignment.instanceId, deviceID: operation.targetBinding.endpointID
+        )
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: StateCollector(states: [before, before, before, before, after]),
+            executor: executor,
+            reportSink: ReportSink(),
+            mirrorAdmission: HomebrewMirrorAdmissionGate(
+                transport: transport, store: store, formulaMetadata: metadata,
+                identity: { identity }, bottleTag: { "arm64_golden_gate" },
+                now: { Date(timeIntervalSince1970: 1_800_000_000) }
+            ),
+            managedConfiguration: NoHomebrewManagedConfiguration(),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .targetDenied)
+        #expect(await committer.prelaunchFailures == [.mirrorAdmissionRefused])
+        #expect(await committer.startCount == 0)
+        #expect(await executor.environments.isEmpty)
+        #expect(await executor.plainCalls == 0)
+        let selectedBoundary = try MirrorBoundaryFixture.boundary()
+        #expect(await metadata.boundaries == [selectedBoundary])
     }
 
     @Test("a local operation whose mirror boundary cannot be established runs no brew prediction")
@@ -2617,6 +2665,7 @@ struct HomebrewContainmentCoordinatorTests {
                 executor: executor, reportSink: ReportSink(), reportLatch: latch,
                 mirrorAdmission: HomebrewMirrorAdmissionGate(
                     transport: transport, store: DarwinHomebrewMirrorAssignmentStore(directory: directory.path),
+                    formulaMetadata: RecordingFormulaMetadataReader(answer: .failure(RecordingFormulaMetadataReader.Unanswered())),
                     identity: { identity }, now: { Date(timeIntervalSince1970: 1_800_000_000) }
                 ),
                 managedConfiguration: NoHomebrewManagedConfiguration(),

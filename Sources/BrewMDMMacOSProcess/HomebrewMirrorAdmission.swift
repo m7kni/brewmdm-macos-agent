@@ -36,6 +36,61 @@ package protocol HomebrewMirrorAdmissionTransporting: Sendable {
     func requestMirrorArtefactAdmission(_ body: Data) async throws -> HomebrewMirrorAdmissionAnswer
 }
 
+/// Homebrew's own formula metadata, read under one exact mirror boundary.
+package protocol HomebrewMirrorFormulaMetadataReading: Sendable {
+    /// The stdout of `brew info --json=v2 --formula <identity>`, run only
+    /// under `boundary`. Throws when no answer was obtained.
+    func formulaMetadata(
+        for target: HomebrewPackageReferenceV1,
+        under boundary: HomebrewMirrorNetworkBoundary
+    ) async throws -> Data
+}
+
+/// The bottle Homebrew pours for one formula on this Mac, from its own
+/// `brew info --json=v2` metadata.
+///
+/// Homebrew picks the bottle for the Mac's exact tag, else the `all` bottle
+/// (Library/Homebrew/utils/bottles.rb `Collector#find_matching_tag`), and
+/// verifies the downloaded file against that entry's SHA-256. Its macOS-only
+/// fallback to an older release's bottle is not reproduced: the control plane
+/// materialises only the exact tag or `all` for a requested tag, so an offer
+/// can never be admitted for that fallback, and the agent does not guess one.
+package enum HomebrewMirrorBottleSelection {
+    package struct UnreadableMetadata: Error, Equatable {}
+
+    /// The SHA-256 of the bottle Homebrew would pour for `target` with
+    /// `bottleTag`, or nil when it would pour no bottle of that formula. Throws
+    /// when the metadata is not one formula's `brew info --json=v2` output.
+    package static func sha256(
+        metadata: Data,
+        target: HomebrewPackageReferenceV1,
+        bottleTag: String
+    ) throws -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any],
+              let formulae = root["formulae"] as? [Any],
+              let casks = root["casks"] as? [Any], casks.isEmpty,
+              formulae.count == 1,
+              let formula = formulae[0] as? [String: Any],
+              let tap = formula["tap"] as? String,
+              let name = formula["name"] as? String
+        else { throw UnreadableMetadata() }
+        // The identity is the tap and the name: Homebrew reports `full_name`
+        // bare for its own taps. Another formula (a rename or an alias) is not
+        // the offered object.
+        guard tap + "/" + name == target.identity else { return nil }
+        guard let bottle = formula["bottle"] as? [String: Any],
+              let stable = bottle["stable"] as? [String: Any],
+              let files = stable["files"] as? [String: Any],
+              let file = (files[bottleTag] ?? files["all"]) as? [String: Any]
+        else { return nil }
+        guard let sha256 = file["sha256"] as? String,
+              sha256.utf8.count == 64,
+              sha256.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) })
+        else { throw UnreadableMetadata() }
+        return sha256
+    }
+}
+
 /// The instance and device the agent is enrolled as.
 package struct HomebrewMirrorEndpointIdentity: Equatable, Sendable {
     package let instanceID: String
@@ -251,6 +306,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
 
     private let transport: any HomebrewMirrorAdmissionTransporting
     private let store: any HomebrewMirrorAssignmentPersisting
+    private let formulaMetadata: any HomebrewMirrorFormulaMetadataReading
     private let identity: @Sendable () async throws -> HomebrewMirrorEndpointIdentity
     private let bottleTag: @Sendable () -> String?
     private let now: @Sendable () -> Date
@@ -260,6 +316,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     package init(
         transport: any HomebrewMirrorAdmissionTransporting,
         store: any HomebrewMirrorAssignmentPersisting,
+        formulaMetadata: any HomebrewMirrorFormulaMetadataReading,
         identity: @escaping @Sendable () async throws -> HomebrewMirrorEndpointIdentity,
         bottleTag: @escaping @Sendable () -> String? = { HomebrewBottleTag.current() },
         now: @escaping @Sendable () -> Date = { Date() },
@@ -267,6 +324,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     ) {
         self.transport = transport
         self.store = store
+        self.formulaMetadata = formulaMetadata
         self.identity = identity
         self.bottleTag = bottleTag
         self.now = now
@@ -330,6 +388,21 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
               offer.materialisationPlanDigest == selected.assignment.materialisationPlanDigest,
               offer.mirrorUrl.hasPrefix(configuration.artifactBaseURL + "/")
         else { return .refused }
+        // The same projection every brew child of the operation runs under.
+        guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }
+        // The offer names one object by digest, but Homebrew pours the bottle
+        // its own metadata selects and verifies against that metadata. Read it
+        // under this exact assignment, from the cache the launch will read, and
+        // admit only when it is the offered object; otherwise the install could
+        // pour a different artefact from the same mirror.
+        do {
+            let metadata = try await formulaMetadata.formulaMetadata(for: request.target, under: boundary)
+            guard try HomebrewMirrorBottleSelection.sha256(
+                metadata: metadata, target: request.target, bottleTag: tag
+            ) == offer.artefactSha256 else { return .refused }
+        } catch {
+            return .unavailable
+        }
         do {
             switch try await transport.requestMirrorArtefactAdmission(offerBytes) {
             case .refused: return .refused
@@ -338,8 +411,6 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         } catch {
             return .unavailable
         }
-        // The same projection every brew child of the operation runs under.
-        guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }
         return .admitted(boundary: boundary)
     }
 
