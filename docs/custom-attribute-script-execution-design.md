@@ -10,16 +10,26 @@ No script runs today. The agent-side runtime is built but nothing mounts it (see
 "Runtime built so far"). Both features share one runtime, one authority and one
 result model. They differ only in their limits and in where the result goes.
 
-The design needs one protocol cut that adds script fields to the existing
-signed effective-policy document. It adds no new signing purpose. No script
-runs until that cut exists and both consumers pin it. This replaces the
-earlier design, which had a dedicated script-signing authority and structural
-network denial; git history holds it.
+The protocol cut exists: script entries in the signed effective-policy document
+(effective policy v6, managed script entry v2), the result record and the limits
+manifest. It adds no new signing purpose. No script runs until the agent accepts
+that policy version, which needs a repin and reader capability negotiation (see
+"What mounting it needs"). This replaces the earlier design, which had a
+dedicated script-signing authority and structural network denial; git history
+holds it.
 
 ## One non-root runtime
 
 - A script runs through the containment coordinator as the `brewmdm` service
   account. Attribute scripts and admin scripts take the same path.
+- The signed entry names the context. An attribute script names the service
+  account. An administrator script names root through the containment
+  coordinator (the publisher's default) or the signed-in user. The coordinator
+  runs as the service account and has no route to either, so both are refused
+  and reported as `containment-unavailable`. Neither falls back to the service
+  account or another session. A route to root or to the signed-in user is a new
+  privilege path: it waits for the owner's decision in
+  [control-plane#2938](https://github.com/m7kni/brewmdm-control-plane/issues/2938).
 - Nothing runs as root. The root helper signs and does nothing else: it never
   verifies, launches or signs for a script, and execution never calls it.
 - The feature adds no new privilege path and no new Mach service.
@@ -133,8 +143,22 @@ constructs them:
   Scripts must not print one.
 - `HomebrewContainmentCoordinator.executeNextManagedScript` takes the same
   sole-operation gate as a package mutation, reads the verified policy inside it
-  and records the start durably before launch.
+  and records the start durably before launch. It runs only a service-account
+  script; any other signed context is refused without a launch. Each run is
+  bound to the pinned instance and device, the policy revision it started under,
+  its start time and a run identifier.
   `ManagedScriptContainmentAdapter` adds the cross-process lease.
+- `ManagedScriptPolicyEntries` decodes the signed script list strictly. One
+  entry outside the closed schema, the context rules or the limits manifest
+  refuses the whole list. `ManagedScriptManifestLimits` reads every bound from
+  the manifest's bytes and has no defaults.
+- The runner holds each run to the signed timeout, to the millisecond, and to
+  the signed per-stream output bound, never looser than its own limits.
+- `ManagedScriptResultRecordV1` encodes the result record from the masked,
+  capped streams and refuses a record outside the manifest bounds. It omits the
+  attribute member. `ManagedScriptAttributeFeed` hands an attribute run's
+  output to the values reporter only while the policy revision is current and
+  that policy still authorises the same script revision, attribute and type.
 
 A start counts whatever follows it, so a run that was interrupted, refused or
 cancelled after it was recorded is not repeated by itself. A new script revision
@@ -162,38 +186,30 @@ A script runs as the service account, with no isolation from it:
 
 Only an Owner may author a script for that reason.
 
-## What the protocol cut must add
-
-- A list of scripts in the effective-policy payload. Each entry has an identity,
-  a revision, an interpreter from the closed set, a schedule (once, or every so
-  many seconds), a purpose (admin script or attribute, with the definition and
-  result type) and the body. The cut also adds the reader capability that gates
-  it. The canonical payload is bounded at 1 MiB in total today, so the body and
-  count limits must fit inside that with the package rules.
-- A result record: script identity and revision, the policy revision, the
-  outcome (refused with a reason, exit status, signal, timed out, cancelled,
-  output unavailable), both masked streams, a truncation flag for each, the
-  duration, and the start time.
-- A limits manifest with separate values for admin scripts and attribute
-  scripts: scripts per policy, body bytes, output bytes per stream, timeout,
-  shortest interval, and the result's ingress bytes.
-
 ## What mounting it needs
 
-1. Implement `ManagedScriptAuthorityReading` over the verified payload, and
-   build `ManagedScriptLimits` from the generated limits.
-2. Construct the runner, ledger and adapter in the daemon, with the workspace
+1. Repin the protocol to a revision with the managed script contexts. Agent core
+   pins the same protocol package, so it must repin and tag first.
+2. Accept effective policy v6 in the policy trust store, only after the device
+   can advertise `managed-scripts-reader/v2`. The protocol's reader capability
+   encoder accepts no such value yet. Then implement
+   `ManagedScriptAuthorityReading` over the verified v6 payload with
+   `ManagedScriptPolicyEntries`, and ship the limits manifest's bounds to the
+   agent.
+3. Construct the runner, ledger and adapter in the daemon, with the workspace
    and ledger in the service-account home. The ledger's files are already in
    `Installer/uninstall-owned-set.v1.tsv`; add the workspace directory. Allow
    the composition file in `runtimeStaysInTheContainmentLibrary`.
-3. Report each result durably over the authenticated device transport.
-4. Add the control-plane half: an Owner-only authoring page and its audit event,
-   delivery in the signed policy, and the per-device result view.
+4. Keep each result record durably, with its run identifier, and report it over
+   the authenticated device transport once the control plane has a result route.
+5. Add the control-plane half: an Owner-only authoring page and its audit event,
+   delivery in the signed policy, the result route and the per-device result
+   view.
 
 ## Disposition
 
 | Finding | Disposition |
 | --- | --- |
-| New privilege path | No. Scripts run as the non-root service account through the containment coordinator. The root helper stays signing-only. |
+| New privilege path | No. Scripts run as the non-root service account through the containment coordinator. A signed root or signed-in-user context is refused. The root helper stays signing-only. |
 | Protocol change | Yes. Script fields in the signed effective-policy document, and the bounded result the agent reports. No new signing purpose. |
 | New Mach service | No. |

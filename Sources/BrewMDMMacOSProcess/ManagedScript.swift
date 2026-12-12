@@ -1,4 +1,5 @@
 import BrewMDMPolicy
+import BrewMDMProtocol
 import Foundation
 
 /// The closed set of interpreters a policy may name. A policy names one of
@@ -65,26 +66,93 @@ package enum ManagedScriptSchedule: Equatable, Sendable {
     }
 }
 
+/// The account a script runs as, exactly as its signed policy entry names it.
+/// Nothing fills one in when it is missing or changes it after verification.
+package enum ManagedScriptExecutionContext: String, CaseIterable, Sendable {
+    /// Root, allowed only through the existing containment coordinator. The
+    /// publisher's default for an administrator script.
+    case coordinatorRoot = "coordinator-root"
+    /// The current interactive non-root user, when the Owner selects it.
+    case signedInUser = "signed-in-user"
+    /// The agent's non-root service account. Attribute scripts only.
+    case daemonNonRoot = "daemon-non-root"
+
+    /// Administrator scripts run as root or as the signed-in user; attribute
+    /// scripts only as the service account.
+    package func isAllowed(for purpose: ManagedScriptPurpose) -> Bool {
+        switch (self, purpose) {
+        case (.coordinatorRoot, .admin), (.signedInUser, .admin), (.daemonNonRoot, .attribute): true
+        default: false
+        }
+    }
+}
+
+/// The custom attribute an attribute script supplies, and its signed type.
+package struct ManagedScriptAttributeBinding: Equatable, Sendable {
+    package let definitionId: String
+    package let valueType: CustomAttributeValueTypeV1
+
+    package init(definitionId: String, valueType: CustomAttributeValueTypeV1) {
+        self.definitionId = definitionId
+        self.valueType = valueType
+    }
+}
+
+package enum ManagedScriptPurpose: Equatable, Sendable {
+    case admin
+    case attribute(ManagedScriptAttributeBinding)
+
+    /// The protocol's name for the purpose.
+    package var wireValue: String {
+        switch self {
+        case .admin: "admin"
+        case .attribute: "attribute"
+        }
+    }
+}
+
+/// The bounds the signed policy entry sets for each run of one script revision.
+/// The decoder has already held them to the limits manifest.
+package struct ManagedScriptRunLimits: Equatable, Sendable {
+    package let timeoutMilliseconds: UInt64
+    /// Applied to standard output and standard error separately, in UTF-8 bytes.
+    package let outputBytesPerStream: Int
+
+    package init(timeoutMilliseconds: UInt64, outputBytesPerStream: Int) {
+        self.timeoutMilliseconds = timeoutMilliseconds
+        self.outputBytesPerStream = outputBytesPerStream
+    }
+}
+
 package struct ManagedScript: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible,
     CustomReflectable
 {
     package let identity: String
     package let revision: UInt64
+    package let purpose: ManagedScriptPurpose
     package let interpreter: ManagedScriptInterpreter
+    package let executionContext: ManagedScriptExecutionContext
     package let schedule: ManagedScriptSchedule
+    package let runLimits: ManagedScriptRunLimits
     package let body: String
 
     package init(
         identity: String,
         revision: UInt64,
+        purpose: ManagedScriptPurpose,
         interpreter: ManagedScriptInterpreter,
+        executionContext: ManagedScriptExecutionContext,
         schedule: ManagedScriptSchedule,
+        runLimits: ManagedScriptRunLimits,
         body: String
     ) {
         self.identity = identity
         self.revision = revision
+        self.purpose = purpose
         self.interpreter = interpreter
+        self.executionContext = executionContext
         self.schedule = schedule
+        self.runLimits = runLimits
         self.body = body
     }
 
@@ -119,6 +187,9 @@ package enum ManagedScriptRefusal: String, Equatable, Sendable {
     case interpreterUnavailable = "interpreter-unavailable"
     case workspaceUnavailable = "workspace-unavailable"
     case launchFailed = "launch-failed"
+    /// The signed execution context is one this coordinator cannot provide. The
+    /// script is never run in another context instead.
+    case contextUnavailable = "context-unavailable"
 }
 
 package enum ManagedScriptOutcome: Equatable, Sendable {
@@ -146,6 +217,10 @@ package struct ManagedScriptOutput: Equatable, Sendable {
 package struct ManagedScriptResult: Equatable, Sendable {
     package let identity: String
     package let revision: UInt64
+    package let purpose: ManagedScriptPurpose
+    /// The signed per-stream bound of the run, which the result record holds
+    /// each masked stream to.
+    package let outputBytesPerStream: Int
     package let outcome: ManagedScriptOutcome
     package let standardOutput: ManagedScriptOutput
     package let standardError: ManagedScriptOutput
@@ -160,6 +235,8 @@ package struct ManagedScriptResult: Equatable, Sendable {
     ) {
         identity = script.identity
         revision = script.revision
+        purpose = script.purpose
+        outputBytesPerStream = script.runLimits.outputBytesPerStream
         self.outcome = outcome
         self.standardOutput = standardOutput
         self.standardError = standardError
@@ -167,12 +244,45 @@ package struct ManagedScriptResult: Equatable, Sendable {
     }
 }
 
+/// What a run is bound to: the verified enrolment, the exact policy revision it
+/// started under, and the run's own identity, which a resent result keeps.
+package struct ManagedScriptRunBinding: Equatable, Sendable {
+    package let instanceId: String
+    package let deviceId: String
+    package let effectiveRevision: UInt64
+    package let runId: String
+    /// Unix seconds: the start recorded in the ledger before launch.
+    package let startedAt: UInt64
+
+    package init(instanceId: String, deviceId: String, effectiveRevision: UInt64, runId: String, startedAt: UInt64) {
+        self.instanceId = instanceId
+        self.deviceId = deviceId
+        self.effectiveRevision = effectiveRevision
+        self.runId = runId
+        self.startedAt = startedAt
+    }
+}
+
+/// One coordinator step's run of one script, with what it is bound to.
+package struct ManagedScriptRun: Equatable, Sendable {
+    package let binding: ManagedScriptRunBinding
+    package let result: ManagedScriptResult
+
+    package init(binding: ManagedScriptRunBinding, result: ManagedScriptResult) {
+        self.binding = binding
+        self.result = result
+    }
+
+    package var identity: String { result.identity }
+}
+
 package protocol ManagedScriptRunning: Sendable {
     func run(_ script: ManagedScript) async -> ManagedScriptResult
 }
 
-/// Reads the scripts the verified policy carries. The effective policy has no
-/// script field yet, so nothing in production implements this.
+/// Reads the scripts the verified policy carries. `ManagedScriptPolicyEntries`
+/// decodes the signed list; nothing in production implements this until the
+/// agent accepts an effective policy that can carry one.
 package protocol ManagedScriptAuthorityReading: Sendable {
     func scripts(in policy: PolicyEnforcementContext) throws -> [ManagedScript]
 }

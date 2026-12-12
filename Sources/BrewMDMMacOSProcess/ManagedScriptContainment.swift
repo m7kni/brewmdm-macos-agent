@@ -12,6 +12,13 @@ package protocol ManagedScriptRunLedger: Sendable {
     func recordStart(of identity: String, _ record: ManagedScriptRunRecord, current: Set<String>) throws
 }
 
+/// A script whose start is recorded, and the start time recorded for it.
+struct ManagedScriptStart: Sendable {
+    let script: ManagedScript
+    /// Unix seconds.
+    let startedAt: UInt64
+}
+
 /// What one coordinator step needs to pick and run a due script.
 package struct ManagedScriptRunPlan: Sendable {
     let authority: any ManagedScriptAuthorityReading
@@ -32,7 +39,7 @@ package struct ManagedScriptRunPlan: Sendable {
     }
 
     /// The first due script of this policy, with its start already recorded.
-    func startNext(in policy: PolicyEnforcementContext, excluding attempted: Set<String>) throws -> ManagedScript? {
+    func startNext(in policy: PolicyEnforcementContext, excluding attempted: Set<String>) throws -> ManagedScriptStart? {
         let records = try ledger.records()
         let startedAt = now()
         let scripts = try authority.scripts(in: policy)
@@ -47,7 +54,7 @@ package struct ManagedScriptRunPlan: Sendable {
             ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt),
             current: Set(scripts.map(\.identity))
         )
-        return candidate
+        return ManagedScriptStart(script: candidate, startedAt: startedAt)
     }
 }
 
@@ -71,16 +78,16 @@ package struct ManagedScriptContainmentAdapter: Sendable {
 
     /// Runs each due script at most once and hands over each result as it ends,
     /// so a later failure cannot lose an earlier result.
-    package func runDueScripts(report: @Sendable (ManagedScriptResult) async -> Void) async throws {
+    package func runDueScripts(report: @Sendable (ManagedScriptRun) async -> Void) async throws {
         var attempted: Set<String> = []
         while !Task.isCancelled {
-            guard let result = try await runNext(excluding: attempted) else { return }
-            attempted.insert(result.identity)
-            await report(result)
+            guard let run = try await runNext(excluding: attempted) else { return }
+            attempted.insert(run.identity)
+            await report(run)
         }
     }
 
-    private func runNext(excluding attempted: Set<String>) async throws -> ManagedScriptResult? {
+    private func runNext(excluding attempted: Set<String>) async throws -> ManagedScriptRun? {
         let lease = try invocationGate.acquire()
         defer { lease.release() }
         return try await coordinator.executeNextManagedScript(plan, excluding: attempted)

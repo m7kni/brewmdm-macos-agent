@@ -54,6 +54,9 @@ package struct PolicyEnforcementContext: Sendable {
   /// upgrade-safety enforcement. The payload remains authenticated by the
   /// existing last-known-good policy record.
   package let upgradeSafety: EffectivePolicyEnvelopeV2UpgradeSafety?
+  /// The pinned enrolment the policy is bound to, for evidence that must name it.
+  package let instanceId: String
+  package let deviceId: String
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
@@ -268,7 +271,9 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           catalogueFormulaIdentities: Self.catalogueFormulaIdentities(
             lastKnownGood.payload.formulae
           ),
-          upgradeSafety: lastKnownGood.payload.upgradeSafety
+          upgradeSafety: lastKnownGood.payload.upgradeSafety,
+          instanceId: pinned.instanceId,
+          deviceId: pinned.deviceId
         ))
       }
     } catch {

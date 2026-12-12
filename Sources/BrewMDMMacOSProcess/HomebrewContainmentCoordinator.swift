@@ -1647,13 +1647,36 @@ package actor HomebrewContainmentCoordinator:
     // package authority: the plan's runner is a separate, non-root capability.
     package func executeNextManagedScript(
         _ plan: ManagedScriptRunPlan, excluding attempted: Set<String>
-    ) async throws -> ManagedScriptResult? {
+    ) async throws -> ManagedScriptRun? {
         guard !isOperationInProgress else { throw HomebrewContainmentCoordinatorError.operationInProgress }
         isOperationInProgress = true
         defer { isOperationInProgress = false }
         let policy = try await policyProvider.enforcementContext()
-        guard let script = try plan.startNext(in: policy, excluding: attempted) else { return nil }
-        return await plan.runner.run(script)
+        guard let start = try plan.startNext(in: policy, excluding: attempted) else { return nil }
+        let binding = ManagedScriptRunBinding(
+            instanceId: policy.instanceId,
+            deviceId: policy.deviceId,
+            effectiveRevision: policy.effectiveRevision,
+            runId: UUID().uuidString.lowercased(),
+            startedAt: start.startedAt
+        )
+        let result = await Self.run(start.script, with: plan.runner)
+        return ManagedScriptRun(binding: binding, result: result)
+    }
+
+    // The coordinator runs as the service account. It has no route to root or
+    // to another user's session, and adding one would be a new privilege path,
+    // so those signed contexts are refused. A refusal is evidence: the script
+    // never runs in another context instead.
+    private static func run(
+        _ script: ManagedScript, with runner: any ManagedScriptRunning
+    ) async -> ManagedScriptResult {
+        switch script.executionContext {
+        case .daemonNonRoot:
+            return await runner.run(script)
+        case .coordinatorRoot, .signedInUser:
+            return ManagedScriptResult(script: script, outcome: .refused(.contextUnavailable))
+        }
     }
 
     private func retainTapLaunchRefusal(

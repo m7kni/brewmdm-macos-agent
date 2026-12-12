@@ -10,6 +10,12 @@ struct ManagedScriptLaunch: Sendable {
     let workingDirectory: String
 }
 
+/// What one launched run may use: its per-stream output bound and its timeout.
+struct ManagedScriptRunBounds: Sendable {
+    let outputBytes: Int
+    let timeoutMilliseconds: UInt64
+}
+
 struct ManagedScriptExecution: Sendable {
     let outcome: ManagedScriptOutcome
     let standardOutput: ManagedScriptOutput
@@ -25,8 +31,8 @@ enum ManagedScriptProcess {
     /// local process guard, not a protocol bound.
     static let terminationGraceNanoseconds: UInt64 = 5_000_000_000
 
-    static func run(_ launch: ManagedScriptLaunch, limits: ManagedScriptLimits) async -> ManagedScriptExecution {
-        let worker = Task.detached { Self.runSynchronously(launch, limits: limits) }
+    static func run(_ launch: ManagedScriptLaunch, bounds: ManagedScriptRunBounds) async -> ManagedScriptExecution {
+        let worker = Task.detached { Self.runSynchronously(launch, bounds: bounds) }
         return await withTaskCancellationHandler {
             await worker.value
         } onCancel: {
@@ -36,7 +42,7 @@ enum ManagedScriptProcess {
 
     private static func runSynchronously(
         _ launch: ManagedScriptLaunch,
-        limits: ManagedScriptLimits
+        bounds: ManagedScriptRunBounds
     ) -> ManagedScriptExecution {
         guard !Task.isCancelled else { return unlaunched(.cancelled) }
         let started = DispatchTime.now().uptimeNanoseconds
@@ -45,13 +51,13 @@ enum ManagedScriptProcess {
         do {
             deadline = try HomebrewProcessDeadline(
                 startNanoseconds: started,
-                timeout: .seconds(Int64(clamping: limits.timeoutSeconds))
+                timeout: .milliseconds(Int64(clamping: bounds.timeoutMilliseconds))
             )
             spawned = try spawn(launch)
         } catch {
             return unlaunched(.refused(.launchFailed))
         }
-        var run = ManagedScriptProcessRun(spawned: spawned, outputBytes: limits.outputBytes)
+        var run = ManagedScriptProcessRun(spawned: spawned, outputBytes: bounds.outputBytes)
         let end = run.waitForEnd(deadline: deadline)
         let duration = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
         let waitStatus = run.endEverything()

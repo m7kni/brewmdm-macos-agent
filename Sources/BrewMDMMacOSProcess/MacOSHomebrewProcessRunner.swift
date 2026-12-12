@@ -326,8 +326,19 @@ struct HomebrewProcessDeadline: Sendable {
     private let deadlineNanoseconds: UInt64
 
     init(startNanoseconds: UInt64, timeout: Duration) throws {
-        let timeoutNanoseconds = UInt64(timeout.components.seconds)
-            .multipliedReportingOverflow(by: 1_000_000_000)
+        let components = timeout.components
+        guard components.seconds >= 0, components.attoseconds >= 0 else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        let wholeSeconds = UInt64(components.seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        guard !wholeSeconds.overflow else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        // The part below a second counts too, so a timeout given in
+        // milliseconds is not cut down to whole seconds.
+        let timeoutNanoseconds = wholeSeconds.partialValue.addingReportingOverflow(
+            UInt64(components.attoseconds / 1_000_000_000)
+        )
         guard !timeoutNanoseconds.overflow else {
             throw MacOSHomebrewProcessError.launchFailed
         }
