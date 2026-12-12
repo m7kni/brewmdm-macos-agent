@@ -903,6 +903,107 @@ struct BrewMDMInstallLifecycleTests {
         }
     }
 
+    @Test(
+        "a probe HOME an earlier probe left, empty or holding only Homebrew's empty cache chain, is replaced",
+        arguments: [false, true]
+    )
+    func probeHomeClearsLeftover(withCacheChain: Bool) throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let leftover = fixture.parent.appendingPathComponent(
+            DarwinBrewCommandPathShimProbeHome.leafName,
+            isDirectory: true
+        )
+        try fixture.makeDirectory(leftover, mode: 0o700)
+        if withCacheChain { try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: leftover) }
+        let leftoverInode = try fixture.inode(at: leftover)
+        var executed = false
+
+        try fixture.authority().withInitiallyEmptyHome { home in
+            executed = true
+            let homeURL = URL(fileURLWithPath: home)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: home).isEmpty)
+            #expect(try fixture.inode(at: homeURL) != leftoverInode)
+            #expect(try fixture.mode(at: homeURL) == 0o700)
+        }
+
+        #expect(executed)
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
+    }
+
+    @Test("the empty Homebrew cache chain the native child creates is removed after the probe")
+    func probeHomeRemovesChildCacheChain() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let output = try fixture.authority().withInitiallyEmptyHome { home in
+            try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: URL(fileURLWithPath: home))
+            return "version"
+        }
+
+        #expect(output == "version")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
+    }
+
+    @Test("anything beside Homebrew's empty cache chain is retained and refused")
+    func probeHomeKeepsCacheChainContents() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let authority = fixture.authority()
+        let leaf = fixture.parent.appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
+        let cached = leaf.appendingPathComponent("Library/Caches/Homebrew/cached")
+
+        #expect(throws: BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)) {
+            try authority.withInitiallyEmptyHome { home in
+                try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: URL(fileURLWithPath: home))
+                #expect(FileManager.default.createFile(atPath: cached.path, contents: Data("x".utf8)))
+            }
+        }
+        #expect(FileManager.default.fileExists(atPath: cached.path))
+        #expect(throws: BrewCommandPathShimProbeHomeError(.createLeaf, .alreadyExists)) {
+            try authority.withInitiallyEmptyHome { _ in }
+        }
+        #expect(FileManager.default.fileExists(atPath: cached.path))
+    }
+
+    @Test("a linked Library in the probe HOME is never followed when the cache chain is removed")
+    func probeHomeNeverFollowsLinkedLibrary() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let outside = fixture.parent.appendingPathComponent("outside", isDirectory: true)
+        try fixture.makeDirectory(outside, mode: 0o755)
+        try FileManager.default.createDirectory(
+            at: outside.appendingPathComponent("Caches/Homebrew", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        #expect(throws: BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)) {
+            try fixture.authority().withInitiallyEmptyHome { home in
+                let library = URL(fileURLWithPath: home).appendingPathComponent("Library")
+                guard symlink(outside.path, library.path) == 0 else {
+                    throw POSIXError(.init(rawValue: errno) ?? .EIO)
+                }
+            }
+        }
+        #expect(FileManager.default.fileExists(
+            atPath: outside.appendingPathComponent("Caches/Homebrew").path
+        ))
+    }
+
+    @Test("a link at the probe HOME name is neither followed nor removed")
+    func probeHomeRefusesLinkedLeftover() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let target = fixture.parent.appendingPathComponent("target", isDirectory: true)
+        try fixture.makeDirectory(target, mode: 0o700)
+        let link = fixture.parent.appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
+        guard symlink(target.path, link.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        var executed = false
+
+        #expect(throws: BrewCommandPathShimProbeHomeError(.createLeaf, .alreadyExists)) {
+            try fixture.authority().withInitiallyEmptyHome { _ in executed = true }
+        }
+        #expect(!executed)
+        var linked = stat()
+        #expect(lstat(link.path, &linked) == 0)
+        #expect((linked.st_mode & S_IFMT) == S_IFLNK)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+    }
+
     @Test("unsafe probe HOME parent prevents execution")
     func probeHomeRejectsWritableParent() throws {
         let fixture = try ShimProbeHomeParentFixture(mode: 0o775)
@@ -954,6 +1055,48 @@ struct BrewMDMInstallLifecycleTests {
         #expect(files.events.contains("marker:collision-check-unavailable"))
         #expect(!files.events.contains("activate"))
         #expect(state.writeCalls == 0)
+    }
+
+    @Test("a recorded install activates the shim over the cache-chain probe HOME an earlier probe left")
+    func recordedInstallActivatesOverLeftoverProbeHome() throws {
+        let home = try ShimProbeHomeParentFixture()
+        let leftover = home.parent.appendingPathComponent(
+            DarwinBrewCommandPathShimProbeHome.leafName,
+            isDirectory: true
+        )
+        try home.makeDirectory(leftover, mode: 0o700)
+        try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: leftover)
+        let authority = home.authority()
+        let failures = FailureMessageFixture()
+        let files = ShimFileSystemFixture()
+        let probe = DarwinBrewCommandPathShimProbe(
+            signingInfo: ShimSigningInfoFixture(),
+            observerURL: URL(fileURLWithPath: "/fixture/observer"),
+            verifyObserver: { _, _ in true },
+            versionOutput: {
+                try authority.withInitiallyEmptyHome { child in
+                    // The native child creates Homebrew's default cache chain.
+                    try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: URL(fileURLWithPath: child))
+                    return Data("Homebrew 7.0.0\n".utf8)
+                }
+            },
+            detectsExternalManager: { _ in false }
+        )
+        let state = LifecycleStateStoreFixture(state: .fixture(
+            createdAccount: true,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        ))
+        try BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(),
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: state,
+            commandPathShim: BrewCommandPathShimLifecycle(probe: probe, files: files),
+            commandPathShimFailureRecorder: { failures.record($0) }
+        ).install()
+
+        #expect(failures.messages.isEmpty)
+        #expect(files.events.contains("marker:available"))
+        #expect(files.events.last == "activate")
     }
 
     @Test("HOME provisioning and malformed version failures remain unavailable")
@@ -1668,6 +1811,18 @@ private final class ShimProbeHomeParentFixture {
     func mode(at url: URL) throws -> mode_t { try metadata(at: url).st_mode & 0o7777 }
     func owner(at url: URL) throws -> uid_t { try metadata(at: url).st_uid }
     func group(at url: URL) throws -> gid_t { try metadata(at: url).st_gid }
+    func inode(at url: URL) throws -> ino_t { try metadata(at: url).st_ino }
+
+    /// The shape found in leftover probe homes on installed Macs: Homebrew's
+    /// default cache directory as a chain of empty 0755 directories.
+    static func makeHomebrewCacheChain(in home: URL) throws {
+        var directory = home
+        for name in ["Library", "Caches", "Homebrew"] {
+            directory.appendPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            guard chmod(directory.path, 0o755) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        }
+    }
 
     private func metadata(at url: URL) throws -> stat {
         var value = stat()
