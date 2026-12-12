@@ -72,12 +72,16 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         _ transport: FakeMirrorTransport,
         _ store: MemoryMirrorStore,
         bottleTag: String? = "arm64_tahoe",
-        instanceID: String = HomebrewMirrorAdmissionGateTests.instanceID
+        instanceID: String = HomebrewMirrorAdmissionGateTests.instanceID,
+        metadata: RecordingFormulaMetadataReader? = nil
     ) -> HomebrewMirrorAdmissionGate {
         let counter = EventCounter()
         return HomebrewMirrorAdmissionGate(
             transport: transport,
             store: store,
+            formulaMetadata: metadata ?? RecordingFormulaMetadataReader(
+                answer: Result { try HomebrewFormulaMetadataFixture.json(bottles: ["arm64_tahoe": Self.artefact]) }
+            ),
             identity: { HomebrewMirrorEndpointIdentity(instanceID: instanceID, deviceID: Self.deviceID) },
             bottleTag: { bottleTag },
             now: { Date(timeIntervalSince1970: 1_800_000_000) },
@@ -429,6 +433,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
             let anonymous = HomebrewMirrorAdmissionGate(
                 transport: transport,
                 store: store,
+                formulaMetadata: RecordingFormulaMetadataReader(answer: .failure(RecordingFormulaMetadataReader.Unanswered())),
                 identity: { throw NoIdentity() }
             )
             let boundary = await anonymous.networkBoundary(converging: true)
@@ -448,9 +453,89 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         let raw = try Self.assignment()
         let offer = try Self.offer(assignmentRaw: raw)
         let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.admitted))
-        let decision = await gate(transport, MemoryMirrorStore()).admit(Self.request)
+        let metadata = try RecordingFormulaMetadataReader(bottles: ["arm64_tahoe": Self.artefact, "arm64_sequoia": Self.otherArtefact])
+        let decision = await gate(transport, MemoryMirrorStore(), metadata: metadata).admit(Self.request)
         let boundary = try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw))
         XCTAssertEqual(decision, .admitted(boundary: boundary))
+        // Homebrew's metadata was read for the target, under the selected assignment only.
+        let targets = await metadata.targets
+        let boundaries = await metadata.boundaries
+        XCTAssertEqual(targets, [Self.target])
+        XCTAssertEqual(boundaries, [boundary])
+    }
+
+    // MARK: The offered object is the bottle Homebrew would pour
+
+    private static let otherArtefact = String(repeating: "b", count: 64)
+
+    func testOfferForAnObjectHomebrewWouldNotPourIsRefusedWithoutAdmission() async throws {
+        let raw = try Self.assignment()
+        for metadata in [
+            // The mirror's metadata selects another bottle for this Mac.
+            try HomebrewFormulaMetadataFixture.json(bottles: ["arm64_tahoe": Self.otherArtefact]),
+            // An exact-tag bottle wins over the offered all-platform object.
+            try HomebrewFormulaMetadataFixture.json(bottles: ["arm64_tahoe": Self.otherArtefact, "all": Self.artefact]),
+            // Only an older release's bottle: the agent never guesses that fallback.
+            try HomebrewFormulaMetadataFixture.json(bottles: ["arm64_sequoia": Self.artefact]),
+            // No bottle at all: Homebrew would have nothing of the offered object to pour.
+            try HomebrewFormulaMetadataFixture.json(bottles: [:]),
+            // The identity resolves to another formula (a rename or an alias).
+            try HomebrewFormulaMetadataFixture.json(name: "wget2", bottles: ["arm64_tahoe": Self.artefact]),
+            try HomebrewFormulaMetadataFixture.json(tap: "example/tools", bottles: ["arm64_tahoe": Self.artefact]),
+        ] {
+            let transport = FakeMirrorTransport(
+                fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+            )
+            let reader = RecordingFormulaMetadataReader(answer: .success(metadata))
+            let decision = await gate(transport, MemoryMirrorStore(), metadata: reader).admit(Self.request)
+            XCTAssertEqual(decision, .refused)
+            let calls = await transport.calls
+            XCTAssertEqual(calls, ["fetch", "receipt", "effective", "offer"])
+        }
+    }
+
+    func testUnreadableHomebrewMetadataIsUnavailableWithoutAdmission() async throws {
+        let raw = try Self.assignment()
+        let badSHA = try HomebrewFormulaMetadataFixture.json(bottles: ["arm64_tahoe": String(repeating: "A", count: 64)])
+        func formula(_ data: Data) throws -> Any {
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try XCTUnwrap((root["formulae"] as? [Any])?.first)
+        }
+        let twoFormulae = try JSONSerialization.data(withJSONObject: [
+            "formulae": [
+                try formula(HomebrewFormulaMetadataFixture.json(bottles: ["arm64_tahoe": Self.artefact])),
+                try formula(HomebrewFormulaMetadataFixture.json(name: "curl", bottles: [:])),
+            ],
+            "casks": [Any](),
+        ] as [String: Any])
+        for answer: Result<Data, Error> in [
+            .failure(RecordingFormulaMetadataReader.Unanswered()),
+            .success(Data("Error: No available formula with the name \"homebrew/core/wget\".".utf8)),
+            .success(Data("{}".utf8)),
+            .success(badSHA),
+            .success(twoFormulae),
+        ] {
+            let transport = FakeMirrorTransport(
+                fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+            )
+            let reader = RecordingFormulaMetadataReader(answer: answer)
+            let decision = await gate(transport, MemoryMirrorStore(), metadata: reader).admit(Self.request)
+            XCTAssertEqual(decision, .unavailable)
+            let calls = await transport.calls
+            XCTAssertFalse(calls.contains("admission"))
+        }
+    }
+
+    func testTheAllPlatformBottleIsTheObjectWhenNoExactTagExists() async throws {
+        let raw = try Self.assignment()
+        let transport = FakeMirrorTransport(
+            fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+        )
+        let reader = try RecordingFormulaMetadataReader(bottles: ["all": Self.artefact, "x86_64_linux": Self.otherArtefact])
+        let decision = await gate(transport, MemoryMirrorStore(), metadata: reader).admit(Self.request)
+        XCTAssertEqual(decision, .admitted(boundary: try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw))))
+        let calls = await transport.calls
+        XCTAssertEqual(calls.last, "admission")
     }
 }
 

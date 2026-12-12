@@ -501,6 +501,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         HomebrewMirrorAdmissionGate(
             transport: transport,
             store: DarwinHomebrewMirrorAssignmentStore(),
+            formulaMetadata: MacOSHomebrewMirrorFormulaMetadataReader(),
             identity: {
                 let signingKey = try await keyProvider.loadOrCreateSigningKey()
                 let publicKey = try await signingKey.publicKeyX963()

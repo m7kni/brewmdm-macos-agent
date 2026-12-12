@@ -407,6 +407,50 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(spawner.environments.count == 1)
     }
 
+    @Test("the bottle metadata read runs brew info under the offered boundary and refuses any other")
+    func formulaMetadataReadRunsOnlyUnderTheOfferedBoundary() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let raw = try MirrorBoundaryFixture.assignment()
+        let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
+        let executor = BoundaryRecordingExecutor()
+        let reader = MacOSHomebrewMirrorFormulaMetadataReader(
+            runner: root.runner(executor: executor, store: MirrorBoundaryMemoryStore(assignment: raw))
+        )
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+
+        _ = try await reader.formulaMetadata(for: target, under: boundary)
+        #expect(await executor.arguments == [["info", "--json=v2", "--formula", "homebrew/core/wget"]])
+        let environment = try #require(await executor.environments.first)
+        #expect(environment["HOMEBREW_API_DOMAIN"] == MirrorBoundaryFixture.apiBaseURL)
+        #expect(environment["HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK"] == "1")
+        // The same assignment-scoped cache the install reads, which Homebrew
+        // does not refresh while HOMEBREW_NO_AUTO_UPDATE is set.
+        #expect(environment["HOMEBREW_CACHE"] == root.path + "/" + boundary.scope + "/cache")
+        #expect(environment["HOMEBREW_NO_AUTO_UPDATE"] == "1")
+
+        for other in [
+            try MirrorBoundaryFixture.boundary(apiBaseURL: "https://other.internal.example/homebrew/api"),
+            try MirrorBoundaryFixture.boundary(revision: 41),
+        ] {
+            await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+                _ = try await reader.formulaMetadata(for: target, under: other)
+            }
+        }
+        let unassigned = MacOSHomebrewMirrorFormulaMetadataReader(
+            runner: root.runner(executor: executor, store: MirrorBoundaryMemoryStore())
+        )
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            _ = try await unassigned.formulaMetadata(for: target, under: boundary)
+        }
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            _ = try await reader.formulaMetadata(
+                for: HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/firefox"), under: boundary
+            )
+        }
+        #expect(await executor.arguments.count == 1)
+    }
+
     @Test("a formula capture cannot use a retained mirror without a matching admission")
     func formulaCaptureWithoutMirrorAdmissionSpawnsNothing() async throws {
         let root = try BoundaryRoot()
