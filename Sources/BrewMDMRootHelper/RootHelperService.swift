@@ -269,7 +269,7 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
                 default:
                     result = .failure(.signingFailed)
                 }
-                errorType = Self.refusalErrorType(error)
+                errorType = Self.bindingRefusalErrorType(error)
             }
         } else {
             result = .failure(.custodyUnavailable)
@@ -323,7 +323,7 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
                 result = .releasedPrepareBinding
             } catch {
                 result = .failure(.custodyUnavailable)
-                errorType = Self.releaseRefusalErrorType(error)
+                errorType = Self.bindingRefusalErrorType(error)
             }
         } else {
             result = .failure(.custodyUnavailable)
@@ -332,8 +332,11 @@ public final class BrewMDMRootHelperDeviceIdentityService: @unchecked Sendable {
         return result
     }
 
-    private static func releaseRefusalErrorType(_ error: any Error) -> BrewMDMEndpointLogErrorType {
+    /// Closed local class for a prepare-binding refusal, shared by prepare-sign and release so
+    /// neither collapses a distinct binding state into the generic `prepare-binding` class.
+    private static func bindingRefusalErrorType(_ error: any Error) -> BrewMDMEndpointLogErrorType {
         switch error as? BrewMDMPreauthorisedPrepareBindingError {
+        case .absent?: return .prepareBindingAbsent
         case .conflict?: return .prepareBindingConflict
         case .corrupt?: return .prepareBindingCorrupt
         case .unsafeRecord?: return .prepareBindingUnsafeRecord
