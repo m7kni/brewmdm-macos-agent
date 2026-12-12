@@ -240,12 +240,25 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     _ entries: [PolicyAcknowledgementEntry]
   ) -> [PolicyAcknowledgementEntry] {
     var deliveredRetained = 0
-    return entries.reversed().filter { entry in
-      if !entry.delivered { return true }
-      guard deliveredRetained < deliveredRetentionLimit else { return false }
-      deliveredRetained += 1
-      return true
-    }.reversed()
+    var retained: [PolicyAcknowledgementEntry] = Array(
+      entries.reversed().filter { entry in
+        if !entry.delivered { return true }
+        guard deliveredRetained < deliveredRetentionLimit else { return false }
+        deliveredRetained += 1
+        return true
+      }.reversed()
+    )
+    // The payload cap stays the bound: delivery IDs make entries larger, so the
+    // count window alone can exceed it. Drop the oldest delivered entries until
+    // the encoded journal fits; an undelivered entry is never dropped.
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    while let size = try? encoder.encode(retained).count, size > maximumPayloadBytes,
+      let oldest = retained.firstIndex(where: \.delivered)
+    {
+      retained.remove(at: oldest)
+    }
+    return retained
   }
 
   private static func encode(_ entries: [PolicyAcknowledgementEntry]) throws -> Data {
