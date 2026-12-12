@@ -64,6 +64,9 @@ package final class BrewMDMDaemonLocalHomebrewRunner: BrewMDMDaemonLocalHomebrew
       // including when another containment run holds the lease.
       return exitStatus == EX_UNAVAILABLE ? .unavailable : .failed
     }
+    // The executor prints the outcome of an undelivered report, which may be
+    // an earlier change's, and signals it with its own status.
+    guard exitStatus != EX_TEMPFAIL else { return .recordingPending }
     switch outcome {
     case .executedContained, .executedWithAdmittedDivergence:
       return .succeeded

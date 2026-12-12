@@ -24,8 +24,10 @@ account), and runs it through the containment executor as the service account:
 - `update` runs native `brew update`, including Homebrew's own formula and cask
   migrations, with the policy's prohibited formulae and casks passed as
   `HOMEBREW_FORBIDDEN_FORMULAE` and `HOMEBREW_FORBIDDEN_CASKS`. Any package that
-  appears during the update is checked against the full policy afterwards; one
-  the policy does not admit is reported as a containment breach.
+  appears during the update is checked against the policy's package admission
+  afterwards; one the policy does not admit ends the request as a containment
+  breach, which the endpoint log records. The containment report vocabulary has
+  no update operation yet, so an update sends no containment report.
 - `upgrade` with no names upgrades each installed, outdated formula the policy
   admits, one at a time. `upgrade <formula>`, `install <formula>` and
   `uninstall [--cask] <name>` each run as one policy-checked containment

@@ -123,6 +123,8 @@ public enum BrewMDMLocalBrewCommand {
       return managedPrefix + " This account cannot request managed Homebrew changes.\n"
     case .busy:
       return managedPrefix + " Another managed Homebrew change is running. Try again shortly.\n"
+    case .recordingPending:
+      return managedPrefix + " A managed change has not been recorded yet, so BrewMDM cannot confirm this one. Try again shortly.\n"
     case .failed:
       return managedPrefix + " The managed Homebrew change did not complete. Your administrator can see the result in the BrewMDM console.\n"
     case .unavailable:

@@ -72,6 +72,9 @@ public enum BrewMDMLocalHomebrewOutcome: String, Equatable, Sendable {
   case policyUnavailable = "policy-unavailable"
   case notPermitted = "not-permitted"
   case busy
+  /// A containment report is still waiting for delivery, so this change may
+  /// not have run. Nothing claims it succeeded.
+  case recordingPending = "recording-pending"
   case failed
   case unavailable
 }

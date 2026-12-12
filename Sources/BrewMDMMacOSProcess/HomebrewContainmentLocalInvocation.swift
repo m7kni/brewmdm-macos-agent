@@ -65,8 +65,13 @@ package struct HomebrewContainmentCommandPresentation: Equatable, Sendable {
         reportDeliveryPending: Bool = false
     ) {
         standardOutput = "\(outcome.rawValue)\n"
-        exitStatus = outcome == .executedContained && !reportDeliveryPending
-            ? EXIT_SUCCESS : EXIT_FAILURE
+        // A pending report means this change, or an earlier one whose outcome
+        // is printed, is not yet recorded; it gets its own status.
+        if reportDeliveryPending {
+            exitStatus = EX_TEMPFAIL
+        } else {
+            exitStatus = outcome == .executedContained ? EXIT_SUCCESS : EXIT_FAILURE
+        }
     }
 }
 

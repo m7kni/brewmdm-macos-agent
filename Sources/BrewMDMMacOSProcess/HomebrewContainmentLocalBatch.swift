@@ -105,17 +105,16 @@ package struct HomebrewLocalUpdatePolicy: Sendable {
             prohibitedFormulae: evaluator.prohibitedFormulae,
             prohibitedCasks: evaluator.prohibitedCasks
         ) else { return nil }
+        // The same per-package admission the coordinator applies to an
+        // unexpected change: kind rules, forbidden packages and allowed taps.
         self.init(deny: deny) { references in
-            let input = PolicyEvaluationInputV2(
-                formulae: references.filter { $0.kind == .formula }.map(\.identity).sorted(),
-                casks: references.filter { $0.kind == .cask }.map(\.identity).sorted(),
-                requestedFormulae: [],
-                requestedCasks: [],
-                containsLocalPathInstall: false
-            )
-            guard case .evaluated(let result) = evaluator.evaluate(input) else { return false }
-            return result.prohibitedFormulae.isEmpty && result.prohibitedCasks.isEmpty
-                && result.deniedFormulae.isEmpty && result.deniedCasks.isEmpty
+            references.allSatisfy { reference in
+                evaluator.admission(for: PolicyPackageEvaluationInputV2(
+                    kind: reference.kind == .formula ? .formula : .cask,
+                    identity: reference.identity,
+                    isLocalPath: false
+                )) == .admitted
+            }
         }
     }
 }

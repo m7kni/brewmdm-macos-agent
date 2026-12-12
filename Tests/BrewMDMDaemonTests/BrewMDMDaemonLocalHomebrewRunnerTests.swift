@@ -34,6 +34,11 @@ struct BrewMDMDaemonLocalHomebrewRunnerTests {
         for failed in ["execution-failed-contained", "containment-breach", "containment-unknown", "pre-state-changed"] {
             #expect(outcome(failed + "\n", 1) == .failed)
         }
+        // A pending report prints an outcome that may be an earlier change's:
+        // never a success, whatever the line says.
+        #expect(outcome("executed-contained\n", EX_TEMPFAIL) == .recordingPending)
+        #expect(outcome("executed-with-admitted-divergence\n", EX_TEMPFAIL) == .recordingPending)
+        #expect(outcome("target-denied\n", EX_TEMPFAIL) == .recordingPending)
         #expect(outcome("", EX_UNAVAILABLE) == .unavailable)
         #expect(outcome("Error: native output\n", 1) == .failed)
     }

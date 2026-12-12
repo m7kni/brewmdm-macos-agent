@@ -76,7 +76,8 @@ struct BrewMDMLocalBrewCLITests {
     }
 
     @Test(arguments: [
-        BrewMDMLocalHomebrewOutcome.refusedByPolicy, .policyUnavailable, .notPermitted, .busy, .failed, .unavailable,
+        BrewMDMLocalHomebrewOutcome.refusedByPolicy, .policyUnavailable, .notPermitted, .busy, .recordingPending, .failed,
+        .unavailable,
     ])
     func everyUnsuccessfulOutcomeIsManagedGuidance(_ outcome: BrewMDMLocalHomebrewOutcome) async {
         let result = await BrewMDMLocalBrewCLI(client: LocalBrewClientFixture(outcomes: [outcome])).run(
