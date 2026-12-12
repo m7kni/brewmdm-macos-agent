@@ -37,7 +37,7 @@ struct PolicyRefreshClientTests {
     )
 
     #expect(try await client.refresh(authority: fixture.authority) == .accepted)
-    let pending = await journal.pending()
+    let pending = await journal.pending().map(\.acknowledgement)
     #expect(pending.count == 1)
     #expect(pending[0].outcome == .applied)
     #expect(pending[0].reason == nil)
@@ -60,7 +60,7 @@ struct PolicyRefreshClientTests {
     await failedReporter.recordAndDeliver(
       effectiveRevision: 13, outcome: .failed, reason: "persistence-failure"
     )
-    let outcomes = await journal.pending()
+    let outcomes = await journal.pending().map(\.acknowledgement)
     #expect(outcomes.map(\.outcome) == [.applied, .refused, .failed])
     #expect(outcomes.map(\.reason) == [nil, "rollback", "persistence-failure"])
   }
@@ -145,7 +145,8 @@ struct PolicyRefreshClientTests {
       occurredAt: "2026-08-03T10:40:02.000Z"
     )
     let first = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
-    #expect(try first.enqueue(acknowledgement) == acknowledgement)
+    let report = PolicyAcknowledgementReport(acknowledgement)
+    #expect(try first.enqueue(report) == report)
     try first.markDelivered(acknowledgementID: acknowledgement.acknowledgementId)
     let restarted = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
     #expect(try restarted.pending().isEmpty)
@@ -154,7 +155,7 @@ struct PolicyRefreshClientTests {
       effectiveRevision: 14, outcome: .failed, reason: "persistence-failure",
       occurredAt: "2026-08-03T10:45:00.000Z"
     )
-    #expect(try restarted.enqueue(duplicate) == nil)
+    #expect(try restarted.enqueue(.init(duplicate)) == nil)
     #expect(try restarted.pending().isEmpty)
   }
 
@@ -168,7 +169,8 @@ struct PolicyRefreshClientTests {
       occurredAt: "2026-08-03T10:40:03.000Z"
     )
     let first = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
-    #expect(try first.enqueue(acknowledgement) == acknowledgement)
+    let report = PolicyAcknowledgementReport(acknowledgement)
+    #expect(try first.enqueue(report) == report)
 
     let restarted = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
     let transport = PolicyTestTransport(
@@ -372,7 +374,7 @@ struct PolicyRefreshClientTests {
       _ = try await failedClient.refresh(authority: initial.authority)
     }
     let failedPending = await failedJournal.pending()
-    #expect(failedPending.map(\.reason) == ["persistence-failure"])
+    #expect(failedPending.map(\.acknowledgement.reason) == ["persistence-failure"])
   }
 
   @Test("existing trusted state skips bootstrap and only fetches effective policy")
@@ -759,7 +761,7 @@ private actor PolicyTestSessions: DeviceSessionAcquiring {
   }
 }
 
-private func makePolicyAcknowledgementTestDirectory() throws -> URL {
+func makePolicyAcknowledgementTestDirectory() throws -> URL {
   let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
     .appendingPathComponent("brewmdm-policy-ack-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(
@@ -854,7 +856,7 @@ private actor PolicyTestTransport: PolicyHTTPTransport, PolicyApplicationAcknowl
   }
 
   func policyApplicationAcknowledgement(
-    body: Data, credential: DeviceSessionCredential
+    body: Data, deliveryID _: PolicyDeliveryID?, credential: DeviceSessionCredential
   ) throws -> AgentHTTPResponse {
     acknowledgements.append(body)
     guard let acknowledgementResponse else { throw AgentHTTPTransportError.transportFailed }

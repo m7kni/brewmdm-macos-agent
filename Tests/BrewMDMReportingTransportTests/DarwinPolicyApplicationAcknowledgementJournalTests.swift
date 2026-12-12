@@ -18,23 +18,52 @@ struct DarwinPolicyApplicationAcknowledgementJournalTests {
     let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
 
     let pending = acknowledgement(revision: 1_000)
-    #expect(try journal.enqueue(pending) == pending)
+    #expect(try journal.enqueue(.init(pending)) == .init(pending))
     for revision in 1...40 {
       let item = acknowledgement(revision: UInt64(revision))
-      #expect(try journal.enqueue(item) == item)
+      #expect(try journal.enqueue(.init(item)) == .init(item))
       try journal.markDelivered(acknowledgementID: item.acknowledgementId)
     }
 
     let entries = try readJournalEntries(directory)
     #expect(entries.filter(\.delivered).count == Self.deliveredLimit)
     #expect(entries.filter { !$0.delivered }.map(\.acknowledgement) == [pending])
-    #expect(try journal.pending() == [pending])
+    #expect(try journal.pending() == [.init(pending)])
     let retained = entries.filter(\.delivered).map(\.acknowledgement.effectiveRevision)
     #expect(retained == Array(9...40).map { UInt64($0) })
 
     let newest = acknowledgement(revision: 40, identifier: 9_999)
-    #expect(try journal.enqueue(newest) == nil)
+    #expect(try journal.enqueue(.init(newest)) == nil)
     #expect(try readJournalEntries(directory) == entries)
+  }
+
+  @Test("delivery-ID entries past the retention window never fill the payload cap")
+  func deliveryIDEntriesStayWithinPayloadCap() throws {
+    let directory = try makeJournalTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    let cap = Int(PolicyApplicationAcknowledgementLimitsV1.outerIngressBytes) * 4_096
+
+    let pending = acknowledgement(revision: 1_000)
+    #expect(try journal.enqueue(.init(pending)) == .init(pending))
+    for revision in 1...80 {
+      let item = acknowledgement(revision: UInt64(revision))
+      let delivery = try #require(PolicyDeliveryID(
+        wireValue: String(format: "b0000000-0000-4000-8000-%012d", revision)
+      ))
+      let report = PolicyAcknowledgementReport(item, deliveryID: delivery)
+      #expect(try journal.enqueue(report) == report, "enqueue \(revision) must not be refused")
+      try journal.markDelivered(acknowledgementID: item.acknowledgementId)
+    }
+
+    let bytes = try Data(contentsOf: directory.appendingPathComponent(Self.recordName))
+    #expect(bytes.count - 12 - SHA256.Digest.byteCount <= cap)
+    let entries = try readJournalEntries(directory)
+    #expect(entries.filter { !$0.delivered }.map(\.acknowledgement) == [pending])
+    let retained = entries.filter(\.delivered).map(\.acknowledgement.effectiveRevision)
+    #expect(retained.last == 80)
+    #expect(retained == retained.sorted())
+    #expect(try journal.pending() == [.init(pending)])
   }
 
   @Test("a journal file written before the retention window decodes unchanged")
@@ -42,18 +71,49 @@ struct DarwinPolicyApplicationAcknowledgementJournalTests {
     let directory = try makeJournalTestDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let legacy = [
-      PolicyAcknowledgementEntry(acknowledgement: acknowledgement(revision: 1), delivered: true),
-      PolicyAcknowledgementEntry(acknowledgement: acknowledgement(revision: 2), delivered: true),
-      PolicyAcknowledgementEntry(acknowledgement: acknowledgement(revision: 3), delivered: false),
+      LegacyJournalEntry(acknowledgement: acknowledgement(revision: 1), delivered: true),
+      LegacyJournalEntry(acknowledgement: acknowledgement(revision: 2), delivered: true),
+      LegacyJournalEntry(acknowledgement: acknowledgement(revision: 3), delivered: false),
     ]
     let path = directory.appendingPathComponent(Self.recordName)
-    try legacyJournalBytes(legacy).write(to: path)
+    let original = try legacyJournalBytes(legacy)
+    try original.write(to: path)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
 
     let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
-    #expect(try journal.pending() == [legacy[2].acknowledgement])
-    #expect(try journal.enqueue(acknowledgement(revision: 1, identifier: 7_001)) == nil)
-    #expect(try readJournalEntries(directory) == legacy)
+    #expect(try journal.pending() == [.init(legacy[2].acknowledgement)])
+    #expect(try journal.enqueue(.init(acknowledgement(revision: 1, identifier: 7_001))) == nil)
+    #expect(try Data(contentsOf: path) == original)
+
+    let delivery = try #require(PolicyDeliveryID(wireValue: "b0000000-0000-4000-8000-000000000001"))
+    let newReport = PolicyAcknowledgementReport(acknowledgement(revision: 3, identifier: 7_003), deliveryID: delivery)
+    #expect(try journal.enqueue(newReport) == newReport)
+    let restarted = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    #expect(try restarted.pending() == [.init(legacy[2].acknowledgement), newReport])
+    let entries = try readJournalEntries(directory)
+    #expect(entries.prefix(3).map(\.acknowledgement) == legacy.map(\.acknowledgement))
+    #expect(entries.prefix(3).allSatisfy { $0.deliveryID == nil })
+  }
+
+  @Test func staleDeliveryRemovalLeavesNoDeliveredTombstone() throws {
+    let directory = try makeJournalTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    let delivery = try #require(PolicyDeliveryID(wireValue: "b0000000-0000-4000-8000-000000000001"))
+    let stale = PolicyAcknowledgementReport(acknowledgement(revision: 1), deliveryID: delivery)
+    let legacy = PolicyAcknowledgementReport(acknowledgement(revision: 1, identifier: 2))
+    let delivered = PolicyAcknowledgementReport(acknowledgement(revision: 2, identifier: 3), deliveryID: delivery)
+    _ = try journal.enqueue(stale)
+    _ = try journal.enqueue(legacy)
+    _ = try journal.enqueue(delivered)
+    try journal.markDelivered(acknowledgementID: delivered.acknowledgement.acknowledgementId)
+
+    for report in [stale, delivered, legacy] {
+      try journal.retireStaleDelivery(acknowledgementID: report.acknowledgement.acknowledgementId)
+    }
+    let entries = try readJournalEntries(directory)
+    #expect(entries.filter(\.delivered).map(\.report) == [delivered])
+    #expect(entries.filter { !$0.delivered }.map(\.report) == [legacy])
   }
 
   @Test("a refused journal write makes recordAndDeliver log the existing failed event")
@@ -99,8 +159,13 @@ private func makeJournalTestDirectory() throws -> URL {
   return directory
 }
 
+private struct LegacyJournalEntry: Encodable {
+  let acknowledgement: PolicyApplicationAcknowledgementV1
+  let delivered: Bool
+}
+
 /// The on-disk frame: magic, four-byte big-endian payload length, JSON, SHA-256 of all before it.
-private func legacyJournalBytes(_ entries: [PolicyAcknowledgementEntry]) throws -> Data {
+private func legacyJournalBytes(_ entries: [LegacyJournalEntry]) throws -> Data {
   let encoder = JSONEncoder()
   encoder.outputFormatting = [.sortedKeys]
   let payload = try encoder.encode(entries)
@@ -122,14 +187,13 @@ private func readJournalEntries(_ directory: URL) throws -> [PolicyAcknowledgeme
 }
 
 private struct RefusingJournal: PolicyApplicationAcknowledgementJournal {
-  func enqueue(
-    _: PolicyApplicationAcknowledgementV1
-  ) throws -> PolicyApplicationAcknowledgementV1? {
+  func enqueue(_: PolicyAcknowledgementReport) throws -> PolicyAcknowledgementReport? {
     throw PolicyApplicationAcknowledgementDeliveryError.unavailable
   }
 
-  func pending() throws -> [PolicyApplicationAcknowledgementV1] { [] }
+  func pending() throws -> [PolicyAcknowledgementReport] { [] }
   func markDelivered(acknowledgementID _: String) throws {}
+  func retireStaleDelivery(acknowledgementID _: String) throws {}
 }
 
 private struct JournalSessionAcquirer: DeviceSessionAcquiring {
@@ -140,7 +204,7 @@ private struct JournalSessionAcquirer: DeviceSessionAcquiring {
 
 private struct JournalTransport: PolicyApplicationAcknowledgementTransport {
   func policyApplicationAcknowledgement(
-    body _: Data, credential _: DeviceSessionCredential
+    body _: Data, deliveryID _: PolicyDeliveryID?, credential _: DeviceSessionCredential
   ) throws -> AgentHTTPResponse {
     throw AgentHTTPTransportError.transportFailed
   }

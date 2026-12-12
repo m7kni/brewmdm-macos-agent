@@ -105,10 +105,8 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     }
     do {
       let acceptance = try await manager.accept(envelope)
-      await acknowledgementReporter?.recordAndDeliver(
-        effectiveRevision: envelope.envelope.effectiveRevision,
-        outcome: .applied,
-        reason: nil
+      await recordPolicyAcknowledgement(
+        envelope, metadata: response.policyDelivery, outcome: .applied, reason: nil
       )
       await recordVersionLockReceipt(envelope, outcome: .applied, reason: nil)
       return acceptance
@@ -117,19 +115,15 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       switch refreshError {
       case .responseRejected:
         if !(await isOlderDuplicateRollback(error, envelope: envelope)) {
-          await acknowledgementReporter?.recordAndDeliver(
-            effectiveRevision: envelope.envelope.effectiveRevision,
-            outcome: .refused,
-            reason: Self.refusalReason(error)
+          await recordPolicyAcknowledgement(
+            envelope, metadata: response.policyDelivery, outcome: .refused, reason: Self.refusalReason(error)
           )
           await recordVersionLockReceipt(
             envelope, outcome: .refused, reason: Self.refusalReason(error))
         }
       case .stateUnavailable, .unavailable:
-        await acknowledgementReporter?.recordAndDeliver(
-          effectiveRevision: envelope.envelope.effectiveRevision,
-          outcome: .failed,
-          reason: Self.failureReason(error)
+        await recordPolicyAcknowledgement(
+          envelope, metadata: response.policyDelivery, outcome: .failed, reason: Self.failureReason(error)
         )
         await recordVersionLockReceipt(
           envelope, outcome: .failed, reason: Self.failureReason(error))
@@ -138,6 +132,27 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       }
       throw refreshError
     }
+  }
+
+  private func recordPolicyAcknowledgement(
+    _ envelope: TolerantEffectivePolicyEnvelope,
+    metadata: PolicyDeliveryMetadata,
+    outcome: PolicyApplicationOutcomeV1,
+    reason: String?
+  ) async {
+    // Never fall back to a legacy receipt for a malformed field. Policy trust
+    // and application (including the separate version-lock receipt) are unchanged.
+    guard metadata != .invalid else { return }
+    let deliveryID: PolicyDeliveryID?
+    if outcome == .applied, case .valid(let id) = metadata {
+      deliveryID = id
+    } else {
+      deliveryID = nil
+    }
+    await acknowledgementReporter?.recordAndDeliver(
+      effectiveRevision: envelope.envelope.effectiveRevision,
+      outcome: outcome, reason: reason, deliveryID: deliveryID
+    )
   }
 
   private func recordVersionLockReceipt(

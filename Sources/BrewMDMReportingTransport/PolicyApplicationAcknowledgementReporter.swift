@@ -7,10 +7,32 @@ import OSLog
 /// It is deliberately separate from inventory publication: a report failure
 /// retains the acknowledgement and never changes the policy transaction.
 package protocol PolicyApplicationAcknowledgementJournal: Sendable {
-  func enqueue(_ acknowledgement: PolicyApplicationAcknowledgementV1) async throws
-    -> PolicyApplicationAcknowledgementV1?
-  func pending() async throws -> [PolicyApplicationAcknowledgementV1]
+  func enqueue(_ report: PolicyAcknowledgementReport) async throws -> PolicyAcknowledgementReport?
+  func pending() async throws -> [PolicyAcknowledgementReport]
   func markDelivered(acknowledgementID: String) async throws
+  func retireStaleDelivery(acknowledgementID: String) async throws
+}
+
+package struct PolicyAcknowledgementReport: Equatable, Sendable {
+  package let acknowledgement: PolicyApplicationAcknowledgementV1
+  package let deliveryID: PolicyDeliveryID?
+
+  package init(_ acknowledgement: PolicyApplicationAcknowledgementV1, deliveryID: PolicyDeliveryID? = nil) {
+    self.acknowledgement = acknowledgement
+    self.deliveryID = deliveryID
+  }
+
+  var isValid: Bool {
+    PolicyApplicationAcknowledgementProtocolV1.valid(acknowledgement)
+      && (deliveryID == nil || acknowledgement.outcome == .applied)
+  }
+
+  func matchesOutcome(of other: Self) -> Bool {
+    acknowledgement.effectiveRevision == other.acknowledgement.effectiveRevision
+      && acknowledgement.outcome == other.acknowledgement.outcome
+      && acknowledgement.reason == other.acknowledgement.reason
+      && deliveryID == other.deliveryID
+  }
 }
 
 package actor InMemoryPolicyApplicationAcknowledgementJournal:
@@ -19,33 +41,50 @@ package actor InMemoryPolicyApplicationAcknowledgementJournal:
   private var records: [PolicyAcknowledgementEntry] = []
 
   package init(records: [PolicyApplicationAcknowledgementV1] = []) {
-    self.records = records.map { .init(acknowledgement: $0, delivered: false) }
+    self.records = records.map { .init(report: .init($0)) }
   }
 
-  package func enqueue(
-    _ acknowledgement: PolicyApplicationAcknowledgementV1
-  ) -> PolicyApplicationAcknowledgementV1? {
-    if let existing = records.first(where: {
-      $0.acknowledgement.effectiveRevision == acknowledgement.effectiveRevision
-        && $0.acknowledgement.outcome == acknowledgement.outcome && $0.acknowledgement.reason == acknowledgement.reason
-    }) {
-      return existing.delivered ? nil : existing.acknowledgement
+  package func enqueue(_ report: PolicyAcknowledgementReport) throws -> PolicyAcknowledgementReport? {
+    guard report.isValid else { throw PolicyApplicationAcknowledgementDeliveryError.rejected }
+    if let existing = records.first(where: { $0.report.matchesOutcome(of: report) }) {
+      return existing.delivered ? nil : existing.report
     }
-    records.append(.init(acknowledgement: acknowledgement, delivered: false))
-    return acknowledgement
+    guard !records.contains(where: { $0.acknowledgement.acknowledgementId == report.acknowledgement.acknowledgementId }) else {
+      throw PolicyApplicationAcknowledgementDeliveryError.rejected
+    }
+    records.append(.init(report: report))
+    return report
   }
 
-  package func pending() -> [PolicyApplicationAcknowledgementV1] { records.filter { !$0.delivered }.map(\.acknowledgement) }
+  package func pending() -> [PolicyAcknowledgementReport] { records.filter { !$0.delivered }.map(\.report) }
 
   package func markDelivered(acknowledgementID: String) {
     guard let index = records.firstIndex(where: { $0.acknowledgement.acknowledgementId == acknowledgementID }) else { return }
     records[index].delivered = true
+  }
+
+  package func retireStaleDelivery(acknowledgementID: String) {
+    records.removeAll { $0.isPendingDelivery(acknowledgementID) }
   }
 }
 
 struct PolicyAcknowledgementEntry: Codable, Equatable, Sendable {
   let acknowledgement: PolicyApplicationAcknowledgementV1
   var delivered: Bool
+  // An omitted key keeps the old canonical on-disk encoding byte-for-byte.
+  let deliveryID: PolicyDeliveryID?
+
+  init(report: PolicyAcknowledgementReport) {
+    acknowledgement = report.acknowledgement
+    deliveryID = report.deliveryID
+    delivered = false
+  }
+
+  var report: PolicyAcknowledgementReport { .init(acknowledgement, deliveryID: deliveryID) }
+
+  func isPendingDelivery(_ acknowledgementID: String) -> Bool {
+    !delivered && deliveryID != nil && acknowledgement.acknowledgementId == acknowledgementID
+  }
 }
 
 package enum PolicyApplicationAcknowledgementDeliveryError: Error, Equatable, Sendable {
@@ -90,19 +129,19 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
   package func recordAndDeliver(
     effectiveRevision: UInt64,
     outcome: PolicyApplicationOutcomeV1,
-    reason: String?
+    reason: String?,
+    deliveryID: PolicyDeliveryID? = nil
   ) async {
-    let queued: PolicyApplicationAcknowledgementV1?
+    let queued: PolicyAcknowledgementReport?
     do {
-      queued = try await journal.enqueue(
-        PolicyApplicationAcknowledgementV1(
-          acknowledgementId: acknowledgementID(),
-          effectiveRevision: effectiveRevision,
-          outcome: outcome,
-          reason: reason,
-          occurredAt: Self.timestamp(now())
-        )
+      let acknowledgement = PolicyApplicationAcknowledgementV1(
+        acknowledgementId: acknowledgementID(),
+        effectiveRevision: effectiveRevision,
+        outcome: outcome,
+        reason: reason,
+        occurredAt: Self.timestamp(now())
       )
+      queued = try await journal.enqueue(.init(acknowledgement, deliveryID: deliveryID))
     } catch {
       // A refused journal write must not look like a duplicate: nothing was recorded.
       logger(.failed)
@@ -121,13 +160,20 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
     }
   }
 
-  private func deliver(_ acknowledgement: PolicyApplicationAcknowledgementV1) async {
+  private func deliver(_ report: PolicyAcknowledgementReport) async {
+    let acknowledgement = report.acknowledgement
     do {
       let body = try Self.encode(acknowledgement)
       let credential = try await sessionAcquirer.acquireSession()
       let response = try await transport.policyApplicationAcknowledgement(
-        body: body, credential: credential
+        body: body, deliveryID: report.deliveryID, credential: credential
       )
+      guard !Task.isCancelled else { throw PolicyApplicationAcknowledgementDeliveryError.cancelled }
+      if report.deliveryID != nil, Self.isStaleDeliveryResponse(response) {
+        try await journal.retireStaleDelivery(acknowledgementID: acknowledgement.acknowledgementId)
+        logger(.refused)
+        return
+      }
       guard response.statusCode == 200, Self.validReceipt(response.body) else {
         logger(.refused)
         return
@@ -160,6 +206,34 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
       receivedAt.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*Z$"#, options: .regularExpression) != nil
     else { return false }
     return true
+  }
+
+  private struct DeliveryFailure: Decodable {
+    let error: String
+    let retryable: Bool
+    let cause: String
+    let requestId: String
+  }
+
+  private static let deliveryFailureShape: String = {
+    let string = #""(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*""#
+    let space = #"[ \t\r\n]*"#
+    let member = "\(string)\(space):\(space)(?:\(string)|false)\(space)"
+    return #"\A"# + "\(space)\\{\(space)(?:\(member),\(space)){3}\(member)\\}\(space)" + #"\z"#
+  }()
+
+  private static func isStaleDeliveryResponse(_ response: AgentHTTPResponse) -> Bool {
+    // A flat object with exactly four members, then decode four required fields.
+    // This also rejects repeated keys which a normal JSON decoder can collapse.
+    guard response.statusCode == 409, response.contentType == "application/json",
+      response.contentEncoding == nil, response.cacheControl == "no-store",
+      response.body.count <= Int(PolicyApplicationAcknowledgementLimitsV1.outerIngressBytes),
+      let text = String(data: response.body, encoding: .utf8),
+      text.range(of: deliveryFailureShape, options: .regularExpression) != nil,
+      let failure = try? JSONDecoder().decode(DeliveryFailure.self, from: response.body)
+    else { return false }
+    return failure.error == "policy-delivery-not-current" && !failure.retryable
+      && !failure.cause.isEmpty && !failure.requestId.isEmpty
   }
 
   private static func timestamp(_ date: Date) -> String {

@@ -107,7 +107,7 @@ struct RemotePolicyAcknowledgementCompositionTests {
         #expect(await worker.runCycle() == .immediateRepoll)
 
         let pending = await journal.pending()
-        #expect(pending.map(\.effectiveRevision) == [42])
+        #expect(pending.map(\.acknowledgement.effectiveRevision) == [42])
         #expect(await transport.acknowledgementRevisions == [42])
         #expect(deliveryLogs.values == [.failed])
         #expect(await events.values == ["effective-policy", "acknowledgement", "offer-poll"])
@@ -162,6 +162,7 @@ private actor RemotePolicyTransport:
 
     func policyApplicationAcknowledgement(
         body: Data,
+        deliveryID _: PolicyDeliveryID?,
         credential _: DeviceSessionCredential
     ) async throws -> AgentHTTPResponse {
         let acknowledgement = try PolicyApplicationAcknowledgementProtocolV1.decode(body)

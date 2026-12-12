@@ -46,30 +46,22 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     expectedGroupID = getegid()
   }
 
-  package func enqueue(
-    _ acknowledgement: PolicyApplicationAcknowledgementV1
-  ) throws -> PolicyApplicationAcknowledgementV1? {
-    guard PolicyApplicationAcknowledgementProtocolV1.valid(acknowledgement) else {
-      throw PolicyApplicationAcknowledgementDeliveryError.rejected
-    }
+  package func enqueue(_ report: PolicyAcknowledgementReport) throws -> PolicyAcknowledgementReport? {
+    guard report.isValid else { throw PolicyApplicationAcknowledgementDeliveryError.rejected }
     return try withExclusiveLock {
       var entries = try readEntries()
-      if let existing = entries.first(where: {
-        Self.sameOutcome($0.acknowledgement, acknowledgement)
-      }) {
-        return existing.delivered ? nil : existing.acknowledgement
+      if let existing = entries.first(where: { $0.report.matchesOutcome(of: report) }) {
+        return existing.delivered ? nil : existing.report
       }
-      entries.append(PolicyAcknowledgementEntry(
-        acknowledgement: acknowledgement, delivered: false
-      ))
+      entries.append(PolicyAcknowledgementEntry(report: report))
       try persist(entries)
-      return acknowledgement
+      return report
     }
   }
 
-  package func pending() throws -> [PolicyApplicationAcknowledgementV1] {
+  package func pending() throws -> [PolicyAcknowledgementReport] {
     try withExclusiveLock {
-      try readEntries().filter { !$0.delivered }.map(\.acknowledgement)
+      try readEntries().filter { !$0.delivered }.map(\.report)
     }
   }
 
@@ -83,6 +75,15 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
       delivered.delivered = true
       // Delivery order, not enqueue order, decides which entry leaves the window.
       entries.append(delivered)
+      try persist(entries)
+    }
+  }
+
+  package func retireStaleDelivery(acknowledgementID: String) throws {
+    try withExclusiveLock {
+      var entries = try readEntries()
+      guard let index = entries.firstIndex(where: { $0.isPendingDelivery(acknowledgementID) }) else { return }
+      entries.remove(at: index)
       try persist(entries)
     }
   }
@@ -239,12 +240,25 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     _ entries: [PolicyAcknowledgementEntry]
   ) -> [PolicyAcknowledgementEntry] {
     var deliveredRetained = 0
-    return entries.reversed().filter { entry in
-      if !entry.delivered { return true }
-      guard deliveredRetained < deliveredRetentionLimit else { return false }
-      deliveredRetained += 1
-      return true
-    }.reversed()
+    var retained: [PolicyAcknowledgementEntry] = Array(
+      entries.reversed().filter { entry in
+        if !entry.delivered { return true }
+        guard deliveredRetained < deliveredRetentionLimit else { return false }
+        deliveredRetained += 1
+        return true
+      }.reversed()
+    )
+    // The payload cap stays the bound: delivery IDs make entries larger, so the
+    // count window alone can exceed it. Drop the oldest delivered entries until
+    // the encoded journal fits; an undelivered entry is never dropped.
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    while let size = try? encoder.encode(retained).count, size > maximumPayloadBytes,
+      let oldest = retained.firstIndex(where: \.delivered)
+    {
+      retained.remove(at: oldest)
+    }
+    return retained
   }
 
   private static func encode(_ entries: [PolicyAcknowledgementEntry]) throws -> Data {
@@ -302,21 +316,12 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   private static func valid(_ entries: [PolicyAcknowledgementEntry]) -> Bool {
     var identifiers = Set<String>()
     for (index, entry) in entries.enumerated() {
-      guard PolicyApplicationAcknowledgementProtocolV1.valid(entry.acknowledgement),
-        identifiers.insert(entry.acknowledgement.acknowledgementId).inserted
-      else { return false }
-      for previous in entries[..<index] where sameOutcome(
-        previous.acknowledgement, entry.acknowledgement
-      ) { return false }
+      let report = entry.report
+      guard report.isValid, identifiers.insert(entry.acknowledgement.acknowledgementId).inserted else {
+        return false
+      }
+      for previous in entries[..<index] where previous.report.matchesOutcome(of: report) { return false }
     }
     return true
-  }
-
-  private static func sameOutcome(
-    _ left: PolicyApplicationAcknowledgementV1,
-    _ right: PolicyApplicationAcknowledgementV1
-  ) -> Bool {
-    left.effectiveRevision == right.effectiveRevision
-      && left.outcome == right.outcome && left.reason == right.reason
   }
 }

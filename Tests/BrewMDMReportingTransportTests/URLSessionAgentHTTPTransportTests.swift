@@ -2035,7 +2035,7 @@ private struct AgentHTTPStubState: Sendable {
   var stopWaiters: [CheckedContinuation<Void, Never>] = []
   var startCount = 0
   var startWaiters: [CheckedContinuation<Void, Never>] = []
-  var blockedProtocols: [ObjectIdentifier: AgentHTTPStubURLProtocol] = [:]
+  var blockedFinishers: [ObjectIdentifier: @Sendable () -> Void] = [:]
 }
 
 private final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
@@ -2092,13 +2092,13 @@ private final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
   }
 
   static func releaseBlockedRequests() {
-    let protocols = state.withLock { state in
-      let protocols = Array(state.blockedProtocols.values)
-      state.blockedProtocols.removeAll()
-      return protocols
+    let finishers = state.withLock { state in
+      let finishers = Array(state.blockedFinishers.values)
+      state.blockedFinishers.removeAll()
+      return finishers
     }
-    for protocolInstance in protocols {
-      protocolInstance.finishSuccessfully()
+    for finish in finishers {
+      finish()
     }
   }
 
@@ -2148,12 +2148,15 @@ private final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
     case .blockUntilStopped:
       break
     case .blockUntilReleased:
-      Self.state.withLock { $0.blockedProtocols[ObjectIdentifier(self)] = self }
+      // URLProtocol is not Sendable: keep the instance out of the Sendable state and
+      // hand it back only through this closure, used once by releaseBlockedRequests.
+      nonisolated(unsafe) let blocked = self
+      Self.state.withLock { $0.blockedFinishers[ObjectIdentifier(blocked)] = { blocked.finishSuccessfully() } }
     }
   }
 
   override func stopLoading() {
-    _ = Self.state.withLock { $0.blockedProtocols.removeValue(forKey: ObjectIdentifier(self)) }
+    _ = Self.state.withLock { $0.blockedFinishers.removeValue(forKey: ObjectIdentifier(self)) }
     let waiters = Self.state.withLock { state in
       state.stopCount += 1
       defer { state.stopWaiters.removeAll() }
