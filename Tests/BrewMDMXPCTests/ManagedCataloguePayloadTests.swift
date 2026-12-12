@@ -97,8 +97,8 @@ struct ManagedCataloguePayloadTests {
     let query = try BrewMDMManagedCatalogueQuery(search: " Synthetic ", category: "Productivity", cursor: nil)
     let call = BrewMDMManagedCatalogueQueryXPC(identifier: UUID(), query: query)
     let archive = try NSKeyedArchiver.archivedData(withRootObject: call, requiringSecureCoding: true)
-    let decoded = try #require(
-      NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMManagedCatalogueQueryXPC.self, from: archive))
+    let unarchived = try NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMManagedCatalogueQueryXPC.self, from: archive)
+    let decoded = try #require(unarchived)
     #expect(decoded.query.category == "Productivity")
     #expect(decoded.query.search == "Synthetic")
   }

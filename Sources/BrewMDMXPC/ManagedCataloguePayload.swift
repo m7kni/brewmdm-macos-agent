@@ -228,7 +228,7 @@ private enum ManagedCatalogueJSONMembers {
         index = end
         let next = afterWhitespace(bytes, from: end + 1)
         if next < bytes.count, bytes[next] == 58 {
-          guard addMember(bytes, from: start, through: end, colon: next, version: version, frames: &frames) else { return false }
+          guard addMember(bytes, name: start...end, colon: next, version: version, frames: &frames) else { return false }
         }
       default:
         break
@@ -239,12 +239,12 @@ private enum ManagedCatalogueJSONMembers {
   }
 
   private static func addMember(
-    _ bytes: [UInt8], from start: Int, through end: Int, colon: Int, version: UInt8, frames: inout [Set<String>?]
+    _ bytes: [UInt8], name: ClosedRange<Int>, colon: Int, version: UInt8, frames: inout [Set<String>?]
   ) -> Bool {
     // The longest member name is shorter than 32 bytes even before JSON escaping,
     // and a v2 item, with eleven members, is the widest record.
-    guard end - start <= 192, let frame = frames.indices.last, frames[frame] != nil,
-      let key = try? JSONDecoder().decode(String.self, from: Data(bytes[start...end])),
+    guard name.count <= 193, let frame = frames.indices.last, frames[frame] != nil,
+      let key = try? JSONDecoder().decode(String.self, from: Data(bytes[name])),
       (frames[frame]?.count ?? 0) < 11
     else { return false }
     if key == "schemaVersion" {

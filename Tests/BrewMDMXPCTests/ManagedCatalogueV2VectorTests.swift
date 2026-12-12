@@ -20,7 +20,8 @@ struct ManagedCatalogueV2VectorTests {
   @Test("each v2 item case is accepted or refused as the protocol vectors say")
   func itemCasesMatchVectors() throws {
     let query = try BrewMDMManagedCatalogueQuery(search: nil, cursor: nil)
-    let cases = try #require(Self.vectors()["cases"] as? [[String: Any]]).filter { $0["record"] as? String == "item" }
+    let vectors = try Self.vectors()
+    let cases = try #require(vectors["cases"] as? [[String: Any]]).filter { $0["record"] as? String == "item" }
     #expect(cases.count > 30)
     for item in cases {
       let name = try #require(item["name"] as? String)
@@ -74,7 +75,8 @@ struct ManagedCatalogueV2VectorTests {
       .map { URL(fileURLWithPath: $0) }
       ?? root.appendingPathComponent(".build/checkouts/protocol")
     let url = protocolRoot.appendingPathComponent("vectors/managed-catalogue-v2.json")
-    return try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+    return try #require(object as? [String: Any])
   }
 
   static func encoded(_ value: Any) throws -> Data {
