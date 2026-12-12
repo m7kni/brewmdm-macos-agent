@@ -140,73 +140,14 @@ enum BrewMDMContainmentExecutorMain {
         // operand (macos-agent #440). The daemon is the only caller; the fixed
         // argv is its closed request vocabulary, never the user's text.
         if commandArguments == ["update"] {
-            let outcome = try await HomebrewContainmentLocalUpdateRunner(
-                policyProvider: HomebrewPolicyEnforcementContextProvider {
-                    try await currentPolicyContext(store: policyStore)
-                },
-                stateCollector: stateCollector,
-                updater: processRunner
-            ).run()
-            // Best-effort command telemetry, only once native update ran.
-            if [.executedContained, .executionFailedContained, .containmentBreach, .containmentUnknown]
-                .contains(outcome)
-            {
-                BrewCommandTelemetryRecorder(
-                    directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
-                ).record(command: "update", arguments: [])
-            }
-            let presentation = HomebrewContainmentCommandPresentation(outcome: outcome)
-            logger.record(BrewMDMEndpointLogRecord(
-                component: .containment,
-                event: .containmentTerminal,
-                disposition: localDisposition(for: HomebrewContainmentExecutionResult(
-                    outcome: outcome,
-                    report: nil
-                ))
-            ))
-            return ContainmentCommandPresentation(
-                standardOutput: presentation.standardOutput,
-                exitStatus: presentation.exitStatus
-            )
+            let result = try await forwardedUpdate(policyStore: policyStore, stateCollector: stateCollector, processRunner: processRunner)
+            return localPresentation(result, logger: logger)
         }
         if commandArguments == ["upgrade"] {
-            let attempts = try await HomebrewContainmentLocalUpgradeAllRunner(
-                stateCollector: stateCollector,
-                operationRunner: HomebrewContainmentCoordinator(
-                    policyProvider: HomebrewPolicyEnforcementContextProvider {
-                        try await currentPolicyContext(store: policyStore)
-                    },
-                    predictor: MacOSHomebrewDependencyPlanPredictor(),
-                    stateCollector: stateCollector,
-                    executor: MacOSHomebrewFixedOperationExecutor(),
-                    reportSink: reportSink,
-                    reportLatch: DarwinHomebrewContainmentReportLatch(),
-                    mirrorAdmission: mirrorGuard
-                )
-            ).run()
-            let recorder = BrewCommandTelemetryRecorder(
-                directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+            let result = try await forwardedUpgradeAll(
+                policyStore: policyStore, stateCollector: stateCollector, reportSink: reportSink, mirrorGuard: mirrorGuard
             )
-            for attempt in attempts {
-                recorder.recordContainmentInvocation(
-                    commandArguments: ["upgrade", attempt.target.kind.rawValue, attempt.target.identity],
-                    outcome: attempt.result.outcome
-                )
-            }
-            let result = HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts)
-            let presentation = HomebrewContainmentCommandPresentation(
-                outcome: result.outcome,
-                reportDeliveryPending: result.reportDeliveryPending
-            )
-            logger.record(BrewMDMEndpointLogRecord(
-                component: .containment,
-                event: .containmentTerminal,
-                disposition: localDisposition(for: result)
-            ))
-            return ContainmentCommandPresentation(
-                standardOutput: presentation.standardOutput,
-                exitStatus: presentation.exitStatus
-            )
+            return localPresentation(result, logger: logger)
         }
 
         let result = try await HomebrewContainmentLocalInvocationRunner(
@@ -228,6 +169,73 @@ enum BrewMDMContainmentExecutorMain {
             commandArguments: commandArguments,
             outcome: result.outcome
         )
+        return localPresentation(result, logger: logger)
+    }
+
+    /// A forwarded `brew update`: native update under the lease, with every
+    /// package it brings in checked against the verified policy.
+    private static func forwardedUpdate(
+        policyStore: DarwinAtomicPolicyTrustStore,
+        stateCollector: HomebrewInventoryAuthoritativeStateCollector,
+        processRunner: MacOSHomebrewProcessRunner
+    ) async throws -> HomebrewContainmentExecutionResult {
+        let outcome = try await HomebrewContainmentLocalUpdateRunner(
+            policyProvider: HomebrewPolicyEnforcementContextProvider {
+                try await currentPolicyContext(store: policyStore)
+            },
+            stateCollector: stateCollector,
+            updater: processRunner
+        ).run()
+        // Best-effort command telemetry, only once native update ran.
+        if [.executedContained, .executionFailedContained, .containmentBreach, .containmentUnknown]
+            .contains(outcome)
+        {
+            BrewCommandTelemetryRecorder(
+                directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+            ).record(command: "update", arguments: [])
+        }
+        return HomebrewContainmentExecutionResult(outcome: outcome, report: nil)
+    }
+
+    /// A forwarded `brew upgrade` with no operand: each outdated formula as
+    /// its own coordinator upgrade, each recorded like a local invocation.
+    private static func forwardedUpgradeAll(
+        policyStore: DarwinAtomicPolicyTrustStore,
+        stateCollector: HomebrewInventoryAuthoritativeStateCollector,
+        reportSink: HomebrewContainmentOneShotReportSink,
+        mirrorGuard: HomebrewMirrorLocalGuard
+    ) async throws -> HomebrewContainmentExecutionResult {
+        let attempts = try await HomebrewContainmentLocalUpgradeAllRunner(
+            stateCollector: stateCollector,
+            operationRunner: HomebrewContainmentCoordinator(
+                policyProvider: HomebrewPolicyEnforcementContextProvider {
+                    try await currentPolicyContext(store: policyStore)
+                },
+                predictor: MacOSHomebrewDependencyPlanPredictor(),
+                stateCollector: stateCollector,
+                executor: MacOSHomebrewFixedOperationExecutor(),
+                reportSink: reportSink,
+                reportLatch: DarwinHomebrewContainmentReportLatch(),
+                mirrorAdmission: mirrorGuard
+            )
+        ).run()
+        let recorder = BrewCommandTelemetryRecorder(
+            directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+        )
+        for attempt in attempts {
+            recorder.recordContainmentInvocation(
+                commandArguments: ["upgrade", attempt.target.kind.rawValue, attempt.target.identity],
+                outcome: attempt.result.outcome
+            )
+        }
+        return HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts)
+    }
+
+    /// The closed presentation and terminal log record every local run shares.
+    private static func localPresentation(
+        _ result: HomebrewContainmentExecutionResult,
+        logger: any BrewMDMEndpointLogging
+    ) -> ContainmentCommandPresentation {
         let presentation = HomebrewContainmentCommandPresentation(
             outcome: result.outcome,
             reportDeliveryPending: result.reportDeliveryPending
