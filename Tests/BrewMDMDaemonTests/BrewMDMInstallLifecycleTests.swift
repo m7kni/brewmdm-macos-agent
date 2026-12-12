@@ -1024,12 +1024,12 @@ struct BrewMDMInstallLifecycleTests {
         ))
     }
 
-    @Test("anything beside Homebrew's empty cache chain is retained and refused")
+    @Test("anything beside Homebrew's cache directory is retained and refused")
     func probeHomeKeepsCacheChainContents() throws {
         let fixture = try ShimProbeHomeParentFixture()
         let authority = fixture.authority()
         let leaf = fixture.parent.appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
-        let cached = leaf.appendingPathComponent("Library/Caches/Homebrew/cached")
+        let cached = leaf.appendingPathComponent("Library/Caches/cached")
 
         #expect(throws: BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)) {
             try authority.withInitiallyEmptyHome { home in
