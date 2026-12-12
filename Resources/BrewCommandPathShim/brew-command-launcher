@@ -2,4 +2,9 @@
 (
     printf '%s\000' "$@" | "/Library/Application Support/BrewMDM/brewmdm-command-observer" >/dev/null 2>&1
 ) >/dev/null 2>&1 &
+case "${1-}" in
+    update | upgrade | install | reinstall | uninstall | remove | rm | tap | untap | cleanup | autoremove | link | ln | unlink | pin | unpin | migrate)
+        exec /usr/local/bin/brewmdm brew "$@"
+        ;;
+esac
 exec /opt/homebrew/bin/brew "$@"

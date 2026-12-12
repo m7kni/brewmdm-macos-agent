@@ -301,12 +301,14 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
   performer: policyRefreshPerformer
 )
 let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
+let localHomebrewRunner = BrewMDMDaemonLocalHomebrewRunner()
 private let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
   clientIdentities: statusConfiguration.clientIdentities,
   mutationClientIdentity: statusConfiguration.mutationClientIdentity,
-  exportedObject: { peer, permitsMutation in
+  localHomebrewClientIdentity: statusConfiguration.localHomebrewClientIdentity,
+  exportedObject: { peer, permitsMutation, permitsLocalHomebrew in
     BrewMDMDaemonStatusService(
       provider: statusStore,
       selfInstallSubmitter: catalogueSubmitter,
@@ -325,7 +327,9 @@ let statusListener = BrewMDMDaemonStatusListener(
         }
         return .init(state: state, version: observed.version)
       },
-      readSetupProgress: { await setupProgressReader.read() }
+      readSetupProgress: { await setupProgressReader.read() },
+      localHomebrewRunner: localHomebrewRunner,
+      permitsLocalHomebrew: permitsLocalHomebrew
     )
   }
 )

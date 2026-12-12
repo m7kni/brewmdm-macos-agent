@@ -141,6 +141,15 @@ struct HomebrewProcessSpecification: Sendable {
         }
     }
 
+    // Fixed native argv for a user's forwarded `brew update` (macos-agent
+    // #440). Only the local update runner, under the containment lease, uses it.
+    init(localUpdate: Void) {
+        arguments = ["update"]
+        stdoutLimit = 64 * 1024
+        stderrLimit = 64 * 1024
+        timeout = Self.mutationTimeout
+    }
+
     init(greedyOutdated: Void = ()) {
         arguments = ["outdated", "--json=v2", "--greedy"]
         stdoutLimit = 64 * 1024 * 1024
@@ -355,6 +364,23 @@ struct HomebrewProcessDeadline: Sendable {
 }
 
 enum HomebrewProcessEnvironment {
+    static func localUpdateProtected(
+        accountName: String,
+        serviceHomeDirectory: String,
+        executionHomeDirectory: String,
+        deny: HomebrewLocalUpdateDenyProjection
+    ) -> [String: String] {
+        var environment = packageExecutionProtected(
+            accountName: accountName, serviceHomeDirectory: serviceHomeDirectory,
+            executionHomeDirectory: executionHomeDirectory, temporaryDirectory: executionHomeDirectory
+        )
+        environment["HOMEBREW_LOGS"] = serviceHomeDirectory + "/Library/Caches/Homebrew/logs"
+        environment["HOMEBREW_NO_SUDO"] = "1"
+        environment["HOMEBREW_FORBIDDEN_FORMULAE"] = deny.formulae
+        environment["HOMEBREW_FORBIDDEN_CASKS"] = deny.casks
+        return environment
+    }
+
     static func make(
         accountName: String,
         homeDirectory: String,
@@ -1017,11 +1043,12 @@ struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
     }
 }
 
-public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDependencyCommandRunning, Sendable {
+public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCommandRunning, HomebrewDependencyCommandRunning, Sendable {
     private let executor: any HomebrewProcessExecuting
     private let tapRepositoryConfiguration: TapRepositoryConfiguration
     private let makeTapExecutionHome: @Sendable () throws -> TapExecutionHome
-    private let tapManagedConfiguration: any HomebrewManagedConfigurationReading
+    private let managedConfiguration: any HomebrewManagedConfigurationReading
+    private let localUpdateService: @Sendable () throws -> HomebrewLocalUpdateServiceAccount
     fileprivate let makePackageExecutionHome: @Sendable () throws -> HomebrewPackageExecutionHome
     /// Where every package brew child's network may go (owner decision P6).
     let networkBoundary: any HomebrewNetworkBoundaryResolving
@@ -1037,7 +1064,8 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         executor = POSIXHomebrewProcessExecutor()
         tapRepositoryConfiguration = TapRepositoryConfiguration()
         makeTapExecutionHome = { try TapExecutionHome() }
-        tapManagedConfiguration = DarwinHomebrewConfigurationStore()
+        managedConfiguration = DarwinHomebrewConfigurationStore()
+        localUpdateService = Self.productionLocalUpdateService
         makePackageExecutionHome = { try HomebrewPackageExecutionHome() }
         // The daemon's durable assignment state, the store mirror admission
         // converges, so every production runner is confined while a mirror
@@ -1062,6 +1090,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         networkBoundary: any HomebrewNetworkBoundaryResolving = NoHomebrewMirrorNetworkBoundary(),
         mirrorBoundaryRoot: String? = nil,
         tapManagedConfiguration: any HomebrewManagedConfigurationReading = NoHomebrewManagedConfiguration(),
+        localUpdateService: (@Sendable () throws -> HomebrewLocalUpdateServiceAccount)? = nil,
         readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] },
         brewEnvironment: HomebrewMirrorBrewEnvironmentCheck = HomebrewMirrorBrewEnvironmentCheck(
             reporter: DarwinHomebrewBrewEnvironmentRefusalReporter()
@@ -1070,7 +1099,8 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         self.executor = executor
         self.tapRepositoryConfiguration = tapRepositoryConfiguration
         self.makeTapExecutionHome = makeTapExecutionHome
-        self.tapManagedConfiguration = tapManagedConfiguration
+        managedConfiguration = tapManagedConfiguration
+        self.localUpdateService = localUpdateService ?? Self.productionLocalUpdateService
         self.makePackageExecutionHome = makePackageExecutionHome
         self.networkBoundary = networkBoundary
         self.mirrorBoundaryRoot = mirrorBoundaryRoot
@@ -1195,6 +1225,54 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         )
     }
 
+    private static func productionLocalUpdateService() throws -> HomebrewLocalUpdateServiceAccount {
+        let context = try CurrentMacOSHost.context()
+        try MacOSHostSupport.validate(
+            effectiveUserID: context.effectiveUserID, architecture: context.architecture,
+            operatingSystemMajor: context.operatingSystemMajor
+        )
+        let serviceHome = "/private/var/db/brewmdm"
+        // The installer writes /var/db/brewmdm in the account record and
+        // permits only that Darwin alias or the fixed physical path.
+        guard context.accountName == "brewmdm",
+              context.homeDirectory == "/var/db/brewmdm" || context.homeDirectory == serviceHome
+        else { throw MacOSHomebrewProcessError.unsupportedPlatform }
+        return .init(name: context.accountName, homeDirectory: serviceHome)
+    }
+
+    /// A user's forwarded `brew update`, run by the local update runner under
+    /// the shared containment lease. No request sets service paths, argv or
+    /// environment; brew.env may not replace the deny lists or any other
+    /// protected setting, and a retained customer mirror refuses the run.
+    package func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection) async throws {
+        let service = try localUpdateService()
+        let executionHome = try makePackageExecutionHome()
+        var environment = HomebrewProcessEnvironment.localUpdateProtected(
+            accountName: service.name, serviceHomeDirectory: service.homeDirectory,
+            executionHomeDirectory: executionHome.path, deny: deny
+        )
+        let protectedNames = Set(environment.keys)
+        let configured = try managedConfiguration.managedEnvironment()
+        guard configured.keys.allSatisfy({ HomebrewMirrorNetworkBoundary.permittedManagedSettingNames.contains($0) }) else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        environment.merge(configured) { protected, _ in protected }
+        // Even with no retained mirror, brew.env may replace the native deny
+        // lists or other protected settings after exec.
+        guard brewEnvironment.refusal(childEnvironment: environment, protectedNames: protectedNames) == nil else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
+        let boundary = try networkBoundaryEnvironment(
+            serviceHomeDirectory: service.homeDirectory, childEnvironment: environment,
+            protectedNames: protectedNames, expectedBoundary: .publicDefault
+        )
+        environment.merge(boundary.environment) { _, boundary in boundary }
+        try Task.checkCancellation()
+        try executionHome.validateImmediatelyBeforeSpawn()
+        // Do not return raw output or use it as package/refresh evidence.
+        _ = try await executor.execute(specification: .init(localUpdate: ()), environment: environment)
+    }
+
     func runTap(name: String, remote: String, gitEnvironment: [String: String]) async throws -> Data {
         let specification = try HomebrewProcessSpecification(tapName: name, remote: remote)
         try tapRepositoryConfiguration.validate(tapName: name)
@@ -1217,7 +1295,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewCommandRunning, HomebrewDepend
         environment["HOMEBREW_DEV_CMD_RUN"] = "1"
         // bin/brew keeps HOMEBREW_* across its reset. Only the non-network
         // settings may travel from managed configuration; the tap baseline wins.
-        let configured = try tapManagedConfiguration.managedEnvironment().filter {
+        let configured = try managedConfiguration.managedEnvironment().filter {
             HomebrewMirrorNetworkBoundary.permittedManagedSettingNames.contains($0.key)
         }
         environment.merge(configured) { protected, _ in protected }

@@ -109,6 +109,12 @@ public struct OfflinePolicyEvaluator: Sendable {
         inputs.map(admission(for:))
     }
 
+    /// The verified policy's explicit formula and cask deny lists, canonical
+    /// identities as signed. A forwarded `brew update` hands them to native
+    /// Homebrew as its forbidden lists (macos-agent #440).
+    package var prohibitedFormulae: [String] { payload.formulae.prohibited }
+    package var prohibitedCasks: [String] { payload.casks.prohibited }
+
     /// `allowedTaps` is distinct from package admission.  A non-empty policy
     /// list authorises only an exact canonical tap identity; absent and empty
     /// lists intentionally remain unrestricted.

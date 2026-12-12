@@ -8,13 +8,19 @@ public enum BrewMDMCLICommand: Equatable, Sendable {
     case doctor
     case doctorJSON
     case exportDiagnostics
+    /// The managed `brew` PATH launcher's forwarding entry point. The
+    /// arguments are the user's own `brew` arguments, verb first.
+    case brew([String])
 
     public static func parse(arguments: [String]) throws -> Self {
+        if arguments.first == "brew" {
+            return .brew(Array(arguments.dropFirst()))
+        }
         switch arguments {
-        case ["status"]: .status
-        case ["doctor"]: .doctor
-        case ["doctor", "--json"]: .doctorJSON
-        case ["export-diagnostics"]: .exportDiagnostics
+        case ["status"]: return .status
+        case ["doctor"]: return .doctor
+        case ["doctor", "--json"]: return .doctorJSON
+        case ["export-diagnostics"]: return .exportDiagnostics
         default: throw BrewMDMCLIError.invalidInvocation
         }
     }
