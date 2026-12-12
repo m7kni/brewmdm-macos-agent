@@ -22,3 +22,21 @@ func inventoryDeadlineExpiresAtFixedTimeout() throws {
     #expect(!deadline.hasExpired(nowNanoseconds: 120_000_000_006))
     #expect(deadline.hasExpired(nowNanoseconds: 120_000_000_007))
 }
+
+@Test("a timeout below one second counts its milliseconds")
+func deadlineCountsSubSecondTimeout() throws {
+    let deadline = try HomebrewProcessDeadline(
+        startNanoseconds: 100,
+        timeout: .milliseconds(1500)
+    )
+
+    #expect(!deadline.hasExpired(nowNanoseconds: 1_500_000_099))
+    #expect(deadline.hasExpired(nowNanoseconds: 1_500_000_100))
+}
+
+@Test("a negative timeout is refused")
+func deadlineRefusesNegativeTimeout() {
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        try HomebrewProcessDeadline(startNanoseconds: 100, timeout: .milliseconds(-1))
+    }
+}

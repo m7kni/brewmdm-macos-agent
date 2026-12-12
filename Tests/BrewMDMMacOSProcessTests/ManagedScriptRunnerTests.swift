@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Darwin
 import Dispatch
 import Foundation
@@ -57,6 +58,27 @@ struct ManagedScriptRunnerTests {
         #expect(result.outcome == .refused(.runningAsRoot))
         #expect(!FileManager.default.fileExists(atPath: marker))
         #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test("the signed timeout bounds the run to the millisecond when it is tighter than the runner's")
+    func signedTimeoutBoundsRun() async throws {
+        let result = try await WorkspaceRoot().run(makeScript("sleep 5", timeoutMilliseconds: 1500))
+
+        #expect(result.outcome == .timedOut)
+        #expect(result.durationMilliseconds >= 1500)
+        #expect(result.durationMilliseconds < 5000)
+    }
+
+    @Test("the signed output bound caps each stream when it is tighter than the runner's")
+    func signedOutputBoundCapsStreams() async throws {
+        let result = try await WorkspaceRoot().run(
+            makeScript("printf 'ab\\ncdefgh\\n'; printf 'xy\\nzzzzzz\\n' >&2", outputBytesPerStream: 4)
+        )
+
+        #expect(result.outcome == .exited(status: 0))
+        #expect(result.standardOutput == ManagedScriptOutput(text: "ab\n", truncated: true))
+        #expect(result.standardError == ManagedScriptOutput(text: "xy\n", truncated: true))
+        #expect(result.outputBytesPerStream == 4)
     }
 
     @Test("a missing interpreter is a refusal, not an exit status")
@@ -361,10 +383,24 @@ private func limits(
     ))
 }
 
-private func makeScript(_ body: String, interpreter: ManagedScriptInterpreter = .bash) -> ManagedScript {
+/// Generous signed limits, so the runner's own limits decide unless a test
+/// tightens them.
+private func makeScript(
+    _ body: String,
+    interpreter: ManagedScriptInterpreter = .bash,
+    timeoutMilliseconds: UInt64 = 600_000,
+    outputBytesPerStream: Int = 65_536
+) -> ManagedScript {
     ManagedScript(
         identity: "10000000-0000-4000-8000-000000000001", revision: 3,
-        interpreter: interpreter, schedule: .once, body: body
+        purpose: .attribute(ManagedScriptAttributeBinding(
+            definitionId: "20000000-0000-4000-8000-000000000001", valueType: .string
+        )),
+        interpreter: interpreter, executionContext: .daemonNonRoot, schedule: .once,
+        runLimits: ManagedScriptRunLimits(
+            timeoutMilliseconds: timeoutMilliseconds, outputBytesPerStream: outputBytesPerStream
+        ),
+        body: body
     )
 }
 

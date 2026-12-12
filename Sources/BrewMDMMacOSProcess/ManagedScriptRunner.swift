@@ -46,7 +46,7 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
                 environment: Self.environment(accountName: NSUserName(), workspace: workspace),
                 workingDirectory: workspace.homePath
             ),
-            limits: limits
+            bounds: bounds(for: script)
         )
         return ManagedScriptResult(
             script: script,
@@ -54,6 +54,18 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
             standardOutput: execution.standardOutput,
             standardError: execution.standardError,
             durationMilliseconds: execution.durationMilliseconds
+        )
+    }
+
+    /// The signed per-run limits, never looser than the limits this runner was
+    /// built with.
+    private func bounds(for script: ManagedScript) -> ManagedScriptRunBounds {
+        let ceiling = limits.timeoutSeconds.multipliedReportingOverflow(by: 1000)
+        return ManagedScriptRunBounds(
+            outputBytes: min(limits.outputBytes, script.runLimits.outputBytesPerStream),
+            timeoutMilliseconds: min(
+                ceiling.overflow ? UInt64.max : ceiling.partialValue, script.runLimits.timeoutMilliseconds
+            )
         )
     }
 
