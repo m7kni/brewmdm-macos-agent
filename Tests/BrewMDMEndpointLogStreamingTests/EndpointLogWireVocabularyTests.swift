@@ -90,6 +90,51 @@ func unrepresentableEventIsCountedAsInvalidRecord() async throws {
     #expect(records.allSatisfy({ vocabulary.admits($0) }))
 }
 
+@Test("a containment record the device origin cannot accept is counted as an invalid record")
+func containmentUnrepresentableRecordIsCountedAsInvalidRecord() async throws {
+    let box = try EndpointLogStreamOutbox(
+        location: try vocabularyTestDirectory().appendingPathComponent("outbox.json"),
+        signingKey: VocabularyTestKey()
+    )
+    try await box.apply(
+        configuration: .init(state: .enabled, issuedAt: 1, expiresAt: 1_000, retentionClass: .diagnostic),
+        now: 1
+    )
+    try await box.recordContainment(
+        .init(
+            id: UUID(),
+            records: [
+                .init(component: .containment, event: .containmentStarted),
+                .init(component: .containment, event: .commandObservationSocketBindFailed),
+            ],
+            losses: [],
+            firstObservedAtUnixNanoseconds: 1,
+            lastObservedAtUnixNanoseconds: 2
+        ),
+        atUnixNanoseconds: 3,
+        now: 1
+    )
+
+    #expect(try await box.retainedRecordCount() == 1)
+    #expect(try await box.losses() == [.init(firstSequence: "2", lastSequence: "2", severity: .error, reason: .recordInvalid)])
+}
+
+@Test("the stream's wire vocabulary is exactly the pinned schema's")
+func wireVocabularyMatchesPinnedSchema() throws {
+    let vocabulary = try PinnedEndpointLogVocabulary.load()
+    #expect(Set(EndpointLogWireCause.allCases.map(\.rawValue)) == vocabulary.causes)
+    #expect(Set(EndpointLogWireStage.allCases.map(\.rawValue)) == vocabulary.stages)
+    #expect(Set(EndpointLogWireDisposition.allCases.map(\.rawValue)) == vocabulary.dispositions)
+    let levels: [(String, BrewMDMEndpointLogLevel)] = [("DEBUG", .debug), ("INFO", .info), ("ERROR", .error)]
+    for (severityText, level) in levels {
+        let events = Set(EndpointLogWireEvent.allCases.filter { $0.level == level }.map(\.rawValue))
+        #expect(events == vocabulary.eventsBySeverityText[severityText], "\(severityText)")
+    }
+    #expect(endpointLogWireCause(.httpStatus(503)) == "http-503")
+    #expect(endpointLogWireCause(.httpStatus(42)) == "unclassified")
+    #expect(vocabulary.admitsCause(endpointLogWireCause(.httpStatus(599))))
+}
+
 private struct WireLine: Equatable, CustomStringConvertible {
     var event: String?
     var stage: String?

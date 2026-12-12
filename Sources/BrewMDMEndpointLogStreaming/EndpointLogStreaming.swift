@@ -459,7 +459,8 @@ package actor EndpointLogStreamOutbox {
     }
 
     /// Copies only the frozen closed vocabulary. Rich local-only fields never
-    /// reach persisted state or the request body.
+    /// reach persisted state or the request body, and a record the device
+    /// origin cannot accept is counted as a `record-invalid` loss.
     package func record(
         _ source: BrewMDMEndpointLogRecord,
         atUnixNanoseconds time: UInt64,
@@ -467,6 +468,18 @@ package actor EndpointLogStreamOutbox {
     ) throws {
         try mutate { state in
             guard active(state.configuration, now: now), source.component != .rootHelper else { return }
+            guard state.nextSequence < UInt64.max else { throw EndpointLogStreamError.persistence }
+            guard let wire = EndpointLogWireRecord(source) else {
+                appendLoss(
+                    firstSequence: state.nextSequence,
+                    lastSequence: state.nextSequence,
+                    severity: severity(source.level),
+                    reason: .recordInvalid,
+                    to: &state
+                )
+                state.nextSequence += 1
+                return
+            }
             let item = StoredRecord(
                 sequence: state.nextSequence,
                 severity: severity(source.level),
@@ -474,11 +487,10 @@ package actor EndpointLogStreamOutbox {
                     timeUnixNano: String(time),
                     severityNumber: severityNumber(source.level),
                     severityText: severityText(source.level),
-                    attributes: attributes(source)
+                    attributes: attributes(wire)
                 ),
                 acceptedAt: now
             )
-            guard state.nextSequence < UInt64.max else { throw EndpointLogStreamError.persistence }
             state.nextSequence += 1
             if try encoded(item).count > EndpointLogStreamLimitsV1.batchBytes {
                 appendLoss(for: item, reason: .recordOversize, to: &state)
@@ -665,6 +677,16 @@ package actor EndpointLogStreamOutbox {
             state.losses.removeAll { $0.containmentOperationID == operation.id }
             for (offset, source) in operation.records.enumerated() {
                 let sequence = firstSequence + UInt64(offset)
+                guard let wire = EndpointLogWireRecord(source) else {
+                    appendLoss(
+                        firstSequence: sequence,
+                        lastSequence: sequence,
+                        severity: severity(source.level),
+                        reason: .recordInvalid,
+                        to: &state
+                    )
+                    continue
+                }
                 let item = StoredRecord(
                     sequence: sequence,
                     severity: severity(source.level),
@@ -672,7 +694,7 @@ package actor EndpointLogStreamOutbox {
                         timeUnixNano: String(time),
                         severityNumber: severityNumber(source.level),
                         severityText: severityText(source.level),
-                        attributes: attributes(source)
+                        attributes: attributes(wire)
                     ),
                     acceptedAt: now
                 )
@@ -740,7 +762,7 @@ package actor EndpointLogStreamOutbox {
     ) throws -> String {
         let payload = ContainmentOperationPayload(
             records: operation.records.map { source in
-                .init(severity: severity(source.level), attributes: attributes(source))
+                .init(severity: severity(source.level), attributes: identityAttributes(source))
             },
             losses: operation.losses.map { loss in
                 .init(severity: severity(loss.source.level), count: loss.count)
@@ -1640,7 +1662,18 @@ private extension EndpointLogStreamOutbox {
         switch index { case 0: .debug; case 1: .info; default: .error }
     }
 
-    func attributes(_ record: BrewMDMEndpointLogRecord) -> [EndpointLogAttributeV1] {
+    /// The attributes the device origin receives, in the schema's order.
+    func attributes(_ record: EndpointLogWireRecord) -> [EndpointLogAttributeV1] {
+        var result = [attribute("brewmdm.component", record.component.rawValue), attribute("brewmdm.event", record.event.rawValue)]
+        if let stage = record.stage { result.append(attribute("brewmdm.stage", stage.rawValue)) }
+        if let cause = record.cause { result.append(attribute("brewmdm.cause", cause)) }
+        if let disposition = record.disposition { result.append(attribute("brewmdm.disposition", disposition.rawValue)) }
+        return result
+    }
+
+    /// Identifies a containment operation's content for replay matching only;
+    /// it never reaches the request body.
+    func identityAttributes(_ record: BrewMDMEndpointLogRecord) -> [EndpointLogAttributeV1] {
         var result = [attribute("brewmdm.component", record.component.rawValue), attribute("brewmdm.event", record.event.rawValue)]
         if let stage = record.stage { result.append(attribute("brewmdm.stage", stage.rawValue)) }
         if let cause = record.cause { result.append(attribute("brewmdm.cause", cause.value)) }
