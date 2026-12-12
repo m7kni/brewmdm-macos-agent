@@ -54,6 +54,29 @@ struct PolicyApplicationAcknowledgementReporterTests {
     #expect(await journal.pending().isEmpty)
   }
 
+  @Test func sameRevisionDeduplicatesPerDeliveryInMemory() async throws {
+    let journal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let first = try #require(PolicyDeliveryID(wireValue: "b0000000-0000-4000-8000-000000000001"))
+    let current = try #require(PolicyDeliveryID(wireValue: "b0000000-0000-4000-8000-000000000002"))
+    let legacy = Self.report(suffix: 1, delivery: nil)
+    let old = Self.report(suffix: 2, delivery: first)
+    let new = Self.report(suffix: 3, delivery: current)
+    #expect(try await journal.enqueue(legacy) == legacy)
+    #expect(try await journal.enqueue(old) == old)
+    await journal.markDelivered(acknowledgementID: old.acknowledgement.acknowledgementId)
+    #expect(try await journal.enqueue(Self.report(suffix: 4, delivery: first)) == nil)
+    #expect(try await journal.enqueue(new) == new)
+    #expect(try await journal.enqueue(Self.report(suffix: 5, delivery: current)) == new)
+    #expect(await journal.pending() == [legacy, new])
+  }
+
+  private static func report(suffix: Int, delivery: PolicyDeliveryID?) -> PolicyAcknowledgementReport {
+    .init(PolicyApplicationAcknowledgementV1(
+      acknowledgementId: "123e4567-e89b-42d3-a456-42661417400\(suffix)",
+      effectiveRevision: 11, outcome: .applied, reason: nil, occurredAt: "2026-08-03T10:40:00.000Z"
+    ), deliveryID: delivery)
+  }
+
   private static let validReceipt = AgentHTTPResponse(
     statusCode: 200,
     retryAfter: nil,
@@ -84,7 +107,7 @@ private struct AcknowledgementTransport: PolicyApplicationAcknowledgementTranspo
   let response: Result<AgentHTTPResponse, AgentHTTPTransportError>
 
   func policyApplicationAcknowledgement(
-    body _: Data, credential _: DeviceSessionCredential
+    body _: Data, deliveryID _: PolicyDeliveryID?, credential _: DeviceSessionCredential
   ) throws -> AgentHTTPResponse {
     try response.get()
   }
