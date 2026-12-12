@@ -188,10 +188,53 @@ struct ManagedScriptContainmentTests {
         #expect(identities == Set(earlier.dropFirst() + ["new", "oldest"]))
     }
 
+    @Test("an administrator context the coordinator cannot provide is refused and never run in another", arguments: [
+        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser,
+    ])
+    func unavailableContextIsRefused(context: ManagedScriptExecutionContext) async throws {
+        let fixture = try await Fixture(scripts: [adminScript("a", context: context)])
+
+        let runs = try await fixture.runDueScripts()
+
+        #expect(runs.map(\.result.outcome) == [.refused(.contextUnavailable)])
+        #expect(await fixture.runner.ran.isEmpty)
+        #expect(try fixture.ledger.records() == ["a": ManagedScriptRunRecord(revision: 1, startedAt: 1000)])
+        #expect(try await fixture.runDueScripts().isEmpty)
+    }
+
+    @Test("a refused administrator script does not hold back the service-account script after it")
+    func refusalDoesNotBlockLaterScripts() async throws {
+        let fixture = try await Fixture(scripts: [
+            adminScript("a", context: .coordinatorRoot), script("b", revision: 1, schedule: .once),
+        ])
+
+        let runs = try await fixture.runDueScripts()
+
+        #expect(runs.map(\.identity) == ["a", "b"])
+        #expect(runs.map(\.result.outcome) == [.refused(.contextUnavailable), .exited(status: 0)])
+        #expect(await fixture.runner.ran == ["b"])
+    }
+
+    @Test("each run is bound to the verified enrolment and to the policy revision it started under")
+    func runIsBoundToPolicy() async throws {
+        let fixture = try await Fixture(scripts: [script("a", revision: 2, schedule: .once)])
+
+        let run = try #require(try await fixture.runDueScripts().first)
+
+        #expect(run.binding.instanceId == "20000000-0000-4000-8000-000000000002")
+        #expect(run.binding.deviceId == "30000000-0000-4000-8000-000000000003")
+        #expect(run.binding.effectiveRevision == 13)
+        #expect(run.binding.startedAt == 1000)
+        #expect(UUID(uuidString: run.binding.runId)?.uuidString.lowercased() == run.binding.runId)
+        #expect(run.result.revision == 2)
+    }
+
     @Test("a script's description does not carry its body")
     func descriptionHidesBody() {
         let value = ManagedScript(
-            identity: "a", revision: 1, interpreter: .zsh, schedule: .once, body: "body-marker"
+            identity: "a", revision: 1, purpose: .admin, interpreter: .zsh, executionContext: .coordinatorRoot,
+            schedule: .once, runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1000, outputBytesPerStream: 128),
+            body: "body-marker"
         )
         #expect(!String(describing: value).contains("body-marker"))
         #expect(!String(reflecting: value).contains("body-marker"))
@@ -242,7 +285,7 @@ private struct Fixture: Sendable {
     }
 
     @discardableResult
-    func runDueScripts() async throws -> [ManagedScriptResult] {
+    func runDueScripts() async throws -> [ManagedScriptRun] {
         let results = Results()
         try await ManagedScriptContainmentAdapter(
             invocationGate: gate(), coordinator: coordinator, plan: plan
@@ -252,9 +295,9 @@ private struct Fixture: Sendable {
 }
 
 private actor Results {
-    private(set) var values: [ManagedScriptResult] = []
+    private(set) var values: [ManagedScriptRun] = []
 
-    func append(_ result: ManagedScriptResult) { values.append(result) }
+    func append(_ run: ManagedScriptRun) { values.append(run) }
 }
 
 private actor Refusals {
@@ -352,7 +395,20 @@ private enum ManagedScriptTestError: Error, Equatable {
 
 private func script(_ identity: String, revision: UInt64, schedule: ManagedScriptSchedule) -> ManagedScript {
     ManagedScript(
-        identity: identity, revision: revision, interpreter: .bash, schedule: schedule, body: "exit 0"
+        identity: identity, revision: revision,
+        purpose: .attribute(ManagedScriptAttributeBinding(
+            definitionId: "40000000-0000-4000-8000-000000000004", valueType: .string
+        )),
+        interpreter: .bash, executionContext: .daemonNonRoot, schedule: schedule,
+        runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1000, outputBytesPerStream: 128), body: "exit 0"
+    )
+}
+
+private func adminScript(_ identity: String, context: ManagedScriptExecutionContext) -> ManagedScript {
+    ManagedScript(
+        identity: identity, revision: 1, purpose: .admin, interpreter: .zsh, executionContext: context,
+        schedule: .once, runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1000, outputBytesPerStream: 128),
+        body: "exit 0"
     )
 }
 
