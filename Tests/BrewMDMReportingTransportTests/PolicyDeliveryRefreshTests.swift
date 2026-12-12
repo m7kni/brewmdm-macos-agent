@@ -468,7 +468,7 @@ private struct DeliveryRequest: Sendable {
   }
 }
 
-private final class PolicyDeliveryURLProtocol: URLProtocol, @unchecked Sendable {
+private final class PolicyDeliveryURLProtocol: URLProtocol {
   struct Step: Sendable {
     let path: String
     let status: Int
