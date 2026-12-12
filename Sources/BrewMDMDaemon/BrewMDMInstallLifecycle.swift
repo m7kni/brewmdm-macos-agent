@@ -150,6 +150,7 @@ package struct BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
     package enum Operation: String, Equatable, Sendable {
         case openParent = "open-parent"
         case verifyParent = "verify-parent"
+        case clearStaleLeaf = "clear-stale-leaf"
         case createLeaf = "create-leaf"
         case openLeaf = "open-leaf"
         case setLeafOwner = "set-leaf-owner"
@@ -215,8 +216,11 @@ package struct BrewCommandPathShimProbeHomeError: Error, Equatable, Sendable {
 /// creates the 0700 leaf from absence (owned by the account the probe child
 /// runs as, so that child can reach it; root only lists and removes it), proves the opened descriptor
 /// is still the linked pathname, requires it to be empty before and after the
-/// child, and removes it durably. Unexpected residue is retained and makes all
-/// later probes unavailable rather than being traversed or silently reused.
+/// child, and removes it durably. Homebrew's empty default cache chain is
+/// removed after the child, and a leaf an earlier probe left holding nothing
+/// else is removed first, so the leaf is still created from absence. Any other
+/// residue is retained and makes all later probes unavailable rather than being
+/// traversed or silently reused.
 package final class DarwinBrewCommandPathShimProbeHome: Sendable {
     package static let productionParentPath = "/Library/Application Support/BrewMDM"
     package static let leafName = ".brew-command-path-shim-probe-home"
@@ -277,6 +281,29 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
               (openedParent.st_mode & 0o7777) == 0o755
         else { throw BrewCommandPathShimProbeHomeError(.verifyParent, .metadataMismatch) }
 
+        // An earlier probe that stopped before its cleanup left the leaf behind,
+        // usually holding Homebrew's empty cache chain. That leftover used to
+        // refuse every later probe, and the uninstaller keeps it, so one failed
+        // probe left the shim unavailable for good. Only root can change entries
+        // in the verified parent; the chain and then the leaf are removed only
+        // while empty and never through a link. Anything else stays in place,
+        // and the create below refuses it.
+        let stale = openat(
+            parentDescriptor,
+            Self.leafName,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        if stale >= 0 {
+            Self.removeHomebrewCacheChain(from: stale)
+            _ = Darwin.close(stale)
+        }
+        if unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) != 0 {
+            let removalError = errno
+            guard [ENOENT, ENOTEMPTY, EEXIST, ENOTDIR].contains(removalError) else {
+                throw BrewCommandPathShimProbeHomeError(.clearStaleLeaf, errno: removalError)
+            }
+        }
+
         guard mkdirat(parentDescriptor, Self.leafName, 0o700) == 0 else {
             throw BrewCommandPathShimProbeHomeError(.createLeaf, errno: errno)
         }
@@ -323,6 +350,7 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
             result = .failure(error)
         }
 
+        Self.removeHomebrewCacheChain(from: directory)
         guard try isEmpty(directory, operation: .inspectFinalContents) else {
             throw BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)
         }
@@ -347,6 +375,35 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
             throw BrewCommandPathShimProbeHomeError(.verifyRemoval, errno: removalCheckError)
         }
         return try result.get()
+    }
+
+    /// The native child creates Homebrew's default cache directory,
+    /// HOME/Library/Caches/Homebrew, even for `--version`. Remove exactly that
+    /// chain while each level is an empty directory: every step opens or removes
+    /// one component relative to an already opened directory, never following a
+    /// link. A level an interrupted cleanup already removed is skipped, so a
+    /// partly removed chain still clears. It stops at the first entry that is
+    /// not an empty directory, so anything else stays for the emptiness checks
+    /// to refuse.
+    private static func removeHomebrewCacheChain(from home: Int32) {
+        let chain = ["Library", "Caches", "Homebrew"]
+        var directories = [home]
+        defer { for opened in directories.dropFirst() { _ = Darwin.close(opened) } }
+        for name in chain.dropLast() {
+            let next = openat(
+                directories[directories.count - 1],
+                name,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            )
+            guard next >= 0 else {
+                guard errno == ENOENT else { return }
+                break
+            }
+            directories.append(next)
+        }
+        for depth in directories.indices.reversed() {
+            guard unlinkat(directories[depth], chain[depth], AT_REMOVEDIR) == 0 || errno == ENOENT else { return }
+        }
     }
 
     private func requireLinkedIdentity(
