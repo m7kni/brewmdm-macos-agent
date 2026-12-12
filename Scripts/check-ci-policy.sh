@@ -205,12 +205,11 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 # is pinned to its linux/amd64 manifest; no job here needs the arm64 pool.
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ci-fleet-x64-medium')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^    container:')" -eq 0 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74')" -eq 1 || fail
-# The only alternate registry is the official Swift image, with the same tag and digest.
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74')" -eq 1 || fail
+# Pulls stay on the pinned official Swift image digest from Docker Hub.
 linux_neutral_section=$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow")
 recipe_has "$linux_neutral_section" '          swift_image="$SWIFT_IMAGE"'
-recipe_has "$linux_neutral_section" '          origin_image="docker.io/library/${SWIFT_IMAGE##*/}"'
-recipe_has "$linux_neutral_section" '              docker pull "$origin_image"'
+recipe_has "$linux_neutral_section" '            docker pull "$swift_image"'
 recipe_has "$linux_neutral_section" '          tar -cf - . | docker run --pull=never --rm -i "$swift_image" bash -c '\'''
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^            (if )?Scripts/build-linux-neutral\.sh')" -eq 3 || fail

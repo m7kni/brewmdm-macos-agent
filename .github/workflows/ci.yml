@@ -193,7 +193,7 @@ jobs:
     runs-on: ci-fleet-x64-medium
     timeout-minutes: 10
     env:
-      SWIFT_IMAGE: public.ecr.aws/docker/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
+      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,18 +237,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Plain Docker pulls do not use the fleet's BuildKit cache. Reuse either local digest
-          # before trying the mirror, then fall back to the official source at the same digest.
+          # Plain Docker pulls route through the fleet's Docker Hub mirror (daemon.json).
           swift_image="$SWIFT_IMAGE"
-          origin_image="docker.io/library/${SWIFT_IMAGE##*/}"
           if ! docker image inspect "$swift_image" >/dev/null 2>&1; then
-            if docker image inspect "$origin_image" >/dev/null 2>&1; then
-              swift_image="$origin_image"
-            elif ! docker pull "$swift_image"; then
-              echo '::warning::Swift image pull from ECR Public failed; trying Docker Hub at the same digest.'
-              docker pull "$origin_image"
-              swift_image="$origin_image"
-            fi
+            docker pull "$swift_image"
           fi
           tar -cf - . | docker run --pull=never --rm -i "$swift_image" bash -c '
             set -euo pipefail
