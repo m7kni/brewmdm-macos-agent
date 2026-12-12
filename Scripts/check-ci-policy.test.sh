@@ -490,7 +490,7 @@ perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}fb14099c63f632939
 expect_failure linux-neutral-arm64-swift-image "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-x64-medium\n)/${1}    container: public.ecr.aws\/docker\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-x64-medium\n)/${1}    container: docker.io\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
