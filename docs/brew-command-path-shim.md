@@ -168,7 +168,12 @@ root, because the Homebrew prefix is service-account owned after migration.
 after the drop: the command is `/usr/bin/env -i HOME=<disposable home> brew
 --version`. The disposable home is a fresh, empty 0700 directory owned by the
 service account (so the dropped child can reach it) under a root-owned parent;
-root only lists and removes it, and any residue makes later probes unavailable.
+root only lists and removes it. The native child creates Homebrew's default
+cache directory (`Library/Caches/Homebrew` under that home) even for
+`--version`; root removes exactly that chain of empty directories after the
+child, one component at a time and never through a link. A leaf an earlier probe
+left holding nothing but that chain is removed before a fresh one is created;
+any other residue makes later probes unavailable.
 The probe has no caller-controlled executable, arguments, environment, or output
 destination, and reports unavailable when the `brewmdm` account does not exist.
 It applies the existing external-manager detector; no second detector or new
