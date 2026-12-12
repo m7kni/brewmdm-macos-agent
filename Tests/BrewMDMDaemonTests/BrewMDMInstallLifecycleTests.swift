@@ -945,12 +945,91 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
     }
 
-    @Test("anything beside Homebrew's empty cache chain is retained and refused")
+    @Test("a probe HOME an earlier probe left holding Homebrew's cache files and directories is cleared and replaced")
+    func probeHomeClearsStaleHomebrewCacheContent() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let leftover = fixture.parent.appendingPathComponent(
+            DarwinBrewCommandPathShimProbeHome.leafName,
+            isDirectory: true
+        )
+        try fixture.makeDirectory(leftover, mode: 0o700)
+        try ShimProbeHomeParentFixture.makeStaleHomebrewCacheContent(in: leftover)
+        var executed = false
+
+        try fixture.authority().withInitiallyEmptyHome { home in
+            executed = true
+            let contents = try FileManager.default.contentsOfDirectory(atPath: home)
+            #expect(contents.isEmpty)
+        }
+
+        #expect(executed)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
+    }
+
+    @Test("Homebrew's cache content the native child leaves is removed after the probe")
+    func probeHomeRemovesChildCacheContent() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let output = try fixture.authority().withInitiallyEmptyHome { home in
+            try ShimProbeHomeParentFixture.makeStaleHomebrewCacheContent(in: URL(fileURLWithPath: home))
+            return "version"
+        }
+
+        #expect(output == "version")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
+    }
+
+    @Test("a link inside Homebrew's cache is removed itself and never followed")
+    func probeHomeUnlinksCacheLinkWithoutFollowing() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let outside = fixture.parent.appendingPathComponent("outside", isDirectory: true)
+        try fixture.makeDirectory(outside, mode: 0o755)
+        let kept = outside.appendingPathComponent("kept")
+        #expect(FileManager.default.createFile(atPath: kept.path, contents: Data("x".utf8)))
+
+        try fixture.authority().withInitiallyEmptyHome { home in
+            let cache = URL(fileURLWithPath: home).appendingPathComponent("Library/Caches/Homebrew", isDirectory: true)
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            guard symlink(outside.path, cache.appendingPathComponent("link").path) == 0 else {
+                throw POSIXError(.init(rawValue: errno) ?? .EIO)
+            }
+        }
+
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path) == ["outside"])
+    }
+
+    @Test("a linked Library in a leftover probe HOME is neither followed nor cleared")
+    func probeHomeRefusesLeftoverLinkedLibrary() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let outside = fixture.parent.appendingPathComponent("outside", isDirectory: true)
+        try fixture.makeDirectory(outside, mode: 0o755)
+        try ShimProbeHomeParentFixture.makeStaleHomebrewCacheContent(in: outside, library: false)
+        let leftover = fixture.parent.appendingPathComponent(
+            DarwinBrewCommandPathShimProbeHome.leafName,
+            isDirectory: true
+        )
+        try fixture.makeDirectory(leftover, mode: 0o700)
+        guard symlink(outside.path, leftover.appendingPathComponent("Library").path) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        var executed = false
+
+        #expect(throws: BrewCommandPathShimProbeHomeError(.createLeaf, .alreadyExists)) {
+            try fixture.authority().withInitiallyEmptyHome { _ in executed = true }
+        }
+
+        #expect(!executed)
+        #expect(FileManager.default.fileExists(
+            atPath: outside.appendingPathComponent("Caches/Homebrew/tool-selection/git").path
+        ))
+    }
+
+    @Test("anything beside Homebrew's cache directory is retained and refused")
     func probeHomeKeepsCacheChainContents() throws {
         let fixture = try ShimProbeHomeParentFixture()
         let authority = fixture.authority()
         let leaf = fixture.parent.appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
-        let cached = leaf.appendingPathComponent("Library/Caches/Homebrew/cached")
+        let cached = leaf.appendingPathComponent("Library/Caches/cached")
 
         #expect(throws: BrewCommandPathShimProbeHomeError(.inspectFinalContents, .unexpectedEntry)) {
             try authority.withInitiallyEmptyHome { home in
@@ -1826,6 +1905,22 @@ private final class ShimProbeHomeParentFixture {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             guard chmod(directory.path, 0o755) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         }
+    }
+
+    /// What an earlier probe run of Homebrew left on an installed Mac: a small
+    /// 0600 file, Library/Caches/Homebrew/tool-selection/git, under 0755 directories.
+    /// With `library: false` the chain starts at `Caches` instead of `Library`.
+    static func makeStaleHomebrewCacheContent(in home: URL, library: Bool = true) throws {
+        var directory = home
+        for name in (library ? ["Library"] : []) + ["Caches", "Homebrew", "tool-selection"] {
+            directory.appendPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            guard chmod(directory.path, 0o755) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        }
+        let file = directory.appendingPathComponent("git")
+        guard FileManager.default.createFile(atPath: file.path, contents: Data("stale".utf8)),
+              chmod(file.path, 0o600) == 0
+        else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     }
 
     private func metadata(at url: URL) throws -> stat {
