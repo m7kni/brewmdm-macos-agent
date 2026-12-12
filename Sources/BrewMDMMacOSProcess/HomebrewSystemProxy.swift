@@ -79,8 +79,7 @@ enum HomebrewSystemProxy {
         if exception.contains(":") {
             let address = exception.hasPrefix("[") && exception.hasSuffix("]")
                 ? String(exception.dropFirst().dropLast()) : exception
-            var ipv6 = in6_addr()
-            return inet_pton(AF_INET6, address, &ipv6) == 1 ? address : nil
+            return isIPv6Address(address) ? address : nil
         }
         if exception.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }) {
             var ipv4 = in_addr()
@@ -96,8 +95,7 @@ enum HomebrewSystemProxy {
               let prefix = Int(bits)
         else { return nil }
         if address.contains(":") {
-            var ipv6 = in6_addr()
-            guard prefix <= 128, inet_pton(AF_INET6, String(address), &ipv6) == 1 else { return nil }
+            guard prefix <= 128, isIPv6Address(address) else { return nil }
             return "\(address)/\(prefix)"
         }
         let octets = address.split(separator: ".", omittingEmptySubsequences: false)
@@ -120,10 +118,17 @@ enum HomebrewSystemProxy {
         guard !host.isEmpty, host.utf8.count <= 254, !host.utf8.contains(0) else { return nil }
         if host.contains(":") {
             let address = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
-            var ipv6 = in6_addr()
-            return inet_pton(AF_INET6, address, &ipv6) == 1 ? "[\(address)]" : nil
+            return isIPv6Address(address) ? "[\(address)]" : nil
         }
         return isHostName(host.hasSuffix(".") ? host.dropLast() : host[...]) ? host : nil
+    }
+
+    /// A plain IPv6 address. Darwin's inet_pton also accepts a zone suffix
+    /// (`fe80::1%en0`), which neither a proxy URL nor curl's no_proxy takes
+    /// as written.
+    private static func isIPv6Address(_ address: some StringProtocol) -> Bool {
+        var ipv6 = in6_addr()
+        return !address.utf8.contains(37) && inet_pton(AF_INET6, String(address), &ipv6) == 1
     }
 
     private static func isHostName(_ name: Substring) -> Bool {

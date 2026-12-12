@@ -190,7 +190,7 @@ struct HomebrewMirrorBoundaryRunnerTests {
 
     @Test("unsupported or unsafe system proxy settings are not given to Homebrew", arguments: [
         "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable", "SOCKSEnable", "ExcludeSimpleHostnames",
-        "ExceptionsList", "HTTPProxy", "HTTPPort",
+        "ExceptionsList", "HTTPProxy", "HTTPPort", "HTTPSProxy",
     ])
     func unsupportedSystemProxySettings(_ key: String) async throws {
         let root = try BoundaryRoot()
@@ -203,6 +203,8 @@ struct HomebrewMirrorBoundaryRunnerTests {
             case "ExceptionsList": settings[key] = ["*.local", "proxy.example:8080"]
             case "HTTPProxy": settings[key] = "http://synthetic@proxy.example"
             case "HTTPPort": settings[key] = 65_536
+            // A zone suffix would need percent-encoding in the proxy URL.
+            case "HTTPSProxy": settings[key] = "fe80::1%en0"
             default: settings[key] = 1
             }
             return settings
