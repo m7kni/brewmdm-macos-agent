@@ -421,6 +421,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
 
   package func policyApplicationAcknowledgement(
     body: Data,
+    deliveryID: PolicyDeliveryID?,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {
     try await send(
@@ -429,7 +430,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       responseBodyLimit: Self.policyApplicationAcknowledgementBodyLimit,
       path: Self.policyApplicationAcknowledgementsPath,
       idempotencyKey: nil,
-      credential: credential
+      credential: credential,
+      policyDeliveryID: deliveryID
     )
   }
 
@@ -918,7 +920,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     idempotencyKey: String?,
     credential: DeviceSessionCredential?,
     timeoutInterval: TimeInterval = 30,
-    resourceTimeoutInterval: TimeInterval = Self.defaultResourceTimeoutInterval
+    resourceTimeoutInterval: TimeInterval = Self.defaultResourceTimeoutInterval,
+    policyDeliveryID: PolicyDeliveryID? = nil
   ) async throws -> AgentHTTPResponse {
     guard body.map({ data in bodyLimit.map { data.count <= $0 } ?? false }) ?? true else {
       throw AgentHTTPTransportError.requestTooLarge
@@ -942,6 +945,12 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
     if let idempotencyKey {
       request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+    }
+    if let policyDeliveryID {
+      guard path == Self.policyApplicationAcknowledgementsPath, method == "POST" else {
+        throw AgentHTTPTransportError.invalidRequest
+      }
+      request.setValue(policyDeliveryID.wireValue, forHTTPHeaderField: PolicyDeliveryMetadata.header)
     }
     if let credential {
       let token = credential.withUnsafeBytes {
@@ -974,6 +983,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
         if response.expectedContentLength > responseBodyLimit {
           throw AgentHTTPTransportError.responseTooLarge
         }
+        let policyDelivery: PolicyDeliveryMetadata =
+          path == Self.effectivePolicyPath && method == "GET" && response.statusCode == 200
+          ? .readInitialHeaders(response) : .absent
 
         var responseBody = Data()
         if response.expectedContentLength > 0 {
@@ -991,7 +1003,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
           body: responseBody,
           contentType: response.value(forHTTPHeaderField: "Content-Type"),
           contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
-          cacheControl: response.value(forHTTPHeaderField: "Cache-Control")
+          cacheControl: response.value(forHTTPHeaderField: "Cache-Control"),
+          policyDelivery: policyDelivery
         )
       } onCancel: {
         session.invalidateAndCancel()
