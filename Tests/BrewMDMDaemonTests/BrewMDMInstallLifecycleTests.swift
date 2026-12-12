@@ -904,26 +904,29 @@ struct BrewMDMInstallLifecycleTests {
     }
 
     @Test(
-        "a probe HOME an earlier probe left, empty or holding only Homebrew's empty cache chain, is replaced",
-        arguments: [false, true]
+        "a probe HOME an earlier probe left, empty or holding all or part of Homebrew's empty cache chain, is replaced",
+        arguments: [0, 1, 2, 3]
     )
-    func probeHomeClearsLeftover(withCacheChain: Bool) throws {
+    func probeHomeClearsLeftover(cacheChainDepth: Int) throws {
         let fixture = try ShimProbeHomeParentFixture()
         let leftover = fixture.parent.appendingPathComponent(
             DarwinBrewCommandPathShimProbeHome.leafName,
             isDirectory: true
         )
         try fixture.makeDirectory(leftover, mode: 0o700)
-        if withCacheChain { try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: leftover) }
+        try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: leftover, depth: cacheChainDepth)
         let leftoverInode = try fixture.inode(at: leftover)
         var executed = false
 
         try fixture.authority().withInitiallyEmptyHome { home in
             executed = true
             let homeURL = URL(fileURLWithPath: home)
-            #expect(try FileManager.default.contentsOfDirectory(atPath: home).isEmpty)
-            #expect(try fixture.inode(at: homeURL) != leftoverInode)
-            #expect(try fixture.mode(at: homeURL) == 0o700)
+            let contents = try FileManager.default.contentsOfDirectory(atPath: home)
+            let inode = try fixture.inode(at: homeURL)
+            let mode = try fixture.mode(at: homeURL)
+            #expect(contents.isEmpty)
+            #expect(inode != leftoverInode)
+            #expect(mode == 0o700)
         }
 
         #expect(executed)
@@ -1814,10 +1817,11 @@ private final class ShimProbeHomeParentFixture {
     func inode(at url: URL) throws -> ino_t { try metadata(at: url).st_ino }
 
     /// The shape found in leftover probe homes on installed Macs: Homebrew's
-    /// default cache directory as a chain of empty 0755 directories.
-    static func makeHomebrewCacheChain(in home: URL) throws {
+    /// default cache directory as a chain of empty 0755 directories. A smaller
+    /// depth leaves the chain an interrupted cleanup only partly removed.
+    static func makeHomebrewCacheChain(in home: URL, depth: Int = 3) throws {
         var directory = home
-        for name in ["Library", "Caches", "Homebrew"] {
+        for name in ["Library", "Caches", "Homebrew"].prefix(depth) {
             directory.appendPathComponent(name, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             guard chmod(directory.path, 0o755) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
