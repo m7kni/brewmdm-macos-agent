@@ -1,3 +1,4 @@
+import AppKit
 import BrewMDMProtocol
 import BrewMDMXPC
 import SwiftUI
@@ -56,6 +57,13 @@ struct BrewMDMManagedCatalogueView: View {
 
   @ViewBuilder
   private func pageContent(_ page: BrewMDMManagedCatalogueModel.Page) -> some View {
+    if let category = page.category {
+      HStack {
+        Text("Category: \(category)")
+        Spacer()
+        Button("All categories") { browse(category: nil) }
+      }
+    }
     if page.rows.isEmpty {
       Text("No signed packages are available on this page.").foregroundStyle(.secondary)
     }
@@ -73,11 +81,29 @@ struct BrewMDMManagedCatalogueView: View {
       EmptyView()
     }
     ForEach(page.rows, id: \.itemId) { row in
-      HStack {
+      HStack(alignment: .top) {
+        if let icon = icon(row) {
+          Image(nsImage: icon)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 32, height: 32)
+        }
         VStack(alignment: .leading, spacing: 4) {
           Text(row.displayName).font(.headline)
           Text("Version \(row.targetVersion) · \(row.approval == .required ? "Approval required" : "No approval required")")
             .foregroundStyle(.secondary)
+          if let description = row.description {
+            Text(description)
+          }
+          if let category = row.category {
+            if page.category == nil {
+              Button(category) { browse(category: category) }
+                .buttonStyle(.link)
+                .help("Show only \(category)")
+            } else {
+              Text(category).foregroundStyle(.secondary)
+            }
+          }
           if let request = row.request {
             Text("Request for version \(request.targetVersion): \(stateName(request.state))")
             Text("State reported at \(request.stateAt)")
@@ -104,8 +130,17 @@ struct BrewMDMManagedCatalogueView: View {
   }
 
   private func startSearch() {
+    browse(category: nil)
+  }
+
+  private func browse(category: String?) {
     let text = search
-    startLookup { [model] in await model.browse(text) }
+    startLookup { [model] in await model.browse(text, category: category) }
+  }
+
+  // The page decoder has already checked the icon is a canonical, bounded PNG.
+  private func icon(_ row: ManagedCatalogueItemV2) -> NSImage? {
+    row.iconPng.flatMap { Data(base64Encoded: $0) }.flatMap(NSImage.init(data:))
   }
 
   private func startLookup(_ read: @escaping @MainActor () async -> Void) {

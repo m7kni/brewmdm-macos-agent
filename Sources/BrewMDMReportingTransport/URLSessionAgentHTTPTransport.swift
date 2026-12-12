@@ -354,7 +354,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     try await send(
       body: body,
       bodyLimit: 2048,
-      responseBodyLimit: CatalogueLimitsV1.managedPageResponseBytesMaximum,
+      responseBodyLimit: CatalogueLimitsV1.managedPageV2ResponseBytesMaximum,
       path: Self.managedCatalogueQueryPath,
       idempotencyKey: nil,
       credential: credential

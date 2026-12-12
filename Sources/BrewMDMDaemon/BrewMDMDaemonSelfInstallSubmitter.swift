@@ -189,8 +189,9 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
     _ query: BrewMDMManagedCatalogueQuery, for user: BrewMDMLocalMacOSUser
   ) async -> BrewMDMDaemonCataloguePayloadResult {
     do {
-      let body = try Self.encodeManaged(ManagedCatalogueQueryRequestV1(
-        schemaVersion: 1, localUser: try Self.managedUser(user), search: query.search, cursor: query.cursor
+      let body = try Self.encodeManaged(ManagedCatalogueQueryRequestV2(
+        schemaVersion: 2, localUser: try Self.managedUser(user), search: query.search, category: query.category,
+        cursor: query.cursor
       ))
       let (transport, credential) = try await requestContext()
       let response = try await transport.managedCatalogueQuery(body: body, credential: credential)

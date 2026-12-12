@@ -14,8 +14,10 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
 
   struct Page {
     let id = UUID()
-    var rows: [ManagedCatalogueItemV1]
+    var rows: [ManagedCatalogueItemV2]
     let next: String?
+    /// The category this page is filtered to; nil browses every category.
+    var category: String?
     var action: Action = .idle
   }
 
@@ -49,6 +51,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   @Published private(set) var presentation = Presentation.idle
   private let client: any BrewMDMManagedCatalogueRequesting
   private var search: String?
+  private var category: String?
   private var exchange = UUID()
   // Memory only, for the companion's fixed client, not for an individual pane.
   private var intent: Intent?
@@ -61,24 +64,26 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   func invalidatePage() {
     exchange = UUID()
     search = nil
+    category = nil
     presentation = .idle
   }
 
   func browseOnAppearance() async {
-    await load(search: nil, cursor: nil, after: nil, clearsRecordedIntent: false)
+    await load(search: nil, category: nil, cursor: nil, after: nil, clearsRecordedIntent: false)
   }
 
-  func browse(_ text: String) async {
-    await load(search: text, cursor: nil, after: nil)
+  /// Searches, optionally within one category. A nil category browses every category.
+  func browse(_ text: String, category: String? = nil) async {
+    await load(search: text, category: category, cursor: nil, after: nil)
   }
 
   func nextPage() async {
     guard case .ready(let page) = presentation, let cursor = page.next, let last = page.rows.last else { return }
-    await load(search: search, cursor: cursor, after: last.itemId)
+    await load(search: search, category: category, cursor: cursor, after: last.itemId)
   }
 
   private func load(
-    search: String?, cursor: String?, after lastItemID: String?, clearsRecordedIntent: Bool = true
+    search: String?, category: String?, cursor: String?, after lastItemID: String?, clearsRecordedIntent: Bool = true
   ) async {
     guard !Task.isCancelled else { return }
     let ticket = UUID()
@@ -87,11 +92,12 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     // Re-entering the pane is not a fresh request or an explicit refresh.
     if clearsRecordedIntent, intent?.phase == .recorded { intent = nil }
     presentation = .loading
-    guard let query = try? BrewMDMManagedCatalogueQuery(search: search, cursor: cursor) else {
-      presentation = .failed("The search is too long. Shorten it and try again.")
+    guard let query = try? BrewMDMManagedCatalogueQuery(search: search, category: category, cursor: cursor) else {
+      presentation = .failed("The search is too long or the category is not valid. Change it and try again.")
       return
     }
     self.search = query.search
+    self.category = query.category
     do {
       let reply = try await client.managedCatalogue(query)
       guard exchange == ticket else { return }
@@ -100,7 +106,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
         presentation = .failed("This catalogue page is no longer current. Start a new search.")
         return
       }
-      present(Page(rows: reply.items, next: reply.nextCursor))
+      present(Page(rows: reply.items, next: reply.nextCursor, category: query.category))
     } catch {
       guard exchange == ticket else { return }
       guard !Task.isCancelled else { invalidatePage(); return }
@@ -108,16 +114,16 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     }
   }
 
-  func canSelect(_ row: ManagedCatalogueItemV1) -> Bool {
+  func canSelect(_ row: ManagedCatalogueItemV2) -> Bool {
     selectionPackage(for: row) != nil
   }
 
-  func selection(for row: ManagedCatalogueItemV1) -> Selection? {
+  func selection(for row: ManagedCatalogueItemV2) -> Selection? {
     guard case .ready(let page) = presentation, let package = selectionPackage(for: row) else { return nil }
     return Selection(pageID: page.id, key: UUID(), package: package, title: row.displayName)
   }
 
-  private func selectionPackage(for row: ManagedCatalogueItemV1) -> BrewMDMManagedCatalogueSelection? {
+  private func selectionPackage(for row: ManagedCatalogueItemV2) -> BrewMDMManagedCatalogueSelection? {
     guard case .ready(let page) = presentation, page.rows.contains(row), intent?.phase != .submitting,
       row.requestAvailable, let package = try? BrewMDMManagedCatalogueSelection(row), intent?.matches(package) != true
     else { return nil }
@@ -160,10 +166,11 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     if page.id == pageID {
       page.rows = page.rows.map { row in
         guard row.itemId == request.itemId else { return row }
-        return ManagedCatalogueItemV1(
+        return ManagedCatalogueItemV2(
           itemId: row.itemId, displayName: row.displayName, offerId: row.offerId,
           revisionId: row.revisionId, targetVersion: row.targetVersion, approval: row.approval,
-          requestAvailable: false, request: request
+          requestAvailable: false, request: request,
+          description: row.description, category: row.category, iconPng: row.iconPng
         )
       }
     }
@@ -209,7 +216,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     presentation = .ready(page)
   }
 
-  private func matchingRow(for intent: Intent, in page: Page) -> ManagedCatalogueItemV1? {
+  private func matchingRow(for intent: Intent, in page: Page) -> ManagedCatalogueItemV2? {
     page.rows.first { row in
       guard let package = try? BrewMDMManagedCatalogueSelection(row) else { return false }
       return intent.matches(package)

@@ -239,6 +239,38 @@ struct BrewMDMManagedCatalogueModelTests {
     #expect(oldClient.submissions == [original.key])
   }
 
+  @Test("a category filter is sent with each page and a recorded request keeps the row's presentation")
+  func categoryFilterAndPresentation() async throws {
+    let client = ManagedCatalogueModelClient()
+    let model = BrewMDMManagedCatalogueModel(client: client)
+    await model.browse("", category: "Productivity")
+    let page = try #require(readyPage(model))
+    #expect(page.category == "Productivity")
+    #expect(page.rows == [ManagedCatalogueModelClient.presented])
+    await model.nextPage()
+    #expect(client.queries.map(\.category) == ["Productivity", "Productivity"])
+    #expect(client.queries.map(\.cursor) == [nil, ManagedCatalogueModelClient.cursor])
+    #expect(readyPage(model)?.category == "Productivity")
+
+    await model.browse("", category: "Productivity")
+    let selection = try #require(model.selection(for: ManagedCatalogueModelClient.presented))
+    await model.request(selection)
+    guard case .retry(let retry)? = readyPage(model)?.action else {
+      Issue.record("Expected an uncertain result to offer the same request again")
+      return
+    }
+    await model.request(retry)
+    let recorded = try #require(readyPage(model)?.rows.first)
+    #expect(recorded.request?.state == .awaitingApproval)
+    #expect(recorded.description == ManagedCatalogueModelClient.presented.description)
+    #expect(recorded.category == "Productivity")
+    #expect(recorded.iconPng == ManagedCatalogueModelClient.presented.iconPng)
+
+    await model.browse("")
+    #expect(client.queries.last?.category == nil)
+    #expect(readyPage(model)?.category == nil)
+  }
+
   private func mountPane(_ owner: BrewMDMStatusViewModel) throws -> BrewMDMManagedCatalogueModel {
     try #require(owner.managedCatalogueModel)
   }
@@ -262,13 +294,19 @@ private final class ManagedCatalogueModelClient:
   BrewMDMManagedCatalogueRequesting, BrewMDMDaemonStatusRequesting
 {
   static let initial = item(name: "Initial package")
-  private var older: CheckedContinuation<ManagedCatalogueQueryResponseV1, Never>?
+  static let presented = item(
+    name: "Presented package", description: "A synthetic package.\nSecond line.", category: "Productivity",
+    iconPng: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg=="
+  )
+  static let cursor = "012345678901234567890123456789012345678901234567890123456789abcdeQ"
+  private var older: CheckedContinuation<ManagedCatalogueQueryResponseV2, Never>?
   private var started: CheckedContinuation<Void, Never>?
   private let holdFirstSubmission: Bool
   private var pendingSubmission: CheckedContinuation<Void, Error>?
   private var submissionStarted: CheckedContinuation<Void, Never>?
   private(set) var submissions: [UUID] = []
   private(set) var selections: [BrewMDMManagedCatalogueSelection] = []
+  private(set) var queries: [BrewMDMManagedCatalogueQuery] = []
 
   init(holdFirstSubmission: Bool = false) {
     self.holdFirstSubmission = holdFirstSubmission
@@ -278,7 +316,13 @@ private final class ManagedCatalogueModelClient:
     throw BrewMDMDaemonStatusClientError.connectionUnavailable
   }
 
-  func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV1 {
+  func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV2 {
+    queries.append(query)
+    if query.category == "Productivity" {
+      return query.cursor == nil
+        ? .init(schemaVersion: 2, items: [Self.presented], nextCursor: Self.cursor)
+        : .init(schemaVersion: 2, items: [], nextCursor: nil)
+    }
     switch query.search {
     case "older":
       return await withCheckedContinuation { continuation in
@@ -287,12 +331,12 @@ private final class ManagedCatalogueModelClient:
         started = nil
       }
     case "newer":
-      return .init(schemaVersion: 1, items: [Self.item(name: "Newer package")], nextCursor: nil)
+      return .init(schemaVersion: 2, items: [Self.item(name: "Newer package")], nextCursor: nil)
     case "different revision":
       let revised = Self.item(name: "Revised package", revision: "55555555-5555-4555-8555-555555555555")
-      return .init(schemaVersion: 1, items: [revised], nextCursor: nil)
+      return .init(schemaVersion: 2, items: [revised], nextCursor: nil)
     default:
-      return .init(schemaVersion: 1, items: [Self.initial], nextCursor: nil)
+      return .init(schemaVersion: 2, items: [Self.initial], nextCursor: nil)
     }
   }
 
@@ -302,7 +346,7 @@ private final class ManagedCatalogueModelClient:
   }
 
   func releaseOlderLookup() {
-    older?.resume(returning: .init(schemaVersion: 1, items: [Self.item(name: "Older package")], nextCursor: nil))
+    older?.resume(returning: .init(schemaVersion: 2, items: [Self.item(name: "Older package")], nextCursor: nil))
     older = nil
   }
 
@@ -342,12 +386,14 @@ private final class ManagedCatalogueModelClient:
   }
 
   private static func item(
-    name: String, revision: String = "33333333-3333-4333-8333-333333333333"
-  ) -> ManagedCatalogueItemV1 {
+    name: String, revision: String = "33333333-3333-4333-8333-333333333333",
+    description: String? = nil, category: String? = nil, iconPng: String? = nil
+  ) -> ManagedCatalogueItemV2 {
     .init(
       itemId: "11111111-1111-4111-8111-111111111111", displayName: name,
       offerId: "22222222-2222-4222-8222-222222222222", revisionId: revision,
-      targetVersion: "2.1", approval: .required, requestAvailable: true, request: nil
+      targetVersion: "2.1", approval: .required, requestAvailable: true, request: nil,
+      description: description, category: category, iconPng: iconPng
     )
   }
 }
