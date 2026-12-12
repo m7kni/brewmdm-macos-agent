@@ -14,7 +14,7 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 test "$(tail -n 1 "$launcher_template")" = 'exec /opt/homebrew/bin/brew "$@"'
 test "$(cat "$tombstone_template")" = "#!/bin/sh
 exec /opt/homebrew/bin/brew \"\$@\""
-! rg -n '(^|[[:space:]])(wait|trap|if|case)[[:space:]]' "$launcher_template"
+! rg -n '(^|[[:space:]])(wait|trap|if)[[:space:]]' "$launcher_template"
 
 native="$temporary_root/native-brew"
 observer="$temporary_root/observer-is-absent"
@@ -22,7 +22,10 @@ active="$temporary_root/brew"
 tombstone="$temporary_root/brew.tombstone"
 printf '%s\n' '#!/bin/sh' 'printf "NATIVE:%s:%s\\n" "$1" "$2"' 'exit 73' >"$native"
 chmod 0755 "$native"
-sed -e "s#\"/Library/Application Support/BrewMDM/brewmdm-command-observer\"#\"$observer\"#" -e "s#/opt/homebrew/bin/brew#$native#" "$launcher_template" >"$active"
+cli="$temporary_root/brewmdm-cli"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" > "${0%/*}/cli-arguments"' 'echo "This Homebrew prefix is managed by BrewMDM. Your organisation'"'"'s package policy does not allow this change. Contact your administrator."' 'exit 1' >"$cli"
+chmod 0755 "$cli"
+sed -e "s#\"/Library/Application Support/BrewMDM/brewmdm-command-observer\"#\"$observer\"#" -e "s#/opt/homebrew/bin/brew#$native#" -e "s#/usr/local/bin/brewmdm#$cli#" "$launcher_template" >"$active"
 chmod 0755 "$active"
 
 set +e
@@ -44,5 +47,46 @@ bash --noprofile --norc -c '
     test "$status" -eq 73
     test "$output" = "NATIVE:second:"
 ' bash "$temporary_root" "$tombstone"
+
+# A mutating command never reaches native brew as the user: native Homebrew
+# would fail on the service-owned prefix and advise re-owning it. It goes to
+# the signed CLI with the user's arguments unchanged instead.
+cat >"$native" <<'EOF'
+#!/bin/sh
+: > "${0%/*}/native-mutation-attempted"
+printf '%s\n' 'Error: the Homebrew prefix is not writable.' 'Native advice: sudo chown -R <user> <prefix>' >&2
+exit 1
+EOF
+chmod 0755 "$native"
+# The Bash tombstone case above replaced the active launcher; restore it.
+sed -e "s#\"/Library/Application Support/BrewMDM/brewmdm-command-observer\"#\"$observer\"#" -e "s#/opt/homebrew/bin/brew#$native#" -e "s#/usr/local/bin/brewmdm#$cli#" "$launcher_template" >"$active"
+chmod 0755 "$active"
+for verb in update upgrade install uninstall remove rm reinstall tap untap cleanup autoremove link ln unlink pin unpin migrate; do
+    rm -f -- "$temporary_root/native-mutation-attempted" "$temporary_root/cli-arguments"
+    set +e
+    mutation_output=$(PATH="$temporary_root:$PATH" brew "$verb" 'fixture tool' 2>&1)
+    mutation_status=$?
+    set -e
+    if [ -e "$temporary_root/native-mutation-attempted" ]; then
+        echo "managed brew $verb fell through to native brew instead of the managed CLI" >&2
+        exit 1
+    fi
+    test "$mutation_status" -ne 0
+    test "$(cat "$temporary_root/cli-arguments")" = "brew
+$verb
+fixture tool"
+    printf '%s\n' "$mutation_output" | grep -F 'prefix is managed' >/dev/null
+    if printf '%s\n' "$mutation_output" | grep -F 'chown' >/dev/null; then
+        echo "managed brew $verb printed Homebrew's ownership advice" >&2
+        exit 1
+    fi
+done
+
+# Read-only commands still run natively as the user.
+printf '%s\n' '#!/bin/sh' 'printf "NATIVE:%s:%s\\n" "$1" "$2"' 'exit 0' >"$native"
+chmod 0755 "$native"
+rm -f -- "$temporary_root/cli-arguments"
+test "$(PATH="$temporary_root:$PATH" brew list --versions)" = 'NATIVE:list:--versions'
+test ! -e "$temporary_root/cli-arguments"
 
 echo 'Brew command PATH shim static and Bash tombstone tests passed'
