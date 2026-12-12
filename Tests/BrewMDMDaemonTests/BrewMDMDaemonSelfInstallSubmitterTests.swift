@@ -261,9 +261,9 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
              "offerId":"22222222-2222-4222-8222-222222222222","revisionId":"33333333-3333-4333-8333-333333333333",
              "targetVersion":"2.1","approval":"required","requestAvailable":true,"request":null}
             """
-        let first = Data("{\"schemaVersion\":1,\"items\":[\(row)],\"nextCursor\":\"\(cursor)\"}".utf8)
+        let first = Data("{\"schemaVersion\":2,\"items\":[\(row)],\"nextCursor\":\"\(cursor)\"}".utf8)
         let last = Data("""
-            {"schemaVersion":1,"items":[],"nextCursor":null}
+            {"schemaVersion":2,"items":[],"nextCursor":null}
             """.utf8)
         let result = Data("""
             {"schemaVersion":1,"request":{"id":"44444444-4444-4444-8444-444444444444",
@@ -304,8 +304,8 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         #expect(calls.map(\.route) == [.managedQuery, .managedQuery, .managedRequest, .managedRequest, .managedRequest])
         try #require(calls.count == 5)
         let localUser: [String: Any] = ["kind": "local-macos-user", "uid": 502, "auditSessionId": 77]
-        let first = try encoded(["schemaVersion": 1, "localUser": localUser, "search": "Synthetic"])
-        let second = try encoded(["schemaVersion": 1, "localUser": localUser, "search": "Synthetic", "cursor": cursor])
+        let first = try encoded(["schemaVersion": 2, "localUser": localUser, "search": "Synthetic"])
+        let second = try encoded(["schemaVersion": 2, "localUser": localUser, "search": "Synthetic", "cursor": cursor])
         let submission = try encoded([
             "schemaVersion": 1, "localUser": localUser, "source": "signed-package",
             "itemId": "11111111-1111-4111-8111-111111111111", "offerId": "22222222-2222-4222-8222-222222222222",
