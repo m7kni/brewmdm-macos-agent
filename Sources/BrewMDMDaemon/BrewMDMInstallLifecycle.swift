@@ -381,8 +381,10 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
     /// HOME/Library/Caches/Homebrew, even for `--version`. Remove exactly that
     /// chain while each level is an empty directory: every step opens or removes
     /// one component relative to an already opened directory, never following a
-    /// link. It stops at the first entry that is not an empty directory, so
-    /// anything else stays for the emptiness checks to refuse.
+    /// link. A level an interrupted cleanup already removed is skipped, so a
+    /// partly removed chain still clears. It stops at the first entry that is
+    /// not an empty directory, so anything else stays for the emptiness checks
+    /// to refuse.
     private static func removeHomebrewCacheChain(from home: Int32) {
         let chain = ["Library", "Caches", "Homebrew"]
         var directories = [home]
@@ -393,11 +395,14 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
                 name,
                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
             )
-            guard next >= 0 else { return }
+            guard next >= 0 else {
+                guard errno == ENOENT else { return }
+                break
+            }
             directories.append(next)
         }
-        for (depth, name) in chain.enumerated().reversed() {
-            guard unlinkat(directories[depth], name, AT_REMOVEDIR) == 0 else { return }
+        for depth in directories.indices.reversed() {
+            guard unlinkat(directories[depth], chain[depth], AT_REMOVEDIR) == 0 || errno == ENOENT else { return }
         }
     }
 
