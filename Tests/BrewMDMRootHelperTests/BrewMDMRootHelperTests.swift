@@ -565,6 +565,51 @@ struct BrewMDMRootHelperDeviceIdentityTests {
         }
     }
 
+    @Test("recover without a stored binding is attributed to the absent binding, not a generic signing refusal")
+    func prepareRecoverWithoutBindingRecordsAbsentClass() async throws {
+        // A first attempt that never persisted a binding leaves nothing to recover. The
+        // helper must still refuse with the generic XPC outcome, but its log has to say why.
+        let request = try BrewMDMPreauthorisedPrepareRequest(
+            mode: .recover,
+            instanceId: "11111111-1111-4111-8111-111111111111",
+            authorizationId: "22222222-2222-4222-8222-222222222222",
+            endpointUpdateVariant: "test",
+            proposedDeviceName: "Synthetic diagnostic device",
+            requestNonce: Data(repeating: 0x21, count: 32),
+            capability: nil
+        )
+        let fixture = try PrepareBindingDirectoryFixture()
+        let custody = DeviceIdentitySigningCustodyFixture()
+        let logger = EndpointLogRecorder()
+        let service = BrewMDMRootHelperDeviceIdentityXPCService(
+            service: BrewMDMRootHelperDeviceIdentityService(
+                authorizer: DeviceIdentityAuthorizerFixture(result: true),
+                custody: custody,
+                prepareSigner: BrewMDMPreauthorisedPrepareSigner(
+                    custody: custody,
+                    bindingStore: fixture.store(),
+                    epochProvider: StaticPrepareEpochProvider([7])
+                ),
+                logger: logger
+            ),
+            peer: fixturePeer
+        )
+        let identifier = UUID()
+        let reply = await prepareReply(
+            from: service,
+            request: BrewMDMRootHelperDeviceIdentityXPCRequest(
+                requestIdentifier: identifier,
+                prepareRequest: request
+            )
+        )
+        #expect(reply.outcome == .signingFailed)
+        #expect(reply.signatureP1363 == nil)
+        #expect(reply.signedFrames == nil)
+        #expect(!FileManager.default.fileExists(atPath: fixture.binding.path))
+        let refusal = "event=root-helper-request-refused stage=prepare-binding cause=signing-failed"
+        #expect(logger.records.map(\.message) == ["\(refusal) error-type=prepare-binding-absent"])
+    }
+
     @Test("prepare release refusal reports the binding error class without releasing custody",
           arguments: [false, true])
     func prepareReleaseRefusalRecordsBoundedDiagnostic(blockedLock: Bool) async throws {
