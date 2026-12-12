@@ -182,6 +182,9 @@ struct HomebrewContainmentLocalInvocationTests {
 
         #expect(presentation.standardOutput == "executed-contained\n")
         #expect(presentation.exitStatus != EXIT_SUCCESS)
+        // A distinct status, so a caller that reads only the outcome line
+        // cannot mistake an unrecorded or unexecuted change for success.
+        #expect(presentation.exitStatus == EX_TEMPFAIL)
     }
 }
 

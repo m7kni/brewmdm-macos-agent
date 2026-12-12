@@ -1,4 +1,6 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -141,6 +143,39 @@ struct HomebrewContainmentLocalBatchTests {
         #expect(outcome == .executionFailedContained)
     }
 
+    @Test("every package a brew update brings in must pass the verified policy's package admission")
+    func updatePolicyUsesPackageAdmission() async throws {
+        let openRules = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
+        let context = try await localUpdatePolicyContext(payload: EffectivePolicyPayloadV2(
+            formulae: openRules,
+            casks: EffectivePolicyRulesV2(
+                admission: .allowlist,
+                allowed: ["homebrew/cask/fixture-allowed"],
+                required: [],
+                prohibited: []
+            ),
+            forbiddenPackages: [
+                EffectivePolicyEnvelopeV2PackageReference(kind: .formula, identity: "homebrew/core/fixture-forbidden"),
+            ],
+            allowedTaps: ["homebrew/cask", "homebrew/core"]
+        ))
+        let policy = try #require(HomebrewLocalUpdatePolicy(context: context))
+        let allowedCask = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/fixture-allowed")
+        let otherCask = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/fixture-other")
+        let untapped = HomebrewPackageReferenceV1(kind: .formula, identity: "fixture-org/tools/fixture-tool")
+
+        #expect(policy.admits([allowedCask, Self.formula("fixture-tool")]))
+        // Outside the cask allowlist.
+        #expect(!policy.admits([otherCask]))
+        // A forbidden package, and a formula from a tap the policy does not allow.
+        #expect(!policy.admits([Self.formula("fixture-forbidden")]))
+        #expect(!policy.admits([untapped]))
+        #expect(!policy.admits([allowedCask, otherCask]))
+        // Forbidden packages are also handed to native Homebrew up front.
+        #expect(policy.deny.formulae == "fixture-forbidden")
+        #expect(policy.deny.casks == "")
+    }
+
     private static func formula(_ token: String) -> HomebrewPackageReferenceV1 {
         HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/\(token)")
     }
@@ -242,4 +277,91 @@ private final class CheckedReferences: Sendable {
     }
 
     func values() -> [[HomebrewPackageReferenceV1]] { recorded.withLock { $0 } }
+}
+
+private actor LocalUpdatePolicyStore: PolicyTrustStore {
+    private var record: PolicyTrustStoreRecord
+
+    init(record: PolicyTrustStoreRecord) {
+        self.record = record
+    }
+
+    func transaction<Result: Sendable>(
+        _ body: @Sendable (PolicyTrustStoreRecord) throws
+            -> PolicyTrustStoreMutation<Result>
+    ) async throws -> Result {
+        switch try body(record) {
+        case .noChange(let result):
+            return result
+        case .replace(let state, let result):
+            record = .valid(state)
+            return result
+        }
+    }
+}
+
+/// A verified policy context signed by a throwaway key, as the scheduled
+/// invocation tests build one.
+private func localUpdatePolicyContext(
+    payload: EffectivePolicyPayloadV2
+) async throws -> PolicyEnforcementContext {
+    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
+    let privateKey = P256.Signing.PrivateKey()
+    let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+        privateKey.publicKey.x963Representation
+    )
+    let pinnedTrust = PolicyPinnedTrustV2(
+        instanceId: "20000000-0000-4000-8000-000000000002",
+        deviceId: "30000000-0000-4000-8000-000000000003",
+        policyKeyEpoch: 7,
+        policyRootPublicKey: publicKey,
+        policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+    )
+    var envelope = EffectivePolicyEnvelopeV2(
+        instanceId: pinnedTrust.instanceId,
+        deviceId: pinnedTrust.deviceId,
+        baselineRevision: 11,
+        effectiveRevision: 13,
+        signingKeyEpoch: pinnedTrust.policyKeyEpoch,
+        issuedAt: 1_800_000_000,
+        payload: payload,
+        canonicalPayloadSha256: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(SHA256.hash(data: payloadBytes))
+        ),
+        canonicalPayloadLength: UInt64(payloadBytes.count),
+        signatures: [
+            EffectivePolicySignatureV2(
+                epoch: pinnedTrust.policyKeyEpoch,
+                signature: try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+                    EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                        try privateKey.signature(for: Data()).rawRepresentation
+                    )
+                )
+            ),
+        ]
+    )
+    envelope.signatures[0].signature = try DeviceAuthenticationProtocolV1
+        .normalizeP1363Signature(
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+                try privateKey.signature(
+                    for: EffectivePolicyProtocolV2.buildSignedBytes(envelope)
+                ).rawRepresentation
+            )
+        )
+    let state = try VerifiedPolicyStateCodec.makeLastKnownGood(
+        pinnedTrust: pinnedTrust,
+        envelope: envelope
+    )
+    return try await PolicyTrustManager(
+        store: LocalUpdatePolicyStore(record: .valid(state))
+    ).enforcementContext(authority: PolicyBootstrapAuthority(
+        instanceId: pinnedTrust.instanceId,
+        deviceId: pinnedTrust.deviceId,
+        activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 0x44, count: EffectivePolicyV2Generated.payloadDigestBytes)
+        ),
+        deviceAuthorityVersion: 1,
+        canonicalOrigin: "https://control.brewmdm.example",
+        expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
+    ))
 }
