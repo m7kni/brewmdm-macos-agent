@@ -269,8 +269,8 @@ private final class UpgradeSafetyStubURLProtocol: URLProtocol {
     state.withLock { $0.requests }
   }
 
-  override class func canInit(with _: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override static func canInit(with _: URLRequest) -> Bool { true }
+  override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
     let body = Self.readBody(from: request)

@@ -738,7 +738,7 @@ private actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
     private var unavailable = false
     private(set) var attempts: [Data] = []
     private var accepted: [UpgradeSafetyStatusV1] = []
-    private var chainHead: [String: (sequence: UInt64, state: UpgradeSafetyStateV1, digest: String, count: UInt64)] = [:]
+    private var chainHead: [String: UpgradeSafetyStatusV1] = [:]
 
     init(now: @escaping @Sendable () -> UInt64) {
         self.now = now
@@ -758,23 +758,18 @@ private actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
                 return .accepted(receipt, replayed: true)
             }
             guard status.sequence == head.sequence + 1,
-                  status.previousStatusDigest == head.digest,
+                  status.previousStatusDigest == head.statusDigest,
                   UpgradeSafetyProtocolV1.validTransition(from: head.state, to: status.state)
             else { return .conflict }
             if status.state == .deferredBlockingProcess {
-                guard status.deferralCount == head.count + 1 else { return .conflict }
+                guard status.deferralCount == head.deferralCount + 1 else { return .conflict }
             } else {
-                guard status.deferralCount == head.count else { return .conflict }
+                guard status.deferralCount == head.deferralCount else { return .conflict }
             }
         } else {
             guard status.sequence == 0, status.state == .evaluating else { return .conflict }
         }
-        chainHead[status.deferralId] = (
-            status.sequence,
-            status.state,
-            status.statusDigest,
-            status.deferralCount
-        )
+        chainHead[status.deferralId] = status
         accepted.append(status)
         let receipt = try makeReceipt(for: status, acceptedAt: now())
         return .accepted(receipt, replayed: false)

@@ -625,11 +625,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
     let previousDeferrals = Dictionary(
       uniqueKeysWithValues: previous.upgradeDeferrals.map { ($0.presentationID, $0.state) }
     )
-    for deferral in current.upgradeDeferrals {
-      if previousDeferrals[deferral.presentationID] != deferral.state {
-        let presentation = BrewMDMNativePresentation.upgradeDeferral(deferral, now: now())
-        appendTransition("Upgrade: \(deferral.targetIdentity) - \(presentation.stateTitle)")
-      }
+    for deferral in current.upgradeDeferrals where previousDeferrals[deferral.presentationID] != deferral.state {
+      let presentation = BrewMDMNativePresentation.upgradeDeferral(deferral, now: now())
+      appendTransition("Upgrade: \(deferral.targetIdentity) - \(presentation.stateTitle)")
     }
   }
 

@@ -20,8 +20,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .notReached,
       deadlineAt: deadline,
       deferralCount: 1,
-      observedBlockingProcessCount: 1,
-      observedAt: deadline - 200_000
+      observation: (blockingProcessCount: 1, at: deadline - 200_000)
     )
 
     // >24h remaining -> initial standard notification, deduplicated on repeat poll.
@@ -83,8 +82,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .forced,
       deadlineAt: deadline,
       deferralCount: 5,
-      observedBlockingProcessCount: 1,
-      observedAt: deadline + 5
+      observation: (blockingProcessCount: 1, at: deadline + 5)
     )
     let stage5 = tracker.notifications(
       for: [forced],
@@ -101,8 +99,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .forced,
       deadlineAt: deadline,
       deferralCount: 5,
-      observedBlockingProcessCount: 1,
-      observedAt: deadline + 10
+      observation: (blockingProcessCount: 1, at: deadline + 10)
     )
     let stage6 = tracker.notifications(
       for: [applied],
@@ -141,8 +138,7 @@ struct BrewMDMUpgradeDeferralTests {
           disposition: .notReached,
           deadlineAt: deadline,
           deferralCount: 2,
-          observedBlockingProcessCount: 1,
-          observedAt: deadline - 20_000
+          observation: (blockingProcessCount: 1, at: deadline - 20_000)
         ),
       ]
     )
@@ -158,8 +154,7 @@ struct BrewMDMUpgradeDeferralTests {
           disposition: .forced,
           deadlineAt: deadline,
           deferralCount: 4,
-          observedBlockingProcessCount: 1,
-          observedAt: deadline + 5
+          observation: (blockingProcessCount: 1, at: deadline + 5)
         ),
       ]
     )
@@ -199,8 +194,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .notReached,
       deadlineAt: 1_800_001_800,
       deferralCount: 2,
-      observedBlockingProcessCount: 2,
-      observedAt: 1_800_000_000
+      observation: (blockingProcessCount: 2, at: 1_800_000_000)
     )
     let blockingPresentation = BrewMDMNativePresentation.upgradeDeferral(blocking, now: now)
     #expect(blockingPresentation.stateTitle == "Deferred")
@@ -214,8 +208,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .notReached,
       deadlineAt: nil,
       deferralCount: 0,
-      observedBlockingProcessCount: 0,
-      observedAt: 1_800_000_000
+      observation: (blockingProcessCount: 0, at: 1_800_000_000)
     )
     let quietPresentation = BrewMDMNativePresentation.upgradeDeferral(quiet, now: now)
     #expect(quietPresentation.stateTitle == "Quiet hours")
@@ -227,8 +220,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .notReached,
       deadlineAt: nil,
       deferralCount: 0,
-      observedBlockingProcessCount: 1,
-      observedAt: 1_800_000_000
+      observation: (blockingProcessCount: 1, at: 1_800_000_000)
     )
     #expect(BrewMDMNativePresentation.upgradeDeferral(grace, now: now).stateTitle == "Notice period")
 
@@ -237,8 +229,7 @@ struct BrewMDMUpgradeDeferralTests {
       disposition: .forced,
       deadlineAt: 1_799_999_900,
       deferralCount: 3,
-      observedBlockingProcessCount: 1,
-      observedAt: 1_800_000_000
+      observation: (blockingProcessCount: 1, at: 1_800_000_000)
     )
     let appliedPresentation = BrewMDMNativePresentation.upgradeDeferral(applied, now: now)
     #expect(appliedPresentation.stateTitle == "Started after deadline")
@@ -252,8 +243,7 @@ struct BrewMDMUpgradeDeferralTests {
     disposition: BrewMDMDaemonUpgradeDeadlineDisposition,
     deadlineAt: UInt64?,
     deferralCount: UInt64,
-    observedBlockingProcessCount: UInt64?,
-    observedAt: UInt64
+    observation: (blockingProcessCount: UInt64?, at: UInt64)
   ) throws -> BrewMDMDaemonUpgradeDeferralSummary {
     try BrewMDMDaemonUpgradeDeferralSummary(
       presentationID: id,
@@ -264,8 +254,8 @@ struct BrewMDMUpgradeDeferralTests {
       deadlineDisposition: disposition,
       deadlineAt: deadlineAt,
       deferralCount: deferralCount,
-      observedBlockingProcessCount: observedBlockingProcessCount,
-      observedAt: observedAt
+      observedBlockingProcessCount: observation.blockingProcessCount,
+      observedAt: observation.at
     )
   }
 }
