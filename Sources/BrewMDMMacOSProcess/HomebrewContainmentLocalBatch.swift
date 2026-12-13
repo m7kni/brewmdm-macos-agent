@@ -57,6 +57,9 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
         let targets = state.entries
             .filter { $0.reference.kind == .formula && $0.isOutdated }
             .map(\.reference)
+        let stopOutcomes: Set<HomebrewContainmentOutcomeV1> = [
+            .policyUnavailableOrCorrupt, .containmentBreach, .containmentUnknown,
+        ]
         var attempts: [HomebrewContainmentLocalUpgradeAttempt] = []
         for target in targets {
             let result = try await operationRunner.execute(
@@ -65,6 +68,9 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
                 target: target
             )
             attempts.append(HomebrewContainmentLocalUpgradeAttempt(target: target, result: result))
+            if result.reportDeliveryPending || stopOutcomes.contains(result.outcome) {
+                break
+            }
         }
         return attempts
     }

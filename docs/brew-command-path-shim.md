@@ -21,20 +21,24 @@ daemon's existing status XPC service. The daemon accepts it only from the
 signed CLI, run by an ordinary local account (never root or the service
 account), and runs it through the containment executor as the service account:
 
-- `update` runs native `brew update`, including Homebrew's own formula and cask
-  migrations, with the policy's prohibited formulae and casks passed as
-  `HOMEBREW_FORBIDDEN_FORMULAE` and `HOMEBREW_FORBIDDEN_CASKS`. Any package that
-  appears during the update is checked against the policy's package admission
-  afterwards; one the policy does not admit ends the request as a containment
-  breach, which the endpoint log records. The containment report vocabulary has
-  no update operation yet, so an update sends no containment report.
+- `update` (and its built-in alias `up`) runs native `brew update`, including
+  Homebrew's own formula and cask migrations, with the policy's prohibited
+  formulae and casks passed as `HOMEBREW_FORBIDDEN_FORMULAE` and
+  `HOMEBREW_FORBIDDEN_CASKS`. Any package that appears during the update is
+  checked against the policy's package admission afterwards; one the policy
+  does not admit ends the request as a containment breach, which the endpoint
+  log records. The containment report vocabulary has no update operation yet,
+  so an update sends no containment report.
 - `upgrade` with no names upgrades each installed, outdated formula the policy
-  admits, one at a time. `upgrade <formula>`, `install <formula>` and
-  `uninstall [--cask] <name>` each run as one policy-checked containment
-  operation.
+  admits, one at a time, stopping immediately if a containment report awaits
+  delivery, verified policy is lost, or containment enters breach or unknown.
+  `upgrade <formula>`, `install <formula>` and `uninstall [--cask] <name>` each
+  run as one policy-checked containment operation.
 - Cask install stays fail-closed, and cask upgrade stays an operation the
   administrator sends from the console. Other mutating subcommands (`reinstall`,
-  `tap`, `cleanup`, `link`, `pin` and similar) and options are refused.
+  `tap`, `untap`, `cleanup`, `autoremove`, `link`, `unlink`, `pin`, `unpin`,
+  `migrate`, `postinstall`, `fetch`, `update-reset`, `services`) and options
+  are refused.
 
 A refused or failed request prints one line that starts "This Homebrew prefix
 is managed by BrewMDM." and says what to do next. It never shows native
@@ -44,11 +48,12 @@ subcommands such as `list`,
 `info` and `outdated` still go straight to native Homebrew.
 
 In a fresh login shell, `command -v brew` shows whether you reached the
-installed launcher. An absolute path to native Homebrew bypasses it and fails
-on the managed prefix. So does an option written before the subcommand (for
-example `brew --verbose install`), because the launcher only reads the first
-argument. If the launcher is missing, ask your administrator to check the
-signed agent installation.
+installed launcher, and `brewmdm doctor` verifies the packaged template, active
+launcher and `/etc/paths.d/00-brewmdm` entry together. An absolute path to
+native Homebrew bypasses it and fails on the managed prefix. So does an option
+written before the subcommand (for example `brew --verbose install`), because
+the launcher only reads the first argument. If the launcher is missing, ask
+your administrator to check the signed agent installation.
 
 An already-open macOS Bash 3.2 process can retain the old wrapper path in
 its command cache. Uninstall leaves a forwarding tombstone at that path

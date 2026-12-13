@@ -190,6 +190,37 @@ struct BrewMDMCLITests {
 
         #expect(templateOnly.exitStatus == 1)
         #expect(templateOnly.standardOutput.contains("FAIL path-shim-intact:"))
+
+        let missingPathActivation = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            isExecutable: { _ in true },
+            pathActivationActive: { false }
+        ).run()
+        #expect(missingPathActivation.exitStatus == 1)
+        #expect(missingPathActivation.standardOutput.contains("FAIL path-shim-intact:"))
+    }
+
+    @Test("doctor path activation check accepts only the exact two-line regular file")
+    func doctorPathActivationFileValidation() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("brewmdm-doctor-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let valid = directory.appendingPathComponent("00-brewmdm")
+        try BrewMDMDoctorCLI.expectedPathActivation.write(to: valid)
+        #expect(BrewMDMDoctorCLI.hasActivePathFile(at: valid.path))
+
+        let wrongOrder = directory.appendingPathComponent("wrong")
+        try Data("/opt/homebrew/bin\n/opt/brewmdm/bin\n".utf8).write(to: wrongOrder)
+        #expect(!BrewMDMDoctorCLI.hasActivePathFile(at: wrongOrder.path))
+
+        let link = directory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: valid)
+        #expect(!BrewMDMDoctorCLI.hasActivePathFile(at: link.path))
+
+        let absent = directory.appendingPathComponent("absent")
+        #expect(!BrewMDMDoctorCLI.hasActivePathFile(at: absent.path))
     }
 
     @Test("an old check-in is reported with its age and never as current reachability")

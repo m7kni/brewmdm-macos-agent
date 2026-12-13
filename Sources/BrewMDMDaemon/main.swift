@@ -356,12 +356,6 @@ let daemonRuntime = Task {
   let userOriginRecorder = BrewCommandTelemetryRecorder.userOrigin(
     directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
   )
-  let userOriginStatus: BrewCommandUserOriginStatus
-  do {
-    userOriginStatus = try DarwinBrewCommandPathShimFileSystem().userOriginStatus()
-  } catch {
-    userOriginStatus = .shimInvalid
-  }
   let runtimeSurfaceStatusJournal = DarwinRuntimeSurfaceStatusJournal.shared
   let startupRecovery = DaemonStartupRecovery()
   let startup = await startupRecovery.acquire(
@@ -556,7 +550,9 @@ let daemonRuntime = Task {
         }
       },
       recorder: userOriginRecorder,
-      status: userOriginStatus,
+      statusProvider: {
+        (try? DarwinBrewCommandPathShimFileSystem().userOriginStatus()) ?? .shimInvalid
+      },
       report: { status in await userOriginReporter.reportBestEffort(status: status) },
       reportRuntimeSurfaceDecline: { status in
         Logger(

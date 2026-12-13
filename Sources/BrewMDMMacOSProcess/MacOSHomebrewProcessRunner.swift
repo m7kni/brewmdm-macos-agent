@@ -143,10 +143,14 @@ struct HomebrewProcessSpecification: Sendable {
 
     // Fixed native argv for a user's forwarded `brew update` (macos-agent
     // #440). Only the local update runner, under the containment lease, uses it.
+    // Match the mutation stdout budget rather than 64 KiB: a real `brew update`
+    // after days between runs prints updated/new formulae and casks well past
+    // 64 KiB, and `runLocalUpdate` discards the output immediately.
     init(localUpdate: Void) {
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
         arguments = ["update"]
-        stdoutLimit = 64 * 1024
-        stderrLimit = 64 * 1024
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = 1024 * 1024
         timeout = Self.mutationTimeout
     }
 
@@ -1251,12 +1255,21 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
             accountName: service.name, serviceHomeDirectory: service.homeDirectory,
             executionHomeDirectory: executionHome.path, deny: deny
         )
-        let protectedNames = Set(environment.keys)
+        var protectedNames = Set(environment.keys)
         let configured = try managedConfiguration.managedEnvironment()
-        guard configured.keys.allSatisfy({ HomebrewMirrorNetworkBoundary.permittedManagedSettingNames.contains($0) }) else {
+        // `runLocalUpdate` runs only on `.publicDefault` (never under a
+        // customer mirror), so the full closed managed configuration vocabulary
+        // applies, including `HOMEBREW_VERIFY_ATTESTATIONS`. Protect that
+        // setting when configured so `brew.env` cannot unset or weaken it.
+        let permittedSettings = HomebrewMirrorNetworkBoundary.permittedManagedSettingNames
+            .union([HomebrewMirrorNetworkBoundary.attestationsName])
+        guard configured.keys.allSatisfy({ permittedSettings.contains($0) }) else {
             throw MacOSHomebrewProcessError.launchFailed
         }
         environment.merge(configured) { protected, _ in protected }
+        if configured[HomebrewMirrorNetworkBoundary.attestationsName] != nil {
+            protectedNames.insert(HomebrewMirrorNetworkBoundary.attestationsName)
+        }
         // Even with no retained mirror, brew.env may replace the native deny
         // lists or other protected settings after exec.
         guard brewEnvironment.refusal(childEnvironment: environment, protectedNames: protectedNames) == nil else {

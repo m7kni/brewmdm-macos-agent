@@ -245,8 +245,10 @@ package final class BrewMDMDaemonLocalHomebrewRunner: BrewMDMDaemonLocalHomebrew
       let line = text.split(separator: "\n", omittingEmptySubsequences: false).first,
       let outcome = HomebrewContainmentOutcomeV1(rawValue: String(line))
     else {
-      // The executor prints nothing on stdout when it could not compose,
-      // including when another containment run holds the lease.
+      // The executor prints nothing on stdout when another containment run
+      // holds the lease (EX_TEMPFAIL) or when it could not compose
+      // (EX_UNAVAILABLE).
+      if exitStatus == EX_TEMPFAIL { return .busy }
       return exitStatus == EX_UNAVAILABLE ? .unavailable : .failed
     }
     // The executor prints the outcome of an undelivered report, which may be

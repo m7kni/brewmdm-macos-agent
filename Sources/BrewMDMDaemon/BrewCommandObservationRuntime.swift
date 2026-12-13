@@ -219,15 +219,16 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
   package typealias Reporter = @Sendable (BrewCommandUserOriginStatus) async throws -> BrewCommandUserOriginReportOutcome?
   package typealias ReceiverFactory = @Sendable () -> BrewCommandObservationReceiver?
   package typealias RuntimeSurfaceDeclineReporter = @Sendable (BrewCommandUserOriginStatus) -> Void
+  package typealias StatusProvider = @Sendable () -> BrewCommandUserOriginStatus
 
   private let receivers: BrewCommandObservationReceiverState
   private let recorder: BrewCommandTelemetryRecorder
-  private let baseStatus: BrewCommandUserOriginStatus
+  private let statusProvider: StatusProvider
   private let report: Reporter
   private let sleep: Sleeper
   private let reportRuntimeSurfaceDecline: RuntimeSurfaceDeclineReporter
 
-  package init(
+  package convenience init(
     makeReceiver: @escaping ReceiverFactory,
     recorder: BrewCommandTelemetryRecorder,
     status: BrewCommandUserOriginStatus,
@@ -235,19 +236,38 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
     sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
     reportRuntimeSurfaceDecline: @escaping RuntimeSurfaceDeclineReporter = { _ in }
   ) {
+    self.init(
+      makeReceiver: makeReceiver,
+      recorder: recorder,
+      statusProvider: { status },
+      report: report,
+      sleep: sleep,
+      reportRuntimeSurfaceDecline: reportRuntimeSurfaceDecline
+    )
+  }
+
+  package init(
+    makeReceiver: @escaping ReceiverFactory,
+    recorder: BrewCommandTelemetryRecorder,
+    statusProvider: @escaping StatusProvider,
+    report: @escaping Reporter,
+    sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
+    reportRuntimeSurfaceDecline: @escaping RuntimeSurfaceDeclineReporter = { _ in }
+  ) {
     receivers = BrewCommandObservationReceiverState(makeReceiver: makeReceiver)
     self.recorder = recorder
-    baseStatus = status
+    self.statusProvider = statusProvider
     self.report = report
     self.sleep = sleep
     self.reportRuntimeSurfaceDecline = reportRuntimeSurfaceDecline
   }
 
   package func run() async {
-    if baseStatus == .available {
+    let initialStatus = statusProvider()
+    if initialStatus == .available {
       _ = await receivers.bindIfNeeded()
     } else {
-      reportRuntimeSurfaceDecline(baseStatus)
+      reportRuntimeSurfaceDecline(initialStatus)
     }
     await withTaskGroup(of: Void.self) { group in
       group.addTask { [receivers, recorder, sleep] in
@@ -256,14 +276,25 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
           try? await sleep(.seconds(1))
         }
       }
-      group.addTask { [receivers, recorder, report, sleep, baseStatus] in
+      group.addTask { [receivers, recorder, report, sleep, statusProvider, reportRuntimeSurfaceDecline] in
         var ownerDisabled = false
+        var lastStatus = initialStatus
         while !Task.isCancelled {
+          let observedStatus = statusProvider()
+          if observedStatus != .available {
+            if lastStatus == .available || (await receivers.isBound) {
+              await receivers.closeAndPurge(recorder: recorder)
+            }
+            if lastStatus != observedStatus {
+              reportRuntimeSurfaceDecline(observedStatus)
+            }
+          }
+          lastStatus = observedStatus
           let status: BrewCommandUserOriginStatus
-          if baseStatus == .available, !(await receivers.isBound), !ownerDisabled {
+          if observedStatus == .available, !(await receivers.isBound), !ownerDisabled {
             status = .handoffUnavailable
           } else {
-            status = baseStatus
+            status = observedStatus
           }
           switch try? await report(status) {
           case .ownerDisabled:
@@ -271,7 +302,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
             await receivers.closeAndPurge(recorder: recorder)
           case .accepted:
             ownerDisabled = false
-            if baseStatus == .available {
+            if observedStatus == .available {
               _ = await receivers.reconcileAccepted(recorder: recorder)
             }
           case nil:
