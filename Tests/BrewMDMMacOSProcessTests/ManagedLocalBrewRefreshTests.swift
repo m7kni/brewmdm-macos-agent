@@ -90,6 +90,87 @@ import Testing
         }
     }
 
+    @Test func localUpdateAllowsOutputAbove64KiB() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let prefix = root.appendingPathComponent("prefix")
+        let cache = root.appendingPathComponent("Library/Caches/Homebrew")
+        let homes = root.appendingPathComponent("package-homes")
+        for directory in [prefix.appendingPathComponent("bin"), prefix.appendingPathComponent("etc/homebrew"), cache] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let brew = prefix.appendingPathComponent("bin/brew")
+        try Self.writeVerboseExecutableFixture(to: brew)
+        let check = HomebrewMirrorBrewEnvironmentCheck(locations: .init(
+            systemFile: root.appendingPathComponent("brew.env").path,
+            prefix: prefix.path,
+            usrLocalBrew: root.appendingPathComponent("other-brew").path
+        ), reporter: DiscardingBrewEnvironmentRefusals())
+        let executor = POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(executablePath: brew.path))
+        let runner = MacOSHomebrewProcessRunner(
+            executor: executor,
+            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: homes.path) },
+            localUpdateService: { .init(name: "fixture-service", homeDirectory: root.path) },
+            brewEnvironment: check
+        )
+        let launch = try #require(HomebrewLocalUpdateDenyProjection(prohibitedFormulae: [], prohibitedCasks: []))
+
+        try await runner.runLocalUpdate(deny: launch)
+        let prefixWrite = prefix.appendingPathComponent("refresh-marker")
+        #expect(try String(contentsOf: prefixWrite, encoding: .utf8) == "updated\n")
+    }
+
+    @Test func localUpdatePermitsManagedAttestations() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let prefix = root.appendingPathComponent("prefix")
+        let cache = root.appendingPathComponent("Library/Caches/Homebrew")
+        let homes = root.appendingPathComponent("package-homes")
+        for directory in [prefix.appendingPathComponent("bin"), prefix.appendingPathComponent("etc/homebrew"), cache] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let brew = prefix.appendingPathComponent("bin/brew")
+        try Self.writeAttestationExecutableFixture(to: brew)
+        let prefixFile = prefix.appendingPathComponent("etc/homebrew/brew.env")
+        let check = HomebrewMirrorBrewEnvironmentCheck(locations: .init(
+            systemFile: root.appendingPathComponent("brew.env").path,
+            prefix: prefix.path,
+            usrLocalBrew: root.appendingPathComponent("other-brew").path
+        ), reporter: DiscardingBrewEnvironmentRefusals())
+        let executor = POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(executablePath: brew.path))
+        let runner = MacOSHomebrewProcessRunner(
+            executor: executor,
+            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: homes.path) },
+            tapManagedConfiguration: FixedManagedConfiguration(values: ["HOMEBREW_VERIFY_ATTESTATIONS": "1"]),
+            localUpdateService: { .init(name: "fixture-service", homeDirectory: root.path) },
+            brewEnvironment: check
+        )
+        let launch = try #require(HomebrewLocalUpdateDenyProjection(prohibitedFormulae: [], prohibitedCasks: []))
+        let prefixWrite = prefix.appendingPathComponent("refresh-marker")
+
+        // A local brew.env must not weaken the managed attestation setting.
+        try "HOMEBREW_VERIFY_ATTESTATIONS=\n".write(to: prefixFile, atomically: true, encoding: .utf8)
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            try await runner.runLocalUpdate(deny: launch)
+        }
+        #expect(!FileManager.default.fileExists(atPath: prefixWrite.path))
+
+        try "HOMEBREW_VERIFY_ATTESTATIONS=1\n".write(to: prefixFile, atomically: true, encoding: .utf8)
+        try await runner.runLocalUpdate(deny: launch)
+        #expect(try String(contentsOf: prefixWrite, encoding: .utf8) == "updated\n")
+    }
+
+    private struct FixedManagedConfiguration: HomebrewManagedConfigurationReading {
+        let values: [String: String]
+        func managedEnvironment() throws -> [String: String] { values }
+    }
+
     private struct DiscardingBrewEnvironmentRefusals: HomebrewBrewEnvironmentRefusalReporting {
         func report(_: HomebrewMirrorBrewEnvironment.Refusal) {}
     }
@@ -142,4 +223,34 @@ import Testing
         try #require(chmod(path.path, 0o700) == 0)
     }
 
+    private static func writeVerboseExecutableFixture(to path: URL) throws {
+        let script = """
+            #!/bin/sh
+            set -eu
+            test "$#" = 1
+            test "$1" = update
+            line='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            count=0
+            while [ "$count" -lt 1024 ]; do
+                printf '%s\\n' "$line"
+                count=$((count + 1))
+            done
+            printf 'updated\\n' > "${0%/bin/brew}/refresh-marker"
+            """ + "\n"
+        try script.write(to: path, atomically: true, encoding: .utf8)
+        try #require(chmod(path.path, 0o700) == 0)
+    }
+
+    private static func writeAttestationExecutableFixture(to path: URL) throws {
+        let script = """
+            #!/bin/sh
+            set -eu
+            test "$#" = 1
+            test "$1" = update
+            test "$HOMEBREW_VERIFY_ATTESTATIONS" = 1
+            printf 'updated\\n' > "${0%/bin/brew}/refresh-marker"
+            """ + "\n"
+        try script.write(to: path, atomically: true, encoding: .utf8)
+        try #require(chmod(path.path, 0o700) == 0)
+    }
 }
