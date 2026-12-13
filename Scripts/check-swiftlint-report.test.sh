@@ -171,4 +171,65 @@ grep -Fq 'SwiftLint strict violation on changed line: Sources/Example.swift:5: E
     > "$temporary_root/stdout" 2> "$temporary_root/stderr"
 test ! -s "$temporary_root/stderr"
 
+if (unset GITHUB_BASE_REF; "$checker" "$temporary_root/git-report.json" 234 --repo-root "$git_repo" --base origin/main) \
+    > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
+    echo 'swiftlint report checker accepted committed violation with --base origin/main' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/stdout"
+grep -Fq 'SwiftLint strict violation on changed line: Sources/Example.swift:5: Error: file_length:' "$temporary_root/stderr"
+
+cat > "$git_repo/Sources/Example.swift" <<'EOF'
+let line1 = 1
+let line2 = 20
+let line3 = 3
+let line4 = 4
+let line5 = 50
+let line6 = 60
+EOF
+echo 'let untracked = 1' > "$git_repo/Sources/Untracked.swift"
+cat > "$temporary_root/branch-and-worktree-report.json" <<EOF
+[
+  {
+    "file": "$git_repo/Sources/Example.swift",
+    "line": 6,
+    "severity": "Error",
+    "rule_id": "identifier_name",
+    "reason": "Uncommitted change violation"
+  },
+  {
+    "file": "$git_repo/Sources/Untracked.swift",
+    "line": 1,
+    "severity": "Error",
+    "rule_id": "identifier_name",
+    "reason": "Untracked file violation"
+  }
+]
+EOF
+
+if (unset GITHUB_BASE_REF; "$checker" "$temporary_root/branch-and-worktree-report.json" 234 --repo-root "$git_repo" --base origin/main) \
+    > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
+    echo 'swiftlint report checker accepted uncommitted and untracked violations with --base origin/main' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/stdout"
+grep -Fq 'SwiftLint strict violation on changed line: Sources/Example.swift:6: Error: identifier_name:' "$temporary_root/stderr"
+grep -Fq 'SwiftLint strict violation on changed line: Sources/Untracked.swift:1: Error: identifier_name:' "$temporary_root/stderr"
+
+if (unset GITHUB_BASE_REF; "$checker" "$temporary_root/empty-report.json" 234 --repo-root "$git_repo" --base origin/missing) \
+    > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
+    echo 'swiftlint report checker accepted missing --base ref' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/stdout"
+grep -Fq 'cannot resolve diff base' "$temporary_root/stderr"
+
+if (unset GITHUB_BASE_REF; "$checker" "$temporary_root/empty-report.json" 234 --repo-root "$git_repo" --base=-bad) \
+    > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
+    echo 'swiftlint report checker accepted option-like --base ref' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/stdout"
+grep -Fq 'invalid diff base' "$temporary_root/stderr"
+
 echo 'swiftlint report policy tests passed'

@@ -51,6 +51,80 @@ lint:
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
     Scripts/check-swiftlint-report.py "$report" '{{ swiftlint_baseline }}'
 
+# enforce SwiftLint strict rules on changed Swift lines (uses Docker on Linux when swiftlint is absent)
+[group('check')]
+[no-exit-message]
+[script('bash')]
+lint-changed base="":
+    set -euo pipefail
+    repo_root=$(pwd -P)
+    base_ref={{ quote(base) }}
+    if [ -z "$base_ref" ]; then
+        if [ -n "${GITHUB_BASE_REF:-}" ]; then
+            base_ref="origin/$GITHUB_BASE_REF"
+        elif git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
+            base_ref=origin/main
+        elif git rev-parse --verify --quiet 'refs/heads/main^{commit}' >/dev/null; then
+            base_ref=main
+        else
+            base_ref=HEAD
+        fi
+    fi
+    case "$base_ref" in
+        -*)
+            echo "invalid diff base: $base_ref" >&2
+            exit 1
+            ;;
+    esac
+    git rev-parse --verify --quiet --end-of-options "${base_ref}^{commit}" >/dev/null
+    merge_base=$(git merge-base "$base_ref" HEAD)
+    files=()
+    add_file() {
+        local candidate=$1 existing
+        if [ "${#files[@]}" -gt 0 ]; then
+            for existing in "${files[@]}"; do
+                if [ "$existing" = "$candidate" ]; then
+                    return 0
+                fi
+            done
+        fi
+        files+=("$candidate")
+    }
+    while IFS= read -r -d '' path; do
+        add_file "$path"
+    done < <(
+        git diff --name-only --no-renames --diff-filter=d -z "$merge_base" -- 'Sources/*.swift' 'Tests/*.swift'
+        git ls-files --others --exclude-standard -z -- 'Sources/*.swift' 'Tests/*.swift'
+    )
+    if [ "${#files[@]}" -eq 0 ]; then
+        echo 'no changed Swift files under Sources/ or Tests/'
+        exit 0
+    fi
+    report=$(mktemp "${TMPDIR:-/tmp}/brewmdm-swiftlint-changed.XXXXXX")
+    trap 'rm -f -- "$report"' EXIT
+    set +e
+    if command -v swiftlint >/dev/null 2>&1; then
+        swiftlint lint --config .swiftlint.yml --no-cache --quiet --reporter json "${files[@]}" > "$report"
+        swiftlint_status=$?
+    elif command -v docker >/dev/null 2>&1; then
+        swiftlint_image=${SWIFTLINT_DOCKER_IMAGE:-ghcr.io/realm/swiftlint:latest}
+        if ! docker image inspect "$swiftlint_image" >/dev/null 2>&1; then
+            docker pull "$swiftlint_image" >&2
+        fi
+        docker run --pull=never --rm \
+            -v "$repo_root:$repo_root:ro" \
+            -w "$repo_root" \
+            "$swiftlint_image" \
+            lint --config .swiftlint.yml --no-cache --quiet --reporter json "${files[@]}" > "$report"
+        swiftlint_status=$?
+    else
+        echo 'missing swiftlint (and docker fallback for ghcr.io/realm/swiftlint)' >&2
+        exit 1
+    fi
+    set -e
+    test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
+    Scripts/check-swiftlint-report.py "$report" '{{ swiftlint_baseline }}' --repo-root "$repo_root" --base="$base_ref"
+
 # lint every GitHub Actions workflow
 [group('check')]
 [no-exit-message]

@@ -285,8 +285,9 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         let firstResult = await submitter.managedCatalogue(query, for: user)
         try #require(firstResult == .available(first))
         let page = try BrewMDMManagedCataloguePayload.page(first, for: query)
+        #expect(page.nextCursor == cursor)
         let next = try BrewMDMManagedCatalogueQuery(
-            search: "Synthetic", category: "Productivity", cursor: #require(page.nextCursor))
+            search: "Synthetic", category: "Productivity", cursor: page.nextCursor)
         #expect(await submitter.managedCatalogue(next, for: user) == .available(last))
 
         let selection = try BrewMDMManagedCatalogueSelection(#require(page.items.first))
