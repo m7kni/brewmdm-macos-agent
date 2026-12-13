@@ -224,7 +224,7 @@ fi
 test ! -s "$temporary_root/stdout"
 grep -Fq 'cannot resolve diff base' "$temporary_root/stderr"
 
-if (unset GITHUB_BASE_REF; "$checker" "$temporary_root/empty-report.json" 234 --repo-root "$git_repo" --base -bad) \
+if (unset GITHUB_BASE_REF; "$checker" "$temporary_root/empty-report.json" 234 --repo-root "$git_repo" --base=-bad) \
     > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
     echo 'swiftlint report checker accepted option-like --base ref' >&2
     exit 1

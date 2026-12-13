@@ -123,7 +123,7 @@ lint-changed base="":
     fi
     set -e
     test "$swiftlint_status" -eq 0 || test "$swiftlint_status" -eq 2
-    Scripts/check-swiftlint-report.py "$report" '{{ swiftlint_baseline }}' --repo-root "$repo_root" --base "$base_ref"
+    Scripts/check-swiftlint-report.py "$report" '{{ swiftlint_baseline }}' --repo-root "$repo_root" --base="$base_ref"
 
 # lint every GitHub Actions workflow
 [group('check')]
