@@ -82,6 +82,30 @@ struct PendingAppRunningStateObserverTests {
         )
     }
 
+    @Test("unresolved process paths prevent a negative observation but preserve a visible match")
+    func unresolvedProcessPaths() {
+        for output in ["", "/sbin/launchd\n(Sample Tool)\n", "Sample Tool\n"] {
+            let observer = DarwinPendingAppRunningStateObserver(
+                processRunner: FixtureProcessRunner(result: .init(exitStatus: 0, stdout: Data(output.utf8)))
+            )
+            #expect(
+                observer.observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
+                    == PendingAppEvidenceV1(result: .unknown)
+            )
+        }
+        let mixed = DarwinPendingAppRunningStateObserver(
+            processRunner: FixtureProcessRunner(result: .init(
+                exitStatus: 0,
+                stdout: Data("(Sample Tool)\n/Applications/Other.app/Contents/MacOS/Other\n".utf8)
+            )),
+            bundleIdentifierReader: { _, _ in .identifier("example.invalid.Other") }
+        )
+        #expect(
+            mixed.observeRunningState(bundleIdentifier: "example.invalid.Other", sampledAt: sampledAt)
+                == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+    }
+
     @Test("fails closed to unknown on probe error, truncation, timeout, or unreadable bundles")
     func failsClosedToUnknownOnErrors() throws {
         let failingResults: [AppObservationProcessResult?] = [
