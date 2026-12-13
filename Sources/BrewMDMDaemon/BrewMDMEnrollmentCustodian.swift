@@ -21,6 +21,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
 {
     private let lock = NSLock()
     private let operationProjection: @Sendable () -> BrewMDMDaemonOperationProjection?
+    private let upgradeDeferralProjection: @Sendable () -> [BrewMDMDaemonUpgradeDeferralSummary]
     private let endpointLogStatusStore: BrewMDMEndpointLogStatusStore?
     private var restartEndpointLogStatus: BrewMDMDaemonEndpointLogStreamStatus?
     private var endpointLogBootstrapResolved: Bool
@@ -29,9 +30,12 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
             = BrewMDMDaemonOperationProjection.readFromJournal,
+        upgradeDeferralProjection: @escaping @Sendable () -> [BrewMDMDaemonUpgradeDeferralSummary]
+            = BrewMDMDaemonUpgradeDeferralProjection.readFromStore,
         endpointLogStatusStore: BrewMDMEndpointLogStatusStore? = nil
     ) {
         self.operationProjection = operationProjection
+        self.upgradeDeferralProjection = upgradeDeferralProjection
         self.endpointLogStatusStore = endpointLogStatusStore
         restartEndpointLogStatus = endpointLogStatusStore.flatMap { try? $0.read() }
         endpointLogBootstrapResolved = endpointLogStatusStore == nil
@@ -72,7 +76,10 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                     administratorContact: self.snapshot.administratorContact,
                     endpointLogStream: self.snapshot.endpointLogStream,
                     enrollmentApprovalSource: snapshot.enrollmentApprovalSource
-                        ?? self.snapshot.enrollmentApprovalSource
+                        ?? self.snapshot.enrollmentApprovalSource,
+                    upgradeDeferrals: snapshot.upgradeDeferrals.isEmpty
+                        ? self.snapshot.upgradeDeferrals
+                        : snapshot.upgradeDeferrals
                   )
             else {
                 self.snapshot = snapshot
@@ -96,7 +103,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: snapshot.administratorContact,
                 endpointLogStream: snapshot.endpointLogStream,
-                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals
             )
         }
     }
@@ -118,7 +126,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: snapshot.administratorContact,
                 endpointLogStream: snapshot.endpointLogStream,
-                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals
             )
         }
     }
@@ -140,7 +149,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 installedVersions: snapshot.installedVersions,
                 administratorContact: snapshot.administratorContact,
                 endpointLogStream: snapshot.endpointLogStream,
-                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals
             )
         }
     }
@@ -159,7 +169,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 installedVersions: versions,
                 administratorContact: snapshot.administratorContact,
                 endpointLogStream: snapshot.endpointLogStream,
-                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals
             )
         }
     }
@@ -182,7 +193,30 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                     BrewMDMDaemonAdministratorContact(email: $0.email)
                 },
                 endpointLogStream: snapshot.endpointLogStream,
-                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals
+            )
+        }
+    }
+
+    package func recordUpgradeDeferrals(
+        _ deferrals: [BrewMDMDaemonUpgradeDeferralSummary]
+    ) throws {
+        try replace { snapshot in
+            try BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
+                lastCheckInAt: snapshot.lastCheckInAt,
+                compliance: snapshot.compliance,
+                complianceOutcome: snapshot.complianceOutcome,
+                activeOperation: snapshot.activeOperation,
+                recentOperation: snapshot.recentOperation,
+                operationHistory: snapshot.operationHistory,
+                installedVersions: snapshot.installedVersions,
+                administratorContact: snapshot.administratorContact,
+                endpointLogStream: snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: deferrals
             )
         }
     }
@@ -280,29 +314,34 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
             installedVersions: snapshot.installedVersions,
             administratorContact: snapshot.administratorContact,
             endpointLogStream: endpointLogStream,
-            enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+            enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
+            upgradeDeferrals: snapshot.upgradeDeferrals
         )
     }
 
     package func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
         let stored = lock.withLock { snapshot }
-        guard stored.state != .awaitingApproval,
-              let operations = operationProjection(),
+        guard stored.state != .awaitingApproval else { return stored }
+        let operations = operationProjection()
+        let deferrals = upgradeDeferralProjection()
+        guard operations != nil || !deferrals.isEmpty,
               let projected = try? BrewMDMDaemonStatusSnapshot.status(
                 state: stored.state,
                 blockingReason: stored.blockingReason,
-                lastCheckInAt: [stored.lastCheckInAt, operations.lastCheckInAt]
+                lastCheckInAt: [stored.lastCheckInAt, operations?.lastCheckInAt]
                     .compactMap { $0 }
                     .max(),
                 compliance: stored.compliance,
                 complianceOutcome: stored.complianceOutcome,
-                activeOperation: operations.active,
-                recentOperation: operations.recent,
-                operationHistory: operations.history.filter(\.state.isTerminal),
+                activeOperation: operations != nil ? operations?.active : stored.activeOperation,
+                recentOperation: operations != nil ? operations?.recent : stored.recentOperation,
+                operationHistory: operations.map { $0.history.filter(\.state.isTerminal) }
+                    ?? stored.operationHistory,
                 installedVersions: stored.installedVersions,
                 administratorContact: stored.administratorContact,
                 endpointLogStream: stored.endpointLogStream,
-                enrollmentApprovalSource: stored.enrollmentApprovalSource
+                enrollmentApprovalSource: stored.enrollmentApprovalSource,
+                upgradeDeferrals: deferrals.isEmpty ? stored.upgradeDeferrals : deferrals
               )
         else {
             return stored
@@ -468,6 +507,61 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
              .containmentUnknown:
             .failed
         }
+    }
+}
+
+package enum BrewMDMDaemonUpgradeDeferralProjection {
+    package static func readFromStore() -> [BrewMDMDaemonUpgradeDeferralSummary] {
+        read(from: DarwinUpgradeSafetyDeferralStore(), now: currentUnixSeconds())
+    }
+
+    package static func read(
+        from store: DarwinUpgradeSafetyDeferralStore,
+        now: UInt64
+    ) -> [BrewMDMDaemonUpgradeDeferralSummary] {
+        summaries(from: store.companionProjections(now: now))
+    }
+
+    package static func summaries(
+        from projections: [UpgradeSafetyCompanionProjection]
+    ) -> [BrewMDMDaemonUpgradeDeferralSummary] {
+        projections.compactMap { item in
+            let state: BrewMDMDaemonUpgradeDeferralState
+            switch item.state {
+            case .deferredBlockingProcess: state = .deferredBlockingProcess
+            case .deferredQuietHours: state = .deferredQuietHours
+            case .notificationGrace: state = .notificationGrace
+            case .detectionUnavailable: state = .detectionUnavailable
+            case .deadlineBlockedDetectionUnavailable: state = .deadlineBlockedDetectionUnavailable
+            case .deadlineForced: state = .deadlineForced
+            case .deadlineStarted: state = .deadlineStarted
+            }
+            let disposition: BrewMDMDaemonUpgradeDeadlineDisposition
+            switch item.deadlineDisposition {
+            case .notReached: disposition = .notReached
+            case .blockedDetectionUnavailable: disposition = .blockedDetectionUnavailable
+            case .forced: disposition = .forced
+            }
+            return try? BrewMDMDaemonUpgradeDeferralSummary(
+                presentationID: item.presentationID,
+                targetKind: item.targetKind,
+                targetIdentity: item.targetIdentity,
+                targetVersion: item.targetVersion,
+                state: state,
+                deadlineDisposition: disposition,
+                deadlineAt: item.deadlineAt,
+                deferralCount: item.deferralCount,
+                observedBlockingProcessCount: item.observedBlockingProcessCount,
+                nextEvaluationAt: item.nextEvaluationAt,
+                notificationGraceEndsAt: item.notificationGraceEndsAt,
+                observedAt: item.observedAt
+            )
+        }
+    }
+
+    private static func currentUnixSeconds() -> UInt64 {
+        let seconds = Date().timeIntervalSince1970
+        return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
     }
 }
 

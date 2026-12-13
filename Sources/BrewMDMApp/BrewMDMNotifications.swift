@@ -2,19 +2,27 @@ import BrewMDMXPC
 import Foundation
 import UserNotifications
 
+enum BrewMDMNotificationUrgency: String, Equatable, Sendable {
+    case standard
+    case timeSensitive = "time-sensitive"
+}
+
 struct BrewMDMCompanionNotification: Equatable, Sendable {
     let category: BrewMDMNotificationCategory
     let title: String
     let body: String
+    let urgency: BrewMDMNotificationUrgency
 
     init(
         category: BrewMDMNotificationCategory = .status,
         title: String,
-        body: String
+        body: String,
+        urgency: BrewMDMNotificationUrgency = .standard
     ) {
         self.category = category
         self.title = title
         self.body = body
+        self.urgency = urgency
     }
 }
 
@@ -130,6 +138,9 @@ private final class BrewMDMSystemNotificationCenter: BrewMDMNotificationCenterPr
         content.title = notification.title
         content.body = notification.body
         content.sound = .default
+        content.interruptionLevel = notification.urgency == .timeSensitive
+            ? .timeSensitive
+            : .active
         try await center.add(UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,

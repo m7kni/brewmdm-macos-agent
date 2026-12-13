@@ -114,9 +114,23 @@ enum BrewMDMNativePresentation {
     }
 
     switch status {
+    case .enrolled
+    where snapshot?.upgradeDeferrals.contains(where: {
+      $0.state == .deadlineForced || $0.state == .deadlineBlockedDetectionUnavailable
+    }) == true:
+      return BrewMDMMenuBarPresentation(
+        symbol: "clock.badge.exclamationmark",
+        word: nil
+      )
     case .enrolled where snapshot?.compliance == .nonCompliant:
       return BrewMDMMenuBarPresentation(
         symbol: "checkmark.shield.trianglebadge.exclamationmark",
+        word: nil
+      )
+    case .enrolled
+    where snapshot?.upgradeDeferrals.contains(where: \.state.isActionable) == true:
+      return BrewMDMMenuBarPresentation(
+        symbol: "clock.arrow.circlepath",
         word: nil
       )
     case .enrolled:

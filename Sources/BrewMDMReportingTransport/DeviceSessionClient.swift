@@ -110,12 +110,12 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         throw DeviceSessionAcquisitionError.terminal
       }
 
-      // The upgrade-safety reader is not advertised: nothing on this endpoint
-      // enforces upgrade-safety deferral yet. Issue #98 (blocking-process
-      // detection and deferral) restores the advertisement together with the
-      // enforcement. The protocol encoder omits the field when it is nil.
       let candidateBytes = try ReaderCapabilitiesProtocolV1.encode(
-        ReaderCapabilityCandidateV1(deviceId: deviceId, keyId: keyId)
+        ReaderCapabilityCandidateV1(
+          deviceId: deviceId,
+          keyId: keyId,
+          readerCapabilities: [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+        )
       )
       let challengeResponse = try await transport.challenge(body: candidateBytes)
       guard challengeResponse.statusCode == 200 else {

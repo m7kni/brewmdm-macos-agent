@@ -68,6 +68,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let commandTelemetryReporter: @Sendable (CommandOfferV1) async -> Void
     private let tapWorker: any HomebrewRemoteTapWorkerRunning
     private let policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
+    private let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
 
     package init(
         client: HomebrewRemoteOperationClient,
@@ -77,13 +78,15 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         commandTelemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void = { _ in },
         tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
-            NoPolicyConvergenceRefresher()
+            NoPolicyConvergenceRefresher(),
+        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer()
     ) {
         self.init(
             client: client, committer: committer, runner: adapter,
             commandWorker: commandWorker, commandTelemetryReporter: commandTelemetryReporter,
             tapWorker: tapWorker,
-            policyConvergenceRefresher: policyConvergenceRefresher
+            policyConvergenceRefresher: policyConvergenceRefresher,
+            upgradeSafetyDrainer: upgradeSafetyDrainer
         )
     }
 
@@ -95,7 +98,8 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         commandTelemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void = { _ in },
         tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
-            NoPolicyConvergenceRefresher()
+            NoPolicyConvergenceRefresher(),
+        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer()
     ) {
         self.client = client
         self.committer = committer
@@ -104,6 +108,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         self.commandTelemetryReporter = commandTelemetryReporter
         self.tapWorker = tapWorker
         self.policyConvergenceRefresher = policyConvergenceRefresher
+        self.upgradeSafetyDrainer = upgradeSafetyDrainer
     }
 
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
@@ -137,6 +142,12 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }
 
+        // Pending upgrade-safety status transitions carry durable state and must
+        // drain before starting or polling a successor offer.
+        guard await upgradeSafetyDrainer.drainPendingDeliveries(), !Task.isCancelled else {
+            return Task.isCancelled ? .cancelled : recoveryRetry
+        }
+
         // A terminal prelaunch/post-start failure binds the server's immutable
         // target state. It must be received before result recovery or any poll.
         guard await drainPendingFailure(), !Task.isCancelled else {
@@ -167,6 +178,9 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             if let recovered = try committer.recoverOperation() {
                 let outcome = try await runner.run(recovered)
                 guard !Task.isCancelled else { return .cancelled }
+                if case .upgradeSafetyDeferred(let retryAfterSeconds, _) = outcome {
+                    return .recoveryRetry(afterSeconds: max(1, retryAfterSeconds))
+                }
                 guard outcomeAllowsPolling(outcome) else { return recoveryRetry }
             }
         } catch {
@@ -207,6 +221,9 @@ package struct HomebrewRemoteOperationWorker: Sendable {
                 let remoteOperation = try committer.persistReceivedOffer(operation)
                 guard !Task.isCancelled else { return .cancelled }
                 let outcome = try await runner.run(remoteOperation)
+                if case .upgradeSafetyDeferred(let retryAfterSeconds, _) = outcome {
+                    return .recoveryRetry(afterSeconds: max(1, retryAfterSeconds))
+                }
                 return outcomeAllowsPolling(outcome) ? .operationProcessed : recoveryRetry
             } catch {
                 return Task.isCancelled ? .cancelled : recoveryRetry
@@ -258,7 +275,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             return !result.reportDeliveryPending
         case .reportDeliveryPending, .reportRecoveryUnavailableOrCorrupt,
              .startOutcomeUnknown, .journalAuthorityUnavailableOrCorrupt,
-             .targetAuthorityChanged, .policyChanged:
+             .targetAuthorityChanged, .policyChanged, .upgradeSafetyDeferred:
             return false
         }
     }

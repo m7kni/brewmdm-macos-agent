@@ -46,6 +46,7 @@ package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
     package let caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?
     package let targetBinding: HomebrewContainmentRemoteTargetBinding
     package let policyIdentity: HomebrewContainmentRemotePolicyIdentity
+    package let leaseExpiresAt: UInt64?
 
     package init(
         operationID: UUID,
@@ -55,7 +56,8 @@ package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
         target: HomebrewPackageReferenceV1,
         caskUpgradePolicy: HomebrewCaskUpgradePolicyV1? = nil,
         targetBinding: HomebrewContainmentRemoteTargetBinding,
-        policyIdentity: HomebrewContainmentRemotePolicyIdentity
+        policyIdentity: HomebrewContainmentRemotePolicyIdentity,
+        leaseExpiresAt: UInt64? = nil
     ) {
         self.operationID = operationID
         self.deliveryAttemptID = deliveryAttemptID
@@ -65,6 +67,7 @@ package struct HomebrewContainmentRemoteOperation: Equatable, Sendable {
         self.caskUpgradePolicy = caskUpgradePolicy
         self.targetBinding = targetBinding
         self.policyIdentity = policyIdentity
+        self.leaseExpiresAt = leaseExpiresAt
     }
 }
 
@@ -196,6 +199,12 @@ package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
   func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) async throws
   func deliverPendingOutput() async throws
     func deliverPendingResult() async throws
+    func acceptedStartTimestamp(for operationID: UUID) async -> UInt64?
+    func discardExpiredUnstartedOffer(
+        operationID: UUID,
+        deliveryAttemptID: UUID,
+        canonicalOfferDigest: Data
+    ) async throws
 }
 
 extension HomebrewContainmentRemoteExecutionCommitting {
@@ -216,6 +225,12 @@ extension HomebrewContainmentRemoteExecutionCommitting {
   package func beginOutputCapture() async throws {}
   package func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) async throws {}
   package func deliverPendingOutput() async throws {}
+  package func acceptedStartTimestamp(for operationID: UUID) async -> UInt64? { nil }
+  package func discardExpiredUnstartedOffer(
+      operationID: UUID,
+      deliveryAttemptID: UUID,
+      canonicalOfferDigest: Data
+  ) async throws {}
 }
 
 package protocol HomebrewContainmentRemoteTargetBindingProviding: Sendable {
@@ -265,6 +280,7 @@ package enum HomebrewContainmentRemoteOperationDisposition: Equatable, Sendable 
     case journalAuthorityUnavailableOrCorrupt
     case targetAuthorityChanged
     case policyChanged
+    case upgradeSafetyDeferred(retryAfterSeconds: UInt64, offerCleared: Bool)
 }
 
 package enum HomebrewContainmentRemoteOperationError: Error, Equatable, Sendable {
@@ -279,6 +295,8 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
     private let policyIdentityProvider: any HomebrewContainmentRemotePolicyIdentityProviding
     private let runner: any HomebrewContainmentRemoteOperationRunning
     private let committer: any HomebrewContainmentRemoteExecutionCommitting
+    private let upgradeSafetyGate: (any HomebrewUpgradeSafetyGating)?
+    private let upgradeSafetyPolicyProvider: (any HomebrewPolicyEnforcementContextProviding)?
 
     package init(
         invocationGate: any HomebrewContainmentInvocationGating,
@@ -287,7 +305,9 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         policyRefresher: any HomebrewContainmentRemotePolicyRefreshing,
         policyIdentityProvider: any HomebrewContainmentRemotePolicyIdentityProviding,
         runner: any HomebrewContainmentRemoteOperationRunning,
-        committer: any HomebrewContainmentRemoteExecutionCommitting
+        committer: any HomebrewContainmentRemoteExecutionCommitting,
+        upgradeSafetyGate: (any HomebrewUpgradeSafetyGating)? = nil,
+        upgradeSafetyPolicyProvider: (any HomebrewPolicyEnforcementContextProviding)? = nil
     ) {
         self.invocationGate = invocationGate
         self.reportLatch = reportLatch
@@ -296,6 +316,8 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         self.policyIdentityProvider = policyIdentityProvider
         self.runner = runner
         self.committer = committer
+        self.upgradeSafetyGate = upgradeSafetyGate
+        self.upgradeSafetyPolicyProvider = upgradeSafetyPolicyProvider
     }
 
     package func run(
@@ -400,8 +422,12 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             ))
         }
         guard await targetBindingMatches(operation.targetBinding) else {
-            try await persistPrelaunchFailure(.targetAuthorityChanged, for: operation)
-            return .targetAuthorityChanged
+            return try await failPrelaunch(
+                .targetAuthorityChanged,
+                disposition: .targetAuthorityChanged,
+                closureReason: .supersededOperationInvalidated,
+                for: operation
+            )
         }
 
         do {
@@ -414,19 +440,37 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         do {
             currentPolicyIdentity = try await policyIdentityProvider.currentPolicyIdentity()
         } catch {
-            try await persistPrelaunchFailure(.policyChanged, for: operation)
-            return .policyChanged
+            return try await failPrelaunch(
+                .policyChanged,
+                disposition: .policyChanged,
+                closureReason: .supersededPolicyChanged,
+                for: operation
+            )
         }
         guard currentPolicyIdentity == operation.policyIdentity else {
-            try await persistPrelaunchFailure(.policyChanged, for: operation)
-            return .policyChanged
+            return try await failPrelaunch(
+                .policyChanged,
+                disposition: .policyChanged,
+                closureReason: .supersededPolicyChanged,
+                for: operation
+            )
         }
 
         guard await targetBindingMatches(operation.targetBinding) else {
-            try await persistPrelaunchFailure(.targetAuthorityChanged, for: operation)
-            return .targetAuthorityChanged
+            return try await failPrelaunch(
+                .targetAuthorityChanged,
+                disposition: .targetAuthorityChanged,
+                closureReason: .supersededOperationInvalidated,
+                for: operation
+            )
         }
 
+        return try await executeCheckedRemoteOperation(operation)
+    }
+
+    private func executeCheckedRemoteOperation(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition {
         let authorityCheckingCommitter = HomebrewContainmentRemoteAuthorityCheckingCommitter(
             targetBindingProvider: targetBindingProvider,
             expectedTargetBinding: operation.targetBinding,
@@ -435,11 +479,59 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             canonicalOfferDigest: operation.canonicalOfferDigest,
             downstream: committer
         )
-    return .executed(
-      try await runner.executeRemote(
-            operation,
-            committer: authorityCheckingCommitter
-        ))
+        do {
+            return .executed(
+                try await runner.executeRemote(
+                    operation,
+                    committer: authorityCheckingCommitter
+                )
+            )
+        } catch HomebrewContainmentCoordinatorError.upgradeSafetyDeferred(
+            let retryAfterSeconds,
+            let offerInvalidated
+        ) {
+            var offerCleared = false
+            if offerInvalidated {
+                do {
+                    try await committer.discardExpiredUnstartedOffer(
+                        operationID: operation.operationID,
+                        deliveryAttemptID: operation.deliveryAttemptID,
+                        canonicalOfferDigest: operation.canonicalOfferDigest
+                    )
+                    offerCleared = true
+                } catch {
+                    offerCleared = false
+                }
+            }
+            return .upgradeSafetyDeferred(
+                retryAfterSeconds: retryAfterSeconds,
+                offerCleared: offerCleared
+            )
+        }
+    }
+
+    private func failPrelaunch(
+        _ failure: HomebrewContainmentRemotePrelaunchFailure,
+        disposition: HomebrewContainmentRemoteOperationDisposition,
+        closureReason: HomebrewUpgradeSafetyClosureReason,
+        for operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition {
+        await closeUpgradeSafetyIfActive(for: operation, fallbackReason: closureReason)
+        try await persistPrelaunchFailure(failure, for: operation)
+        return disposition
+    }
+
+    private func closeUpgradeSafetyIfActive(
+        for operation: HomebrewContainmentRemoteOperation,
+        fallbackReason: HomebrewUpgradeSafetyClosureReason
+    ) async {
+        guard let upgradeSafetyGate else { return }
+        let currentPolicy = try? await upgradeSafetyPolicyProvider?.enforcementContext()
+        await upgradeSafetyGate.closeOfferIfActive(
+            operation: operation,
+            currentPolicy: currentPolicy,
+            fallbackReason: fallbackReason
+        )
     }
 
     private func persistPrelaunchFailure(
@@ -602,6 +694,22 @@ private struct HomebrewContainmentRemoteAuthorityCheckingCommitter:
 
     func deliverPendingResult() async throws {
         try await downstream.deliverPendingResult()
+    }
+
+    func acceptedStartTimestamp(for operationID: UUID) async -> UInt64? {
+        await downstream.acceptedStartTimestamp(for: operationID)
+    }
+
+    func discardExpiredUnstartedOffer(
+        operationID: UUID,
+        deliveryAttemptID: UUID,
+        canonicalOfferDigest: Data
+    ) async throws {
+        try await downstream.discardExpiredUnstartedOffer(
+            operationID: operationID,
+            deliveryAttemptID: deliveryAttemptID,
+            canonicalOfferDigest: canonicalOfferDigest
+        )
     }
 
     private func targetBindingMatches() async -> Bool {

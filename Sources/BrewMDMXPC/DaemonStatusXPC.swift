@@ -138,7 +138,7 @@ public struct BrewMDMDaemonOperationSummary: Equatable, Sendable {
   ) throws {
     guard !targetIdentity.isEmpty,
       UInt64(targetIdentity.utf8.count) <= CommandLimitsV1.packageIdentityUtf8Bytes,
-      targetKind != .cask || operation == .uninstall,
+      targetKind != .cask || operation == .uninstall || operation == .upgrade,
       finishedAt.map({ $0 <= DeviceEnrollmentCommitmentV1Limits.maximumUnixSeconds })
         ?? true,
       state.isTerminal == (finishedAt != nil)
@@ -190,6 +190,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let administratorContact: BrewMDMDaemonAdministratorContact?
   public let endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
   public let enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
+  public let upgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary]
 
   public init(
     state: BrewMDMDaemonStatusState,
@@ -213,6 +214,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     administratorContact = nil
     endpointLogStream = .statusUnavailable
     self.enrollmentApprovalSource = enrollmentApprovalSource
+    upgradeDeferrals = []
   }
 
   public static func enrolled(
@@ -225,7 +227,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
     endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable,
-    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil,
+    upgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary] = []
   ) throws -> Self {
     try status(
       state: .enrolled,
@@ -238,7 +241,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       installedVersions: installedVersions,
       administratorContact: administratorContact,
       endpointLogStream: endpointLogStream,
-      enrollmentApprovalSource: enrollmentApprovalSource
+      enrollmentApprovalSource: enrollmentApprovalSource,
+      upgradeDeferrals: upgradeDeferrals
     )
   }
 
@@ -269,7 +273,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions: [BrewMDMDaemonInstalledVersion] = [],
     administratorContact: BrewMDMDaemonAdministratorContact? = nil,
     endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus = .statusUnavailable,
-    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource? = nil,
+    upgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary] = []
   ) throws -> Self {
     guard state != .awaitingApproval,
       (state == .enrolledNotConverging) == (blockingReason != nil),
@@ -283,6 +288,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       operationHistory.allSatisfy(\.state.isTerminal),
       Set(operationHistory.map(\.presentationID)).count == operationHistory.count,
       installedVersions.count <= Int(CompanionAppRuntimeLimitsV1.installedVersionEntryCount),
+      upgradeDeferrals.count <= Int(CompanionAppRuntimeLimitsV1.operationHistoryEntryCount),
+      Set(upgradeDeferrals.map(\.presentationID)).count == upgradeDeferrals.count,
       (administratorContact.map {
         $0.email.utf8.count <= EffectivePolicyV2Generated.administratorContactEmailUTF8Bytes
       } ?? true)
@@ -301,7 +308,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
       installedVersions: installedVersions,
       administratorContact: administratorContact,
       endpointLogStream: endpointLogStream,
-      enrollmentApprovalSource: enrollmentApprovalSource
+      enrollmentApprovalSource: enrollmentApprovalSource,
+      upgradeDeferrals: upgradeDeferrals
     )
   }
 
@@ -369,6 +377,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     administratorContact = nil
     self.endpointLogStream = endpointLogStream
     enrollmentApprovalSource = nil
+    upgradeDeferrals = []
   }
 
   private init(
@@ -383,7 +392,8 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     installedVersions: [BrewMDMDaemonInstalledVersion],
     administratorContact: BrewMDMDaemonAdministratorContact?,
     endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus,
-    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
+    enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?,
+    upgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary]
   ) {
     buildVariant = BrewMDMAgentBuild.variant
     self.state = state
@@ -402,6 +412,7 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
     self.administratorContact = administratorContact
     self.endpointLogStream = endpointLogStream
     self.enrollmentApprovalSource = enrollmentApprovalSource
+    self.upgradeDeferrals = upgradeDeferrals
   }
 }
 
@@ -839,6 +850,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       let recentOperation = Self.decodeOperation(coder, prefix: "recentOperation"),
       let operationHistory = Self.decodeOperationHistory(coder),
       let installedVersions = Self.decodeInstalledVersions(coder),
+      let upgradeDeferrals = Self.decodeUpgradeDeferrals(coder),
       let rawEndpointLogStreamState,
       let endpointLogStreamState = BrewMDMDaemonEndpointLogStreamState(
         rawValue: rawEndpointLogStreamState
@@ -923,6 +935,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
         activeOperation == nil,
         recentOperation == nil,
         operationHistory.isEmpty,
+        upgradeDeferrals.isEmpty,
         administratorContact == nil,
         enrollmentApprovalSource == nil
       else {
@@ -957,7 +970,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
           installedVersions: installedVersions,
           administratorContact: administratorContact,
           endpointLogStream: endpointLogStream,
-          enrollmentApprovalSource: enrollmentApprovalSource
+          enrollmentApprovalSource: enrollmentApprovalSource,
+          upgradeDeferrals: upgradeDeferrals
         )
       else {
         return nil
@@ -995,6 +1009,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     Self.encodeOperation(snapshot.recentOperation, coder: coder, prefix: "recentOperation")
     Self.encodeOperationHistory(snapshot.operationHistory, coder: coder)
     Self.encodeInstalledVersions(snapshot.installedVersions, coder: coder)
+    Self.encodeUpgradeDeferrals(snapshot.upgradeDeferrals, coder: coder)
     coder.encode(snapshot.administratorContact?.email as NSString?, forKey: "administratorContact.email")
     coder.encode(
       snapshot.endpointLogStream.state.rawValue as NSString,
