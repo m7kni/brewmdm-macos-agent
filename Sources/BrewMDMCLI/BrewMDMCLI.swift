@@ -95,7 +95,7 @@ public struct BrewMDMDoctorCLI: Sendable {
         while total < buffer.count {
             let count = buffer.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return -1 }
-                return Darwin.read(descriptor, base.advanced(by: total), buffer.count - total)
+                return Darwin.read(descriptor, base.advanced(by: total), raw.count - total)
             }
             if count < 0 {
                 if errno == EINTR { continue }
