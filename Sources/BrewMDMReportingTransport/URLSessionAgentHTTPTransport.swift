@@ -44,6 +44,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let dependencyEdgesPath = "/api/v1/agent/dependency-edges"
   private static let customAttributesPath = "/api/v1/agent/custom-attributes"
   private static let deviceFactsPath = "/agent/v1/device-facts"
+  private static let appReportingScopePath = "/agent/v1/app-reporting/scope"
+  private static let appReportingPendingPath = "/agent/v1/app-reporting/pending-app"
+  private static let appReportingPatcherPath = "/agent/v1/app-reporting/patcher-progress"
   private static let runtimeSurfaceStatusPath = "/agent/v1/runtime-surface-status"
   private static let endpointLogStreamConfigurationPath =
     "/agent/v1/endpoint-log-stream/configuration"
@@ -79,6 +82,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let dependencyEdgesBodyLimit = Int(HomebrewDependencyEdgesLimitsV1.outerIngressBytes)
   private static let customAttributesBodyLimit = Int(CustomAttributesLimitsV1.outerIngressBytes)
   private static let deviceFactsBodyLimit = Int(DeviceFactsLimitsV1.outerIngressBytes)
+  private static let appReportingScopeResponseBodyLimit = 256 * 1024
   private static let runtimeSurfaceStatusBodyLimit = RuntimeSurfaceStatusProtocolV1.maximumDocumentBytes
   private static let endpointLogStreamBodyLimit = Int(EndpointLogStreamLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
@@ -214,6 +218,74 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body: body,
       bodyLimit: Self.deviceFactsBodyLimit,
       path: Self.deviceFactsPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func appReportingScope(
+    after: String?,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    var queryItems: [URLQueryItem] = []
+    if let after {
+      guard Self.isCanonicalNonNilUUID(after) else {
+        throw AgentHTTPTransportError.invalidRequest
+      }
+      queryItems = [URLQueryItem(name: "after", value: after)]
+    }
+    return try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Self.appReportingScopeResponseBodyLimit,
+      path: Self.appReportingScopePath,
+      queryItems: queryItems,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func pendingAppObservationReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard body.count <= Self.controlBodyLimit else {
+      throw AgentHTTPTransportError.requestTooLarge
+    }
+    do {
+      _ = try AppObservationReceiptsProtocolV1.decodePendingAppReceipt(body)
+    } catch {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    return try await send(
+      body: body,
+      bodyLimit: Self.controlBodyLimit,
+      responseBodyLimit: Self.responseBodyLimit,
+      path: Self.appReportingPendingPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func patcherProgressObservationReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard body.count <= Self.controlBodyLimit else {
+      throw AgentHTTPTransportError.requestTooLarge
+    }
+    do {
+      _ = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(body)
+    } catch {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    return try await send(
+      body: body,
+      bodyLimit: Self.controlBodyLimit,
+      responseBodyLimit: Self.responseBodyLimit,
+      path: Self.appReportingPatcherPath,
       idempotencyKey: nil,
       credential: credential
     )
@@ -1176,6 +1248,15 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     let bytes = value.utf8
     return (16...128).contains(bytes.count)
       && bytes.allSatisfy { (0x21...0x7e).contains($0) }
+  }
+
+  private static func isCanonicalNonNilUUID(_ value: String) -> Bool {
+    guard value != "00000000-0000-0000-0000-000000000000",
+          let parsed = UUID(uuidString: value)
+    else {
+      return false
+    }
+    return parsed.uuidString.lowercased() == value
   }
 }
 

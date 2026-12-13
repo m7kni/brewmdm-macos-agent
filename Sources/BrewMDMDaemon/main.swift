@@ -569,6 +569,7 @@ let daemonRuntime = Task {
   await inventoryChangeMonitor.publishStartupInventory()
   let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
   let deviceFactsTask = Task { await publishDeviceFacts(deviceFactsReporter) }
+  let appObservationTask = Task { await runAppObservationReporting(custodian: custodian) }
   // Endpoint-log setup has its own optional task. Descriptor/key/outbox work
   // cannot delay policy convergence, startup inventory, or operation handling.
   let endpointLogStreamTask = Task {
@@ -605,6 +606,8 @@ let daemonRuntime = Task {
   await endpointUpdateTask.value
   endpointLogStreamTask.cancel()
   await endpointLogStreamTask.value
+  appObservationTask.cancel()
+  await appObservationTask.value
   deviceFactsTask.cancel()
   await deviceFactsTask.value
   inventoryChangeTask.cancel()
@@ -733,6 +736,71 @@ private func publishDeviceFacts(_ reporter: DeviceFactsReportClient) async {
       return
     } catch {
       delay = .seconds(5 * 60)
+    }
+    do {
+      try await Task.sleep(for: delay)
+    } catch {
+      return
+    }
+  }
+}
+
+private func runAppObservationReporting(
+  custodian: BrewMDMEnrollmentCustodian
+) async {
+  var activeOrigin: URL?
+  var reporter: AppObservationReportClient?
+  while !Task.isCancelled {
+    let delay: Duration
+    do {
+      let context = try await custodian.verifiedReportingContext()
+      if activeOrigin != context.origin || reporter == nil {
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: context.origin)
+        reporter = AppObservationReportClient(
+          currentGeneration: {
+            do {
+              let current = try await custodian.verifiedReportingContext().binding
+              return AppReportingEnrolmentGeneration(
+                origin: current.origin,
+                instanceID: current.instanceID,
+                deviceID: current.deviceID,
+                keyID: current.keyID,
+                deviceAuthorityVersion: current.deviceAuthorityVersion,
+                expectedPolicyKeyEpoch: current.expectedPolicyKeyEpoch
+              )
+            } catch DeviceSessionAcquisitionError.terminal {
+              return nil
+            }
+          },
+          sessionAcquirer: custodian,
+          transport: transport,
+          pendingAppObserver: DarwinPendingAppRunningStateObserver(),
+          patcherProgressObserver: AppAutoPatchProgressCollector(),
+          now: currentUnixSeconds
+        )
+        activeOrigin = context.origin
+      }
+      if let reporter {
+        let summary = try await reporter.reportOnce()
+        switch summary.disposition {
+        case .completed where summary.scopesFetched > 0:
+          delay = .seconds(120)
+        case .completed, .routeUnavailable, .notEnrolled, .generationChanged, .unavailable:
+          delay = .seconds(300)
+        }
+      } else {
+        delay = .seconds(300)
+      }
+    } catch is CancellationError {
+      return
+    } catch AppObservationReportError.cancelled {
+      return
+    } catch {
+      if let reporter {
+        await reporter.reset()
+      }
+      activeOrigin = nil
+      delay = .seconds(300)
     }
     do {
       try await Task.sleep(for: delay)

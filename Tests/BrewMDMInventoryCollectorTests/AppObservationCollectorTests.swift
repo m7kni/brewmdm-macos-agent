@@ -1,0 +1,744 @@
+import BrewMDMProtocol
+import Foundation
+import Testing
+
+@testable import BrewMDMInventoryCollector
+
+@Suite("Pending app running-state observer")
+struct PendingAppRunningStateObserverTests {
+    private let sampledAt: UInt64 = 1_797_150_000
+
+    @Test("detects direct and helper-backed running apps and reopen transitions")
+    func detectsRunningAndReopenTransitions() {
+        let bundles: [String: AppBundleIdentifierLookup] = [
+            "/Applications/Sample Tool.app": .identifier("example.invalid.SampleTool"),
+            "/Applications/Sample Tool.app/Contents/Frameworks/Sample Helper.app": .identifier(
+                "example.invalid.SampleTool.Helper"
+            ),
+            "/Applications/Other App.app": .identifier("example.invalid.OtherApp"),
+        ]
+        let directRunner = FixtureProcessRunner(result: AppObservationProcessResult(
+            exitStatus: 0,
+            stdout: Data("""
+            /sbin/launchd
+            /Applications/Sample Tool.app/Contents/MacOS/Sample Tool
+            /Applications/Other App.app/Contents/MacOS/Other App
+            """.utf8)
+        ))
+        let directObserver = DarwinPendingAppRunningStateObserver(
+            processRunner: directRunner,
+            bundleIdentifierReader: { path, _ in bundles[path] ?? .missing }
+        )
+
+        #expect(
+            directObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.SampleTool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+        #expect(
+            directObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.sampletool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .notRunning)
+        )
+
+        let helperOnlyRunner = FixtureProcessRunner(result: AppObservationProcessResult(
+            exitStatus: 0,
+            stdout: Data("""
+            /Applications/Sample Tool.app/Contents/Frameworks/Sample Helper.app/Contents/MacOS/Sample Helper
+            """.utf8)
+        ))
+        let helperObserver = DarwinPendingAppRunningStateObserver(
+            processRunner: helperOnlyRunner,
+            bundleIdentifierReader: { path, _ in bundles[path] ?? .missing }
+        )
+        #expect(
+            helperObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.SampleTool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+
+        let closedRunner = FixtureProcessRunner(result: AppObservationProcessResult(
+            exitStatus: 0,
+            stdout: Data("/Applications/Other App.app/Contents/MacOS/Other App\n".utf8)
+        ))
+        let closedObserver = DarwinPendingAppRunningStateObserver(
+            processRunner: closedRunner,
+            bundleIdentifierReader: { path, _ in bundles[path] ?? .missing }
+        )
+        #expect(
+            closedObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.SampleTool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .notRunning)
+        )
+        #expect(
+            directObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.SampleTool",
+                sampledAt: sampledAt + 30
+            ) == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt + 30, runningState: .running)
+        )
+    }
+
+    @Test("unresolved process paths prevent a negative observation but preserve a visible match")
+    func unresolvedProcessPaths() {
+        for output in ["", "/sbin/launchd\n(Sample Tool)\n", "Sample Tool\n"] {
+            let observer = DarwinPendingAppRunningStateObserver(
+                processRunner: FixtureProcessRunner(result: .init(exitStatus: 0, stdout: Data(output.utf8)))
+            )
+            #expect(
+                observer.observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
+                    == PendingAppEvidenceV1(result: .unknown)
+            )
+        }
+        let mixed = DarwinPendingAppRunningStateObserver(
+            processRunner: FixtureProcessRunner(result: .init(
+                exitStatus: 0,
+                stdout: Data("  42 (Sample Tool)\n  44 /Applications/Other.app/Contents/MacOS/Other\n".utf8)
+            )),
+            bundleIdentifierReader: { _, _ in .identifier("example.invalid.Other") }
+        )
+        #expect(
+            mixed.observeRunningState(bundleIdentifier: "example.invalid.Other", sampledAt: sampledAt)
+                == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+    }
+
+    @Test("cross-user paths resolve by PID and truncated names alone prove nothing")
+    func resolvesHiddenPaths() {
+        let output = Data("  42 (Sample Tool)\n  43 (AppAutoPatchRoot)\n".utf8)
+        let result = AppObservationProcessResult(exitStatus: 0, stdout: output)
+        let runner = FixtureProcessRunner(result: result, paths: [
+            42: "/Applications/Sample Tool.app/Contents/MacOS/Sample Tool",
+            43: "/Library/PrivilegedHelperTools/AppAutoPatchRootHelper",
+        ])
+        let observer = DarwinPendingAppRunningStateObserver(
+            processRunner: runner,
+            bundleIdentifierReader: { path, _ in
+                path == "/Applications/Sample Tool.app" ? .identifier("example.invalid.SampleTool") : .missing
+            }
+        )
+        #expect(
+            observer.observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
+                == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+        #expect(DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: runner))
+        let unresolved = FixtureProcessRunner(result: result)
+        #expect(!DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: unresolved))
+        #expect(
+            DarwinPendingAppRunningStateObserver(processRunner: unresolved)
+                .observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
+                == PendingAppEvidenceV1(result: .unknown)
+        )
+    }
+
+    @Test("fails closed to unknown on probe error, truncation, timeout, or unreadable bundles")
+    func failsClosedToUnknownOnErrors() throws {
+        let failingResults: [AppObservationProcessResult?] = [
+            nil,
+            AppObservationProcessResult(exitStatus: 1, stdout: Data()),
+            AppObservationProcessResult(exitStatus: 0, stdout: Data(), truncated: true),
+            AppObservationProcessResult(exitStatus: 0, stdout: Data(), timedOut: true),
+            AppObservationProcessResult(exitStatus: 0, stdout: Data([0xFF, 0xFE])),
+        ]
+        for probeResult in failingResults {
+            let observer = DarwinPendingAppRunningStateObserver(
+                processRunner: FixtureProcessRunner(result: probeResult),
+                bundleIdentifierReader: { _, _ in .missing }
+            )
+            #expect(
+                observer.observeRunningState(
+                    bundleIdentifier: "example.invalid.SampleTool",
+                    sampledAt: sampledAt
+                ) == PendingAppEvidenceV1(result: .unknown)
+            )
+        }
+
+        let unreadableRunner = FixtureProcessRunner(result: AppObservationProcessResult(
+            exitStatus: 0,
+            stdout: Data("""
+            /Applications/Unreadable.app/Contents/MacOS/Unreadable
+            /Applications/Sample Tool.app/Contents/MacOS/Sample Tool
+            """.utf8)
+        ))
+        let mixedObserver = DarwinPendingAppRunningStateObserver(
+            processRunner: unreadableRunner,
+            bundleIdentifierReader: { path, _ in
+                path == "/Applications/Sample Tool.app"
+                    ? .identifier("example.invalid.SampleTool")
+                    : .unreadable
+            }
+        )
+        #expect(
+            mixedObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.SampleTool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+        #expect(
+            mixedObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.AbsentTool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .unknown)
+        )
+
+        let overLimitObserver = DarwinPendingAppRunningStateObserver(
+            processRunner: unreadableRunner,
+            bundleIdentifierReader: { _, _ in .missing },
+            maximumCandidateBundles: 1
+        )
+        #expect(
+            overLimitObserver.observeRunningState(
+                bundleIdentifier: "example.invalid.SampleTool",
+                sampledAt: sampledAt
+            ) == PendingAppEvidenceV1(result: .unknown)
+        )
+
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let linkedApp = scratch.appendingPathComponent("Linked.app/Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: linkedApp, withIntermediateDirectories: true)
+        let realPlist = scratch.appendingPathComponent("real-info.plist")
+        try writeObservationPlist(["CFBundleIdentifier": "example.invalid.SampleTool"], to: realPlist)
+        try FileManager.default.createSymbolicLink(
+            atPath: linkedApp.appendingPathComponent("Info.plist").path,
+            withDestinationPath: realPlist.path
+        )
+        #expect(
+            DarwinPendingAppRunningStateObserver.readBundleIdentifier(
+                atBundlePath: scratch.appendingPathComponent("Linked.app").path,
+                maximumBytes: 4096
+            ) == .unreadable
+        )
+    }
+}
+
+@Suite("App Auto-Patch 4 progress collector")
+struct AppAutoPatchProgressCollectorTests {
+    private let sampledAt: UInt64 = 1_797_140_600
+    private let scopeIssuedAt: UInt64 = 1_797_140_000
+
+    @Test("maps all five supported stages from real scratch App Auto-Patch 4 files")
+    func mapsAllFiveStagesFromScratchDirectory() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let appPath = try createAppAutoPatchBundle(in: scratch, shortVersion: "4.0.0", buildVersion: "301")
+        let supportDir = scratch.appendingPathComponent("AppAutoPatch", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+
+        let target = PatcherProgressScopeTarget(
+            bundleIdentifier: "example.invalid.SampleTool",
+            expectedPatcherRelease: "4.0.0-301",
+            patcherLabel: "sample-tool",
+            targetVersion: "2.1.0",
+            issuedAt: scopeIssuedAt
+        )
+        let collector = AppAutoPatchProgressCollector(
+            stateReader: DarwinAppAutoPatchStateReader(
+                applicationBundlePath: appPath,
+                supportDirectoryPath: supportDir.path,
+                helperRunningProbe: { true }
+            ),
+            complianceFreshnessSeconds: 600,
+            maxEvidenceAgeSeconds: 1_800
+        )
+
+        let discoveryAt = scopeIssuedAt + 60
+        try writeComplianceFixture(ComplianceFixture(
+            directory: supportDir,
+            appVersion: "4.0.0 (301)",
+            status: "Pending",
+            pendingLabels: ["sample-tool"],
+            brokenLabels: [],
+            lastDiscoveryAt: discoveryAt,
+            modifiedAt: discoveryAt
+        ))
+        #expect(
+            collector.observeProgress(target: target, sampledAt: sampledAt)
+                == PatcherProgressEvidenceV1(result: .observed, observedAt: discoveryAt, stage: .detected)
+        )
+
+        let stagedAt = discoveryAt + 60
+        let stateDir = supportDir.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let stagingJSON = """
+        {"items":[{"label":"sample-tool","status":"staged","completed":true,\
+        "targetVersion":"2.1.0","completedAt":"\(formatISO8601(stagedAt))"}]}
+        """
+        try Data(stagingJSON.utf8).write(to: stateDir.appendingPathComponent("staging.json"))
+        #expect(
+            collector.observeProgress(target: target, sampledAt: sampledAt)
+                == PatcherProgressEvidenceV1(result: .observed, observedAt: stagedAt, stage: .staged)
+        )
+
+        let deferredAt = stagedAt + 60
+        let deferralDir = supportDir.appendingPathComponent("deferral-events", isDirectory: true)
+        try FileManager.default.createDirectory(at: deferralDir, withIntermediateDirectories: true)
+        let deferralJSON = """
+        {"label":"sample-tool","event":"user_deferred",\
+        "targetVersion":"2.1.0","timestamp":"\(formatISO8601(deferredAt))"}
+        """
+        try Data(deferralJSON.utf8).write(to: deferralDir.appendingPathComponent("2026-12-13.json"))
+        #expect(
+            collector.observeProgress(target: target, sampledAt: sampledAt)
+                == PatcherProgressEvidenceV1(result: .observed, observedAt: deferredAt, stage: .deferred)
+        )
+
+        // Upstream "success" maps at most to `.attempted` and never confirms installation.
+        let attemptedAt = deferredAt + 60
+        let attemptLine = """
+        {"label":"sample-tool","status":"success","exitCode":0,\
+        "version":"2.1.0","timestamp":"\(formatISO8601(attemptedAt))"}
+        """
+        try Data(attemptLine.utf8).write(to: supportDir.appendingPathComponent("receipts.jsonl"))
+        #expect(
+            collector.observeProgress(target: target, sampledAt: sampledAt)
+                == PatcherProgressEvidenceV1(result: .observed, observedAt: attemptedAt, stage: .attempted)
+        )
+
+        let failedAt = attemptedAt + 60
+        let failedLine = """
+        {"label":"sample-tool","status":"failed","exitCode":12,\
+        "version":"2.1.0","timestamp":"\(formatISO8601(failedAt))"}
+        """
+        try Data("\(attemptLine)\n\(failedLine)\n".utf8)
+            .write(to: supportDir.appendingPathComponent("receipts.jsonl"))
+        #expect(
+            collector.observeProgress(target: target, sampledAt: sampledAt)
+                == PatcherProgressEvidenceV1(result: .observed, observedAt: failedAt, stage: .failed)
+        )
+    }
+
+    @Test("rejects interrupted staging, missing labels, unsupported stages, and equal-time ties")
+    func rejectsInvalidStagesAndTies() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let appPath = try createAppAutoPatchBundle(in: scratch, shortVersion: "4.0.0", buildVersion: "301")
+        let supportDir = scratch.appendingPathComponent("AppAutoPatch", isDirectory: true)
+        let stateDir = supportDir.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+
+        let target = PatcherProgressScopeTarget(
+            bundleIdentifier: "example.invalid.SampleTool",
+            expectedPatcherRelease: "4.0.0+301",
+            patcherLabel: "sample-tool",
+            targetVersion: "2.1.0",
+            issuedAt: scopeIssuedAt
+        )
+        let eventTime = scopeIssuedAt + 100
+        try writeComplianceFixture(ComplianceFixture(
+            directory: supportDir,
+            appVersion: "4.0.0 (301)",
+            status: "Compliant",
+            pendingLabels: [],
+            brokenLabels: [],
+            lastDiscoveryAt: eventTime,
+            modifiedAt: eventTime
+        ))
+        let collector = AppAutoPatchProgressCollector(
+            stateReader: DarwinAppAutoPatchStateReader(
+                applicationBundlePath: appPath,
+                supportDirectoryPath: supportDir.path,
+                helperRunningProbe: { true }
+            ),
+            complianceFreshnessSeconds: 600,
+            maxEvidenceAgeSeconds: 1_800
+        )
+
+        #expect(collector.observeProgress(target: target, sampledAt: sampledAt) == .init(result: .unknown))
+
+        for rawStatus in ["downloading", "in_progress", "interrupted", "partial"] {
+            let entry = """
+            [{"label":"sample-tool","status":"\(rawStatus)","completed":false,\
+            "targetVersion":"2.1.0","timestamp":"\(formatISO8601(eventTime))"}]
+            """
+            try Data(entry.utf8).write(to: stateDir.appendingPathComponent("staging.json"))
+            #expect(collector.observeProgress(target: target, sampledAt: sampledAt) == .init(result: .unknown))
+        }
+        try FileManager.default.removeItem(at: stateDir.appendingPathComponent("staging.json"))
+
+        let unsupportedReceipts = """
+        {"label":"sample-tool","status":"installed","timestamp":"\(formatISO8601(eventTime))"}
+        {"label":"sample-tool","status":"verified","timestamp":"\(formatISO8601(eventTime + 1))"}
+        {"label":"sample-tool","status":"withdrawn","timestamp":"\(formatISO8601(eventTime + 2))"}
+        {"label":"sample-tool","status":"skipped","timestamp":"\(formatISO8601(eventTime + 3))"}
+        """
+        try Data(unsupportedReceipts.utf8).write(to: supportDir.appendingPathComponent("receipts.jsonl"))
+        #expect(collector.observeProgress(target: target, sampledAt: sampledAt) == .init(result: .unknown))
+
+        let tiedReceipts = """
+        {"label":"sample-tool","status":"deferred","version":"2.1.0","timestamp":"\(formatISO8601(eventTime + 10))"}
+        {"label":"sample-tool","status":"failed","version":"2.1.0","timestamp":"\(formatISO8601(eventTime + 10))"}
+        """
+        try Data(tiedReceipts.utf8).write(to: supportDir.appendingPathComponent("receipts.jsonl"))
+        #expect(collector.observeProgress(target: target, sampledAt: sampledAt) == .init(result: .unknown))
+    }
+
+    @Test("enforces installed release and compliance version agreement")
+    func enforcesReleaseMatching() {
+        let target = PatcherProgressScopeTarget(
+            bundleIdentifier: "example.invalid.SampleTool",
+            expectedPatcherRelease: "4.0.0.301",
+            patcherLabel: "sample-tool",
+            targetVersion: "2.1.0",
+            issuedAt: scopeIssuedAt
+        )
+        let currentSampleAt = scopeIssuedAt + 300
+        let eventAt = scopeIssuedAt + 120
+        let freshCompliance = AppAutoPatchComplianceSnapshot(
+            modifiedAt: eventAt,
+            helperRunning: true,
+            appVersion: "4.0.0 (301)",
+            status: "Pending",
+            pendingLabels: ["sample-tool"],
+            brokenLabels: [],
+            lastDiscoveryAt: eventAt
+        )
+        let wrongBuildApp = AppAutoPatchInstalledAppInfo(
+            bundleIdentifier: AppAutoPatchCollectorDefaults.bundleIdentifier,
+            shortVersion: "4.0.0",
+            buildVersion: "300"
+        )
+        let matchingApp = AppAutoPatchInstalledAppInfo(
+            bundleIdentifier: AppAutoPatchCollectorDefaults.bundleIdentifier,
+            shortVersion: "4.0.0",
+            buildVersion: "301"
+        )
+        let mismatchedCompliance = AppAutoPatchComplianceSnapshot(
+            modifiedAt: eventAt,
+            helperRunning: true,
+            appVersion: "4.0.0 (300)",
+            status: "Pending",
+            pendingLabels: ["sample-tool"],
+            brokenLabels: [],
+            lastDiscoveryAt: eventAt
+        )
+
+        let invalidStates = [
+            AppAutoPatchLocalState(installedApp: nil, compliance: freshCompliance, events: []),
+            AppAutoPatchLocalState(installedApp: wrongBuildApp, compliance: freshCompliance, events: []),
+            AppAutoPatchLocalState(installedApp: matchingApp, compliance: mismatchedCompliance, events: []),
+        ]
+        for state in invalidStates {
+            let collector = AppAutoPatchProgressCollector(
+                stateReader: FixtureAppAutoPatchStateReader(state: state),
+                complianceFreshnessSeconds: 300,
+                maxEvidenceAgeSeconds: 600
+            )
+            #expect(collector.observeProgress(target: target, sampledAt: currentSampleAt) == .init(result: .unknown))
+        }
+    }
+
+    @Test("rejects pre-scope history, future-dated events, and mismatched target versions")
+    func rejectsUnattributableEvents() {
+        let target = PatcherProgressScopeTarget(
+            bundleIdentifier: "example.invalid.SampleTool",
+            expectedPatcherRelease: "4.0.0.301",
+            patcherLabel: "sample-tool",
+            targetVersion: "2.1.0",
+            issuedAt: scopeIssuedAt
+        )
+        let matchingApp = AppAutoPatchInstalledAppInfo(
+            bundleIdentifier: AppAutoPatchCollectorDefaults.bundleIdentifier,
+            shortVersion: "4.0.0",
+            buildVersion: "301"
+        )
+        let currentSampleAt = scopeIssuedAt + 300
+        let eventAt = scopeIssuedAt + 120
+        let compliantSnapshot = AppAutoPatchComplianceSnapshot(
+            modifiedAt: eventAt,
+            helperRunning: true,
+            appVersion: "4.0.0 (301)",
+            status: "Compliant",
+            pendingLabels: [],
+            brokenLabels: [],
+            lastDiscoveryAt: eventAt
+        )
+        let preScopeSnapshot = AppAutoPatchComplianceSnapshot(
+            modifiedAt: eventAt,
+            helperRunning: true,
+            appVersion: "4.0.0 (301)",
+            status: "Compliant",
+            pendingLabels: [],
+            brokenLabels: [],
+            lastDiscoveryAt: scopeIssuedAt - 1
+        )
+        let unattributableStates = [
+            AppAutoPatchLocalState(
+                installedApp: matchingApp,
+                compliance: preScopeSnapshot,
+                events: [
+                    AppAutoPatchLabelEvent(
+                        label: "sample-tool",
+                        stage: .attempted,
+                        observedAt: scopeIssuedAt - 10,
+                        targetVersion: "2.1.0"
+                    ),
+                ]
+            ),
+            AppAutoPatchLocalState(
+                installedApp: matchingApp,
+                compliance: compliantSnapshot,
+                events: [
+                    AppAutoPatchLabelEvent(
+                        label: "sample-tool",
+                        stage: .attempted,
+                        observedAt: currentSampleAt + 1,
+                        targetVersion: "2.1.0"
+                    ),
+                ]
+            ),
+            AppAutoPatchLocalState(
+                installedApp: matchingApp,
+                compliance: compliantSnapshot,
+                events: [
+                    AppAutoPatchLabelEvent(
+                        label: "sample-tool",
+                        stage: .attempted,
+                        observedAt: eventAt,
+                        targetVersion: "2.0.0"
+                    ),
+                ]
+            ),
+        ]
+
+        for state in unattributableStates {
+            let collector = AppAutoPatchProgressCollector(
+                stateReader: FixtureAppAutoPatchStateReader(state: state),
+                complianceFreshnessSeconds: 300,
+                maxEvidenceAgeSeconds: 600
+            )
+            #expect(collector.observeProgress(target: target, sampledAt: currentSampleAt) == .init(result: .unknown))
+        }
+    }
+
+    @Test("degrades aged events and stopped-helper compliance to stale without leaking a stage")
+    func mapsAgedAndStoppedHelperToStale() {
+        let target = PatcherProgressScopeTarget(
+            bundleIdentifier: "example.invalid.SampleTool",
+            expectedPatcherRelease: "4.0.0.301",
+            patcherLabel: "sample-tool",
+            targetVersion: "2.1.0",
+            issuedAt: scopeIssuedAt
+        )
+        let matchingApp = AppAutoPatchInstalledAppInfo(
+            bundleIdentifier: AppAutoPatchCollectorDefaults.bundleIdentifier,
+            shortVersion: "4.0.0",
+            buildVersion: "301"
+        )
+        let currentSampleAt = scopeIssuedAt + 300
+        let eventAt = scopeIssuedAt + 120
+        let runningCompliance = AppAutoPatchComplianceSnapshot(
+            modifiedAt: eventAt,
+            helperRunning: true,
+            appVersion: "4.0.0 (301)",
+            status: "Pending",
+            pendingLabels: ["sample-tool"],
+            brokenLabels: [],
+            lastDiscoveryAt: eventAt
+        )
+        let stoppedCompliance = AppAutoPatchComplianceSnapshot(
+            modifiedAt: eventAt,
+            helperRunning: false,
+            appVersion: "4.0.0 (301)",
+            status: "Pending",
+            pendingLabels: ["sample-tool"],
+            brokenLabels: [],
+            lastDiscoveryAt: eventAt
+        )
+
+        let agedCollector = AppAutoPatchProgressCollector(
+            stateReader: FixtureAppAutoPatchStateReader(state: AppAutoPatchLocalState(
+                installedApp: matchingApp,
+                compliance: runningCompliance,
+                events: []
+            )),
+            complianceFreshnessSeconds: 600,
+            maxEvidenceAgeSeconds: 100
+        )
+        #expect(
+            agedCollector.observeProgress(target: target, sampledAt: currentSampleAt)
+                == PatcherProgressEvidenceV1(result: .stale, observedAt: eventAt, stage: nil)
+        )
+
+        let stoppedCollector = AppAutoPatchProgressCollector(
+            stateReader: FixtureAppAutoPatchStateReader(state: AppAutoPatchLocalState(
+                installedApp: matchingApp,
+                compliance: stoppedCompliance,
+                events: []
+            )),
+            complianceFreshnessSeconds: 100,
+            maxEvidenceAgeSeconds: 600
+        )
+        #expect(
+            stoppedCollector.observeProgress(target: target, sampledAt: currentSampleAt)
+                == PatcherProgressEvidenceV1(result: .stale, observedAt: eventAt, stage: nil)
+        )
+
+        let runningCollector = AppAutoPatchProgressCollector(
+            stateReader: FixtureAppAutoPatchStateReader(state: AppAutoPatchLocalState(
+                installedApp: matchingApp,
+                compliance: runningCompliance,
+                events: []
+            )),
+            complianceFreshnessSeconds: 100,
+            maxEvidenceAgeSeconds: 600
+        )
+        #expect(
+            runningCollector.observeProgress(target: target, sampledAt: currentSampleAt)
+                == PatcherProgressEvidenceV1(result: .observed, observedAt: eventAt, stage: .detected)
+        )
+    }
+
+    @Test("filesystem reader rejects symlinks and over-bound state files")
+    func failsClosedOnSymlinksAndOverBoundFiles() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let appPath = try createAppAutoPatchBundle(in: scratch, shortVersion: "4.0.0", buildVersion: "301")
+        let supportDir = scratch.appendingPathComponent("AppAutoPatch", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+
+        let realCompliance = scratch.appendingPathComponent("outside-compliance.json")
+        let complianceJSON = """
+        {"appVersion":"4.0.0 (301)","status":"Pending",\
+        "pendingLabels":["sample-tool"],"lastDiscovery":"\(formatISO8601(scopeIssuedAt + 60))"}
+        """
+        try Data(complianceJSON.utf8).write(to: realCompliance)
+        let linkedCompliance = supportDir.appendingPathComponent("compliance.json")
+        try FileManager.default.createSymbolicLink(
+            atPath: linkedCompliance.path,
+            withDestinationPath: realCompliance.path
+        )
+
+        let symlinkReader = DarwinAppAutoPatchStateReader(
+            applicationBundlePath: appPath,
+            supportDirectoryPath: supportDir.path,
+            helperRunningProbe: { true },
+            maximumFileBytes: 4096
+        )
+        #expect(symlinkReader.read().compliance == nil)
+
+        try FileManager.default.removeItem(at: linkedCompliance)
+        try Data(repeating: 0x20, count: 256).write(to: linkedCompliance)
+        let smallLimitReader = DarwinAppAutoPatchStateReader(
+            applicationBundlePath: appPath,
+            supportDirectoryPath: supportDir.path,
+            helperRunningProbe: { true },
+            maximumFileBytes: 128
+        )
+        #expect(smallLimitReader.read().compliance == nil)
+
+        try Data(complianceJSON.utf8).write(to: linkedCompliance)
+        let receiptLine = """
+        {"label":"sample-tool","status":"success",\
+        "version":"2.1.0","timestamp":"\(formatISO8601(scopeIssuedAt + 90))"}
+        """
+        let overLineReceipts = Array(repeating: receiptLine, count: 4).joined(separator: "\n")
+        try Data(overLineReceipts.utf8).write(to: supportDir.appendingPathComponent("receipts.jsonl"))
+        let smallLinesReader = DarwinAppAutoPatchStateReader(
+            applicationBundlePath: appPath,
+            supportDirectoryPath: supportDir.path,
+            helperRunningProbe: { true },
+            maximumFileBytes: 4096,
+            maximumReceiptLines: 2
+        )
+        #expect(smallLinesReader.read().events.isEmpty)
+    }
+}
+
+private struct ComplianceFixture {
+    let directory: URL
+    let appVersion: String
+    let status: String
+    let pendingLabels: [String]
+    let brokenLabels: [String]
+    let lastDiscoveryAt: UInt64
+    let modifiedAt: UInt64
+}
+
+private func makeObservationScratchDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("brewmdm-app-observation-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+private func createAppAutoPatchBundle(
+    in directory: URL,
+    shortVersion: String,
+    buildVersion: String
+) throws -> String {
+    let appURL = directory.appendingPathComponent("App Auto-Patch.app", isDirectory: true)
+    let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+    try FileManager.default.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+    try writeObservationPlist(
+        [
+            "CFBundleIdentifier": AppAutoPatchCollectorDefaults.bundleIdentifier,
+            "CFBundleShortVersionString": shortVersion,
+            "CFBundleVersion": buildVersion,
+        ],
+        to: contentsURL.appendingPathComponent("Info.plist")
+    )
+    return appURL.path
+}
+
+private func writeObservationPlist(_ dictionary: [String: Any], to url: URL) throws {
+    let data = try PropertyListSerialization.data(
+        fromPropertyList: dictionary,
+        format: .xml,
+        options: 0
+    )
+    try data.write(to: url)
+}
+
+private func writeComplianceFixture(_ fixture: ComplianceFixture) throws {
+    let fileURL = fixture.directory.appendingPathComponent("compliance.json")
+    let payload: [String: Any] = [
+        "appVersion": fixture.appVersion,
+        "status": fixture.status,
+        "pendingLabels": fixture.pendingLabels,
+        "brokenLabels": fixture.brokenLabels,
+        "lastDiscovery": formatISO8601(fixture.lastDiscoveryAt),
+    ]
+    let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    try data.write(to: fileURL)
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: TimeInterval(fixture.modifiedAt))],
+        ofItemAtPath: fileURL.path
+    )
+}
+
+private func formatISO8601(_ seconds: UInt64) -> String {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+}
+
+private struct FixtureProcessRunner: AppObservationProcessRunning {
+    let result: AppObservationProcessResult?
+    var paths: [Int32: String] = [:]
+
+    func executablePath(forPID pid: Int32) -> String? {
+        paths[pid]
+    }
+
+    func run(
+        executablePath _: String,
+        arguments _: [String],
+        maximumBytes _: Int,
+        timeout _: TimeInterval
+    ) -> AppObservationProcessResult? {
+        result
+    }
+}
+
+private struct FixtureAppAutoPatchStateReader: AppAutoPatchStateReading {
+    let state: AppAutoPatchLocalState
+
+    func read() -> AppAutoPatchLocalState {
+        state
+    }
+}

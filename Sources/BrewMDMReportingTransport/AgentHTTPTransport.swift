@@ -72,6 +72,21 @@ public protocol AgentHTTPTransport: Sendable {
   func managedCatalogueRequest(
     body: Data, idempotencyKey: String, credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
+
+  func appReportingScope(
+    after: String?,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
+  func pendingAppObservationReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
+  func patcherProgressObservationReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
 }
 
 extension AgentHTTPTransport {
@@ -168,6 +183,29 @@ extension AgentHTTPTransport {
   public func catalogueRequest(
     body: Data,
     idempotencyKey _: String,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func appReportingScope(
+    after _: String?,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func pendingAppObservationReceipt(
+    body: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func patcherProgressObservationReceipt(
+    body: Data,
     credential _: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {
     guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }

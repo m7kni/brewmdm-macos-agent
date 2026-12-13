@@ -1,0 +1,487 @@
+import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
+import BrewMDMProtocol
+import Foundation
+
+/// Identifies the daemon's current verified enrolment binding so scope fetches
+/// and receipt uploads never cross a re-enrolment or authority boundary.
+public struct AppReportingEnrolmentGeneration: Equatable, Sendable {
+    public let origin: String
+    public let instanceID: String
+    public let deviceID: String
+    public let keyID: String
+    public let deviceAuthorityVersion: UInt64
+    public let expectedPolicyKeyEpoch: UInt64?
+
+    public init(
+        origin: String,
+        instanceID: String,
+        deviceID: String,
+        keyID: String,
+        deviceAuthorityVersion: UInt64,
+        expectedPolicyKeyEpoch: UInt64?
+    ) {
+        self.origin = origin
+        self.instanceID = instanceID
+        self.deviceID = deviceID
+        self.keyID = keyID
+        self.deviceAuthorityVersion = deviceAuthorityVersion
+        self.expectedPolicyKeyEpoch = expectedPolicyKeyEpoch
+    }
+}
+
+public enum AppObservationReportDisposition: Equatable, Sendable {
+    case completed
+    case notEnrolled
+    case generationChanged
+    case routeUnavailable
+    case unavailable
+}
+
+public struct AppObservationReportPassSummary: Equatable, Sendable {
+    public let disposition: AppObservationReportDisposition
+    public let scopesFetched: Int
+    public let receiptsSubmitted: Int
+    public let scopesWithdrawn: Int
+    public let scopesSkippedClockSkew: Int
+    public let receiptsRejected: Int
+
+    public init(
+        disposition: AppObservationReportDisposition,
+        scopesFetched: Int = 0,
+        receiptsSubmitted: Int = 0,
+        scopesWithdrawn: Int = 0,
+        scopesSkippedClockSkew: Int = 0,
+        receiptsRejected: Int = 0
+    ) {
+        self.disposition = disposition
+        self.scopesFetched = scopesFetched
+        self.receiptsSubmitted = receiptsSubmitted
+        self.scopesWithdrawn = scopesWithdrawn
+        self.scopesSkippedClockSkew = scopesSkippedClockSkew
+        self.receiptsRejected = receiptsRejected
+    }
+}
+
+/// Fetches current-enrolment app reporting scopes, observes local read-only state,
+/// and submits bounded v1 receipts for the exact current generation. Stops and
+/// clears retained scope state cleanly on withdrawal or re-enrolment.
+public actor AppObservationReportClient {
+    private let currentGeneration: @Sendable () async throws -> AppReportingEnrolmentGeneration?
+    private let sessionAcquirer: any DeviceSessionAcquiring
+    private let transport: any AgentHTTPTransport
+    private let pendingAppObserver: any PendingAppRunningStateObserving
+    private let patcherProgressObserver: any AppAutoPatchProgressObserving
+    private let now: @Sendable () -> UInt64
+    private let maximumPages: Int
+    private let maximumScopesPerPage: Int
+
+    private var boundGeneration: AppReportingEnrolmentGeneration?
+    private var retainedScopeIDs: Set<String> = []
+
+    public init(
+        currentGeneration: @escaping @Sendable () async throws -> AppReportingEnrolmentGeneration?,
+        sessionAcquirer: any DeviceSessionAcquiring,
+        transport: any AgentHTTPTransport,
+        pendingAppObserver: any PendingAppRunningStateObserving = DarwinPendingAppRunningStateObserver(),
+        patcherProgressObserver: any AppAutoPatchProgressObserving = AppAutoPatchProgressCollector(),
+        now: @escaping @Sendable () -> UInt64 = {
+            let seconds = Date().timeIntervalSince1970
+            return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
+        },
+        maximumPages: Int = AppObservationReportLimits.defaultMaximumScopePages,
+        maximumScopesPerPage: Int = AppObservationReportLimits.defaultMaximumScopesPerPage
+    ) {
+        precondition(maximumPages > 0)
+        precondition(maximumScopesPerPage > 0)
+        self.currentGeneration = currentGeneration
+        self.sessionAcquirer = sessionAcquirer
+        self.transport = transport
+        self.pendingAppObserver = pendingAppObserver
+        self.patcherProgressObserver = patcherProgressObserver
+        self.now = now
+        self.maximumPages = maximumPages
+        self.maximumScopesPerPage = maximumScopesPerPage
+    }
+
+    public func retainedGeneration() -> AppReportingEnrolmentGeneration? {
+        boundGeneration
+    }
+
+    public func retainedScopeIdentifiers() -> Set<String> {
+        retainedScopeIDs
+    }
+
+    public func reset() {
+        boundGeneration = nil
+        retainedScopeIDs.removeAll()
+    }
+
+    public func reportOnce() async throws -> AppObservationReportPassSummary {
+        try Task.checkCancellation()
+        guard let generation = try await currentGeneration() else {
+            reset()
+            return AppObservationReportPassSummary(disposition: .notEnrolled)
+        }
+        if boundGeneration != generation {
+            retainedScopeIDs.removeAll()
+            boundGeneration = generation
+        }
+
+        let scopeOutcome = try await fetchAllScopes(expectedGeneration: generation)
+        let scopes: [AppReportingScopeV1]
+        switch scopeOutcome {
+        case .scopes(let fetched):
+            scopes = fetched
+        case .generationChanged:
+            reset()
+            return AppObservationReportPassSummary(disposition: .generationChanged)
+        case .routeUnavailable:
+            retainedScopeIDs.removeAll()
+            return AppObservationReportPassSummary(disposition: .routeUnavailable)
+        case .unavailable:
+            return AppObservationReportPassSummary(disposition: .unavailable)
+        }
+
+        guard try await currentGeneration() == generation else {
+            reset()
+            return AppObservationReportPassSummary(disposition: .generationChanged)
+        }
+        if scopes.isEmpty {
+            retainedScopeIDs.removeAll()
+            return AppObservationReportPassSummary(disposition: .completed)
+        }
+
+        retainedScopeIDs = Set(scopes.map(\.scopeId))
+        return try await submitReceipts(for: scopes, generation: generation)
+    }
+
+    private enum ScopeFetchOutcome {
+        case scopes([AppReportingScopeV1])
+        case generationChanged
+        case routeUnavailable
+        case unavailable
+    }
+
+    private func fetchAllScopes(
+        expectedGeneration: AppReportingEnrolmentGeneration
+    ) async throws -> ScopeFetchOutcome {
+        var cursor: String?
+        var allScopes: [AppReportingScopeV1] = []
+        var seenScopeIDs: Set<String> = []
+        let transport = self.transport
+
+        for pageIndex in 0 ..< maximumPages {
+            try Task.checkCancellation()
+            let after = cursor
+            let responseOutcome = try await performAuthenticated(
+                expectedGeneration: expectedGeneration
+            ) { credential in
+                try await transport.appReportingScope(after: after, credential: credential)
+            }
+            guard case .response(let response) = responseOutcome else {
+                return .generationChanged
+            }
+            switch response.statusCode {
+            case 200:
+                guard response.contentEncoding == nil,
+                      response.cacheControl == "no-store",
+                      response.contentType == "application/json"
+                else {
+                    throw AppObservationReportError.invalidScopeResponse
+                }
+                let page = try AppReportingScopeDecoder.decodePage(
+                    response.body,
+                    maximumScopesPerPage: maximumScopesPerPage
+                )
+                for scope in page.scopes {
+                    guard seenScopeIDs.insert(scope.scopeId).inserted else {
+                        throw AppObservationReportError.invalidScopeResponse
+                    }
+                    allScopes.append(scope)
+                }
+                guard let nextAfter = page.nextAfter else {
+                    return .scopes(allScopes)
+                }
+                if let previous = cursor, nextAfter <= previous {
+                    throw AppObservationReportError.invalidScopeResponse
+                }
+                guard pageIndex + 1 < maximumPages else {
+                    throw AppObservationReportError.invalidScopeResponse
+                }
+                cursor = nextAfter
+            case 404:
+                return .routeUnavailable
+            case 429, 503:
+                return .unavailable
+            default:
+                throw AppObservationReportError.invalidScopeResponse
+            }
+        }
+        throw AppObservationReportError.invalidScopeResponse
+    }
+
+    private func submitReceipts(
+        for scopes: [AppReportingScopeV1],
+        generation: AppReportingEnrolmentGeneration
+    ) async throws -> AppObservationReportPassSummary {
+        var submitted = 0
+        var withdrawn = 0
+        var skippedClockSkew = 0
+        var rejected = 0
+        let transport = self.transport
+
+        for scope in scopes {
+            try Task.checkCancellation()
+            let sampledAt = now()
+            guard sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
+                  sampledAt >= scope.issuedAt
+            else {
+                skippedClockSkew += 1
+                continue
+            }
+
+            let body = try buildReceiptBody(for: scope, sampledAt: sampledAt)
+            let scopeKind = scope.kind
+            let responseOutcome = try await performAuthenticated(
+                expectedGeneration: generation
+            ) { credential in
+                switch scopeKind {
+                case .pendingApp:
+                    return try await transport.pendingAppObservationReceipt(
+                        body: body,
+                        credential: credential
+                    )
+                case .patcherProgress:
+                    return try await transport.patcherProgressObservationReceipt(
+                        body: body,
+                        credential: credential
+                    )
+                }
+            }
+            guard case .response(let response) = responseOutcome else {
+                reset()
+                return AppObservationReportPassSummary(
+                    disposition: .generationChanged,
+                    scopesFetched: scopes.count,
+                    receiptsSubmitted: submitted,
+                    scopesWithdrawn: withdrawn,
+                    scopesSkippedClockSkew: skippedClockSkew,
+                    receiptsRejected: rejected
+                )
+            }
+
+            switch response.statusCode {
+            case 204 where response.body.isEmpty
+                && response.contentEncoding == nil
+                && response.cacheControl == "no-store":
+                submitted += 1
+            case 409:
+                retainedScopeIDs.remove(scope.scopeId)
+                withdrawn += 1
+            case 404:
+                retainedScopeIDs.removeAll()
+                return AppObservationReportPassSummary(
+                    disposition: .routeUnavailable,
+                    scopesFetched: scopes.count,
+                    receiptsSubmitted: submitted,
+                    scopesWithdrawn: withdrawn,
+                    scopesSkippedClockSkew: skippedClockSkew,
+                    receiptsRejected: rejected
+                )
+            case 429, 503:
+                return AppObservationReportPassSummary(
+                    disposition: .unavailable,
+                    scopesFetched: scopes.count,
+                    receiptsSubmitted: submitted,
+                    scopesWithdrawn: withdrawn,
+                    scopesSkippedClockSkew: skippedClockSkew,
+                    receiptsRejected: rejected
+                )
+            default:
+                rejected += 1
+            }
+        }
+
+        return AppObservationReportPassSummary(
+            disposition: .completed,
+            scopesFetched: scopes.count,
+            receiptsSubmitted: submitted,
+            scopesWithdrawn: withdrawn,
+            scopesSkippedClockSkew: skippedClockSkew,
+            receiptsRejected: rejected
+        )
+    }
+
+    private func buildReceiptBody(
+        for scope: AppReportingScopeV1,
+        sampledAt: UInt64
+    ) throws -> Data {
+        switch scope.kind {
+        case .pendingApp:
+            let rawEvidence = pendingAppObserver.observeRunningState(
+                bundleIdentifier: scope.bundleIdentifier,
+                sampledAt: sampledAt
+            )
+            let evidence = Self.normalizePendingEvidence(
+                rawEvidence,
+                issuedAt: scope.issuedAt,
+                sampledAt: sampledAt
+            )
+            let receipt = PendingAppReceiptV1(
+                schemaId: pendingAppReceiptSchemaIdV1,
+                protocolVersion: AppObservationReceiptsLimitsV1.formatVersion,
+                scopeId: scope.scopeId,
+                bundleIdentifier: scope.bundleIdentifier,
+                sampledAt: sampledAt,
+                evidence: evidence
+            )
+            return try AppObservationReceiptEncoder.encodePendingApp(receipt)
+        case .patcherProgress(let expectedRelease, let patcherLabel):
+            let target = PatcherProgressScopeTarget(
+                bundleIdentifier: scope.bundleIdentifier,
+                expectedPatcherRelease: expectedRelease,
+                patcherLabel: patcherLabel,
+                targetVersion: scope.targetVersion,
+                issuedAt: scope.issuedAt
+            )
+            let rawEvidence = patcherProgressObserver.observeProgress(
+                target: target,
+                sampledAt: sampledAt
+            )
+            let evidence = Self.normalizePatcherEvidence(
+                rawEvidence,
+                issuedAt: scope.issuedAt,
+                sampledAt: sampledAt
+            )
+            let receipt = PatcherProgressReceiptV1(
+                schemaId: patcherProgressReceiptSchemaIdV1,
+                protocolVersion: AppObservationReceiptsLimitsV1.formatVersion,
+                scopeId: scope.scopeId,
+                bundleIdentifier: scope.bundleIdentifier,
+                expectedPatcherRelease: expectedRelease,
+                sampledAt: sampledAt,
+                evidence: evidence
+            )
+            return try AppObservationReceiptEncoder.encodePatcherProgress(receipt)
+        }
+    }
+
+    private static func normalizePendingEvidence(
+        _ raw: PendingAppEvidenceV1,
+        issuedAt: UInt64,
+        sampledAt: UInt64
+    ) -> PendingAppEvidenceV1 {
+        switch raw.result {
+        case .observed:
+            guard let observedAt = raw.observedAt,
+                  observedAt == sampledAt,
+                  let state = raw.runningState
+            else {
+                return PendingAppEvidenceV1(result: .unknown)
+            }
+            return PendingAppEvidenceV1(
+                result: .observed,
+                observedAt: observedAt,
+                runningState: state
+            )
+        case .stale:
+            guard let observedAt = raw.observedAt,
+                  observedAt >= issuedAt,
+                  observedAt <= sampledAt,
+                  raw.runningState == nil
+            else {
+                return PendingAppEvidenceV1(result: .unknown)
+            }
+            return PendingAppEvidenceV1(result: .stale, observedAt: observedAt, runningState: nil)
+        case .unknown:
+            return PendingAppEvidenceV1(result: .unknown)
+        }
+    }
+
+    private static func normalizePatcherEvidence(
+        _ raw: PatcherProgressEvidenceV1,
+        issuedAt: UInt64,
+        sampledAt: UInt64
+    ) -> PatcherProgressEvidenceV1 {
+        switch raw.result {
+        case .observed:
+            guard let observedAt = raw.observedAt,
+                  observedAt >= issuedAt,
+                  observedAt <= sampledAt,
+                  let stage = raw.stage
+            else {
+                return PatcherProgressEvidenceV1(result: .unknown)
+            }
+            return PatcherProgressEvidenceV1(
+                result: .observed,
+                observedAt: observedAt,
+                stage: stage
+            )
+        case .stale:
+            guard let observedAt = raw.observedAt,
+                  observedAt >= issuedAt,
+                  observedAt <= sampledAt,
+                  raw.stage == nil
+            else {
+                return PatcherProgressEvidenceV1(result: .unknown)
+            }
+            return PatcherProgressEvidenceV1(
+                result: .stale,
+                observedAt: observedAt,
+                stage: nil
+            )
+        case .unknown:
+            return PatcherProgressEvidenceV1(result: .unknown)
+        }
+    }
+
+    private enum AuthenticatedResponseOutcome {
+        case response(AgentHTTPResponse)
+        case generationChanged
+    }
+
+    private func performAuthenticated(
+        expectedGeneration: AppReportingEnrolmentGeneration,
+        send: @Sendable (DeviceSessionCredential) async throws -> AgentHTTPResponse
+    ) async throws -> AuthenticatedResponseOutcome {
+        for attempt in 0 ..< 2 {
+            try Task.checkCancellation()
+            guard try await currentGeneration() == expectedGeneration else {
+                return .generationChanged
+            }
+            let credential: DeviceSessionCredential
+            do {
+                credential = try await sessionAcquirer.acquireSession()
+            } catch is CancellationError {
+                throw AppObservationReportError.cancelled
+            } catch let error as DeviceSessionAcquisitionError where error == .cancelled {
+                throw AppObservationReportError.cancelled
+            } catch {
+                throw AppObservationReportError.unavailable
+            }
+            guard try await currentGeneration() == expectedGeneration else {
+                return .generationChanged
+            }
+            let response: AgentHTTPResponse
+            do {
+                response = try await send(credential)
+            } catch is CancellationError {
+                throw AppObservationReportError.cancelled
+            } catch let error as AgentHTTPTransportError where error == .cancelled {
+                throw AppObservationReportError.cancelled
+            } catch {
+                throw AppObservationReportError.unavailable
+            }
+            if response.statusCode == 401 {
+                await sessionAcquirer.invalidateSession(rejectedCredential: credential)
+                if attempt == 0 {
+                    continue
+                }
+                throw AppObservationReportError.unauthorized
+            }
+            return .response(response)
+        }
+        throw AppObservationReportError.unauthorized
+    }
+}
