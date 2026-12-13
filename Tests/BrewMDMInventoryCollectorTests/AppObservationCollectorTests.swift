@@ -96,13 +96,41 @@ struct PendingAppRunningStateObserverTests {
         let mixed = DarwinPendingAppRunningStateObserver(
             processRunner: FixtureProcessRunner(result: .init(
                 exitStatus: 0,
-                stdout: Data("(Sample Tool)\n/Applications/Other.app/Contents/MacOS/Other\n".utf8)
+                stdout: Data("  42 (Sample Tool)\n  44 /Applications/Other.app/Contents/MacOS/Other\n".utf8)
             )),
             bundleIdentifierReader: { _, _ in .identifier("example.invalid.Other") }
         )
         #expect(
             mixed.observeRunningState(bundleIdentifier: "example.invalid.Other", sampledAt: sampledAt)
                 == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+    }
+
+    @Test("cross-user paths resolve by PID and truncated names alone prove nothing")
+    func resolvesHiddenPaths() {
+        let output = Data("  42 (Sample Tool)\n  43 (AppAutoPatchRoot)\n".utf8)
+        let result = AppObservationProcessResult(exitStatus: 0, stdout: output)
+        let runner = FixtureProcessRunner(result: result, paths: [
+            42: "/Applications/Sample Tool.app/Contents/MacOS/Sample Tool",
+            43: "/Library/PrivilegedHelperTools/AppAutoPatchRootHelper",
+        ])
+        let observer = DarwinPendingAppRunningStateObserver(
+            processRunner: runner,
+            bundleIdentifierReader: { path, _ in
+                path == "/Applications/Sample Tool.app" ? .identifier("example.invalid.SampleTool") : .missing
+            }
+        )
+        #expect(
+            observer.observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
+                == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        )
+        #expect(DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: runner))
+        let unresolved = FixtureProcessRunner(result: result)
+        #expect(!DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: unresolved))
+        #expect(
+            DarwinPendingAppRunningStateObserver(processRunner: unresolved)
+                .observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
+                == PendingAppEvidenceV1(result: .unknown)
         )
     }
 
@@ -691,6 +719,11 @@ private func formatISO8601(_ seconds: UInt64) -> String {
 
 private struct FixtureProcessRunner: AppObservationProcessRunning {
     let result: AppObservationProcessResult?
+    var paths: [Int32: String] = [:]
+
+    func executablePath(forPID pid: Int32) -> String? {
+        paths[pid]
+    }
 
     func run(
         executablePath _: String,

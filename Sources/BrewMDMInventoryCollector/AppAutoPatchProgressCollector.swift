@@ -336,7 +336,6 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
 /// or Installomator.
 package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     private static let psExecutablePath = "/bin/ps"
-    private static let psArguments = ["-axo", "comm="]
 
     private let applicationBundlePath: String
     private let supportDirectoryPath: String
@@ -658,11 +657,12 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         return selected.map { "\(directoryPath)/\($0)" }
     }
 
-    private static func defaultHelperRunningProbe() -> Bool {
-        let runner = DarwinAppObservationProcessRunner()
+    package static func defaultHelperRunningProbe(
+        runner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner()
+    ) -> Bool {
         guard let result = runner.run(
             executablePath: psExecutablePath,
-            arguments: psArguments,
+            arguments: DarwinPendingAppRunningStateObserver.psArguments,
             maximumBytes: DarwinPendingAppRunningStateObserver.defaultMaximumProcessOutputBytes,
             timeout: DarwinPendingAppRunningStateObserver.defaultProcessTimeout
         ),
@@ -675,8 +675,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         }
         let targetName = AppAutoPatchCollectorDefaults.helperProcessName
         return output.split(separator: "\n", omittingEmptySubsequences: true).contains { line in
-            let trimmed = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r"))
-            return trimmed == targetName || trimmed.hasSuffix("/\(targetName)")
+            runner.commandPath(from: line)?.hasSuffix("/\(targetName)") == true
         }
     }
 

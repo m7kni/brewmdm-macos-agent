@@ -22,6 +22,8 @@ package struct AppObservationProcessResult: Equatable, Sendable {
 }
 
 package protocol AppObservationProcessRunning: Sendable {
+    func executablePath(forPID pid: Int32) -> String?
+
     func run(
         executablePath: String,
         arguments: [String],
@@ -30,10 +32,33 @@ package protocol AppObservationProcessRunning: Sendable {
     ) -> AppObservationProcessResult?
 }
 
+extension AppObservationProcessRunning {
+    func commandPath(from line: Substring) -> String? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("/") { return trimmed }
+        let fields = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard fields.count == 2, let pid = Int32(fields[0]), pid > 0 else { return nil }
+        let command = fields[1].trimmingCharacters(in: .whitespaces)
+        if command.hasPrefix("/") { return command }
+        guard let path = executablePath(forPID: pid), path.hasPrefix("/") else { return nil }
+        return path
+    }
+}
+
 /// Runs one fixed read-only executable with no shell, closed arguments, no stdin,
 /// and hard byte and wall-clock limits.
 package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
     package init() {}
+
+    package func executablePath(forPID pid: Int32) -> String? {
+        // XNU proc_pidinfo exempts PROC_PIDPATHINFO from the same-user check.
+        // Security policy or process exit can still prevent a lookup.
+        let capacity = 4 * Int(MAXPATHLEN)
+        var buffer = [UInt8](repeating: 0, count: capacity)
+        let length = proc_pidpath(pid, &buffer, UInt32(capacity))
+        guard length > 0, length < buffer.count else { return nil }
+        return String(validating: buffer.prefix(Int(length)), as: UTF8.self)
+    }
 
     package func run(
         executablePath: String,
@@ -195,7 +220,7 @@ package enum AppBundleIdentifierLookup: Equatable, Sendable {
 /// closed to `.unknown`, never `.notRunning`.
 public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserving {
     private static let psExecutablePath = "/bin/ps"
-    private static let psArguments = ["-axo", "comm="]
+    package static let psArguments = ["-axo", "pid=,comm="]
     package static let defaultMaximumProcessOutputBytes = 2 * 1024 * 1024
     package static let defaultProcessTimeout: TimeInterval = 5
     package static let defaultMaximumInfoPlistBytes = 1024 * 1024
@@ -259,7 +284,7 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
             return PendingAppEvidenceV1(result: .unknown)
         }
 
-        guard let candidateBundles = Self.uniqueCandidateBundles(
+        guard let candidateBundles = uniqueCandidateBundles(
             fromProcessOutput: output,
             limit: maximumCandidateBundles
         ) else {
@@ -306,7 +331,7 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         return paths
     }
 
-    private static func uniqueCandidateBundles(
+    private func uniqueCandidateBundles(
         fromProcessOutput output: String,
         limit: Int
     ) -> (paths: [String], incomplete: Bool)? {
@@ -315,14 +340,13 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
         var incomplete = lines.isEmpty
         for line in lines {
-            let path = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r"))
             // For another user's process, ps can show only "(name)". A visible
             // match still proves running, but this sample cannot prove absence.
-            guard path.hasPrefix("/") else {
+            guard let path = processRunner.commandPath(from: line) else {
                 incomplete = true
                 continue
             }
-            for bundlePath in enclosingAppBundlePaths(forCommandPath: path) {
+            for bundlePath in Self.enclosingAppBundlePaths(forCommandPath: path) {
                 guard seen.insert(bundlePath).inserted else { continue }
                 guard bundles.count < limit else { return nil }
                 bundles.append(bundlePath)
