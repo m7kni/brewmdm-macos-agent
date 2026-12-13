@@ -266,8 +266,8 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
             return PendingAppEvidenceV1(result: .unknown)
         }
 
-        var sawUnreadableBundle = false
-        for bundlePath in candidateBundles {
+        var incomplete = candidateBundles.incomplete
+        for bundlePath in candidateBundles.paths {
             switch bundleIdentifierReader(bundlePath, maximumInfoPlistBytes) {
             case .identifier(let found):
                 if found.utf8.elementsEqual(bundleIdentifier.utf8) {
@@ -280,11 +280,11 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
             case .missing:
                 continue
             case .unreadable:
-                sawUnreadableBundle = true
+                incomplete = true
             }
         }
 
-        guard !sawUnreadableBundle else {
+        guard !incomplete else {
             return PendingAppEvidenceV1(result: .unknown)
         }
         return PendingAppEvidenceV1(
@@ -294,10 +294,8 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         )
     }
 
-    package static func enclosingAppBundlePaths(forCommandPath line: String) -> [String] {
-        let trimmed = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r"))
-        guard trimmed.hasPrefix("/") else { return [] }
-        let components = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+    private static func enclosingAppBundlePaths(forCommandPath path: String) -> [String] {
+        let components = path.split(separator: "/", omittingEmptySubsequences: true)
         guard components.count >= 2 else { return [] }
         var paths: [String] = []
         for index in 0 ..< (components.count - 1)
@@ -311,17 +309,26 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
     private static func uniqueCandidateBundles(
         fromProcessOutput output: String,
         limit: Int
-    ) -> [String]? {
+    ) -> (paths: [String], incomplete: Bool)? {
         var seen: Set<String> = []
         var bundles: [String] = []
-        for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
-            for bundlePath in enclosingAppBundlePaths(forCommandPath: String(line)) {
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
+        var incomplete = lines.isEmpty
+        for line in lines {
+            let path = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r"))
+            // For another user's process, ps can show only "(name)". A visible
+            // match still proves running, but this sample cannot prove absence.
+            guard path.hasPrefix("/") else {
+                incomplete = true
+                continue
+            }
+            for bundlePath in enclosingAppBundlePaths(forCommandPath: path) {
                 guard seen.insert(bundlePath).inserted else { continue }
                 guard bundles.count < limit else { return nil }
                 bundles.append(bundlePath)
             }
         }
-        return bundles
+        return (bundles, incomplete)
     }
 
     package static func readBundleIdentifier(
