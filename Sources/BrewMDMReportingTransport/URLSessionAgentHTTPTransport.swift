@@ -73,7 +73,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let mirrorAssignmentPath = "/agent/v1/homebrew-mirror-assignment/effective"
   private static let mirrorAssignmentReceiptsPath = "/agent/v1/homebrew-mirror-assignment/receipts"
   private static let mirrorArtefactOffersPath = "/agent/v1/homebrew-mirror-artefact-offers"
-  private static let mirrorArtefactAdmissionsPath = "/agent/v1/homebrew-mirror-artefact-admissions"
+  private static let mirrorArtefactAdmissionGrantsPath = "/agent/v1/homebrew-mirror-artefact-admission-grants"
   private static let candidateLicenceEvidencePath =
     "/api/v1/agent/install-candidate-licence-evidence"
   private static let operationStreamPath = "/agent/v1/operations/stream"
@@ -657,24 +657,27 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
   }
 
-  /// True for the control plane's empty, non-cacheable admission (204), false for refusal (409).
+  /// A strictly decoded grant, not yet trusted, or nil for a refusal (409).
+  /// The unsigned admission route never authorises this client.
   package func mirrorArtefactAdmission(
     _ body: Data,
     credential: DeviceSessionCredential
-  ) async throws -> Bool {
+  ) async throws -> HomebrewMirrorArtefactAdmissionGrantV1? {
     _ = try HomebrewMirrorArtefactAdmissionProtocolV1.decodeAdmission(body)
     let response = try await send(
       body: body,
       bodyLimit: Int(HomebrewMirrorArtefactAdmissionLimitsV1.ingressBytes),
-      path: Self.mirrorArtefactAdmissionsPath,
+      responseBodyLimit: Int(HomebrewMirrorArtefactAdmissionGrantLimitsV1.ingressBytes),
+      path: Self.mirrorArtefactAdmissionGrantsPath,
       idempotencyKey: nil,
       credential: credential
     )
     switch response.statusCode {
-    case 204 where response.body.isEmpty && response.contentEncoding == nil && response.cacheControl == "no-store":
-      return true
+    case 200 where response.contentType == "application/json"
+      && response.contentEncoding == nil && response.cacheControl == "no-store":
+      return try HomebrewMirrorArtefactAdmissionGrantProtocolV1.decode(response.body)
     case 409:
-      return false
+      return nil
     case 401:
       throw AgentOperationAuthenticationError.unauthorized
     default:

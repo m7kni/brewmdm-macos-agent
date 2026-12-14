@@ -27,10 +27,10 @@ if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then
   fail "plutil could not extract 'pins' from $resolved -- not a valid plist/JSON or missing that key"
 fi
 
-revision='5925e5bd08d0b8e6e90acc788f568a1e70817c83'
+revision='81f40a1f4ff30d1c20d289c28e589ba286bf83df'
 url='https://github.com/brewmdm/protocol.git'
-core_revision='84d7e04454bd9eeca2306d21b2c00694dc6e382d'
-core_tag='v0.1.24'
+core_revision='755154143e08e4352d73f35f9836f176ef04a229'
+core_tag='v0.1.25'
 core_url='https://github.com/m7kni/brewmdm-agent-core.git'
 
 count=$(grep -Fxc '        .macOS("27.0"),' "$manifest" || true)

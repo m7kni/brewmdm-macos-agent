@@ -317,9 +317,9 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let root = try BoundaryRoot()
         defer { root.remove() }
         let raw = try MirrorBoundaryFixture.assignment()
-        let store = MirrorBoundaryMemoryStore(assignment: raw)
-        let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
+        let store = MirrorGrantFixtureStore()
         let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let grant = try await verifiedInstall(assignment: raw, target: target, store: store)
         let (system, prefix) = (root.locations.systemFile, root.locations.prefixFile)
         for (path, text) in [
             // Homebrew would load this curl configuration after the boundary's.
@@ -338,8 +338,7 @@ struct HomebrewMirrorBoundaryRunnerTests {
             }
             let launched = await MacOSHomebrewFixedOperationExecutor(runner: runner).executeCapturing(
                 operation: .install, target: target, caskUpgradePolicy: nil,
-                secretContext: try HomebrewEndpointSecretContext.empty
-                    .addingMirrorBoundary(boundary)
+                secretContext: try HomebrewEndpointSecretContext.empty.addingMirrorAdmission(grant)
             )
             #expect(!launched.succeeded)
             #expect(await executor.arguments.isEmpty)
@@ -423,15 +422,19 @@ struct HomebrewMirrorBoundaryRunnerTests {
         defer { root.remove() }
         let raw = try MirrorBoundaryFixture.assignment()
         let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
+        let store = MirrorGrantFixtureStore()
         let spawner = EnvironmentRecordingSpawner()
-        let runner = root.runner(
-            executor: POSIXHomebrewProcessExecutor(spawner: spawner),
-            store: MirrorBoundaryMemoryStore(assignment: raw)
-        )
+        let runner = root.runner(executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: store)
         let executor = MacOSHomebrewFixedOperationExecutor(runner: runner)
         let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let grant = try await verifiedInstall(assignment: raw, target: target, store: store)
 
-        let admitted = try HomebrewEndpointSecretContext.empty.addingMirrorBoundary(boundary)
+        // The stored boundary by itself cannot authorise an install.
+        let bare = await executor.executeCapturing(operation: .install, target: target)
+        #expect(!bare.succeeded)
+        #expect(spawner.environments.isEmpty)
+
+        let admitted = try HomebrewEndpointSecretContext.empty.addingMirrorAdmission(grant)
         let launched = await executor.executeCapturing(
             operation: .install, target: target, caskUpgradePolicy: nil, secretContext: admitted
         )
@@ -440,10 +443,16 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(environment["HOMEBREW_CURLRC"] == root.path + "/" + boundary.scope + "/curlrc")
         #expect(environment["HOMEBREW_CACHE"] == root.path + "/" + boundary.scope + "/cache")
 
-        let other = try MirrorBoundaryFixture.boundary(apiBaseURL: "https://other.internal.example/homebrew/api")
-        let superseded = try MirrorBoundaryFixture.boundary(revision: 41)
+        let wrongTarget = await executor.executeCapturing(
+            operation: .install, target: .init(kind: .formula, identity: "homebrew/core/curl"), secretContext: admitted
+        )
+        #expect(wrongTarget.mirrorRefusal == .refused)
+
+        let other = try MirrorBoundaryFixture.assignment(apiBaseURL: "https://other.internal.example/homebrew/api")
+        let superseded = try MirrorBoundaryFixture.assignment(revision: 41)
         for mismatched in [other, superseded] {
-            let context = try HomebrewEndpointSecretContext.empty.addingMirrorBoundary(mismatched)
+            let mismatchedGrant = try await verifiedInstall(assignment: mismatched, target: target, store: MirrorGrantFixtureStore())
+            let context = try HomebrewEndpointSecretContext.empty.addingMirrorAdmission(mismatchedGrant)
             let refused = await executor.executeCapturing(
                 operation: .install, target: target, caskUpgradePolicy: nil, secretContext: context
             )
@@ -459,6 +468,41 @@ struct HomebrewMirrorBoundaryRunnerTests {
         )
         #expect(!orphaned.succeeded)
         #expect(spawner.environments.count == 1)
+    }
+
+    @Test("expiry or assignment replacement after spawn setup leaves no launch")
+    func mirrorGrantMustStillVerifyAtSpawn() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let raw = try MirrorBoundaryFixture.assignment()
+        let newer = try MirrorBoundaryFixture.assignment(revision: 43)
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        for expire in [true, false] {
+            let store = MirrorGrantFixtureStore()
+            let clock = MirrorGrantFixtureClock()
+            let grant = try await verifiedInstall(assignment: raw, target: target, store: store, clock: clock)
+            let spawner = EnvironmentRecordingSpawner(beforeSpawnSetupCompletes: {
+                if expire {
+                    clock.set(MirrorGrantFixture.expiresAt)
+                } else {
+                    store.save(HomebrewMirrorAssignmentRecord(assignment: newer))
+                }
+            })
+            let executor = MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+                executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: store
+            ))
+            let refused = await executor.executeCapturing(
+                operation: .install, target: target,
+                secretContext: try HomebrewEndpointSecretContext.empty.addingMirrorAdmission(grant)
+            )
+            #expect(refused.mirrorRefusal == .refused)
+            #expect(spawner.environments.isEmpty)
+            if expire {
+                #expect(clock.now().timeIntervalSince1970 == Double(MirrorGrantFixture.expiresAt))
+            } else {
+                #expect(store.load()?.assignment == newer)
+            }
+        }
     }
 
     @Test("the bottle metadata read runs brew info under the offered boundary and refuses any other")
@@ -514,11 +558,17 @@ struct HomebrewMirrorBoundaryRunnerTests {
             executor: POSIXHomebrewProcessExecutor(spawner: spawner),
             store: MirrorBoundaryMemoryStore(assignment: try MirrorBoundaryFixture.assignment())
         )
-        let result = await MacOSHomebrewFixedOperationExecutor(runner: runner).executeCapturing(
-            operation: .install, target: HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
-        )
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let result = await MacOSHomebrewFixedOperationExecutor(runner: runner).executeCapturing(operation: .install, target: target)
+        #expect(result.mirrorRefusal == .unavailable)
         #expect(!result.succeeded)
         #expect(spawner.environments.isEmpty)
+
+        let publicRunner = root.runner(executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore())
+        let unmirrored = await MacOSHomebrewFixedOperationExecutor(runner: publicRunner).executeCapturing(operation: .install, target: target)
+        #expect(unmirrored.succeeded)
+        #expect(spawner.environments.count == 1)
+        #expect(spawner.environments.first?["HOMEBREW_ARTIFACT_DOMAIN"] == nil)
     }
 
     @Test("a plain formula mutation cannot inherit a mirror without admission", arguments: [
@@ -551,6 +601,20 @@ struct HomebrewMirrorBoundaryRunnerTests {
         try await assigned.execute(operation: .uninstall, target: target)
         #expect(spawner.environments.count == 2)
         #expect(spawner.environments.last?["HOMEBREW_ARTIFACT_DOMAIN"] == MirrorBoundaryFixture.artifactBaseURL)
+
+        let lateAssignment = try MirrorBoundaryFixture.assignment()
+        let store = MirrorGrantFixtureStore()
+        let lateSpawner = EnvironmentRecordingSpawner(beforeSpawnSetupCompletes: {
+            store.save(HomebrewMirrorAssignmentRecord(assignment: lateAssignment))
+        })
+        let late = MacOSHomebrewFixedOperationExecutor(runner: root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: lateSpawner), store: store
+        ))
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            try await late.execute(operation: operation, target: target)
+        }
+        #expect(store.load()?.assignment == lateAssignment)
+        #expect(lateSpawner.environments.isEmpty)
     }
 
     @Test("a launch whose secret binding names another Homebrew setting never spawns under a mirror")
@@ -558,17 +622,17 @@ struct HomebrewMirrorBoundaryRunnerTests {
         let root = try BoundaryRoot()
         defer { root.remove() }
         let raw = try MirrorBoundaryFixture.assignment()
-        let boundary = try #require(HomebrewMirrorNetworkBoundary(assignment: raw))
+        let store = MirrorGrantFixtureStore()
         let spawner = EnvironmentRecordingSpawner()
         let executor = MacOSHomebrewFixedOperationExecutor(runner: root.runner(
-            executor: POSIXHomebrewProcessExecutor(spawner: spawner),
-            store: MirrorBoundaryMemoryStore(assignment: raw)
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: store
         ))
         let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let grant = try await verifiedInstall(assignment: raw, target: target, store: store)
 
         // Homebrew 7.0.17: either name makes brew clone homebrew/core over Git.
         for name in ["HOMEBREW_NO_INSTALL_FROM_API", "HOMEBREW_CORE_GIT_REMOTE"] {
-            let secrets = try MirrorSecretFixture.context(binding: name).addingMirrorBoundary(boundary)
+            let secrets = try MirrorSecretFixture.context(binding: name).addingMirrorAdmission(grant)
             let refused = await executor.executeCapturing(
                 operation: .install, target: target, caskUpgradePolicy: nil, secretContext: secrets
             )
@@ -578,7 +642,7 @@ struct HomebrewMirrorBoundaryRunnerTests {
 
         // A Homebrew credential is permitted and reaches the child.
         let credential = try MirrorSecretFixture.context(binding: "HOMEBREW_GITHUB_API_TOKEN")
-            .addingMirrorBoundary(boundary)
+            .addingMirrorAdmission(grant)
         let launched = await executor.executeCapturing(
             operation: .install, target: target, caskUpgradePolicy: nil, secretContext: credential
         )
@@ -610,12 +674,13 @@ struct HomebrewMirrorBoundaryRunnerTests {
         // Under a mirror the variable is admitted, and the curl configuration
         // that outranks it is still there.
         let mirrorSpawner = EnvironmentRecordingSpawner()
+        let store = MirrorGrantFixtureStore()
+        let grant = try await verifiedInstall(assignment: raw, target: target, store: store)
         let mirrored = await MacOSHomebrewFixedOperationExecutor(runner: root.runner(
-            executor: POSIXHomebrewProcessExecutor(spawner: mirrorSpawner),
-            store: MirrorBoundaryMemoryStore(assignment: raw)
+            executor: POSIXHomebrewProcessExecutor(spawner: mirrorSpawner), store: store
         )).executeCapturing(
             operation: .install, target: target, caskUpgradePolicy: nil,
-            secretContext: try secrets.addingMirrorBoundary(boundary)
+            secretContext: try secrets.addingMirrorAdmission(grant)
         )
         #expect(mirrored.succeeded)
         let environment = try #require(mirrorSpawner.environments.first)
@@ -657,6 +722,22 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(environment["HOMEBREW_API_DOMAIN"] == boundary.apiBaseURL)
         #expect(environment["HOMEBREW_CURLRC"] == root.path + "/" + boundary.scope + "/curlrc")
     }
+}
+
+private func verifiedInstall(
+    assignment: Data, target: HomebrewPackageReferenceV1, store: MirrorGrantFixtureStore,
+    clock: MirrorGrantFixtureClock = MirrorGrantFixtureClock()
+) async throws -> HomebrewVerifiedMirrorAdmission {
+    try await MirrorGrantFixture.verified(
+        assignment: assignment,
+        request: .init(
+            operationID: "10000000-0000-4000-8000-000000000001",
+            deliveryAttemptID: "20000000-0000-4000-8000-000000000001",
+            offerDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x42, count: 32)),
+            operation: .install, target: target
+        ),
+        store: store, clock: clock
+    )
 }
 
 /// An endpoint secret context holding one synthetic binding.
@@ -754,7 +835,11 @@ private actor BoundaryRecordingExecutor: HomebrewProcessExecuting {
 private final class EnvironmentRecordingSpawner: HomebrewProcessSpawning, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [[String: String]] = []
-    private let spawner = FixedHomebrewProcessSpawner(executablePath: "/usr/bin/true")
+    private let spawner: FixedHomebrewProcessSpawner
+
+    init(beforeSpawnSetupCompletes: @escaping @Sendable () -> Void = {}) {
+        spawner = FixedHomebrewProcessSpawner(executablePath: "/usr/bin/true", beforeLaunchObservation: beforeSpawnSetupCompletes)
+    }
 
     var environments: [[String: String]] { lock.withLock { recorded } }
 
@@ -769,11 +854,14 @@ private final class EnvironmentRecordingSpawner: HomebrewProcessSpawning, @unche
     func spawnHomebrew(
         specification: HomebrewProcessSpecification,
         environment: [String: String],
-        launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest?
+        launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest?,
+        beforeSpawn: (@Sendable () throws -> Void)?
     ) throws -> HomebrewSpawnedProcess {
-        lock.withLock { recorded.append(environment) }
-        return try spawner.spawnHomebrew(
-            specification: specification, environment: environment, launchObservation: launchObservation
+        let child = try spawner.spawnHomebrew(
+            specification: specification, environment: environment,
+            launchObservation: launchObservation, beforeSpawn: beforeSpawn
         )
+        lock.withLock { recorded.append(environment) }
+        return child
     }
 }

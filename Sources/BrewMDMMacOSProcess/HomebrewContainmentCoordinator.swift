@@ -1420,17 +1420,20 @@ package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
     package let report: HomebrewContainmentReportV1?
     package let reportDeliveryPending: Bool
     package let greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness
+    package let mirrorRefusal: HomebrewMirrorLaunchRefusal?
 
     package init(
         outcome: HomebrewContainmentOutcomeV1,
         report: HomebrewContainmentReportV1?,
         reportDeliveryPending: Bool = false,
-        greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness = .notRequired
+        greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness = .notRequired,
+        mirrorRefusal: HomebrewMirrorLaunchRefusal? = nil
     ) {
         self.outcome = outcome
         self.report = report
         self.reportDeliveryPending = reportDeliveryPending
         self.greedyCaskArtifactWitness = greedyCaskArtifactWitness
+        self.mirrorRefusal = mirrorRefusal
     }
 }
 
@@ -2288,10 +2291,9 @@ package actor HomebrewContainmentCoordinator:
             }
         }
 
-        // Mirror admission is the last prelaunch decision: the control plane
-        // records it against this exact delivery attempt before the start
-        // request, and a refused or unreachable answer never launches.
-        var admittedMirror: HomebrewMirrorNetworkBoundary?
+        // The control plane binds the grant to this delivery attempt before
+        // start. Keep it in memory for the post-start checks and actual spawn.
+        var admittedMirror: HomebrewVerifiedMirrorAdmission?
         if let mirrorRequest {
             switch await mirrorAdmission.admit(mirrorRequest) {
             case .noMirror:
@@ -2305,16 +2307,25 @@ package actor HomebrewContainmentCoordinator:
                         outcome: .containmentUnknown
                     )
                 }
-            case .admitted(let boundary):
+            case .admitted(let admission):
                 // Identical URLs can serve a new assignment and plan. Only an
                 // admission under the assignment used for prediction can proceed.
-                guard networkBoundary == .mirror(boundary) else {
+                guard networkBoundary == .mirror(admission.boundary),
+                      executor is any HomebrewLaunchBoundFixedOperationCapturing
+                else {
                     return try await persistRemotePrelaunchFailure(
                         .mirrorAdmissionUnavailable,
                         outcome: .containmentUnknown
                     )
                 }
-                admittedMirror = boundary
+                do {
+                    try admission.revalidate(for: mirrorRequest)
+                } catch HomebrewMirrorLaunchRefusal.refused {
+                    return try await persistRemotePrelaunchFailure(.mirrorAdmissionRefused, outcome: .targetDenied)
+                } catch {
+                    return try await refuseUnavailableMirror(for: mirrorRequest)
+                }
+                admittedMirror = admission
             case .refused:
                 return try await persistRemotePrelaunchFailure(
                     .mirrorAdmissionRefused,
@@ -2589,7 +2600,7 @@ package actor HomebrewContainmentCoordinator:
                 }
                 do {
                     guard let staged else { throw HomebrewEndpointSecretContextError.invalidDelivery }
-                    secretContext = try staged.addingMirrorBoundary(admittedMirror)
+                    secretContext = try staged.addingMirrorAdmission(admittedMirror)
                 } catch {
                     return try await record(
                         outcome: .containmentUnknown,
@@ -2629,13 +2640,20 @@ package actor HomebrewContainmentCoordinator:
                 )
                 : nil
             if let launchBoundExecutor = executor as? any HomebrewLaunchBoundFixedOperationCapturing {
-                let result = await launchBoundExecutor.executeCapturing(
-                    operation: operation,
-                    target: target,
-                    caskUpgradePolicy: caskUpgradePolicy,
-                    secretContext: secretContext,
-                    launchObservation: launchObservation
-                )
+                let result: HomebrewFixedOperationCaptureResult
+                do {
+                    if let mirrorRequest { try admittedMirror?.revalidate(for: mirrorRequest) }
+                    result = await launchBoundExecutor.executeCapturing(
+                        operation: operation,
+                        target: target,
+                        caskUpgradePolicy: caskUpgradePolicy,
+                        secretContext: secretContext,
+                        launchObservation: launchObservation
+                    )
+                } catch {
+                    let refusal = (error as? HomebrewMirrorLaunchRefusal) ?? .unavailable
+                    result = .init(capture: .init(mirrorRefusal: refusal), greedyCaskArtifactWitness: .notRequired)
+                }
                 activeRemoteOutputCapture = result.capture
                 executionSucceeded = result.capture.succeeded
                 greedyCaskArtifactWitness = result.greedyCaskArtifactWitness
@@ -2662,6 +2680,25 @@ package actor HomebrewContainmentCoordinator:
             } catch {
                 executionSucceeded = false
             }
+        }
+
+        if let refusal = activeRemoteOutputCapture?.mirrorRefusal {
+            // The failure wire vocabulary reserves mirror reasons for prestart.
+            // Keep the exact name locally; finish the existing terminal report,
+            // output and result sequence once start has been accepted.
+            Logger(subsystem: "app.brewmdm", category: "containment").notice(
+                "\(refusal.rawValue, privacy: .public)"
+            )
+            return try await record(
+                outcome: refusal == .refused ? .targetDenied : .containmentUnknown,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: planDigest,
+                preState: preState,
+                reservedReport: reservedReport
+            )
         }
 
         let postState: HomebrewAuthoritativePackageState
@@ -3058,7 +3095,8 @@ package actor HomebrewContainmentCoordinator:
                         outcome: reservedReport.outcome,
                         report: reservedReport,
                         reportDeliveryPending: true,
-                        greedyCaskArtifactWitness: greedyCaskArtifactWitness
+                        greedyCaskArtifactWitness: greedyCaskArtifactWitness,
+                        mirrorRefusal: activeRemoteOutputCapture?.mirrorRefusal
                     )
                 }
             }
@@ -3078,7 +3116,8 @@ package actor HomebrewContainmentCoordinator:
             outcome: outcome,
             report: report,
             reportDeliveryPending: true,
-            greedyCaskArtifactWitness: greedyCaskArtifactWitness
+            greedyCaskArtifactWitness: greedyCaskArtifactWitness,
+            mirrorRefusal: activeRemoteOutputCapture?.mirrorRefusal
         )
         do {
             if let activeRemoteCommitter {
@@ -3114,7 +3153,8 @@ package actor HomebrewContainmentCoordinator:
         return HomebrewContainmentExecutionResult(
             outcome: outcome,
             report: report,
-            greedyCaskArtifactWitness: greedyCaskArtifactWitness
+            greedyCaskArtifactWitness: greedyCaskArtifactWitness,
+            mirrorRefusal: activeRemoteOutputCapture?.mirrorRefusal
         )
     }
 
