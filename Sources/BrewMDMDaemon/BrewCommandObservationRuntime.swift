@@ -282,7 +282,8 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
         while !Task.isCancelled {
           let observedStatus = statusProvider()
           if observedStatus != .available {
-            if lastStatus == .available || (await receivers.isBound) {
+            let isBound = await receivers.isBound
+            if lastStatus == .available || isBound {
               await receivers.closeAndPurge(recorder: recorder)
             }
             if lastStatus != observedStatus {
