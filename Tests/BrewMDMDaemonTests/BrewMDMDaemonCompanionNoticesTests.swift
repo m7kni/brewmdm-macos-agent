@@ -48,7 +48,8 @@ struct BrewMDMDaemonCompanionNoticesTests {
     let query = try Self.packet("queryResponse", vectors: vectors)
     let id = try #require(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
     let confirmed = try Self.packet("receiptResponse", vectors: vectors)
-    let wrongMessage = String(decoding: confirmed, as: UTF8.self).replacingOccurrences(
+    let confirmedMessage = try #require(String(bytes: confirmed, encoding: .utf8))
+    let wrongMessage = confirmedMessage.replacingOccurrences(
       of: id.uuidString.lowercased(), with: "22222222-2222-4222-8222-222222222222"
     )
     let onlyDisplayed =
