@@ -187,13 +187,13 @@ package actor UpgradeSafetyDeferralCoordinator:
                     )
                     updated.activeChain = nil
                 }
+                // The old timestamp belongs to the previous semantics, even if the
+                // requirement ID and notify-then-proceed behaviour have not changed.
+                updated.notificationGraceStartedAt = nil
                 updated.targetVersion = entry.targetVersion
                 updated.deadlineAt = entry.deadlineAt
                 updated.semanticDigest = newDigest
                 if entry.deadlineAt == nil { updated.deadlineDisposition = .notReached }
-                if entry.blockingBehavior != .notify_then_proceed {
-                    updated.notificationGraceStartedAt = nil
-                }
                 state.requirements[key] = updated
                 mutated = true
             }

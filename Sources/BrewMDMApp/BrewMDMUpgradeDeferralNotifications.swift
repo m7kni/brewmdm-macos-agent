@@ -24,9 +24,8 @@ enum BrewMDMUpgradeDeferralEscalationLevel: Int, Comparable, CaseIterable, Senda
   }
 }
 
-/// Tracks highest emitted escalation per deferred upgrade so repeated status
-/// polls never spam duplicate notifications while still escalating as the
-/// deadline approaches.
+/// Tracks deadline escalation and notice periods independently so quiet-hours
+/// notifications cannot suppress the notice when a grace period begins.
 struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
   private static let oneDaySeconds: UInt64 = 24 * 60 * 60
   private static let fourHoursSeconds: UInt64 = 4 * 60 * 60
@@ -34,6 +33,7 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
   private static let fifteenMinutesSeconds: UInt64 = 15 * 60
 
   private var highestNotifiedLevel: [UUID: BrewMDMUpgradeDeferralEscalationLevel] = [:]
+  private var notifiedGraceEndsAt: [UUID: UInt64] = [:]
 
   mutating func notifications(
     for deferrals: [BrewMDMDaemonUpgradeDeferralSummary],
@@ -41,16 +41,28 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
   ) -> [BrewMDMCompanionNotification] {
     let activeIDs = Set(deferrals.map(\.presentationID))
     highestNotifiedLevel = highestNotifiedLevel.filter { activeIDs.contains($0.key) }
+    notifiedGraceEndsAt = notifiedGraceEndsAt.filter { activeIDs.contains($0.key) }
 
     let nowSeconds = UInt64(max(0, now.timeIntervalSince1970.rounded(.down)))
     var emitted: [BrewMDMCompanionNotification] = []
     for deferral in deferrals {
+      let id = deferral.presentationID
       let level = Self.escalationLevel(for: deferral, nowSeconds: nowSeconds)
-      if let previous = highestNotifiedLevel[deferral.presentationID], level <= previous {
-        continue
+      let escalated = highestNotifiedLevel[id].map { level > $0 } ?? true
+      if escalated {
+        highestNotifiedLevel[id] = level
       }
-      highestNotifiedLevel[deferral.presentationID] = level
-      emitted.append(Self.notification(for: deferral, level: level, now: now))
+      // The end timestamp is stable across repeated observations and replacement offers.
+      if deferral.state == .notificationGrace,
+        let graceEndsAt = deferral.notificationGraceEndsAt,
+        notifiedGraceEndsAt[id] != graceEndsAt
+      {
+        notifiedGraceEndsAt[id] = graceEndsAt
+        // If the deadline also escalated on this poll, one notice covers both.
+        emitted.append(Self.initialNotification(for: deferral, urgency: level.urgency, now: now))
+      } else if escalated {
+        emitted.append(Self.notification(for: deferral, level: level, now: now))
+      }
     }
     return emitted
   }
@@ -89,19 +101,7 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
     let body: String
     switch level {
     case .initial:
-      title = deferral.state == .notificationGrace
-        ? "Upgrade notice: \(deferral.targetIdentity)"
-        : "Upgrade deferred: \(deferral.targetIdentity)"
-      let reason = initialReason(for: deferral)
-      if let deadlineAt = deferral.deadlineAt {
-        let countdown = BrewMDMNativePresentation.upgradeDeferralCountdown(
-          deadlineAt: deadlineAt,
-          now: now
-        )
-        body = "\(packageLabel): \(reason) Deadline in \(countdown)."
-      } else {
-        body = "\(packageLabel): \(reason)"
-      }
+      return initialNotification(for: deferral, urgency: level.urgency, now: now)
     case .oneDay:
       title = "Upgrade due within 24 hours"
       body = "\(packageLabel) is still waiting. Close the running app before the deadline."
@@ -132,6 +132,22 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
       body: body,
       urgency: level.urgency
     )
+  }
+
+  private static func initialNotification(
+    for deferral: BrewMDMDaemonUpgradeDeferralSummary,
+    urgency: BrewMDMNotificationUrgency,
+    now: Date
+  ) -> BrewMDMCompanionNotification {
+    let title = deferral.state == .notificationGrace
+      ? "Upgrade notice: \(deferral.targetIdentity)"
+      : "Upgrade deferred: \(deferral.targetIdentity)"
+    var body = "\(deferral.targetIdentity) (\(deferral.targetVersion)): \(initialReason(for: deferral))"
+    if let deadlineAt = deferral.deadlineAt {
+      let countdown = BrewMDMNativePresentation.upgradeDeferralCountdown(deadlineAt: deadlineAt, now: now)
+      body += " Deadline in \(countdown)."
+    }
+    return BrewMDMCompanionNotification(category: .operations, title: title, body: body, urgency: urgency)
   }
 
   private static func initialReason(

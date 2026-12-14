@@ -310,7 +310,8 @@ package struct UpgradeSafetyDeferralStoreState: Codable, Equatable, Sendable {
         case .deferredQuietHours:
             return .deferredQuietHours
         case .notificationGrace:
-            return .notificationGrace
+            // A policy change can clear the old grace before the replacement offer arrives.
+            return record.notificationGraceStartedAt == nil ? nil : .notificationGrace
         case .detectionUnavailable:
             return .detectionUnavailable
         case .deadlineBlockedDetectionUnavailable:

@@ -186,6 +186,70 @@ struct BrewMDMUpgradeDeferralTests {
     #expect(delivered[1].title == "Upgrade applying after deadline")
   }
 
+  @Test("entering grace after quiet hours delivers one notice without suppressing later deadline escalation")
+  @MainActor
+  func viewModelNotifiesWhenGraceBeginsAfterQuietHours() async throws {
+    let graceStart: UInt64 = 1_800_000_000
+    let deadline = graceStart + 1_200
+    let id = UUID()
+    let clock = MutableClock(timestamp: graceStart - 60)
+
+    let quiet = try makeDeferral(
+      id: id,
+      state: .deferredQuietHours,
+      disposition: .notReached,
+      deadlineAt: deadline,
+      deferralCount: 0,
+      observation: (blockingProcessCount: 1, at: graceStart - 60)
+    )
+    let grace = try makeDeferral(
+      id: id,
+      state: .notificationGrace,
+      disposition: .notReached,
+      deadlineAt: deadline,
+      deferralCount: 0,
+      observation: (blockingProcessCount: 1, at: graceStart),
+      graceEndsAt: graceStart + 900
+    )
+    let snapshots = try [quiet, grace].map { deferral in
+      try BrewMDMDaemonStatusSnapshot.enrolled(
+        lastCheckInAt: deferral.observedAt,
+        compliance: .compliant,
+        activeOperation: nil,
+        recentOperation: nil,
+        upgradeDeferrals: [deferral]
+      )
+    }
+    let recorder = DeferralNotificationRecorder()
+    let model = BrewMDMStatusViewModel(
+      client: SequencedStatusClient(snapshots: snapshots),
+      notifications: recorder,
+      now: { Date(timeIntervalSince1970: TimeInterval(clock.current())) },
+      installedAgentVersion: { nil }
+    )
+
+    await model.refresh()
+    #expect(await recorder.delivered.count == 1)
+
+    // The deadline remains in the same escalation band when quiet hours end.
+    clock.set(graceStart)
+    await model.refresh()
+    try #require(await recorder.delivered.count == 2)
+    let notice = await recorder.delivered[1]
+    #expect(notice.category == .operations)
+    #expect(notice.body.contains("notice period"))
+    clock.set(graceStart + 30)
+    await model.refresh()
+    #expect(await recorder.delivered.count == 2)
+
+    clock.set(deadline - 600)
+    await model.refresh()
+    let delivered = await recorder.delivered
+    try #require(delivered.count == 3)
+    #expect(delivered[2].title == "Upgrade due in 15 minutes")
+    #expect(delivered.filter { $0.body.contains("notice period") } == [notice])
+  }
+
   @Test("native presentation maps every deferral state and escalates tone near deadline")
   func presentationCoversEveryDeferralState() throws {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -243,7 +307,8 @@ struct BrewMDMUpgradeDeferralTests {
     disposition: BrewMDMDaemonUpgradeDeadlineDisposition,
     deadlineAt: UInt64?,
     deferralCount: UInt64,
-    observation: (blockingProcessCount: UInt64?, at: UInt64)
+    observation: (blockingProcessCount: UInt64?, at: UInt64),
+    graceEndsAt: UInt64? = nil
   ) throws -> BrewMDMDaemonUpgradeDeferralSummary {
     try BrewMDMDaemonUpgradeDeferralSummary(
       presentationID: id,
@@ -255,6 +320,7 @@ struct BrewMDMUpgradeDeferralTests {
       deadlineAt: deadlineAt,
       deferralCount: deferralCount,
       observedBlockingProcessCount: observation.blockingProcessCount,
+      notificationGraceEndsAt: graceEndsAt,
       observedAt: observation.at
     )
   }
