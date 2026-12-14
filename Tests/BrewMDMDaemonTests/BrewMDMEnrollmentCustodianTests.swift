@@ -1,5 +1,4 @@
 import BrewMDMDeviceIdentity
-import BrewMDMEnrollmentTransport
 import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
@@ -11,6 +10,43 @@ import Synchronization
 import Testing
 
 @testable import BrewMDMDaemon
+@testable import BrewMDMEnrollmentTransport
+
+private struct UndispatchedPrepareTransport: EnrollmentHTTPTransport {
+    func preparePreauthorisedEnrollment(body _: Data, reconcile _: Bool) async throws -> EnrollmentHTTPResponse {
+        try unexpectedDispatch()
+    }
+
+    func createClaim(body _: Data) async throws -> EnrollmentHTTPResponse { try unexpectedDispatch() }
+
+    func provePreapproval(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws
+        -> EnrollmentHTTPResponse {
+        try unexpectedDispatch()
+    }
+
+    func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws
+        -> EnrollmentHTTPResponse {
+        try unexpectedDispatch()
+    }
+
+    func completeEnrollment(
+        body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String
+    ) async throws -> EnrollmentHTTPResponse {
+        try unexpectedDispatch()
+    }
+
+    private func unexpectedDispatch() throws -> EnrollmentHTTPResponse {
+        Issue.record("An unsigned prepare must not dispatch an HTTP request")
+        throw EnrollmentHTTPTransportError.invalidRequest
+    }
+}
+
+private struct UndispatchedPrepareJournal: PreauthorisedEnrollmentTransitionRecording {
+    func commit(_: PreauthorisedEnrollmentTransitionRecord) throws {
+        Issue.record("An unsigned prepare must not commit a dispatch record")
+        throw EnrollmentTransportError.terminal
+    }
+}
 
 /// Halves each backoff ceiling so tests see a deterministic, visibly jittered wait.
 private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
@@ -175,6 +211,44 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(try Data(contentsOf: legacyFixture.legacyV3URL) == legacyBytes)
         #expect(FileManager.default.fileExists(atPath: legacyFixture.v4URL.path))
         #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("pre-authorised helper refusals are attributed before dispatch", arguments: [
+        (BrewMDMRootHelperDeviceIdentityClientError.custodyUnavailable, "custody-unavailable"),
+        (BrewMDMRootHelperDeviceIdentityClientError.signingFailed, "signing-failed"),
+    ])
+    func logsHelperPrepareRefusalBeforeDispatch(
+        _ failure: BrewMDMRootHelperDeviceIdentityClientError, _ cause: String
+    ) async {
+        let logger = EndpointLogRecorder()
+        let authorizer = ProductionBrewMDMPreauthorisedEnrollmentAuthorizer(
+            logger: logger,
+            prepareSign: { request in
+                #expect(request.mode == .first)
+                throw failure
+            }
+        )
+        let client = PreauthorisedDeviceEnrollmentClient(
+            signingKey: SigningKeyFixture(),
+            authorizer: authorizer,
+            transport: UndispatchedPrepareTransport(),
+            platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
+            unixSeconds: { 0 },
+            idempotencyKey: { "synthetic-idempotency-key" },
+            transitionRecorder: UndispatchedPrepareJournal()
+        )
+
+        await #expect(throws: EnrollmentTransportError.terminal) {
+            try await client.begin(
+                instanceId: "11111111-1111-4111-8111-111111111111",
+                authorizationId: "22222222-2222-4222-8222-222222222222",
+                proposedDeviceName: "Synthetic diagnostic device",
+                proposedPlacement: nil,
+                capability: Data(repeating: 0x41, count: 32)
+            )
+        }
+        #expect(logger.records.map(\.component) == [.daemon])
+        #expect(logger.records.map(\.message) == ["event=enrollment-refused stage=prepare-sign cause=\(cause)"])
     }
 
     @Test(
