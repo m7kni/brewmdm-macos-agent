@@ -376,6 +376,73 @@ struct AppAutoPatchProgressCollectorTests {
         #expect(collector.observeProgress(target: target, sampledAt: sampledAt) == .init(result: .unknown))
     }
 
+    @Test("reads the documented stable 4.1.0 compliance shape for the approved build only")
+    func readsStableComplianceSnapshot() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let appPath = try createAppAutoPatchBundle(in: scratch, shortVersion: "4.1.0", buildVersion: "160")
+        let discoveryAt = scopeIssuedAt + 60
+        let snapshot = """
+        {
+          "status": "Pending",
+          "pendingCount": 2,
+          "pendingLabels": ["sample-tool", "another-tool"],
+          "oldestPendingSince": "\(formatISO8601(discoveryAt))",
+          "oldestPendingDays": 0,
+          "brokenLabels": [],
+          "lastDiscovery": "\(formatISO8601(discoveryAt))",
+          "appVersion": "4.1.0"
+        }
+        """
+        let complianceURL = scratch.appendingPathComponent("compliance.json")
+        try Data(snapshot.utf8).write(to: complianceURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: TimeInterval(discoveryAt))],
+            ofItemAtPath: complianceURL.path
+        )
+        // An undocumented receipt shape must not override documented compliance.
+        let unverifiedReceipt = """
+        {"label":"sample-tool","status":"success","timestamp":"\(formatISO8601(discoveryAt + 1))"}
+
+        """
+        try Data(unverifiedReceipt.utf8).write(to: scratch.appendingPathComponent("receipts.jsonl"))
+        let collector = AppAutoPatchProgressCollector(
+            stateReader: DarwinAppAutoPatchStateReader(
+                applicationBundlePath: appPath,
+                supportDirectoryPath: scratch.path,
+                helperRunningProbe: { false }
+            ),
+            complianceFreshnessSeconds: 900,
+            maxEvidenceAgeSeconds: 1_200
+        )
+        func observe(release: String, label: String = "sample-tool", at time: UInt64) -> PatcherProgressEvidenceV1 {
+            collector.observeProgress(target: PatcherProgressScopeTarget(
+                bundleIdentifier: "example.invalid.SampleTool",
+                expectedPatcherRelease: release,
+                patcherLabel: label,
+                targetVersion: "2.1.0",
+                issuedAt: scopeIssuedAt
+            ), sampledAt: time)
+        }
+
+        #expect(observe(release: "4.1.0.160", at: sampledAt) == .init(
+            result: .observed, observedAt: discoveryAt, stage: .detected
+        ))
+        #expect(observe(release: "4.1.0.159", at: sampledAt) == .init(result: .unknown))
+        #expect(observe(release: "4.1.0.160", label: "absent-tool", at: sampledAt) == .init(result: .unknown))
+        #expect(observe(release: "4.1.0.160", at: discoveryAt + 1_800) == .init(
+            result: .stale, observedAt: discoveryAt
+        ))
+
+        let unchecked = #"{"appVersion":"4.1.0","status":"Not checked","pendingCount":0,"pendingLabels":[]}"#
+        try Data(unchecked.utf8).write(to: complianceURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: TimeInterval(discoveryAt))],
+            ofItemAtPath: complianceURL.path
+        )
+        #expect(observe(release: "4.1.0.160", at: sampledAt) == .init(result: .unknown))
+    }
+
     @Test("enforces installed release and compliance version agreement")
     func enforcesReleaseMatching() {
         let target = PatcherProgressScopeTarget(
