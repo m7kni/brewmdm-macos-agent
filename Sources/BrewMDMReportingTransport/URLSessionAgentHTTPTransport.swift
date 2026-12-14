@@ -87,7 +87,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let endpointLogStreamBodyLimit = Int(EndpointLogStreamLimitsV1.outerIngressBytes)
   private static let containmentBodyLimit = Int(HomebrewContainmentReportV1Limits.ingressBytes)
   private static let commandAnalyticsBodyLimit = Int(BrewCommandTelemetryLimitsV1.outerIngressBytes)
-  private static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
+  static let responseBodyLimit = DeviceAuthenticationV2Limits.authenticationIngressBytes
   private static let policyResponseBodyLimit = EffectivePolicyV2Generated.outerIngressBytes
   private static let policyApplicationAcknowledgementBodyLimit = Int(
     PolicyApplicationAcknowledgementLimitsV1.outerIngressBytes
@@ -980,7 +980,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     return configuration
   }
 
-  private func send(
+  func send(
     method: String = "POST",
     body: Data?,
     bodyLimit: Int?,

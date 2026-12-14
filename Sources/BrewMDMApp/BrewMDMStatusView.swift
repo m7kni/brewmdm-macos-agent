@@ -207,6 +207,9 @@ struct BrewMDMMainView: View {
       }
 
       if case .enrolled = viewModel.status {
+        if !viewModel.upgradeDeferrals.isEmpty {
+          deferredUpgradesPanel
+        }
         recentActivityPanel
         requestSummaryPanel
       }
@@ -267,6 +270,18 @@ struct BrewMDMMainView: View {
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
     }
+  }
+
+  private var deferredUpgradesPanel: some View {
+    GroupBox("Deferred upgrades") {
+      VStack(alignment: .leading, spacing: 9) {
+        ForEach(viewModel.upgradeDeferrals, id: \.presentationID) { deferral in
+          BrewMDMUpgradeDeferralCard(deferral: deferral)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .accessibilityIdentifier("brewmdm-upgrade-deferrals")
   }
 
   private var recentActivityPanel: some View {
@@ -490,6 +505,9 @@ struct BrewMDMMainView: View {
 
   private var activityPane: some View {
     VStack(alignment: .leading, spacing: 16) {
+      if viewModel.daemonConnection == .connected, !viewModel.upgradeDeferrals.isEmpty {
+        deferredUpgradesPanel
+      }
       GroupBox("Current operation") {
         VStack(alignment: .leading, spacing: 12) {
           if viewModel.daemonConnection == .disconnected {

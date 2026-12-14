@@ -982,6 +982,25 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
         return bytes
     }
 
+    func clearFileUnderLock(_ predicate: (JournalEnvelopeV1) throws -> Bool) throws {
+        try lock.withLock {
+            try verifyDirectory()
+            try recoverPresentationHistory()
+            guard let bytes = try readFileIfPresent() else { return }
+            try JournalEnvelopeV1.validateOuterJSON(bytes)
+            let envelope = try JSONDecoder().decode(JournalEnvelopeV1.self, from: bytes)
+            try envelope.validate()
+            guard try predicate(envelope) else { throw HomebrewRemoteOperationJournalError.conflict }
+            if unlink(url.path) != 0, errno != ENOENT {
+                throw HomebrewRemoteOperationJournalError.unavailable
+            }
+            let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard dirFD >= 0 else { throw HomebrewRemoteOperationJournalError.unavailable }
+            defer { _ = close(dirFD) }
+            guard fsync(dirFD) == 0 else { throw HomebrewRemoteOperationJournalError.unavailable }
+        }
+    }
+
     private func atomicReplace(_ bytes: Data, named name: String = "homebrew-remote-operation.v1") throws {
         let destination = directory.appending(path: name)
         let temporary = directory.appending(path: ".\(name).\(UUID().uuidString).tmp")
@@ -1053,7 +1072,7 @@ private struct OperationPresentationMarker: Codable {
 package final class HomebrewRemoteOperationJournalCommitter:
   HomebrewContainmentRemoteExecutionCommitting, @unchecked Sendable
 {
-    private let journal: DarwinHomebrewRemoteOperationJournal
+    let journal: DarwinHomebrewRemoteOperationJournal
     private let client: HomebrewRemoteOperationClient
     private let now: @Sendable () -> UInt64
   package init(
@@ -1797,7 +1816,8 @@ package final class HomebrewRemoteOperationJournalCommitter:
             policyIdentity: HomebrewContainmentRemotePolicyIdentity(
                 effectiveRevision: offer.policyIdentity.effectiveRevision,
                 authenticatedEnvelopeDigest: offer.policyIdentity.authenticatedEnvelopeDigest
-            )
+            ),
+            leaseExpiresAt: offer.leaseExpiresAt
         )
     }
   private func digestData(_ s: String) throws -> Data {

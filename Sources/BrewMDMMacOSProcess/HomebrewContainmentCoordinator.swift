@@ -1451,6 +1451,7 @@ package enum HomebrewContainmentOperation: Equatable, Sendable {
 package enum HomebrewContainmentCoordinatorError: Error, Equatable, Sendable {
     case invalidState
     case operationInProgress
+    case upgradeSafetyDeferred(retryAfterSeconds: UInt64, offerInvalidated: Bool)
 }
 
 package actor HomebrewContainmentCoordinator:
@@ -1476,6 +1477,7 @@ package actor HomebrewContainmentCoordinator:
     private let mirrorAdmission: any HomebrewMirrorAdmitting
     private let managedConfiguration: any HomebrewManagedConfigurationReading
     private let brewEnvironmentFiles: any HomebrewBrewEnvironmentFileChecking
+    let upgradeSafetyGate: (any HomebrewUpgradeSafetyGating)?
 
     package init(
         policyProvider: any HomebrewPolicyEnforcementContextProviding,
@@ -1500,7 +1502,8 @@ package actor HomebrewContainmentCoordinator:
         // The store the process runner projects into every brew child.
         managedConfiguration: any HomebrewManagedConfigurationReading = DarwinHomebrewConfigurationStore(),
         // The brew.env files Homebrew loads after the environment.
-        brewEnvironmentFiles: any HomebrewBrewEnvironmentFileChecking = DarwinHomebrewBrewEnvironmentFileChecker()
+        brewEnvironmentFiles: any HomebrewBrewEnvironmentFileChecking = DarwinHomebrewBrewEnvironmentFileChecker(),
+        upgradeSafetyGate: (any HomebrewUpgradeSafetyGating)? = nil
     ) {
         self.policyProvider = policyProvider
         self.predictor = predictor
@@ -1517,6 +1520,7 @@ package actor HomebrewContainmentCoordinator:
         self.mirrorAdmission = mirrorAdmission
         self.managedConfiguration = managedConfiguration
         self.brewEnvironmentFiles = brewEnvironmentFiles
+        self.upgradeSafetyGate = upgradeSafetyGate
     }
 
     // The tap branch is local to the agent but deliberately lives in this
@@ -2099,6 +2103,13 @@ package actor HomebrewContainmentCoordinator:
             )
         }
         guard authorized else {
+            if let remoteOperation = activeRemoteOperation {
+                await upgradeSafetyGate?.closeOfferIfActive(
+                    operation: remoteOperation,
+                    currentPolicy: policy,
+                    fallbackReason: .supersededOperationInvalidated
+                )
+            }
             return try await record(
                 outcome: .targetDenied,
                 executionID: executionID,
@@ -2134,6 +2145,14 @@ package actor HomebrewContainmentCoordinator:
                 policy: policy,
                 planDigest: targetOnlyPlanDigest,
                 preState: preState
+            )
+        }
+
+        var upgradeSafetyToken: HomebrewUpgradeSafetyProceedToken?
+        if let remoteOperation = activeRemoteOperation {
+            upgradeSafetyToken = try await evaluateUpgradeSafetyBeforePreflight(
+                operation: remoteOperation,
+                policy: policy
             )
         }
 
@@ -2333,6 +2352,12 @@ package actor HomebrewContainmentCoordinator:
         if let remoteOperation = activeRemoteOperation,
            let activeRemoteCommitter
         {
+            if upgradeSafetyToken != nil {
+                upgradeSafetyToken = try await recheckUpgradeSafetyBeforeStart(
+                    operation: remoteOperation,
+                    policy: policy
+                )
+            }
             try await activeRemoteCommitter.acceptStart(
                 HomebrewContainmentRemoteStartContext(
                     operationID: remoteOperation.operationID,
@@ -2349,6 +2374,11 @@ package actor HomebrewContainmentCoordinator:
                 )
             )
             isRemoteStartAccepted = true
+            await recordUpgradeSafetyStarted(
+                operation: remoteOperation,
+                token: upgradeSafetyToken,
+                committer: activeRemoteCommitter
+            )
             let postStartState: HomebrewAuthoritativePackageState
             do {
                 postStartState = try await stateCollector.collect()

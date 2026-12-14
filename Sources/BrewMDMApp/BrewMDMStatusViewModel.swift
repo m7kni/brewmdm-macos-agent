@@ -232,6 +232,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
     )?
   private var catalogueSnapshotCache: (snapshot: BrewMDMDaemonCatalogueSnapshot, fetchedAt: Date)?
   private var didEvaluateInstalledVersion = false
+  private var deferralNotificationTracker = BrewMDMUpgradeDeferralNotificationTracker()
 
   static let statusRefreshIntervalSeconds = UInt64(
     CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds
@@ -280,6 +281,14 @@ final class BrewMDMStatusViewModel: ObservableObject {
   }
 
   var activeOperation: BrewMDMDaemonOperationSummary? { snapshot?.activeOperation }
+
+  var upgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary] {
+    snapshot?.upgradeDeferrals ?? []
+  }
+
+  var activeUpgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary] {
+    upgradeDeferrals.filter(\.state.isActionable)
+  }
 
   var administratorContact: BrewMDMDaemonAdministratorContact? {
     snapshot?.administratorContact
@@ -336,6 +345,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       "endpointLogStreamState: \(endpointLogStreamStateText)",
       "endpointLogStreamDeliveryHealth: \(endpointLogStreamDeliveryHealthText)",
       "endpointLogStreamLastAcknowledgedSequence: \(endpointLogStreamLastAcknowledgedSequenceText)",
+      "upgradeDeferralCount: \(upgradeDeferrals.count)",
     ]
     if let expiresAt = endpointLogStreamExpiresAtText {
       lines.append("endpointLogStreamExpiresAt: \(expiresAt)")
@@ -513,6 +523,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ) {
         await notifications.deliver(notification)
       }
+      for notification in deferralNotificationTracker.notifications(
+        for: refreshedSnapshot.upgradeDeferrals,
+        now: now()
+      ) {
+        await notifications.deliver(notification)
+      }
       if !didEvaluateInstalledVersion, let installedVersion = installedAgentVersion() {
         didEvaluateInstalledVersion = true
         if let previousVersion = previousAgentVersion(), previousVersion != installedVersion {
@@ -605,6 +621,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
       if let operation = current.recentOperation {
         appendTransition("Operation: \(BrewMDMNativePresentation.operationTitle(operation))")
       }
+    }
+    let previousDeferrals = Dictionary(
+      uniqueKeysWithValues: previous.upgradeDeferrals.map { ($0.presentationID, $0.state) }
+    )
+    for deferral in current.upgradeDeferrals where previousDeferrals[deferral.presentationID] != deferral.state {
+      let presentation = BrewMDMNativePresentation.upgradeDeferral(deferral, now: now())
+      appendTransition("Upgrade: \(deferral.targetIdentity) - \(presentation.stateTitle)")
     }
   }
 

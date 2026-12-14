@@ -37,6 +37,14 @@ struct BrewMDMStatusView: View {
         if let operation = viewModel.activeOperation {
           BrewMDMOperationCard(operation: operation)
         }
+        if !viewModel.upgradeDeferrals.isEmpty {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(viewModel.upgradeDeferrals, id: \.presentationID) { deferral in
+              BrewMDMUpgradeDeferralCard(deferral: deferral)
+            }
+          }
+          .accessibilityIdentifier("brewmdm-upgrade-deferrals")
+        }
         checkInFigures
         endpointLogStreamCompactStatus
         standardActions

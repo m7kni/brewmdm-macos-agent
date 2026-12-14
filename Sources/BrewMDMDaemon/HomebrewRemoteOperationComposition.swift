@@ -314,31 +314,6 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             client: client,
             now: Self.unixSeconds
         )
-        let commandWorker = HomebrewReadOnlyCommandWorker(
-            journal: DarwinHomebrewReadOnlyCommandJournal(),
-            client: client,
-            now: Self.unixSeconds
-        )
-        let commandTelemetryRecorder = BrewCommandTelemetryRecorder(
-            directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
-        )
-        let commandTelemetryReporter: @Sendable (CommandOfferV1) async -> Void = { offer in
-            // Preserve only the argument shape. The recorder deliberately
-            // retains neither flag text nor a package target.
-            commandTelemetryRecorder.record(
-                command: offer.subcommand,
-                arguments: offer.flags.map { _ in "-" }
-                    + (offer.target == nil ? [] : ["target"])
-            )
-            guard let origin = try? await custodian.reportingOrigin(),
-                  let transport = try? URLSessionAgentHTTPTransport(baseOrigin: origin)
-            else { return }
-            await BrewCommandTelemetryReportClient(
-                recorder: commandTelemetryRecorder,
-                sessionAcquirer: custodian,
-                transport: transport
-            ).reportBestEffort()
-        }
         let policyProvider = HomebrewRemotePolicyProvider(
             store: policyStore,
             bindingStore: bindingStore,
@@ -371,6 +346,12 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             bindingStore: bindingStore,
             keyProvider: keyProvider
         )
+        let upgradeSafetyCoordinator = UpgradeSafetyDeferralCoordinator(
+            detector: DarwinUpgradeSafetyBlockingProcessDetector(),
+            store: DarwinUpgradeSafetyDeferralStore(),
+            reporter: authenticatedTransport,
+            now: Self.unixSeconds
+        )
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
             predictor: MacOSHomebrewDependencyPlanPredictor(),
@@ -388,7 +369,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             ),
             licenceEvidenceReporter: authenticatedTransport,
             reportLatch: reportLatch,
-            mirrorAdmission: mirrorAdmission
+            mirrorAdmission: mirrorAdmission,
+            upgradeSafetyGate: upgradeSafetyCoordinator
         )
         let policyRefresher = HomebrewRemotePolicyRefresher(
             custodian: custodian,
@@ -403,20 +385,57 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             policyRefresher: policyRefresher,
             policyIdentityProvider: policyProvider,
             runner: coordinator,
-            committer: committer
+            committer: committer,
+            upgradeSafetyGate: upgradeSafetyCoordinator,
+            upgradeSafetyPolicyProvider: policyProvider
         )
         worker = Self.makeWorker(
             client: client,
             committer: committer,
             runner: adapter,
-            command: HomebrewRemoteCommandAssembly(
-                worker: commandWorker,
-                telemetryReporter: commandTelemetryReporter
-            ),
+            command: Self.makeCommandAssembly(client: client, custodian: custodian),
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 policyRefresher: policyRefresher,
+                policyProvider: policyProvider,
+                upgradeSafetyDrainer: upgradeSafetyCoordinator,
                 logger: logger
+            ),
+            upgradeSafetyDrainer: upgradeSafetyCoordinator
+        )
+    }
+
+    private static func makeCommandAssembly(
+        client: HomebrewRemoteOperationClient,
+        custodian: BrewMDMEnrollmentCustodian
+    ) -> HomebrewRemoteCommandAssembly {
+        let commandWorker = HomebrewReadOnlyCommandWorker(
+            journal: DarwinHomebrewReadOnlyCommandJournal(),
+            client: client,
+            now: Self.unixSeconds
+        )
+        let commandTelemetryRecorder = BrewCommandTelemetryRecorder(
+            directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+        )
+        let commandTelemetryReporter: @Sendable (CommandOfferV1) async -> Void = { offer in
+            // Preserve only the argument shape. The recorder deliberately
+            // retains neither flag text nor a package target.
+            commandTelemetryRecorder.record(
+                command: offer.subcommand,
+                arguments: offer.flags.map { _ in "-" }
+                    + (offer.target == nil ? [] : ["target"])
             )
+            guard let origin = try? await custodian.reportingOrigin(),
+                  let transport = try? URLSessionAgentHTTPTransport(baseOrigin: origin)
+            else { return }
+            await BrewCommandTelemetryReportClient(
+                recorder: commandTelemetryRecorder,
+                sessionAcquirer: custodian,
+                transport: transport
+            ).reportBestEffort()
+        }
+        return HomebrewRemoteCommandAssembly(
+            worker: commandWorker,
+            telemetryReporter: commandTelemetryReporter
         )
     }
 
@@ -431,7 +450,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         committer: HomebrewRemoteOperationJournalCommitter,
         runner: any HomebrewRemoteOperationWorkerRunning,
         command: HomebrewRemoteCommandAssembly,
-        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
+        policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing,
+        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer()
     ) -> HomebrewRemoteOperationWorker {
         HomebrewRemoteOperationWorker(
             client: client,
@@ -439,7 +459,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             runner: runner,
             commandWorker: command.worker,
             commandTelemetryReporter: command.telemetryReporter,
-            policyConvergenceRefresher: policyConvergenceRefresher
+            policyConvergenceRefresher: policyConvergenceRefresher,
+            upgradeSafetyDrainer: upgradeSafetyDrainer
         )
     }
 
@@ -875,6 +896,25 @@ extension HomebrewRemoteAuthenticatedTransport:
     }
 }
 
+extension HomebrewRemoteAuthenticatedTransport: UpgradeSafetyStatusReporting {
+    package func reportUpgradeSafetyStatus(
+        _ body: Data
+    ) async throws -> UpgradeSafetyStatusDeliveryOutcome {
+        let result = try await authenticatedRequest { transport, credential in
+            try await transport.reportUpgradeSafetyStatus(body, credential: credential)
+        }
+        switch result {
+        case .accepted(let receipt, let replayed):
+            try statusStore.recordCheckIn(at: receipt.acceptedAt)
+            return .accepted(receipt, replayed: replayed)
+        case .conflict:
+            return .conflict
+        case .expired:
+            return .expired
+        }
+    }
+}
+
 private func homebrewInventoryCollectorLogCause(
     _ error: any Error
 ) -> BrewMDMEndpointLogCause? {
@@ -1028,11 +1068,16 @@ private struct HomebrewRemotePolicyConvergenceRefresher:
     HomebrewRemotePolicyConvergenceRefreshing, Sendable
 {
     let policyRefresher: HomebrewRemotePolicyRefresher
+    let policyProvider: HomebrewRemotePolicyProvider
+    let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
     let logger: any BrewMDMEndpointLogging
 
     func refresh() async {
         guard (try? await policyRefresher.refreshAndReturnAcceptance()) == .accepted else {
             return
+        }
+        if let policy = try? await policyProvider.enforcementContext() {
+            await upgradeSafetyDrainer.syncPolicy(policy)
         }
         logger.record(.init(component: .daemon, event: .policyConverged))
     }

@@ -147,4 +147,29 @@ struct BrewMDMDaemonStatusStoreTests {
         #expect(snapshot.activeOperation == active)
         #expect(snapshot.operationHistory.isEmpty)
     }
+
+    @Test("projects active upgrade deferrals even when no active operation is in the journal")
+    func projectsUpgradeDeferralsFromProjection() throws {
+        let deferral = try BrewMDMDaemonUpgradeDeferralSummary(
+            presentationID: UUID(),
+            targetKind: .cask,
+            targetIdentity: "homebrew/cask/fixture-editor",
+            targetVersion: "2.1.0",
+            state: .deferredBlockingProcess,
+            deadlineDisposition: .notReached,
+            deadlineAt: 1_800_086_400,
+            deferralCount: 2,
+            observedBlockingProcessCount: 1,
+            observedAt: 1_800_000_000
+        )
+        let store = BrewMDMDaemonStatusStore(
+            operationProjection: { nil },
+            upgradeDeferralProjection: { [deferral] }
+        )
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+
+        let snapshot = store.daemonStatus()
+        #expect(snapshot.upgradeDeferrals == [deferral])
+        #expect(snapshot.activeOperation == nil)
+    }
 }

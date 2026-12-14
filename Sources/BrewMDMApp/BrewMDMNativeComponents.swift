@@ -441,3 +441,54 @@ struct BrewMDMSidebarStatusLine: View {
     .accessibilityIdentifier("brewmdm-sidebar-status")
   }
 }
+
+struct BrewMDMUpgradeDeferralCard: View {
+  let deferral: BrewMDMDaemonUpgradeDeferralSummary
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 30)) { context in
+      let presentation = BrewMDMNativePresentation.upgradeDeferral(
+        deferral,
+        now: context.date
+      )
+      BrewMDMInsetPanel(
+        fill: presentation.tone == .ember || presentation.tone == .warning
+          ? presentation.tone.tintColor
+          : Color(nsColor: .controlBackgroundColor)
+      ) {
+        HStack(alignment: .top, spacing: 10) {
+          Image(systemName: presentation.symbol)
+            .font(.title3)
+            .foregroundStyle(presentation.tone.foregroundColor)
+            .frame(width: 32, height: 32)
+            .background(
+              presentation.tone.tileColor,
+              in: RoundedRectangle(cornerRadius: 8)
+            )
+            .accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              Text(presentation.title)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+              Spacer(minLength: 4)
+              BrewMDMStatusPill(text: presentation.stateTitle, tone: presentation.tone)
+            }
+            Text(presentation.detail)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            if let deadlineText = presentation.deadlineText {
+              Text(deadlineText)
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(presentation.tone.foregroundColor)
+            }
+          }
+        }
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityIdentifier("brewmdm-upgrade-deferral-\(deferral.targetIdentity)")
+    }
+  }
+}

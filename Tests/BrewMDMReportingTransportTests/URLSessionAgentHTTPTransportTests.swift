@@ -63,7 +63,11 @@ struct URLSessionAgentHTTPTransportTests {
       idempotencyKey: { "unused-fixture-key" }
     )
     let candidate = try ReaderCapabilitiesProtocolV1.encode(
-      ReaderCapabilityCandidateV1(deviceId: deviceID, keyId: keyID)
+      ReaderCapabilityCandidateV1(
+        deviceId: deviceID,
+        keyId: keyID,
+        readerCapabilities: [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+      )
     )
     // Reuse the synthetic challenge from DeviceSessionClientTests, bound to this candidate.
     let validChallenge = try JSONSerialization.data(withJSONObject: [
