@@ -148,6 +148,7 @@ struct BrewMDMMainView: View {
         case .starting, .enrolled:
           normalOverview
         }
+        BrewMDMNoticesView(model: viewModel.notices)
         if viewModel.canReadSetupProgress {
           BrewMDMSetupProgressView(progress: viewModel.setupProgress)
             .task(id: viewModel.setupProgressReadID) { [readID = viewModel.setupProgressReadID] in

@@ -322,6 +322,27 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     }
   }
 
+  package func companionNotices() async throws -> CompanionNoticesQueryResponseV1 {
+    let payload: Data = try await statusRequest { proxy, resolver in
+      proxy.companionNotices { data in
+        resolver.resume(data.map { .success($0) } ?? .failure(.invalidReply))
+      }
+    }
+    return try CompanionNoticesProtocolV1.decodeQueryResponse(payload)
+  }
+
+  package func reportCompanionNotice(_ id: String, event: CompanionNoticesReceiptEventV1) async throws {
+    guard let identifier = UUID(uuidString: id), identifier.uuidString.lowercased() == id else {
+      throw BrewMDMDaemonStatusClientError.invalidReply
+    }
+    let payload: Data = try await statusRequest { proxy, resolver in
+      proxy.companionNoticeReceipt(identifier as NSUUID, acknowledged: event == .acknowledged) { data in
+        resolver.resume(data.map { .success($0) } ?? .failure(.invalidReply))
+      }
+    }
+    try BrewMDMCompanionNoticePayload.validateReceipt(payload, id: id, event: event)
+  }
+
   private func statusConnection() -> NSXPCConnection {
     let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
     connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
@@ -329,6 +350,8 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     return connection
   }
 }
+
+extension BrewMDMDaemonStatusClient: BrewMDMCompanionNoticesRequesting {}
 
 extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
   package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV2 {

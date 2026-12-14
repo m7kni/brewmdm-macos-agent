@@ -1,0 +1,125 @@
+import BrewMDMProtocol
+import BrewMDMXPC
+import Foundation
+import Testing
+
+@testable import BrewMDMApp
+
+@MainActor
+struct BrewMDMCompanionNoticesTests {
+  @Test(
+    "administrator text reaches the window and Notification Centre, then the user acknowledges it")
+  func presentsAndAcknowledgesNotice() async throws {
+    let client = try NoticeClientFixture()
+    let center = NoticeCenterFixture(status: .authorized)
+    let model = try Self.model(client: client, center: center)
+
+    await model.refresh()
+    let message = try #require(model.packet?.messages.first)
+    #expect(message.title == "Maintenance tonight")
+    #expect(message.body == "Save work before [midnight](https://example.invalid).")
+    #expect(message.deadlineText == "Tonight at 23:00")
+    let pending = try #require(model.packet?.pendingChanges)
+    #expect(pending.osUpdates.first?.deadlineLocal == "2032-02-29T12:00:00")
+    #expect(pending.operations.first?.packageIdentity == "example/fixtures/sample")
+    #expect(pending.operations.first?.state == .queued)
+    let banner = try #require(await center.delivered.first)
+    #expect(banner.title == "Maintenance tonight")
+    #expect(
+      banner.body == "Save work before [midnight](https://example.invalid).\nTonight at 23:00")
+    #expect(await client.events == [.displayed])
+    #expect(model.acknowledgedIDs.isEmpty)
+
+    await client.failNextAcknowledgement()
+    await model.acknowledge(message.id)
+    #expect(model.acknowledgementFailures.contains(message.id))
+    #expect(!model.acknowledgedIDs.contains(message.id))
+    await model.acknowledge(message.id)
+    #expect(model.acknowledgedIDs.contains(message.id))
+    #expect(!model.acknowledgementFailures.contains(message.id))
+
+    await model.refresh()
+    #expect(await center.delivered == [banner])
+    #expect(await client.events == [.displayed, .acknowledged, .acknowledged])
+    #expect(await client.acknowledgedMessage == message.id)
+  }
+
+  @Test("denied notifications do not count as a display, but appearing in the window does")
+  func windowRecordsDisplayWhenBannersAreDenied() async throws {
+    let client = try NoticeClientFixture()
+    let center = NoticeCenterFixture(status: .denied)
+    let model = try Self.model(client: client, center: center)
+
+    await model.refresh()
+    let message = try #require(model.packet?.messages.first)
+    #expect(await client.events.isEmpty)
+    #expect(await center.delivered.isEmpty)
+    await model.messageAppeared(message.id)
+    await model.messageAppeared(message.id)
+    #expect(await client.events == [.displayed])
+  }
+
+  private static func model(client: NoticeClientFixture, center: NoticeCenterFixture) throws
+    -> BrewMDMNoticesModel
+  {
+    let defaults = try #require(
+      UserDefaults(suiteName: "BrewMDMCompanionNoticesTests.\(UUID().uuidString)"))
+    let notifications = BrewMDMUserNotificationDelivery(
+      center: center, preferences: BrewMDMNotificationPreferences(defaults: defaults))
+    return BrewMDMStatusViewModel(client: client, notifications: notifications).notices
+  }
+}
+
+private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompanionNoticesRequesting
+{
+  private let response: CompanionNoticesQueryResponseV1
+  private var denyNextAcknowledgement = false
+  private(set) var events: [CompanionNoticesReceiptEventV1] = []
+  private(set) var acknowledgedMessage: String?
+
+  init() throws {
+    response = try CompanionNoticesProtocolV1.decodeQueryResponse(Data(Self.packet.utf8))
+  }
+
+  func status() async throws -> BrewMDMDaemonStatusSnapshot { .init(state: .starting) }
+  func companionNotices() async throws -> CompanionNoticesQueryResponseV1 { response }
+  func failNextAcknowledgement() { denyNextAcknowledgement = true }
+
+  func reportCompanionNotice(_ id: String, event: CompanionNoticesReceiptEventV1) async throws {
+    events.append(event)
+    if event == .acknowledged {
+      if denyNextAcknowledgement {
+        denyNextAcknowledgement = false
+        throw BrewMDMDaemonStatusClientError.connectionUnavailable
+      }
+      acknowledgedMessage = id
+    }
+  }
+
+  // Same packet shape as the pinned companion-notices-v1 query response vector,
+  // with a deadline label, literal markup-like text and a queued operation.
+  private static let packet = """
+    {"schemaVersion":1,"messages":[{
+      "id":"11111111-1111-4111-8111-111111111111","title":"Maintenance tonight",
+      "body":"Save work before [midnight](https://example.invalid).","deadlineText":"Tonight at 23:00",
+      "sentAt":"2032-02-28T00:00:00Z","expiresAt":"2032-03-02T00:00:00Z","displayed":false,"acknowledged":false
+    }],"messagesTruncated":false,"pendingChanges":{
+      "osUpdateState":"known","osUpdates":[{"targetOsVersion":"99.1","targetBuildVersion":null,"deadlineLocal":"2032-02-29T12:00:00"}],
+      "operations":[{"id":"22222222-2222-4222-8222-222222222222","action":"upgrade","packageKind":"formula",
+      "packageIdentity":"example/fixtures/sample","state":"queued","notBefore":null,"expiresAt":"2032-03-02T00:00:00Z"}],
+      "operationsTruncated":false
+    }}
+    """
+}
+
+private actor NoticeCenterFixture: BrewMDMNotificationCenterProviding {
+  let status: BrewMDMNotificationAuthorization
+  private(set) var delivered: [BrewMDMCompanionNotification] = []
+
+  init(status: BrewMDMNotificationAuthorization) { self.status = status }
+  func authorization() async -> BrewMDMNotificationAuthorization { status }
+  func requestAuthorization() async throws -> Bool { false }
+  func deliver(_ notification: BrewMDMCompanionNotification) async throws {
+    delivered.append(notification)
+  }
+}

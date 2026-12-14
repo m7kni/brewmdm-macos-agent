@@ -10,6 +10,27 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
+  @Test("companion notices use authenticated JSON POSTs without an idempotency header")
+  func companionNoticeRoutes() async throws {
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let query = Data(#"{"schemaVersion":1,"localUser":{"kind":"local-macos-user","uid":501,"auditSessionId":100001}}"#.utf8)
+    let receipt = Data(#"{"schemaVersion":1,"messageId":"10000000-0000-4000-8000-000000000001","event":"acknowledged","localUser":{"kind":"local-macos-user","uid":501,"auditSessionId":100001}}"#.utf8)
+    _ = try await transport.companionNotices(body: query, credential: credential)
+    _ = try await transport.companionNoticeReceipt(body: receipt, credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.path) == ["/agent/v1/notices/query", "/agent/v1/notices/receipts"])
+    #expect(requests.map(\.body) == [query, receipt])
+    for request in requests {
+      #expect(request.method == "POST")
+      #expect(request.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+      #expect(request.contentType == "application/json")
+      #expect(request.idempotencyKey == nil)
+    }
+  }
   @Test("authenticated Mac facts match the shared v3 contract, including uncollected values", arguments: [false, true])
   func macOSFactsReportWireContract(uncollected: Bool) async throws {
     let credential = try DeviceSessionCredential(bytes: Data(0...31))

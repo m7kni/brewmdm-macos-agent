@@ -37,6 +37,7 @@ struct BrewMDMApp: App {
         }
       }
       .task { await status.run() }
+      .task { await status.notices.run() }
     }
     .menuBarExtraStyle(.window)
 
