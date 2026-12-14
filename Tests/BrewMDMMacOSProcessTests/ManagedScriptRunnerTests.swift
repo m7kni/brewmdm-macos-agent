@@ -60,6 +60,25 @@ struct ManagedScriptRunnerTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
+    @Test("an administrator script cannot be launched in place of its signed context", arguments: [
+        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser, .daemonNonRoot,
+    ])
+    func refusesUnavailableAdminContext(context: ManagedScriptExecutionContext) async throws {
+        let root = try WorkspaceRoot()
+        let script = ManagedScript(
+            identity: "10000000-0000-4000-8000-000000000001", revision: 1, purpose: .admin,
+            interpreter: .bash, executionContext: context, schedule: .once,
+            runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 5_000, outputBytesPerStream: 128),
+            body: "printf 'started\\n'"
+        )
+
+        let result = try await root.run(script)
+
+        #expect(result.outcome == .refused(.contextUnavailable))
+        #expect(result.standardOutput == .empty)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
     @Test("the signed timeout bounds the run to the millisecond when it is tighter than the runner's")
     func signedTimeoutBoundsRun() async throws {
         let result = try await WorkspaceRoot().run(makeScript("sleep 5", timeoutMilliseconds: 1500))

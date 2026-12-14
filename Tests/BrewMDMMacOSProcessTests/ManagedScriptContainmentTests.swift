@@ -188,8 +188,8 @@ struct ManagedScriptContainmentTests {
         #expect(identities == Set(earlier.dropFirst() + ["new", "oldest"]))
     }
 
-    @Test("an administrator context the coordinator cannot provide is refused and never run in another", arguments: [
-        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser,
+    @Test("an administrator script with an unauthorised context is refused, never run in another", arguments: [
+        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser, .daemonNonRoot,
     ])
     func unavailableContextIsRefused(context: ManagedScriptExecutionContext) async throws {
         let fixture = try await Fixture(scripts: [adminScript("a", context: context)])
