@@ -16,8 +16,11 @@ struct URLSessionAgentHTTPTransportTests {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
     defer { AgentHTTPStubURLProtocol.reset() }
     let transport = try makeTransport()
-    let query = Data(#"{"schemaVersion":1,"localUser":{"kind":"local-macos-user","uid":501,"auditSessionId":100001}}"#.utf8)
-    let receipt = Data(#"{"schemaVersion":1,"messageId":"10000000-0000-4000-8000-000000000001","event":"acknowledged","localUser":{"kind":"local-macos-user","uid":501,"auditSessionId":100001}}"#.utf8)
+    let localUser = #"{"kind":"local-macos-user","uid":501,"auditSessionId":100001}"#
+    let query = Data(#"{"schemaVersion":1,"localUser":\#(localUser)}"#.utf8)
+    let receipt = Data(
+      #"{"schemaVersion":1,"messageId":"10000000-0000-4000-8000-000000000001","event":"acknowledged","localUser":\#(localUser)}"#.utf8
+    )
     _ = try await transport.companionNotices(body: query, credential: credential)
     _ = try await transport.companionNoticeReceipt(body: receipt, credential: credential)
 

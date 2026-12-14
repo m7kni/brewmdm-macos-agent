@@ -4,12 +4,12 @@ import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
 
-struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing {
+package struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing {
   private let requestContext:
     @Sendable () async throws -> (any AgentHTTPTransport, DeviceSessionCredential)
   private let invalidateSession: @Sendable (DeviceSessionCredential) async -> Void
 
-  init(custodian: BrewMDMEnrollmentCustodian) {
+  package init(custodian: BrewMDMEnrollmentCustodian) {
     self.init(
       requestContext: {
         let origin = try await custodian.reportingOrigin()
@@ -29,7 +29,7 @@ struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing {
     self.invalidateSession = invalidateSession
   }
 
-  func notices(for user: BrewMDMLocalMacOSUser) async throws -> Data {
+  package func notices(for user: BrewMDMLocalMacOSUser) async throws -> Data {
     let body = try JSONEncoder().encode(
       CompanionNoticesQueryRequestV1(
         schemaVersion: CompanionNoticesLimitsV1.formatVersion,
@@ -43,7 +43,7 @@ struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing {
     return payload
   }
 
-  func reportNotice(
+  package func reportNotice(
     _ id: String, event: CompanionNoticesReceiptEventV1, for user: BrewMDMLocalMacOSUser
   ) async throws -> Data {
     let body = try JSONEncoder().encode(
