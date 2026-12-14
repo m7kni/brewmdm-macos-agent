@@ -2,32 +2,40 @@ import Darwin
 import Foundation
 import os
 
-/// Runs one managed script as the account this process already runs as. It
-/// never raises privilege, uses no helper and refuses to run as root.
+/// Runs only in the existing non-root service account. It never changes
+/// credentials, uses a helper or substitutes a different context.
 package struct MacOSManagedScriptRunner: ManagedScriptRunning {
     private let workspaceRoot: String
     private let limits: ManagedScriptLimits
-    private let identity: ManagedScriptProcessIdentity
+    private let serviceAccount: @Sendable () -> ManagedScriptServiceAccount?
+    private let processIdentity: @Sendable () -> ManagedScriptProcessIdentity
     private let executablePaths: @Sendable (ManagedScriptInterpreter) -> [String]
 
     package init(workspaceRoot: String, limits: ManagedScriptLimits) {
-        self.init(workspaceRoot: workspaceRoot, limits: limits, identity: .current())
+        self.init(workspaceRoot: workspaceRoot, limits: limits, serviceAccount: { ManagedScriptServiceAccount.lookup() })
     }
 
     init(
         workspaceRoot: String,
         limits: ManagedScriptLimits,
-        identity: ManagedScriptProcessIdentity,
+        serviceAccount: @escaping @Sendable () -> ManagedScriptServiceAccount?,
+        processIdentity: @escaping @Sendable () -> ManagedScriptProcessIdentity = { .current() },
         executablePaths: @escaping @Sendable (ManagedScriptInterpreter) -> [String] = { $0.executablePaths }
     ) {
         self.workspaceRoot = workspaceRoot
         self.limits = limits
-        self.identity = identity
+        self.serviceAccount = serviceAccount
+        self.processIdentity = processIdentity
         self.executablePaths = executablePaths
     }
 
     package func run(_ script: ManagedScript) async -> ManagedScriptResult {
-        guard identity.isUnprivileged else { return refused(script, .runningAsRoot) }
+        guard script.permitsServiceAccountExecution else { return refused(script, .contextUnavailable) }
+        let identity = processIdentity()
+        guard !identity.hasRootUser else { return refused(script, .runningAsRoot) }
+        guard let account = serviceAccount(), identity.matches(account) else {
+            return refused(script, .contextUnavailable)
+        }
         let body = Data(script.body.utf8)
         guard !body.isEmpty, body.count <= limits.bodyBytes, !body.contains(0) else {
             return refused(script, .bodyRejected)
@@ -43,8 +51,9 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
             ManagedScriptLaunch(
                 executablePath: executable,
                 arguments: script.interpreter.arguments(scriptPath: workspace.scriptPath),
-                environment: Self.environment(accountName: NSUserName(), workspace: workspace),
-                workingDirectory: workspace.homePath
+                environment: Self.environment(workspace: workspace),
+                workingDirectory: workspace.homePath,
+                serviceAccount: account
             ),
             bounds: bounds(for: script)
         )
@@ -75,28 +84,54 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
 
     /// A closed environment, never a merge from this process. Homebrew is not on
     /// the search path: package changes belong to the policy-admitted operations.
-    static func environment(accountName: String, workspace: ManagedScriptWorkspace) -> [String: String] {
+    private static func environment(workspace: ManagedScriptWorkspace) -> [String: String] {
         [
             "HOME": workspace.homePath,
             "LANG": "en_US.UTF-8",
             "LC_ALL": "en_US.UTF-8",
-            "LOGNAME": accountName,
+            "LOGNAME": ManagedScriptServiceAccount.name,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "TMPDIR": workspace.temporaryPath,
-            "USER": accountName,
+            "USER": ManagedScriptServiceAccount.name,
         ]
+    }
+}
+
+struct ManagedScriptServiceAccount: Sendable {
+    static let name = "brewmdm"
+    let userID: uid_t
+    let groupID: gid_t
+
+    static func lookup() -> Self? {
+        let recommendedSize = sysconf(_SC_GETPW_R_SIZE_MAX)
+        var buffer = [CChar](repeating: 0, count: recommendedSize > 0 ? Int(recommendedSize) : 16 * 1024)
+        var entry = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        let status = buffer.withUnsafeMutableBufferPointer {
+            getpwnam_r(name, &entry, $0.baseAddress, $0.count, &result)
+        }
+        guard status == 0, result != nil else { return nil }
+        return Self(userID: entry.pw_uid, groupID: entry.pw_gid)
     }
 }
 
 struct ManagedScriptProcessIdentity: Sendable {
     let realUserID: uid_t
     let effectiveUserID: uid_t
+    let realGroupID: gid_t
+    let effectiveGroupID: gid_t
 
     static func current() -> Self {
-        Self(realUserID: getuid(), effectiveUserID: geteuid())
+        Self(realUserID: getuid(), effectiveUserID: geteuid(), realGroupID: getgid(), effectiveGroupID: getegid())
     }
 
-    var isUnprivileged: Bool { realUserID != 0 && effectiveUserID != 0 }
+    var hasRootUser: Bool { realUserID == 0 || effectiveUserID == 0 }
+
+    func matches(_ account: ManagedScriptServiceAccount) -> Bool {
+        account.userID != 0 && account.groupID != 0
+            && realUserID == account.userID && effectiveUserID == account.userID
+            && realGroupID == account.groupID && effectiveGroupID == account.groupID
+    }
 }
 
 /// A private directory for one run, holding the script file, its home and its

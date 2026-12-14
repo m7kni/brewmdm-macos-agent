@@ -69,16 +69,14 @@ package enum ManagedScriptSchedule: Equatable, Sendable {
 /// The account a script runs as, exactly as its signed policy entry names it.
 /// Nothing fills one in when it is missing or changes it after verification.
 package enum ManagedScriptExecutionContext: String, CaseIterable, Sendable {
-    /// Root, allowed only through the existing containment coordinator. The
-    /// publisher's default for an administrator script.
+    /// A root request can be decoded but the agent never fulfils it.
     case coordinatorRoot = "coordinator-root"
-    /// The current interactive non-root user, when the Owner selects it.
+    /// An interactive-user request can be decoded but the agent never fulfils it.
     case signedInUser = "signed-in-user"
     /// The agent's non-root service account. Attribute scripts only.
     case daemonNonRoot = "daemon-non-root"
 
-    /// Administrator scripts run as root or as the signed-in user; attribute
-    /// scripts only as the service account.
+    /// Checks the wire pairing, not whether this agent can run in that context.
     package func isAllowed(for purpose: ManagedScriptPurpose) -> Bool {
         switch (self, purpose) {
         case (.coordinatorRoot, .admin), (.signedInUser, .admin), (.daemonNonRoot, .attribute): true
@@ -154,6 +152,11 @@ package struct ManagedScript: Equatable, Sendable, CustomStringConvertible, Cust
         self.schedule = schedule
         self.runLimits = runLimits
         self.body = body
+    }
+
+    /// The only supported local context. Never substitute it for a different signed context.
+    var permitsServiceAccountExecution: Bool {
+        executionContext == .daemonNonRoot && executionContext.isAllowed(for: purpose)
     }
 
     // The body may hold a secret, so it never reaches a log by description.

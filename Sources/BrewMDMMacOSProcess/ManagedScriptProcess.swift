@@ -8,6 +8,7 @@ struct ManagedScriptLaunch: Sendable {
     let arguments: [String]
     let environment: [String: String]
     let workingDirectory: String
+    let serviceAccount: ManagedScriptServiceAccount
 }
 
 /// What one launched run may use: its per-stream output bound and its timeout.
@@ -45,6 +46,10 @@ enum ManagedScriptProcess {
         bounds: ManagedScriptRunBounds
     ) -> ManagedScriptExecution {
         guard !Task.isCancelled else { return unlaunched(.cancelled) }
+        // The detached worker checks its actual credentials before spawning.
+        let identity = ManagedScriptProcessIdentity.current()
+        guard !identity.hasRootUser else { return unlaunched(.refused(.runningAsRoot)) }
+        guard identity.matches(launch.serviceAccount) else { return unlaunched(.refused(.contextUnavailable)) }
         let started = DispatchTime.now().uptimeNanoseconds
         let deadline: HomebrewProcessDeadline
         let spawned: HomebrewSpawnedProcess
