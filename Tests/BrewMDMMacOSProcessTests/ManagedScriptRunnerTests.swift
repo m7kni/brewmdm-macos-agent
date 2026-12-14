@@ -42,15 +42,16 @@ struct ManagedScriptRunnerTests {
     }
 
     @Test("a root identity is refused before anything is written or launched", arguments: [
-        ManagedScriptProcessIdentity(realUserID: 0, effectiveUserID: 0),
-        ManagedScriptProcessIdentity(realUserID: 0, effectiveUserID: 501),
-        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 0),
+        ManagedScriptProcessIdentity(realUserID: 0, effectiveUserID: 0, realGroupID: 501, effectiveGroupID: 501),
+        ManagedScriptProcessIdentity(realUserID: 0, effectiveUserID: 501, realGroupID: 501, effectiveGroupID: 501),
+        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 0, realGroupID: 501, effectiveGroupID: 501),
     ])
     func refusesRoot(identity: ManagedScriptProcessIdentity) async throws {
         let root = try WorkspaceRoot()
         let marker = root.parent + "/marker"
         let runner = MacOSManagedScriptRunner(
-            workspaceRoot: root.path, limits: try limits(), identity: identity
+            workspaceRoot: root.path, limits: try limits(),
+            serviceAccount: { fixtureServiceAccount() }, processIdentity: { identity }
         )
 
         let result = await runner.run(makeScript("touch '\(marker)'"))
@@ -58,6 +59,45 @@ struct ManagedScriptRunnerTests {
         #expect(result.outcome == .refused(.runningAsRoot))
         #expect(!FileManager.default.fileExists(atPath: marker))
         #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test("an administrator script cannot be launched in place of its signed context", arguments: [
+        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser, .daemonNonRoot,
+    ])
+    func refusesUnavailableAdminContext(context: ManagedScriptExecutionContext) async throws {
+        let root = try WorkspaceRoot()
+        let script = ManagedScript(
+            identity: "10000000-0000-4000-8000-000000000001", revision: 1, purpose: .admin,
+            interpreter: .bash, executionContext: context, schedule: .once,
+            runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 5_000, outputBytesPerStream: 128),
+            body: "printf 'started\\n'"
+        )
+
+        let result = try await root.run(script)
+
+        #expect(result.outcome == .refused(.contextUnavailable))
+        #expect(result.standardOutput == .empty)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test("a different non-root uid or gid cannot stand in for the service account")
+    func differentCredentialsFailClosed() async throws {
+        let account = fixtureServiceAccount()
+        let unavailableAccounts = [
+            ManagedScriptServiceAccount(userID: .max, groupID: account.groupID),
+            ManagedScriptServiceAccount(userID: account.userID, groupID: .max),
+        ]
+        for unavailable in unavailableAccounts {
+            let root = try WorkspaceRoot()
+            let runner = MacOSManagedScriptRunner(
+                workspaceRoot: root.path, limits: try limits(), serviceAccount: { unavailable }
+            )
+            let result = await runner.run(makeScript("printf 'started\\n'"))
+
+            #expect(result.outcome == .refused(.contextUnavailable))
+            #expect(result.standardOutput == .empty)
+            #expect(!FileManager.default.fileExists(atPath: root.path))
+        }
     }
 
     @Test("the signed timeout bounds the run to the millisecond when it is tighter than the runner's")
@@ -85,7 +125,7 @@ struct ManagedScriptRunnerTests {
     func refusesMissingInterpreter() async throws {
         let root = try WorkspaceRoot()
         let runner = MacOSManagedScriptRunner(
-            workspaceRoot: root.path, limits: try limits(), identity: .current(),
+            workspaceRoot: root.path, limits: try limits(), serviceAccount: { fixtureServiceAccount() },
             executablePaths: { _ in ["/nonexistent/interpreter"] }
         )
         let result = await runner.run(makeScript("exit 0"))
@@ -364,7 +404,9 @@ private final class WorkspaceRoot: Sendable {
 
     /// The fixture outlives the run, so its directory does too.
     func run(_ script: ManagedScript, limits bounds: ManagedScriptLimits? = nil) async throws -> ManagedScriptResult {
-        let runner = MacOSManagedScriptRunner(workspaceRoot: path, limits: try bounds ?? limits())
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: path, limits: try bounds ?? limits(), serviceAccount: { fixtureServiceAccount() }
+        )
         let result = await runner.run(script)
         withExtendedLifetime(self) {}
         return result
@@ -373,6 +415,11 @@ private final class WorkspaceRoot: Sendable {
     deinit {
         try? FileManager.default.removeItem(atPath: parent)
     }
+}
+
+// Exercise the real child without asking the test runner to provision or switch accounts.
+private func fixtureServiceAccount() -> ManagedScriptServiceAccount {
+    ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
 }
 
 private func limits(

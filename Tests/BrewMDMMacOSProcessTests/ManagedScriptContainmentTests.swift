@@ -188,8 +188,8 @@ struct ManagedScriptContainmentTests {
         #expect(identities == Set(earlier.dropFirst() + ["new", "oldest"]))
     }
 
-    @Test("an administrator context the coordinator cannot provide is refused and never run in another", arguments: [
-        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser,
+    @Test("an administrator script with an unauthorised context is refused, never run in another", arguments: [
+        ManagedScriptExecutionContext.coordinatorRoot, .signedInUser, .daemonNonRoot,
     ])
     func unavailableContextIsRefused(context: ManagedScriptExecutionContext) async throws {
         let fixture = try await Fixture(scripts: [adminScript("a", context: context)])
@@ -200,6 +200,35 @@ struct ManagedScriptContainmentTests {
         #expect(await fixture.runner.ran.isEmpty)
         #expect(try fixture.ledger.records() == ["a": ManagedScriptRunRecord(revision: 1, startedAt: 1000)])
         #expect(try await fixture.runDueScripts().isEmpty)
+    }
+
+    @Test("containment runs as the expected non-root identity or refuses to launch", arguments: [true, false])
+    func usesOnlyTheServiceAccount(accountAvailable: Bool) async throws {
+        let workspace = try PrivateDirectory()
+        let workspaceRoot = workspace.path + "/runs"
+        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
+        try #require(account.userID != 0 && account.groupID != 0)
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: workspaceRoot,
+            limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
+            serviceAccount: { accountAvailable ? account : nil }
+        )
+        let fixture = try await Fixture(
+            scripts: [script("a", revision: 1, schedule: .once, body: "/usr/bin/id -u && /usr/bin/id -g")],
+            executionRunner: runner
+        )
+
+        let result = try #require(try await fixture.runDueScripts().first?.result)
+
+        if accountAvailable {
+            #expect(result.outcome == .exited(status: 0))
+            #expect(result.standardOutput.text == "\(account.userID)\n\(account.groupID)\n")
+        } else {
+            #expect(result.outcome == .refused(.contextUnavailable))
+            #expect(result.standardOutput == .empty)
+            #expect(!FileManager.default.fileExists(atPath: workspace.path + "/runs"))
+        }
+        withExtendedLifetime(workspace) {}
     }
 
     @Test("a refused administrator script does not hold back the service-account script after it")
@@ -253,7 +282,9 @@ private struct Fixture: Sendable {
     private let gateDirectory: PrivateDirectory
     private let ledgerDirectory: PrivateDirectory
 
-    init(scripts: [ManagedScript], policyAvailable: Bool = true) async throws {
+    init(
+        scripts: [ManagedScript], policyAvailable: Bool = true, executionRunner: (any ManagedScriptRunning)? = nil
+    ) async throws {
         let policy = try await managedScriptPolicyContext()
         authority = ScriptAuthority(scripts)
         gateDirectory = try PrivateDirectory()
@@ -271,7 +302,7 @@ private struct Fixture: Sendable {
             reportSink: HomebrewContainmentReportSink { _ in throw ManagedScriptTestError.unavailable },
             mirrorAdmission: NoHomebrewMirrorAdmission()
         )
-        plan = ManagedScriptRunPlan(authority: authority, ledger: ledger, runner: runner, now: { 1000 })
+        plan = ManagedScriptRunPlan(authority: authority, ledger: ledger, runner: executionRunner ?? runner, now: { 1000 })
     }
 
     func gate() -> DarwinHomebrewContainmentInvocationGate {
@@ -393,14 +424,16 @@ private enum ManagedScriptTestError: Error, Equatable {
     case unavailable
 }
 
-private func script(_ identity: String, revision: UInt64, schedule: ManagedScriptSchedule) -> ManagedScript {
+private func script(
+    _ identity: String, revision: UInt64, schedule: ManagedScriptSchedule, body: String = "exit 0"
+) -> ManagedScript {
     ManagedScript(
         identity: identity, revision: revision,
         purpose: .attribute(ManagedScriptAttributeBinding(
             definitionId: "40000000-0000-4000-8000-000000000004", valueType: .string
         )),
         interpreter: .bash, executionContext: .daemonNonRoot, schedule: schedule,
-        runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1000, outputBytesPerStream: 128), body: "exit 0"
+        runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1_000, outputBytesPerStream: 128), body: body
     )
 }
 
