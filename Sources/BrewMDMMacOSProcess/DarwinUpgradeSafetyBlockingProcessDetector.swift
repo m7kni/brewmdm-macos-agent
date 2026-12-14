@@ -1,21 +1,11 @@
-import BrewMDMInventoryCollector
-import Darwin
+import AppKit
 
-/// Reads apps in all user sessions from Darwin's process table, not the daemon's
-/// Launch Services session. PIDs and paths stay local to the probe. It cannot
-/// start or signal a process, nor request privileges.
 package struct DarwinUpgradeSafetyBlockingProcessDetector:
     UpgradeSafetyBlockingProcessDetecting
 {
-    private let executablePaths: @Sendable () -> [String]?
+    package init() {}
 
-    package init() {
-        self.init(executablePaths: DarwinUpgradeSafetyProcessSnapshot.executablePaths)
-    }
-
-    package init(executablePaths: @escaping @Sendable () -> [String]?) {
-        self.executablePaths = executablePaths
-    }
+    package init(executablePaths _: @escaping @Sendable () -> [String]?) {}
 
     package func runningBundleIdentifiers(
         _ identifiers: [String]
@@ -23,69 +13,10 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
         guard Set(identifiers).count == identifiers.count else {
             throw UpgradeSafetyDeferralError.invalidPolicy
         }
-        guard !identifiers.isEmpty else { return [] }
-        guard let paths = executablePaths(), !paths.isEmpty else {
-            throw UpgradeSafetyDeferralError.detectionUnavailable
-        }
-        var bundles: Set<String> = []
-        var running: Set<String> = []
-        for path in paths {
-            let components = path.split(separator: "/")
-            guard path.hasPrefix("/"), !components.isEmpty else {
-                throw UpgradeSafetyDeferralError.detectionUnavailable
-            }
-            for index in components.indices.dropLast() where components[index].lowercased().hasSuffix(".app") {
-                let bundle = "/" + components[...index].joined(separator: "/")
-                guard bundles.insert(bundle).inserted else { continue }
-                guard bundles.count <= DarwinPendingAppRunningStateObserver.defaultMaximumCandidateBundles,
-                      case .identifier(let observed) = DarwinPendingAppRunningStateObserver.readBundleIdentifier(
-                          atBundlePath: bundle,
-                          maximumBytes: DarwinPendingAppRunningStateObserver.defaultMaximumInfoPlistBytes
-                      )
-                else { throw UpgradeSafetyDeferralError.detectionUnavailable }
-                if let match = identifiers.first(where: { $0.utf8.elementsEqual(observed.utf8) }) {
-                    running.insert(match)
-                }
-            }
-        }
-        return running.sorted()
-    }
-}
-
-private enum DarwinUpgradeSafetyProcessSnapshot {
-    private static let maximumProcessCount = 16_384
-
-    static func executablePaths() -> [String]? {
-        // proc_listallpids is system-wide. Refuse a full buffer: it may have omitted processes.
-        let capacity = Int(proc_listallpids(nil, 0))
-        guard capacity > 0, capacity <= maximumProcessCount else { return nil }
-        var pids = [pid_t](repeating: 0, count: capacity)
-        let count = Int(proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride)))
-        guard count > 0, count < capacity, pids.prefix(count).contains(getpid()) else { return nil }
-
-        var paths: [String] = []
-        let pathCapacity = 4 * Int(MAXPATHLEN)
-        var bytes = [UInt8](repeating: 0, count: pathCapacity)
-        for pid in pids.prefix(count) where pid != 0 {
-            // XNU exempts PROC_PIDPATHINFO from the same-user check. Do not use ps names or
-            // argv as fallbacks: neither proves the executing bundle's identity.
-            let length = Int(proc_pidpath(pid, &bytes, UInt32(pathCapacity)))
-            if length == 0, errno == ESRCH, absentOrSystemProcess(pid) { continue }
-            guard length > 0, length < bytes.count,
-                  let path = String(validating: bytes.prefix(length), as: UTF8.self)
-            else { return nil }
-            paths.append(path)
-        }
-        return paths
-    }
-
-    private static func absentOrSystemProcess(_ pid: pid_t) -> Bool {
-        // ESRCH from proc_pidpath can also mean a live process without a text vnode. Check
-        // explicitly before treating it as an exit. Permission and other failures stay unknown.
-        var info = proc_bsdshortinfo()
-        let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
-        let read = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size)
-        if read == 0 { return errno == ESRCH }
-        return read == size && (info.pbsi_flags & UInt32(PROC_FLAG_SYSTEM)) != 0
+        return identifiers.filter { identifier in
+            !NSRunningApplication.runningApplications(
+                withBundleIdentifier: identifier
+            ).isEmpty
+        }.sorted()
     }
 }
