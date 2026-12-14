@@ -172,6 +172,59 @@ struct UpgradeSafetyIntegrationTests {
         ])
     }
 
+    @Test("changed quiet hours invalidate expired notice grace even for the same upgrade requirement")
+    func semanticPolicyChangeRequiresFreshNotificationGrace() async throws {
+        let startTime: UInt64 = 1_800_000_000
+        let harness = try await UpgradeSafetyHarness(
+            blockingBehavior: .notify_then_proceed,
+            deadlineAt: startTime + 86_400,
+            quietHours: .init(startMinute: 60, endMinute: 120, timeZone: "Etc/UTC"),
+            initialNow: startTime,
+            initialRunning: ["com.example.FixtureEditor"]
+        )
+        defer { harness.cleanup() }
+
+        #expect(await harness.worker.runCycle() == .recoveryRetry(afterSeconds: 60))
+        let original = await harness.statusServer.statuses()
+        try #require(original.map(\.state) == [.evaluating, .notificationGrace])
+        #expect(original.last?.notificationGraceStartedAt == startTime)
+
+        // Change only quiet hours in the upgrade-safety policy. Both offers observe a time
+        // outside either interval, with the same blocker, requirement ID and deadline.
+        var changedSafety = try #require(harness.policy.upgradeSafety)
+        changedSafety.quietHours = .init(startMinute: 120, endMinute: 180, timeZone: "Etc/UTC")
+        let changedPolicy = try await makeSignedPolicyContext(effectiveRevision: 14, upgradeSafety: changedSafety)
+        harness.clock.set(startTime + 30)
+        await harness.upgradeSafety.syncPolicy(changedPolicy)
+        #expect(await harness.upgradeSafety.companionProjections().isEmpty)
+
+        let replacementTime = startTime + 960 // The original 15-minute grace has elapsed.
+        let offer = try harness.makeOffer(
+            operationID: "40000000-0000-4000-8000-000000000094",
+            deliveryAttemptID: "50000000-0000-4000-8000-000000000094",
+            offeredAt: replacementTime,
+            leaseExpiresAt: replacementTime + 120,
+            policy: changedPolicy
+        )
+        harness.clock.set(replacementTime)
+        let decision = await harness.upgradeSafety.evaluateBeforePreflight(
+            operation: try UpgradeSafetyHarness.operation(from: offer),
+            policy: changedPolicy
+        )
+        #expect(decision == .deferred(retryAfterSeconds: 60, offerInvalidated: false))
+
+        let statuses = await harness.statusServer.statuses()
+        try #require(statuses.map(\.state) == [
+            .evaluating, .notificationGrace, .supersededPolicyChanged, .evaluating, .notificationGrace,
+        ])
+        #expect(statuses[2].deferralId == original[0].deferralId)
+        #expect(statuses[2].notificationGraceStartedAt == startTime)
+        #expect(statuses[3].deferralId != original[0].deferralId)
+        #expect(statuses[3].notificationGraceStartedAt == nil)
+        #expect(statuses[4].notificationGraceStartedAt == replacementTime)
+        #expect(statuses[4].nextEvaluationAt == replacementTime + 900)
+    }
+
     @Test("AC3: post-deadline upgrade applies at next opportunity and records deadline-forced disposition")
     func postDeadlineAppliesAndRecordsForcedDisposition() async throws {
         let startTime: UInt64 = 1_800_000_000
@@ -501,28 +554,7 @@ private final class UpgradeSafetyHarness: Sendable {
             offeredAt: initialNow,
             leaseExpiresAt: initialNow + leaseDuration
         )
-        remoteOperation = HomebrewContainmentRemoteOperation(
-            operationID: try #require(UUID(uuidString: initialOffer.operationId)),
-            deliveryAttemptID: try #require(UUID(uuidString: initialOffer.deliveryAttemptId)),
-            canonicalOfferDigest: try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
-                initialOffer.offerDigest,
-                expectedByteCount: 32
-            ),
-            operation: .upgrade,
-            target: Self.target,
-            caskUpgradePolicy: .skipSelfUpdating,
-            targetBinding: HomebrewContainmentRemoteTargetBinding(
-                endpointID: Self.deviceID,
-                deviceKeyID: Self.deviceKeyID,
-                deviceKeyFingerprint: Self.digestText(0x20),
-                authorityVersion: 1
-            ),
-            policyIdentity: HomebrewContainmentRemotePolicyIdentity(
-                effectiveRevision: policy.effectiveRevision,
-                authenticatedEnvelopeDigest: policy.authenticatedEnvelopeDigest
-            ),
-            leaseExpiresAt: initialOffer.leaseExpiresAt
-        )
+        remoteOperation = try Self.operation(from: initialOffer)
 
         operationServer = SyntheticOperationServer(
             initialOffers: [initialOffer],
@@ -596,14 +628,40 @@ private final class UpgradeSafetyHarness: Sendable {
         operationID: String,
         deliveryAttemptID: String,
         offeredAt: UInt64,
-        leaseExpiresAt: UInt64
+        leaseExpiresAt: UInt64,
+        policy updatedPolicy: PolicyEnforcementContext? = nil
     ) throws -> OperationOfferV1 {
         try Self.makeOffer(
             operationID: operationID,
             deliveryAttemptID: deliveryAttemptID,
-            policy: policy,
+            policy: updatedPolicy ?? policy,
             offeredAt: offeredAt,
             leaseExpiresAt: leaseExpiresAt
+        )
+    }
+
+    static func operation(from offer: OperationOfferV1) throws -> HomebrewContainmentRemoteOperation {
+        HomebrewContainmentRemoteOperation(
+            operationID: try #require(UUID(uuidString: offer.operationId)),
+            deliveryAttemptID: try #require(UUID(uuidString: offer.deliveryAttemptId)),
+            canonicalOfferDigest: try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                offer.offerDigest,
+                expectedByteCount: 32
+            ),
+            operation: .upgrade,
+            target: offer.target,
+            caskUpgradePolicy: offer.caskUpgradePolicy,
+            targetBinding: HomebrewContainmentRemoteTargetBinding(
+                endpointID: offer.targetBinding.endpointId,
+                deviceKeyID: offer.targetBinding.deviceKeyId,
+                deviceKeyFingerprint: offer.targetBinding.deviceKeyFingerprint,
+                authorityVersion: offer.targetBinding.authorityVersion
+            ),
+            policyIdentity: HomebrewContainmentRemotePolicyIdentity(
+                effectiveRevision: offer.policyIdentity.effectiveRevision,
+                authenticatedEnvelopeDigest: offer.policyIdentity.authenticatedEnvelopeDigest
+            ),
+            leaseExpiresAt: offer.leaseExpiresAt
         )
     }
 
