@@ -57,6 +57,12 @@ package struct AppAutoPatchInstalledAppInfo: Equatable, Sendable {
         self.shortVersion = shortVersion
         self.buildVersion = buildVersion
     }
+
+    // The versioned 4.1.0 stable package reports only the short version in
+    // compliance.json. The 4.0.0 release and early 4.1.0 betas include the build.
+    fileprivate var usesShortComplianceVersion: Bool {
+        shortVersion == "4.1.0" && buildVersion == "160"
+    }
 }
 
 package struct AppAutoPatchComplianceSnapshot: Equatable, Sendable {
@@ -127,9 +133,8 @@ package protocol AppAutoPatchStateReading: Sendable {
 }
 
 package enum AppAutoPatchReleaseMatcher {
-    /// Verifies both the installed App Auto-Patch 4 bundle and `compliance.json`
-    /// match `expectedRelease`. A build-qualified expected release requires an
-    /// exact version and build match.
+    /// Checks the installed bundle against the exact release and checks that
+    /// the compliance file reports a version consistent with it.
     package static func matches(
         expectedRelease: String,
         installedApp: AppAutoPatchInstalledAppInfo?,
@@ -147,6 +152,9 @@ package enum AppAutoPatchReleaseMatcher {
               )
         else {
             return false
+        }
+        if installedApp.usesShortComplianceVersion {
+            return complianceVersion == installedApp.shortVersion
         }
         return matchesComplianceVersion(expectedRelease: expectedRelease, raw: complianceVersion)
     }
@@ -363,6 +371,11 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     package func read() -> AppAutoPatchLocalState {
         let installedApp = readInstalledApp()
         let compliance = readCompliance()
+        // For stable 4.1.0, only the compliance fields have a documented wire shape.
+        // Do not promote the legacy auxiliary file decoders to evidence for this release.
+        if installedApp?.usesShortComplianceVersion == true {
+            return AppAutoPatchLocalState(installedApp: installedApp, compliance: compliance, events: [])
+        }
         var events: [AppAutoPatchLabelEvent] = []
         events.append(contentsOf: readReceipts())
         events.append(contentsOf: readDeferralEvents())

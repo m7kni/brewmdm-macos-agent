@@ -1,6 +1,6 @@
 # BrewMDM macOS Agent
 
-This private repository contains unreleased Apache-2.0-licensed development
+This repository contains unreleased Apache-2.0-licensed development
 code for the native BrewMDM endpoint on Apple Silicon Macs. It is not yet a
 distributed product.
 

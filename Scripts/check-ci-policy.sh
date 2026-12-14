@@ -13,7 +13,7 @@ test -f "$workflow" || fail
 # The checker is run once per workflow file and picks its assertions by the file's first line.
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
-forbidden_pattern='macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
+forbidden_pattern='brewmdm-signing|macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
 
 case "$(sed -n 1p "$workflow")" in
   'name: PR metadata')
@@ -59,6 +59,26 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '          METADATA: ${{ needs.pr-metadata.result }}' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          if [ "$EVIDENCE" != "success" ] || [ "$FREEZE" != "success" ] || [ "$METADATA" != "success" ]; then' "$workflow")" -eq 1 || fail
     if grep -Eq "$forbidden_pattern" "$workflow"; then fail; fi
+    echo 'private dependency CI policy passed'
+    exit 0
+    ;;
+  'name: Trigger documentation sync')
+    # This job mints an OIDC token, so it runs only for this repository, on main or by hand, and
+    # never runs a script or checks the repository out.
+    test "$(sed -n '/^on:/,/^concurrency:/p' "$workflow" | grep -Ec '^  [A-Za-z_]+:')" -eq 2 || fail
+    test "$(grep -Fxc '  push:' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    branches: [main]' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '  workflow_dispatch:' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "    if: github.repository == 'm7kni/brewmdm-macos-agent'" "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '      id-token: write' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: ci-fleet-x64-small' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '(^|[[:space:]])run:|actions/checkout' "$workflow")" -eq 0 || fail
+    test "$(grep -Fc 'uses:' "$workflow")" -eq 2 || fail
+    test "$(grep -Ec '^[[:space:]]+uses: [^@[:space:]]+@[0-9a-f]{40} # v[0-9.]+$' "$workflow")" -eq 2 || fail
+    if grep -Eq 'brewmdm-signing|pull_request|workflow_run' "$workflow"; then fail; fi
     echo 'private dependency CI policy passed'
     exit 0
     ;;
