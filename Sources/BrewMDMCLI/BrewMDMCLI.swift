@@ -47,8 +47,14 @@ public struct BrewMDMDoctorCheck: Equatable, Sendable {
 }
 
 public struct BrewMDMDoctorCLI: Sendable {
+    static let expectedPathActivation = Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8)
+    private static let packagedLauncherPath = "/Library/Application Support/BrewMDM/brew-command-launcher"
+    private static let activeLauncherPath = "/opt/brewmdm/bin/brew"
+    private static let pathActivationPath = "/private/etc/paths.d/00-brewmdm"
+
     private let client: any BrewMDMDaemonStatusRequesting
     private let isExecutable: @Sendable (String) -> Bool
+    private let pathActivationActive: @Sendable () -> Bool
     private let now: @Sendable () -> UInt64
     private let json: Bool
 
@@ -56,14 +62,50 @@ public struct BrewMDMDoctorCLI: Sendable {
         client: any BrewMDMDaemonStatusRequesting,
         json: Bool = false,
         now: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) },
-        isExecutable: @escaping @Sendable (String) -> Bool = {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
+        isExecutable: (@Sendable (String) -> Bool)? = nil,
+        pathActivationActive: (@Sendable () -> Bool)? = nil
     ) {
         self.client = client
         self.json = json
         self.now = now
-        self.isExecutable = isExecutable
+        let injectedExecutable = isExecutable != nil
+        let resolvedExecutable = isExecutable ?? {
+            FileManager.default.isExecutableFile(atPath: $0)
+        }
+        self.isExecutable = resolvedExecutable
+        self.pathActivationActive = pathActivationActive ?? {
+            if injectedExecutable {
+                return resolvedExecutable(Self.activeLauncherPath)
+            }
+            return Self.hasActivePathFile(at: Self.pathActivationPath)
+        }
+    }
+
+    static func hasActivePathFile(at path: String) -> Bool {
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else { return false }
+        defer { _ = Darwin.close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_size == off_t(expectedPathActivation.count)
+        else { return false }
+        var buffer = [UInt8](repeating: 0, count: expectedPathActivation.count + 1)
+        var total = 0
+        while total < buffer.count {
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(descriptor, base.advanced(by: total), raw.count - total)
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            if count == 0 { break }
+            total += count
+        }
+        return total == expectedPathActivation.count
+            && Data(buffer.prefix(total)) == expectedPathActivation
     }
 
     public func run() async -> BrewMDMEnrollmentStatusCLIResult {
@@ -73,9 +115,9 @@ public struct BrewMDMDoctorCLI: Sendable {
             containmentLaunchable: isExecutable(
                 "/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment"
             ),
-            pathShimIntact: isExecutable(
-                "/Library/Application Support/BrewMDM/brew-command-launcher"
-            ),
+            pathShimIntact: isExecutable(Self.packagedLauncherPath)
+                && isExecutable(Self.activeLauncherPath)
+                && pathActivationActive(),
             homebrewReachable: [
                 "/opt/homebrew/bin/brew",
                 "/usr/local/bin/brew",
@@ -158,7 +200,9 @@ public struct BrewMDMDoctorCLI: Sendable {
             .init(name: "containment-executor-launchable", passed: containmentLaunchable,
                   detail: containmentLaunchable ? "fixed executable is launchable" : "fixed executable is unavailable"),
             .init(name: "path-shim-intact", passed: pathShimIntact,
-                  detail: pathShimIntact ? "package-owned shim exists" : "package-owned shim is unavailable"),
+                  detail: pathShimIntact
+                      ? "active PATH shim is installed"
+                      : "active PATH shim is missing or incomplete"),
             .init(name: "homebrew-reachable", passed: homebrewReachable,
                   detail: homebrewReachable ? "fixed Homebrew executable exists" : "Homebrew executable is unavailable"),
             checkIn,

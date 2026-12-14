@@ -19,7 +19,7 @@ public enum BrewMDMLocalBrewCommand {
 
   private static let unavailableSubcommands: Set<String> = [
     "reinstall", "tap", "untap", "cleanup", "autoremove", "link", "ln", "unlink", "pin", "unpin",
-    "migrate",
+    "migrate", "postinstall", "fetch", "update-reset", "services",
   ]
 
   /// `arguments` are the user's own `brew` arguments, verb first.
@@ -29,7 +29,7 @@ public enum BrewMDMLocalBrewCommand {
     let flags = rest.filter { $0.hasPrefix("-") }
     let operands = rest.filter { !$0.hasPrefix("-") }
     switch verb {
-    case "update":
+    case "update", "up":
       guard rest.isEmpty else { return .refuse(unsupportedOptions(verb)) }
       return requests([BrewMDMLocalHomebrewRequest(action: .update)])
     case "upgrade":

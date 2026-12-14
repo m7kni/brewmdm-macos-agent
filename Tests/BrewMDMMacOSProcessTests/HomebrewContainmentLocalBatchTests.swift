@@ -62,6 +62,55 @@ struct HomebrewContainmentLocalBatchTests {
         #expect(!aggregate.reportDeliveryPending)
     }
 
+    @Test("brew upgrade stops immediately when a containment report is pending delivery")
+    func upgradeAllStopsWhenReportDeliveryIsPending() async throws {
+        let first = Self.formula("fixture-first")
+        let second = Self.formula("fixture-second")
+        let state = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(1), isOutdated: true),
+            .init(reference: second, contentDigest: Self.digest(2), isOutdated: true),
+        ])
+        let runner = RecordingLocalOperationRunner(
+            outcomes: [:],
+            pendingIdentities: [first.identity]
+        )
+
+        let attempts = try await HomebrewContainmentLocalUpgradeAllRunner(
+            stateCollector: FixedLocalStateCollector(states: [state]),
+            operationRunner: runner,
+            invocationGate: CountingLocalGate()
+        ).run()
+
+        #expect(await runner.calls() == [LocalOperationCall(operation: .upgrade, target: first)])
+        #expect(attempts.map(\.target) == [first])
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).reportDeliveryPending)
+    }
+
+    @Test(arguments: [
+        HomebrewContainmentOutcomeV1.policyUnavailableOrCorrupt,
+        .containmentBreach,
+        .containmentUnknown,
+    ])
+    func upgradeAllStopsOnBlockingOutcome(_ blockingOutcome: HomebrewContainmentOutcomeV1) async throws {
+        let first = Self.formula("fixture-first")
+        let second = Self.formula("fixture-second")
+        let state = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(1), isOutdated: true),
+            .init(reference: second, contentDigest: Self.digest(2), isOutdated: true),
+        ])
+        let runner = RecordingLocalOperationRunner(outcomes: [first.identity: blockingOutcome])
+
+        let attempts = try await HomebrewContainmentLocalUpgradeAllRunner(
+            stateCollector: FixedLocalStateCollector(states: [state]),
+            operationRunner: runner,
+            invocationGate: CountingLocalGate()
+        ).run()
+
+        #expect(await runner.calls() == [LocalOperationCall(operation: .upgrade, target: first)])
+        #expect(attempts.map(\.target) == [first])
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).outcome == blockingOutcome)
+    }
+
     @Test("brew update runs native update with the verified deny lists and succeeds")
     func updateSucceedsWithDenyLists() async throws {
         let state = try HomebrewAuthoritativePackageState(entries: [
@@ -232,10 +281,15 @@ private struct LocalOperationCall: Equatable, Sendable {
 
 private actor RecordingLocalOperationRunner: HomebrewContainmentLocalOperationRunning {
     private let outcomes: [String: HomebrewContainmentOutcomeV1]
+    private let pendingIdentities: Set<String>
     private var recorded: [LocalOperationCall] = []
 
-    init(outcomes: [String: HomebrewContainmentOutcomeV1]) {
+    init(
+        outcomes: [String: HomebrewContainmentOutcomeV1],
+        pendingIdentities: Set<String> = []
+    ) {
         self.outcomes = outcomes
+        self.pendingIdentities = pendingIdentities
     }
 
     func execute(
@@ -246,7 +300,8 @@ private actor RecordingLocalOperationRunner: HomebrewContainmentLocalOperationRu
         recorded.append(LocalOperationCall(operation: operation, target: target))
         return HomebrewContainmentExecutionResult(
             outcome: outcomes[target.identity] ?? .executedContained,
-            report: nil
+            report: nil,
+            reportDeliveryPending: pendingIdentities.contains(target.identity)
         )
     }
 

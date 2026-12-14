@@ -19,6 +19,7 @@ struct BrewMDMLocalBrewCLITests {
             BrewMDMLocalHomebrewRequest(action: .uninstall, operand: "fixture-app", cask: true)
         )
         #expect(BrewMDMLocalBrewCommand.plan(["update"]) == .forward([update]))
+        #expect(BrewMDMLocalBrewCommand.plan(["up"]) == .forward([update]))
         #expect(BrewMDMLocalBrewCommand.plan(["upgrade"]) == .forward([upgradeAll]))
         #expect(
             BrewMDMLocalBrewCommand.plan(["upgrade", "fixture-tool", "--formula", "fixture-lib"])
@@ -28,10 +29,11 @@ struct BrewMDMLocalBrewCLITests {
         #expect(BrewMDMLocalBrewCommand.plan(["rm", "--cask", "fixture-app"]) == .forward([uninstallCask]))
 
         for arguments in [
-            [], ["update", "--force"], ["upgrade", "--cask"], ["upgrade", "--greedy"], ["install"],
+            [], ["update", "--force"], ["up", "--force"], ["upgrade", "--cask"], ["upgrade", "--greedy"], ["install"],
             ["install", "--cask", "fixture-app"], ["install", "--HEAD", "fixture-tool"],
             ["install", "Fixture-Tool"], ["uninstall", "--cask", "--formula", "fixture-tool"],
             ["reinstall", "fixture-tool"], ["tap", "fixture-org/tools"], ["cleanup"], ["pin", "fixture-tool"],
+            ["postinstall", "fixture-tool"], ["fetch", "fixture-tool"], ["update-reset"],
             ["services", "start", "fixture-tool"],
         ] {
             guard case .refuse(let message) = BrewMDMLocalBrewCommand.plan(arguments) else {
@@ -40,6 +42,16 @@ struct BrewMDMLocalBrewCLITests {
             }
             #expect(message.hasPrefix(BrewMDMLocalBrewCommand.managedPrefix))
             #expect(message.contains("prefix is managed"))
+            #expect(!message.contains("chown"))
+            #expect(!message.contains("sudo"))
+        }
+
+        for verb in ["postinstall", "fetch", "update-reset", "services"] {
+            guard case .refuse(let message) = BrewMDMLocalBrewCommand.plan([verb, "fixture-tool"]) else {
+                Issue.record("expected a refusal for \(verb)")
+                continue
+            }
+            #expect(message.contains("\"brew \(verb)\" is not available here."))
             #expect(!message.contains("chown"))
             #expect(!message.contains("sudo"))
         }

@@ -2,6 +2,7 @@ import BrewMDMReportingTransport
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMDaemon
@@ -437,6 +438,69 @@ struct BrewCommandObservationReceiverTests {
     try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
     #expect(await receivers.reconcileAccepted(recorder: recorder))
     #expect(state.receiverCount == 2)
+  }
+
+  @Test("post-startup shim tamper closes the socket, purges counters and reports unavailable")
+  func runtimeDetectsShimInvalidAfterStartup() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let recorder = BrewCommandTelemetryRecorder.userOrigin(directory: directory)
+    recorder.record(observation: .init(
+      subcommand: BrewMDMBrewSubcommand.allCases[0],
+      argumentShape: BrewMDMBrewArgumentShape.allCases[0]
+    ))
+    let statusBox = ShimStatusBox(.available)
+    let state = RuntimeState()
+    let declined = RuntimeSurfaceDeclineState()
+    let receiver = BrewCommandObservationReceiver(
+      receive: { _ in -1 },
+      close: { state.markClosed() }
+    )
+    let runtime = BrewCommandObservationRuntime(
+      makeReceiver: { receiver },
+      recorder: recorder,
+      statusProvider: { statusBox.current },
+      report: { status in
+        state.record(status: status)
+        if status == .available {
+          statusBox.set(.shimInvalid)
+        }
+        return .accepted
+      },
+      sleep: { _ in try await Task.sleep(for: .milliseconds(1)) },
+      reportRuntimeSurfaceDecline: { status in declined.record(status) }
+    )
+
+    let task = Task { await runtime.run() }
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !state.statuses.contains(.shimInvalid), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    task.cancel()
+    await task.value
+
+    #expect(state.didClose)
+    #expect(state.statuses.contains(.available))
+    #expect(state.statuses.contains(.shimInvalid))
+    #expect(declined.statuses == [.shimInvalid])
+    #expect(recorder.snapshot().counters.isEmpty)
+  }
+}
+
+private final class ShimStatusBox: Sendable {
+  private let value: Mutex<BrewCommandUserOriginStatus>
+
+  init(_ initial: BrewCommandUserOriginStatus) {
+    value = Mutex(initial)
+  }
+
+  var current: BrewCommandUserOriginStatus {
+    value.withLock { $0 }
+  }
+
+  func set(_ next: BrewCommandUserOriginStatus) {
+    value.withLock { $0 = next }
   }
 }
 
