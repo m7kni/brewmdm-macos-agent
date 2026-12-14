@@ -274,7 +274,8 @@ let custodian = BrewMDMEnrollmentCustodian(
   configurationReader: configurationReader,
   keyProvider: deviceIdentityKeyProvider,
   enrollmentStarter: ProductionBrewMDMEnrollmentStarter(
-    transitionRecorder: preauthorisedTransitionJournal
+    transitionRecorder: preauthorisedTransitionJournal,
+    logger: endpointLogger
   ),
   preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(),
   transitionJournal: preauthorisedTransitionJournal,
