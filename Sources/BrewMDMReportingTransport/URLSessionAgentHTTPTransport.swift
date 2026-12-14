@@ -73,7 +73,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let mirrorAssignmentPath = "/agent/v1/homebrew-mirror-assignment/effective"
   private static let mirrorAssignmentReceiptsPath = "/agent/v1/homebrew-mirror-assignment/receipts"
   private static let mirrorArtefactOffersPath = "/agent/v1/homebrew-mirror-artefact-offers"
-  private static let mirrorArtefactAdmissionGrantsPath = "/agent/v1/homebrew-mirror-artefact-admission-grants"
+  private static let mirrorArtefactAdmissionGrantsPath = "/agent/v1/homebrew-mirror-artefact-admissions"
   private static let candidateLicenceEvidencePath =
     "/api/v1/agent/install-candidate-licence-evidence"
   private static let operationStreamPath = "/agent/v1/operations/stream"
