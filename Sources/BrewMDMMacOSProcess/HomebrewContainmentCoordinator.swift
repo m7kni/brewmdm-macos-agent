@@ -1664,19 +1664,14 @@ package actor HomebrewContainmentCoordinator:
         return ManagedScriptRun(binding: binding, result: result)
     }
 
-    // The coordinator runs as the service account. It has no route to root or
-    // to another user's session, and adding one would be a new privilege path,
-    // so those signed contexts are refused. A refusal is evidence: the script
-    // never runs in another context instead.
+    // Refuse unavailable contexts before handing anything to the runner.
     private static func run(
         _ script: ManagedScript, with runner: any ManagedScriptRunning
     ) async -> ManagedScriptResult {
-        switch script.executionContext {
-        case .daemonNonRoot:
-            return await runner.run(script)
-        case .coordinatorRoot, .signedInUser:
+        guard script.permitsServiceAccountExecution else {
             return ManagedScriptResult(script: script, outcome: .refused(.contextUnavailable))
         }
+        return await runner.run(script)
     }
 
     private func retainTapLaunchRefusal(
