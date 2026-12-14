@@ -43,6 +43,16 @@ enum BrewMDMContainmentExecutorMain {
             await logger.flush()
             FileHandle.standardOutput.write(Data(presentation.standardOutput.utf8))
             exit(presentation.exitStatus)
+        } catch HomebrewContainmentCoordinatorError.operationInProgress {
+            logger.record(BrewMDMEndpointLogRecord(
+                component: .containment,
+                event: .containmentTerminal,
+                cause: .concurrentRun,
+                disposition: .failed
+            ))
+            await logger.flush()
+            FileHandle.standardError.write(Data("containment-busy\n".utf8))
+            exit(EX_TEMPFAIL)
         } catch {
             logger.record(BrewMDMEndpointLogRecord(
                 component: .containment,
@@ -224,7 +234,7 @@ enum BrewMDMContainmentExecutorMain {
         let recorder = BrewCommandTelemetryRecorder(
             directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
         )
-        for attempt in attempts {
+        for attempt in attempts where !attempt.result.reportDeliveryPending {
             recorder.recordContainmentInvocation(
                 commandArguments: ["upgrade", attempt.target.kind.rawValue, attempt.target.identity],
                 outcome: attempt.result.outcome

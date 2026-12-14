@@ -40,6 +40,7 @@ struct BrewMDMDaemonLocalHomebrewRunnerTests {
         #expect(outcome("executed-with-admitted-divergence\n", EX_TEMPFAIL) == .recordingPending)
         #expect(outcome("target-denied\n", EX_TEMPFAIL) == .recordingPending)
         #expect(outcome("", EX_UNAVAILABLE) == .unavailable)
+        #expect(outcome("", EX_TEMPFAIL) == .busy)
         #expect(outcome("Error: native output\n", 1) == .failed)
     }
 
