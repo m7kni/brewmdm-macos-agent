@@ -10,7 +10,85 @@ test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-# The checker is run once per workflow file and picks its assertions by the file's first line.
+# The publisher alone may use a GitHub-hosted runner. Scope the exception to this
+# checkout's exact workflow path, never the display name or basename alone.
+if test "${workflow##*/}" = publish-package.yml; then
+  repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+  workflow_dir=$(CDPATH= cd -- "$(dirname -- "$workflow")" && pwd -P)
+  if test "$workflow_dir" = "$repo_root/.github/workflows"; then
+    test ! -L "$workflow" || fail
+    # Pin the whole scheduling and authority envelope, not individual matching lines:
+    # there must be no alternate YAML keys, extra jobs, steps, actions or permissions.
+    # The only body is reviewed inline shell. Pin its bytes separately: searching for
+    # command names cannot prove that arbitrary shell does not fetch code or use the
+    # write token differently. Changes to either pin need fresh guarded review.
+    python3 -I - "$workflow" <<'PY' || fail
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+expected_header = b"""name: Publish qualified macOS package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Agent version (without the variant suffix). The v-prefixed tag must already point to the build commit.
+        type: string
+        required: true
+      artifact_id:
+        description: Actions artifact ID from the successful restricted production package build
+        type: string
+        required: true
+      package_sha256:
+        description: Whole-package SHA-256 independently checked at qualification, not the Actions archive digest
+        type: string
+        required: true
+      immutable_releases_confirmed:
+        description: I checked in repository settings that release immutability is enforced
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-macos-package
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Only the signing workflow uses the signing runner. Do not allocate a
+    # hosted runner before the public cutover or allow re-runs of a dispatch.
+    if: >-
+      github.repository == 'm7kni/brewmdm-macos-agent' &&
+      github.ref == 'refs/heads/main' && toJSON(github.event.repository.private) == 'false' &&
+      github.actor == 'rknightion' && github.triggering_actor == 'rknightion' &&
+      github.run_attempt == 1 && inputs.immutable_releases_confirmed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the qualified artifact and publish an immutable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          EXPECTED_SHA256: ${{ inputs.package_sha256 }}"""
+header, marker, body = Path(sys.argv[1]).read_bytes().partition(b"\n        run: |\n")
+if (header != expected_header or not marker
+        or sha256(body).hexdigest() != "e177649c0d4a771c1330f98e55513cbb04d988fdcf8ea684374c851cedc52757"):
+    sys.exit(1)
+PY
+    echo 'publisher workflow policy passed'
+    exit 0
+  fi
+fi
+
+# All other workflows pick their existing assertions by the file's first line.
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'

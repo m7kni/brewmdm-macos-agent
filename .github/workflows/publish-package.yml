@@ -1,0 +1,138 @@
+name: Publish qualified macOS package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Agent version (without the variant suffix). The v-prefixed tag must already point to the build commit.
+        type: string
+        required: true
+      artifact_id:
+        description: Actions artifact ID from the successful restricted production package build
+        type: string
+        required: true
+      package_sha256:
+        description: Whole-package SHA-256 independently checked at qualification, not the Actions archive digest
+        type: string
+        required: true
+      immutable_releases_confirmed:
+        description: I checked in repository settings that release immutability is enforced
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-macos-package
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Only the signing workflow uses the signing runner. Do not allocate a
+    # hosted runner before the public cutover or allow re-runs of a dispatch.
+    if: >-
+      github.repository == 'm7kni/brewmdm-macos-agent' &&
+      github.ref == 'refs/heads/main' && toJSON(github.event.repository.private) == 'false' &&
+      github.actor == 'rknightion' && github.triggering_actor == 'rknightion' &&
+      github.run_attempt == 1 && inputs.immutable_releases_confirmed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the qualified artifact and publish an immutable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          EXPECTED_SHA256: ${{ inputs.package_sha256 }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-wave\.(0|[1-9][0-9]*)\.[0-9a-f]{7,12}$ ]] || fail 'Invalid release version'
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,18}$ && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid artifact ID or package digest'
+          tag="v$VERSION"
+          package="BrewMDM-$VERSION-production.pkg"
+          api="repos/$GITHUB_REPOSITORY"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+
+          [[ "$(gh api "$api" --jq .visibility)" == public ]] || fail 'Repository is not public'
+          gh api "$api/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          run_id=$(jq -er '.workflow_run.id | select(type == "number" and . > 0)' artifact.json)
+          workflow_id=$(gh api "$api/actions/workflows/release-package.yml" --jq .id)
+          gh api "$api/actions/runs/$run_id" > run.json
+          source_sha=$(jq -er --arg workflow "$workflow_id" --arg repo "$GITHUB_REPOSITORY" --arg actor "$GITHUB_ACTOR" '
+            select((.workflow_id | tostring) == $workflow and .repository.full_name == $repo
+              and .head_repository.full_name == $repo and .head_branch == "main"
+              and .event == "workflow_dispatch" and .actor.login == $actor and .triggering_actor.login == $actor
+              and .status == "completed" and .conclusion == "success")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))' run.json) || fail 'Artifact is not from a successful restricted main build'
+          [[ "$source_sha" == "${VERSION##*.}"* ]] || fail 'Version does not identify the build commit'
+          archive_digest=$(jq -er --arg sha "$source_sha" '
+            select(.expired == false and .workflow_run.head_sha == $sha and .name == ("brewmdm-macos-agent-production-" + $sha))
+            | .digest | select(test("^sha256:[0-9a-f]{64}$"))' artifact.json) || fail 'Artifact is expired, not production or missing its digest'
+
+          gh api "$api/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "${archive_digest#sha256:}" | sha256sum --check --status || fail 'Actions archive digest mismatch'
+          # Read only the named members, never unpack or run the bundle.
+          for file in "$package" "$package.sha256" "$package.provenance.json" "$package.broad.endpoint-update-manifest.json"; do
+            unzip -p artifact.zip "$file" > member
+            mv -- member "$file"
+          done
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$package" | cmp -s - "$package.sha256" || fail 'Checksum sidecar does not match the qualified package'
+          sha256sum --check --status "$package.sha256" || fail 'Package digest mismatch'
+          jq -es --arg pkg "$package" --arg version "$VERSION-production" --arg sha "$source_sha" \
+            --arg repo "$GITHUB_REPOSITORY" --arg digest "$EXPECTED_SHA256" --argjson size "$(stat -c %s "$package")" '
+            length == 1 and (.[0] | .schemaVersion == "brewmdm.release-provenance/v1"
+              and .build.variant == "production" and .source.repository == $repo and .source.revision == $sha
+              and .package.identifier == "app.brewmdm.agent.production" and .package.filename == $pkg
+              and .package.version == $version and .package.sha256 == $digest and .package.byteSize == $size)' \
+            "$package.provenance.json" > /dev/null || fail 'Production package provenance mismatch'
+          jq -es --arg version "$VERSION-production" '
+            length == 1 and (.[0] | .channel == "stable" and .rolloutRing == "broad"
+              and .packageIdentifier == "app.brewmdm.agent.production" and .releaseVersion == $version)' \
+            "$package.broad.endpoint-update-manifest.json" > /dev/null || fail 'Not a stable production build'
+
+          verify_tag() {
+            [[ "$(gh api "$api/commits/tags/$tag" --jq .sha)" == "$source_sha" ]] || fail 'Maintainer tag does not resolve to the build commit'
+          }
+          verify_tag
+          gh api --paginate --slurp "$api/releases?per_page=100" |
+            jq -e --arg tag "$tag" 'all(.[][]; .tag_name != $tag)' > /dev/null || fail 'Release or draft already exists, or listing failed'
+
+          # A failed upload or readback leaves an unpublished draft for the
+          # maintainer. Never overwrite an asset, edit a different draft or move a tag.
+          gh api --method POST "$api/releases" \
+            -f tag_name="$tag" -f target_commitish="$source_sha" -f name="$tag" \
+            -f body='Signed and notarised BrewMDM macOS installer.' -F draft=true -F prerelease=false > draft.json
+          release_id=$(jq -er --arg tag "$tag" 'select(.draft == true and .tag_name == $tag) | .id' draft.json)
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]] || fail 'No draft release ID returned'
+          upload_url=$(jq -er '.upload_url' draft.json)
+          upload_url=${upload_url%\{*}
+          [[ "$upload_url" == "https://uploads.github.com/$api/releases/$release_id/assets" ]] || fail 'Unexpected release upload URL'
+          for file in "$package" "$package.sha256"; do
+            gh api --method POST "$upload_url?name=$file" \
+              -H 'Content-Type: application/octet-stream' --input "$file" > /dev/null
+          done
+          sidecar_digest=$(sha256sum "$package.sha256" | cut -d ' ' -f 1)
+          verify_assets() {
+            jq -e --arg tag "$tag" --arg pkg "$package" --arg digest "sha256:$EXPECTED_SHA256" \
+              --arg sidecar "sha256:$sidecar_digest" --argjson draft "$1" '
+              .tag_name == $tag and .draft == $draft and .prerelease == false
+              and ($draft or .immutable == true)
+              and (.assets | length == 2 and all(.[]; .state == "uploaded")
+                and any(.[]; .name == $pkg and .digest == $digest)
+                and any(.[]; .name == ($pkg + ".sha256") and .digest == $sidecar))' > /dev/null
+          }
+          gh api "$api/releases/$release_id" | verify_assets true || fail 'Draft assets do not match the qualified files'
+          verify_tag
+          # Settings readback requires repository Administration:read, which the
+          # job does not have. The named maintainer checks settings before dispatch.
+          gh api --method PATCH "$api/releases/$release_id" -F draft=false -f make_latest=legacy > /dev/null
+          gh api "$api/releases/$release_id" | verify_assets false || fail 'Publication readback did not confirm an immutable release with the expected assets'
+          verify_tag
