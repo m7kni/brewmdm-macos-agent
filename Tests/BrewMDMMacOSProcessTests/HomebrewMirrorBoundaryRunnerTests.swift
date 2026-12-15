@@ -825,6 +825,75 @@ struct HomebrewMirrorBoundaryRunnerTests {
     }
 }
 
+extension HomebrewMirrorBoundaryRunnerTests {
+    enum ForwardedProxyCase: CaseIterable, Equatable, Sendable {
+        case allKeys, bypassOnly, lateFile, lateMirror, lateUnknown
+    }
+
+    @Test("forwarded update projects verified V3 and refuses a late boundary change", arguments: ForwardedProxyCase.allCases)
+    func forwardedUpdateUsesVerifiedPublicProxy(scenario: ForwardedProxyCase) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let bytes = scenario == .bypassOnly
+            ? PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":""}"#)
+            : PublicProxyConfigurationFixture.bytes()
+        let configuration = try await root.verifiedProxyConfiguration(bytes)
+        let mirrorStore = MirrorGrantFixtureStore()
+        let assignment = try MirrorBoundaryFixture.assignment()
+        let invalidAssignment = Data("unreadable-assignment".utf8)
+        let spawner = EnvironmentRecordingSpawner {
+            switch scenario {
+            case .allKeys, .bypassOnly: break
+            case .lateFile:
+                do { try root.write("http_proxy=http://shadow.example:3128\n", to: root.locations.systemFile) }
+                catch { Issue.record("could not create the late proxy file") }
+            case .lateMirror: mirrorStore.save(HomebrewMirrorAssignmentRecord(assignment: assignment))
+            case .lateUnknown: mirrorStore.save(HomebrewMirrorAssignmentRecord(assignment: invalidAssignment))
+            }
+        }
+        let runner = MacOSHomebrewProcessRunner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner),
+            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: root.home + "/package-homes") },
+            networkBoundary: StoredHomebrewNetworkBoundary(store: mirrorStore),
+            tapManagedConfiguration: configuration, launchConfigurationStore: configuration,
+            localUpdateService: { .init(name: "fixture-service", homeDirectory: root.home) },
+            readSystemProxies: Self.staticProxySettings,
+            brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(
+                locations: root.locations, reporter: RecordingBrewEnvironmentRefusals()
+            )
+        )
+        let deny = try #require(HomebrewLocalUpdateDenyProjection(
+            prohibitedFormulae: ["homebrew/core/fixture-tool"], prohibitedCasks: ["homebrew/cask/fixture-app"]
+        ))
+        switch scenario {
+        case .allKeys, .bypassOnly:
+            try await runner.runLocalUpdate(deny: deny)
+            try #require(spawner.environments.count == 1)
+            let environment = try #require(spawner.environments.first)
+            let expected = scenario == .bypassOnly ? ["no_proxy": ""] : [
+                "http_proxy": "http://edge.example:8080", "https_proxy": "https://edge.example:443",
+                "all_proxy": "socks5h://edge.example:1080", "no_proxy": "",
+            ]
+            let proxyNames: Set<String> = ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]
+            #expect(environment.filter { proxyNames.contains($0.key.lowercased()) } == expected)
+            #expect(environment["HOMEBREW_FORBIDDEN_FORMULAE"] == "fixture-tool")
+            #expect(environment["HOMEBREW_FORBIDDEN_CASKS"] == "fixture-app")
+            #expect(environment["HOMEBREW_NO_SUDO"] == "1")
+            try root.write("no_proxy=shadow.example\n", to: root.locations.systemFile)
+            await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.runLocalUpdate(deny: deny) }
+            #expect(spawner.environments.count == 1)
+        case .lateFile, .lateMirror, .lateUnknown:
+            await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.runLocalUpdate(deny: deny) }
+            #expect(spawner.environments.isEmpty)
+            if scenario == .lateFile {
+                #expect(FileManager.default.fileExists(atPath: root.locations.systemFile))
+            } else {
+                #expect(mirrorStore.load()?.assignment == (scenario == .lateMirror ? assignment : invalidAssignment))
+            }
+        }
+    }
+}
+
 private func verifiedInstall(
     assignment: Data, target: HomebrewPackageReferenceV1, store: MirrorGrantFixtureStore,
     clock: MirrorGrantFixtureClock = MirrorGrantFixtureClock()

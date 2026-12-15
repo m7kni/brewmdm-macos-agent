@@ -1330,7 +1330,18 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
             executionHomeDirectory: executionHome.path, deny: deny
         )
         var protectedNames = Set(environment.keys)
-        let configured = try managedConfiguration.managedEnvironment()
+        // The durable reader supplies settings and proxy from one verified
+        // snapshot. The settings-only reader cannot supply network policy.
+        let configured: [String: String]
+        let managedProxy: BrewConfigurationProxyV3?
+        if let store = managedConfiguration as? DarwinHomebrewConfigurationStore {
+            let snapshot = try store.launchConfiguration(over: [:])
+            configured = snapshot.environment
+            managedProxy = snapshot.proxy
+        } else {
+            configured = try managedConfiguration.managedEnvironment()
+            managedProxy = nil
+        }
         // `runLocalUpdate` runs only on `.publicDefault` (never under a
         // customer mirror), so the full closed managed configuration vocabulary
         // applies, including `HOMEBREW_VERIFY_ATTESTATIONS`. Protect that
@@ -1351,13 +1362,25 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         }
         let boundary = try networkBoundaryEnvironment(
             serviceHomeDirectory: service.homeDirectory, childEnvironment: environment,
-            protectedNames: protectedNames, expectedBoundary: .publicDefault
+            protectedNames: protectedNames, expectedBoundary: .publicDefault, managedProxy: managedProxy
         )
         environment.merge(boundary.environment) { _, boundary in boundary }
         try Task.checkCancellation()
         try executionHome.validateImmediatelyBeforeSpawn()
         // Do not return raw output or use it as package/refresh evidence.
-        _ = try await executor.execute(specification: .init(localUpdate: ()), environment: environment)
+        let specification = HomebrewProcessSpecification(localUpdate: ())
+        if let verifyProxy = managedProxyPrecondition(applied: boundary.managedProxyApplied, environment: environment) {
+            _ = try await executor.execute(specification: specification, environment: environment) {
+                [brewEnvironment, environment, protectedNames] in
+                try Task.checkCancellation()
+                try executionHome.validateImmediatelyBeforeSpawn()
+                guard brewEnvironment.refusal(childEnvironment: environment, protectedNames: protectedNames) == nil
+                else { throw MacOSHomebrewProcessError.launchFailed }
+                try verifyProxy()
+            }
+        } else {
+            _ = try await executor.execute(specification: specification, environment: environment)
+        }
     }
 
     func runTap(name: String, remote: String, gitEnvironment: [String: String]) async throws -> Data {
