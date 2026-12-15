@@ -33,6 +33,7 @@ package struct DeviceFactsHostProbe: Sendable {
     package let xprotectVersion: @Sendable () throws -> String?
     package let daemonPrivacyGrants: @Sendable () throws -> DaemonPrivacyGrantsPayload
     package let configurationProfiles: @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?
+    package let commandLineTools: @Sendable () -> CommandLineToolsProbe.Observation
 
     package init(
         now: @escaping @Sendable () throws -> Date,
@@ -54,7 +55,10 @@ package struct DeviceFactsHostProbe: Sendable {
         secureBoot: @escaping @Sendable () throws -> SecureBootStateV1?,
         xprotectVersion: @escaping @Sendable () throws -> String?,
         daemonPrivacyGrants: @escaping @Sendable () throws -> DaemonPrivacyGrantsPayload,
-        configurationProfiles: @escaping @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?
+        configurationProfiles: @escaping @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?,
+        commandLineTools: @escaping @Sendable () -> CommandLineToolsProbe.Observation = {
+            .init(state: .undetermined, version: nil, path: nil)
+        }
     ) {
         self.now = now
         self.operatingSystem = operatingSystem
@@ -76,6 +80,7 @@ package struct DeviceFactsHostProbe: Sendable {
         self.xprotectVersion = xprotectVersion
         self.daemonPrivacyGrants = daemonPrivacyGrants
         self.configurationProfiles = configurationProfiles
+        self.commandLineTools = commandLineTools
     }
 }
 
@@ -94,14 +99,15 @@ public struct MacOSDeviceFactsCollector: Sendable {
         }
     }
 
-    package func collectMacOSV3() throws -> MacOSDeviceFactsV3 {
+    package func collectMacOSV4() throws -> DeviceFactsV4 {
         // This Mac collector has no observations of the two Homebrew prefixes.
-        let payload = try collectPayload(hashRevision: "brewmdm.device-facts/v3", platform: .macos)
+        let payload = try collectPayload(
+            hashRevision: "brewmdm.device-facts/v4",
+            platform: .macos,
+            commandLineTools: { probe.commandLineTools().fleetFacts }
+        )
         do {
-            guard case .macos(let facts) = try DeviceFactsProtocolV3.decode(JSONEncoder().encode(payload)) else {
-                throw MacOSDeviceFactsCollectorError.unavailable
-            }
-            return facts
+            return try DeviceFactsProtocolV4.decode(JSONEncoder().encode(payload))
         } catch {
             throw MacOSDeviceFactsCollectorError.unavailable
         }
@@ -109,7 +115,8 @@ public struct MacOSDeviceFactsCollector: Sendable {
 
     private func collectPayload(
         hashRevision: String,
-        platform: DeviceFactsPlatformV3? = nil
+        platform: DeviceFactsPlatformV4? = nil,
+        commandLineTools: () -> CommandLineToolsV4? = { nil }
     ) throws -> DeviceFactsPayload {
         let now = try probe.now()
         let os = try probe.operatingSystem()
@@ -137,7 +144,8 @@ public struct MacOSDeviceFactsCollector: Sendable {
                 firewallEnabled: try probe.firewallEnabled(), secureBoot: try probe.secureBoot(),
                 xprotectVersion: try probe.xprotectVersion(), daemonPrivacyGrants: try probe.daemonPrivacyGrants()
             ),
-            configurationProfiles: try probe.configurationProfiles()?.map(DeviceFactsPayload.ConfigurationProfile.init)
+            configurationProfiles: try probe.configurationProfiles()?.map(DeviceFactsPayload.ConfigurationProfile.init),
+            commandLineTools: commandLineTools()
         )
     }
 
@@ -146,6 +154,22 @@ public struct MacOSDeviceFactsCollector: Sendable {
         formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         return formatter.string(from: date)
+    }
+}
+
+private extension CommandLineToolsProbe.Observation {
+    var fleetFacts: CommandLineToolsV4 {
+        switch state {
+        case .installed:
+            // Only the standalone installation is in scope. The live file probe does not read receipts.
+            .init(state: .installed, version: version, path: CommandLineToolsV4.installedPath)
+        case .notInstalled:
+            .init(state: .notInstalled, version: nil, path: nil)
+        case .incomplete:
+            .init(state: .incomplete, version: nil, path: nil)
+        case .undetermined:
+            .init(state: .undetermined, version: nil, path: nil)
+        }
     }
 }
 
@@ -167,13 +191,14 @@ private struct RequiredNullable<Value: Encodable>: Encodable {
 
 private struct DeviceFactsPayload: Encodable {
     let hashRevision: String
-    let platform: DeviceFactsPlatformV3?
+    let platform: DeviceFactsPlatformV4?
     let collectedAt: String
     let operatingSystem: OperatingSystem
     let hardware: Hardware
     let runtime: Runtime
     let security: Security
     let configurationProfiles: [ConfigurationProfile]?
+    let commandLineTools: CommandLineToolsV4?
     struct OperatingSystem: Encodable { let name, version, build: String }
     struct Hardware: Encodable {
         @RequiredNullable var modelIdentifier: String?
@@ -276,7 +301,8 @@ private extension DeviceFactsHostProbe {
             },
             configurationProfiles: {
                 try? ConfigurationProfilesSnapshot().readFresh()
-            }
+            },
+            commandLineTools: { CommandLineToolsProbe.collect() }
         )
     }
 }

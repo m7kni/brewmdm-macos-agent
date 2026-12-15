@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Darwin
 import Foundation
 
@@ -6,9 +7,15 @@ import Foundation
 /// It never runs `xcode-select`, `git` or any other developer-tool shim: on a Mac without the tools
 /// those ask the signed-in user to install them.
 package struct CommandLineToolsProbe {
-    package enum State: Equatable { case installed, notInstalled, incomplete, undetermined }
+    package enum State: Equatable, Sendable { case installed, notInstalled, incomplete, undetermined }
 
-    package struct Observation: Equatable {
+    package struct Observation: Equatable, Sendable {
+        package init(state: State, version: String?, path: String?) {
+            self.state = state
+            self.version = version
+            self.path = path
+        }
+
         package let state: State
         /// The receipt's version, unchanged. Nil when the tools have no readable receipt, which
         /// says nothing about whether they work.
@@ -18,8 +25,7 @@ package struct CommandLineToolsProbe {
     }
 
     /// Apple's fixed install location.
-    static let toolsDirectory = "/Library/Developer/CommandLineTools"
-    private static let maximumVersionUTF8Bytes = 64
+    static let toolsDirectory = CommandLineToolsV4.installedPath
 
     /// Inspect the installed files. A receipt lookup is not needed for the status response.
     package static func collect() -> Observation {
@@ -58,7 +64,7 @@ package struct CommandLineToolsProbe {
 
     private static func receiptVersion(in info: String?) -> String? {
         guard let version = field("version", in: info),
-              version.utf8.count <= maximumVersionUTF8Bytes,
+              UInt64(version.utf8.count) <= DeviceFactsLimitsV4.commandLineToolsVersionUtf8Bytes,
               version.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ component in
                   !component.isEmpty && component.utf8.allSatisfy { (0x30...0x39).contains($0) }
               })

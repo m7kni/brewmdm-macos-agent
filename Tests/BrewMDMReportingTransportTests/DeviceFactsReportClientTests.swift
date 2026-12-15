@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
 import Testing
@@ -77,19 +78,142 @@ func deviceFactsReportingEmitsRequiredNilMembersAsNull() async throws {
     #expect(profile["installedAt"] is NSNull)
 }
 
+private enum MacToolsSample: String, CaseIterable, Sendable {
+    case installed
+    case installedWithoutReceipt
+    case missing
+    case incomplete
+    case undetermined
+
+    var observation: CommandLineToolsProbe.Observation {
+        switch self {
+        case .installed:
+            .init(state: .installed, version: "27.0.0.0.1.1000000000", path: "/fixture-tools")
+        case .installedWithoutReceipt:
+            .init(state: .installed, version: nil, path: "/fixture-tools")
+        case .missing:
+            .init(state: .notInstalled, version: nil, path: nil)
+        case .incomplete:
+            .init(state: .incomplete, version: nil, path: nil)
+        case .undetermined:
+            .init(state: .undetermined, version: nil, path: nil)
+        }
+    }
+
+    var expectedTools: String {
+        switch self {
+        case .installed:
+            #"{"state":"installed","version":"27.0.0.0.1.1000000000","path":"/Library/Developer/CommandLineTools"}"#
+        case .installedWithoutReceipt:
+            #"{"state":"installed","version":null,"path":"/Library/Developer/CommandLineTools"}"#
+        case .missing:
+            #"{"state":"not-installed","version":null,"path":null}"#
+        case .incomplete:
+            #"{"state":"incomplete","version":null,"path":null}"#
+        case .undetermined:
+            #"{"state":"undetermined","version":null,"path":null}"#
+        }
+    }
+}
+
+@Test("the Mac reporter sends closed V4 facts and reuses their original bytes after a 401", arguments: MacToolsSample.allCases)
+private func macDeviceFactsV4ReportsToolsWithoutRewritingRetry(sample: MacToolsSample) async throws {
+    let transport = DeviceFactsRecordingTransport(statuses: [401, 200])
+    let session = RefreshingFactsSession()
+    let client = DeviceFactsReportClient(
+        macOSCollector: fixtureMacCollector(sample), sessionAcquirer: session, transport: transport
+    )
+
+    try await client.report()
+
+    let body = try #require(transport.bodies.first)
+    #expect(transport.bodies == [body, body])
+    #expect(await session.invalidations == 1)
+    let v4 = try DeviceFactsProtocolV4.decode(body)
+    #expect(v4.platform == .macos)
+    #expect(v4.collectedAt == "2030-01-02T12:00:00Z")
+    #expect(v4.homebrewPrefixObservations == nil)
+    let expected = Data("""
+    {
+      "hashRevision":"brewmdm.device-facts/v4","platform":"macos","collectedAt":"2030-01-02T12:00:00Z",
+      "operatingSystem":{"name":"macOS","version":"27.0.0","build":"26A100"},
+      "hardware":{"modelIdentifier":"VirtualMac2,1","marketingName":null,"architecture":"arm64","chip":null,
+        "physicalMemoryBytes":null,"storageCapacityBytes":null,"storageFreeBytes":null,"serialNumber":null},
+      "runtime":{"uptimeSeconds":null,"lastBootAt":null,"locale":null,"timeZone":null},
+      "security":{"systemIntegrityProtectionEnabled":true,"fileVaultEnabled":null,"gatekeeperEnabled":null,
+        "firewallEnabled":null,"secureBoot":null,"xprotectVersion":null,
+        "daemonPrivacyGrants":{"fullDiskAccess":"denied","appManagement":"undetermined"}},
+      "configurationProfiles":[],"commandLineTools":\(sample.expectedTools)
+    }
+    """.utf8)
+    #expect(try canonicalFactsBytes(body) == canonicalFactsBytes(expected))
+    #expect(throws: DeviceInventoryProtocolError.self) { try DeviceFactsProtocolV3.decode(body) }
+}
+
+@Test("a schema refusal does not downgrade a Mac V4 report or refresh its session")
+private func macDeviceFactsV4SchemaRefusalDoesNotDowngrade() async throws {
+    let transport = DeviceFactsRecordingTransport(statuses: [400])
+    let session = RefreshingFactsSession()
+    let client = DeviceFactsReportClient(
+        macOSCollector: fixtureMacCollector(.undetermined), sessionAcquirer: session, transport: transport
+    )
+
+    await #expect(throws: DeviceFactsReportError.terminal) { try await client.report() }
+
+    let body = try #require(transport.bodies.first)
+    #expect(transport.bodies == [body])
+    #expect(await session.invalidations == 0)
+    #expect(try DeviceFactsProtocolV4.decode(body).commandLineTools.state == .undetermined)
+}
+
+private func canonicalFactsBytes(_ raw: Data) throws -> Data {
+    try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: raw), options: [.sortedKeys, .withoutEscapingSlashes])
+}
+
+private func fixtureMacCollector(_ sample: MacToolsSample) -> MacOSDeviceFactsCollector {
+    MacOSDeviceFactsCollector(probe: DeviceFactsHostProbe(
+        now: { Date(timeIntervalSince1970: 1_893_585_600) },
+        operatingSystem: { ("27.0.0", "26A100") },
+        modelIdentifier: { "VirtualMac2,1" }, marketingName: { nil }, architecture: { .arm64 }, chip: { nil },
+        physicalMemoryBytes: { nil }, storage: { (nil, nil) }, uptimeSeconds: { nil },
+        locale: { nil }, timeZone: { nil }, serialNumber: { nil },
+        systemIntegrityProtectionEnabled: { true }, fileVaultEnabled: { nil }, gatekeeperEnabled: { nil },
+        firewallEnabled: { nil }, secureBoot: { nil }, xprotectVersion: { nil },
+        daemonPrivacyGrants: { .init(fullDiskAccess: .denied, appManagement: .undetermined) },
+        configurationProfiles: { [] }, commandLineTools: { sample.observation }
+    ))
+}
+
+private actor RefreshingFactsSession: DeviceSessionAcquiring {
+    private(set) var invalidations = 0
+
+    func acquireSession() throws -> DeviceSessionCredential {
+        try .init(bytes: Data(repeating: UInt8(invalidations + 1), count: 32))
+    }
+
+    func invalidateSession(rejectedCredential _: DeviceSessionCredential) async { invalidations += 1 }
+}
+
 private struct DeviceFactsSessionAcquirer: DeviceSessionAcquiring {
     func acquireSession() throws -> DeviceSessionCredential { try .init(bytes: Data(0 ..< 32)) }
 }
 
 private final class DeviceFactsRecordingTransport: AgentHTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
-    private var stored: Data?
+    private let statuses: [Int]
+    private var stored: [Data] = []
 
-    var body: Data? { lock.withLock { stored } }
+    init(statuses: [Int] = [200]) { self.statuses = statuses }
+    var body: Data? { lock.withLock { stored.last } }
+    var bodies: [Data] { lock.withLock { stored } }
 
     func deviceFacts(body: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse {
-        lock.withLock { stored = body }
-        return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: Data())
+        try lock.withLock {
+            let index = stored.count
+            stored.append(body)
+            guard statuses.indices.contains(index) else { throw AgentHTTPTransportError.invalidRequest }
+            return AgentHTTPResponse(statusCode: statuses[index], retryAfter: nil, body: Data())
+        }
     }
 
     func challenge(body _: Data) async throws -> AgentHTTPResponse { throw AgentHTTPTransportError.invalidRequest }
