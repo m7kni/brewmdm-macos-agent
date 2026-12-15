@@ -19,7 +19,7 @@ struct DeviceSessionClientTests {
       challenge: { body in
         #expect(body == candidate)
         let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
-        #expect(decoded.readerCapabilities == nil)
+        #expect(decoded.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader])
         return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
       },
       session: { body, idempotencyKey in
@@ -69,8 +69,8 @@ struct DeviceSessionClientTests {
     #expect(transport.requestCounts() == [1, 1])
   }
 
-  @Test("the session challenge advertises no upgrade-safety reader until deferral is enforced")
-  func sessionChallengeAdvertisesNoUpgradeSafetyReader() async throws {
+  @Test("the session challenge advertises the upgrade-safety reader capability")
+  func sessionChallengeAdvertisesUpgradeSafetyReader() async throws {
     let sent = SentChallengeBodies()
     let transport = SessionTestTransport(
       challenge: { body in
@@ -94,10 +94,13 @@ struct DeviceSessionClientTests {
 
     let body = try #require(sent.bodies.first)
     let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-    #expect(object["readerCapabilities"] == nil)
-    #expect(Set(object.keys) == ["deviceId", "keyId"])
+    #expect(
+      object["readerCapabilities"] as? [String]
+        == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+    )
+    #expect(Set(object.keys) == ["deviceId", "keyId", "readerCapabilities"])
     let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
-    #expect(decoded.readerCapabilities?.contains(ReaderCapabilitiesProtocolV1.upgradeSafetyReader) != true)
+    #expect(decoded.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader])
   }
 
   @Test(
@@ -510,7 +513,7 @@ private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
 private func exactCandidateBytes() -> Data {
   Data(
-    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003"}"#
+    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","readerCapabilities":["upgrade-safety-reader\/v1"]}"#
       .utf8
   )
 }
@@ -810,7 +813,7 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
     let candidate = try ReaderCapabilitiesProtocolV1.decode(body)
     guard candidate.deviceId == trustedDeviceId,
       candidate.keyId == trustedKeyId,
-      candidate.readerCapabilities == nil
+      candidate.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
     else {
       return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
     }

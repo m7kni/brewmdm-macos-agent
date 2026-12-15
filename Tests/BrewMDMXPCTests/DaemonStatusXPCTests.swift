@@ -638,6 +638,88 @@ struct DaemonStatusXPCTests {
             try BrewMDMDaemonSelfInstallReplyValidator.validate(denied, for: requestIdentifier)
         }
     }
+
+    @Test("round-trips upgrade deferral summaries and allows cask upgrades while rejecting cask installs")
+    func roundTripsUpgradeDeferralsAndCaskUpgradeSummary() throws {
+        let caskUpgrade = try BrewMDMDaemonOperationSummary(
+            presentationID: UUID(uuidString: "30000000-0000-4000-8000-000000000003")!,
+            operation: .upgrade,
+            targetKind: .cask,
+            targetIdentity: "homebrew/cask/fixture-editor",
+            state: .running,
+            finishedAt: nil
+        )
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonOperationSummary(
+                presentationID: UUID(),
+                operation: .install,
+                targetKind: .cask,
+                targetIdentity: "homebrew/cask/fixture-editor",
+                state: .running,
+                finishedAt: nil
+            )
+        }
+
+        let deferral = try BrewMDMDaemonUpgradeDeferralSummary(
+            presentationID: UUID(uuidString: "40000000-0000-4000-8000-000000000004")!,
+            targetKind: .cask,
+            targetIdentity: "homebrew/cask/fixture-editor",
+            targetVersion: "2.1.0",
+            state: .deferredBlockingProcess,
+            deadlineDisposition: .notReached,
+            deadlineAt: 1_800_086_400,
+            deferralCount: 3,
+            observedBlockingProcessCount: 1,
+            nextEvaluationAt: 1_800_000_060,
+            notificationGraceEndsAt: nil,
+            observedAt: 1_800_000_000
+        )
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonUpgradeDeferralSummary(
+                presentationID: UUID(),
+                targetKind: .cask,
+                targetIdentity: "homebrew/cask/fixture-editor",
+                targetVersion: "2.1.0",
+                state: .deadlineForced,
+                deadlineDisposition: .notReached,
+                deadlineAt: 1_800_086_400,
+                observedAt: 1_800_000_000
+            )
+        }
+        #expect(throws: BrewMDMDaemonStatusError.invalidSnapshot) {
+            try BrewMDMDaemonUpgradeDeferralSummary(
+                presentationID: UUID(),
+                targetKind: .cask,
+                targetIdentity: "homebrew/cask/fixture-editor",
+                targetVersion: "2.1.0",
+                state: .deadlineForced,
+                deadlineDisposition: .forced,
+                deadlineAt: nil,
+                observedAt: 1_800_000_000
+            )
+        }
+
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_800_000_000,
+            compliance: .compliant,
+            activeOperation: caskUpgrade,
+            recentOperation: nil,
+            upgradeDeferrals: [deferral]
+        )
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: BrewMDMDaemonStatusXPCReply(
+                requestIdentifier: UUID(),
+                snapshot: snapshot
+            ),
+            requiringSecureCoding: true
+        )
+        let decoded = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonStatusXPCReply.self,
+            from: archived
+        )
+        #expect(decoded?.snapshot == snapshot)
+        #expect(decoded?.snapshot.upgradeDeferrals == [deferral])
+    }
 }
 
 private struct FixedDaemonStatusProvider: BrewMDMDaemonStatusProviding {
