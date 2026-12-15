@@ -129,7 +129,7 @@ package struct AppAutoPatchLocalState: Equatable, Sendable {
 }
 
 package protocol AppAutoPatchStateReading: Sendable {
-    func read() -> AppAutoPatchLocalState
+    func read(expectedRelease: String) -> AppAutoPatchLocalState
 }
 
 package enum AppAutoPatchReleaseMatcher {
@@ -140,16 +140,9 @@ package enum AppAutoPatchReleaseMatcher {
         installedApp: AppAutoPatchInstalledAppInfo?,
         complianceVersion: String?
     ) -> Bool {
-        guard !expectedRelease.isEmpty,
-              let installedApp,
-              installedApp.bundleIdentifier == AppAutoPatchCollectorDefaults.bundleIdentifier,
-              !installedApp.shortVersion.isEmpty,
-              let complianceVersion,
-              matchesInstalled(
-                  expectedRelease: expectedRelease,
-                  shortVersion: installedApp.shortVersion,
-                  buildVersion: installedApp.buildVersion
-              )
+        guard let installedApp,
+              matchesInstalled(expectedRelease: expectedRelease, installedApp: installedApp),
+              let complianceVersion
         else {
             return false
         }
@@ -159,18 +152,27 @@ package enum AppAutoPatchReleaseMatcher {
         return matchesComplianceVersion(expectedRelease: expectedRelease, raw: complianceVersion)
     }
 
+    fileprivate static func matchesInstalled(
+        expectedRelease: String,
+        installedApp: AppAutoPatchInstalledAppInfo
+    ) -> Bool {
+        guard installedApp.bundleIdentifier == AppAutoPatchCollectorDefaults.bundleIdentifier,
+              !installedApp.shortVersion.isEmpty
+        else { return false }
+        return matchesInstalled(
+            expectedRelease: expectedRelease,
+            shortVersion: installedApp.shortVersion,
+            buildVersion: installedApp.buildVersion
+        )
+    }
+
     private static func matchesInstalled(
         expectedRelease: String,
         shortVersion: String,
         buildVersion: String?
     ) -> Bool {
-        var accepted: Set<String> = [shortVersion]
-        if let buildVersion, !buildVersion.isEmpty {
-            accepted.insert("\(shortVersion).\(buildVersion)")
-            accepted.insert("\(shortVersion)-\(buildVersion)")
-            accepted.insert("\(shortVersion)+\(buildVersion)")
-        }
-        return accepted.contains(expectedRelease)
+        guard let buildVersion, !buildVersion.isEmpty else { return false }
+        return ["\(shortVersion).\(buildVersion)", "\(shortVersion)-\(buildVersion)", "\(shortVersion)+\(buildVersion)"].contains(expectedRelease)
     }
 
     private static func matchesComplianceVersion(
@@ -236,16 +238,21 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
             return PatcherProgressEvidenceV1(result: .unknown)
         }
 
-        let state = stateReader.read()
-        guard let compliance = state.compliance,
+        let state = stateReader.read(expectedRelease: target.expectedPatcherRelease)
+        guard let installedApp = state.installedApp,
+              let compliance = state.compliance,
               AppAutoPatchReleaseMatcher.matches(
                   expectedRelease: target.expectedPatcherRelease,
-                  installedApp: state.installedApp,
+                  installedApp: installedApp,
                   complianceVersion: compliance.appVersion
               ),
               compliance.modifiedAt <= sampledAt
         else {
             return PatcherProgressEvidenceV1(result: .unknown)
+        }
+
+        if installedApp.usesShortComplianceVersion {
+            return observeStableCompliance(compliance, target: target, sampledAt: sampledAt)
         }
 
         let complianceAge = sampledAt - compliance.modifiedAt
@@ -286,6 +293,28 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
             observedAt: newestObservedAt,
             stage: winningStage
         )
+    }
+
+    private func observeStableCompliance(
+        _ compliance: AppAutoPatchComplianceSnapshot,
+        target: PatcherProgressScopeTarget,
+        sampledAt: UInt64
+    ) -> PatcherProgressEvidenceV1 {
+        // The documented snapshot dates discovery, not the last failure of a broken label.
+        // An omitted pending label or a fleet-wide success time is not title evidence.
+        guard let status = compliance.status,
+              ["Pending", "Deadline approaching", "Overdue"].contains(status),
+              let discovered = compliance.lastDiscoveryAt,
+              discovered >= target.issuedAt,
+              discovered <= compliance.modifiedAt,
+              compliance.pendingLabels.contains(where: { $0.utf8.elementsEqual(target.patcherLabel.utf8) }),
+              !compliance.brokenLabels.contains(where: { $0.utf8.elementsEqual(target.patcherLabel.utf8) })
+        else { return PatcherProgressEvidenceV1(result: .unknown) }
+
+        if sampledAt - compliance.modifiedAt >= complianceFreshnessSeconds || sampledAt - discovered > maxEvidenceAgeSeconds {
+            return PatcherProgressEvidenceV1(result: .stale, observedAt: discovered)
+        }
+        return PatcherProgressEvidenceV1(result: .observed, observedAt: discovered, stage: .detected)
     }
 
     private struct StageCandidate {
@@ -342,11 +371,8 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
 
 /// Strictly read-only, bounded macOS filesystem reader for App Auto-Patch 4
 /// (`/Applications/App Auto-Patch.app` and `/Library/Application Support/AppAutoPatch`).
-/// Never follows symlinks, never modifies files, and never executes App Auto-Patch
-/// or Installomator.
+/// Never follows symlinks, modifies files or executes commands.
 package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
-    private static let psExecutablePath = "/bin/ps"
-
     private let applicationBundlePath: String
     private let supportDirectoryPath: String
     private let helperRunningProbe: @Sendable () -> Bool?
@@ -364,20 +390,24 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     ) {
         self.applicationBundlePath = applicationBundlePath
         self.supportDirectoryPath = supportDirectoryPath
-        self.helperRunningProbe = helperRunningProbe ?? { Self.defaultHelperRunningProbe() }
+        self.helperRunningProbe = helperRunningProbe ?? Self.defaultHelperRunningProbe
         self.maximumFileBytes = maximumFileBytes
         self.maximumDeferralFiles = maximumDeferralFiles
         self.maximumReceiptLines = maximumReceiptLines
     }
 
-    package func read() -> AppAutoPatchLocalState {
-        let installedApp = readInstalledApp()
-        let compliance = readCompliance()
-        // For stable 4.1.0, only the compliance fields have a documented wire shape.
-        // Do not promote the legacy auxiliary file decoders to evidence for this release.
-        if installedApp?.usesShortComplianceVersion == true {
+    package func read(expectedRelease: String) -> AppAutoPatchLocalState {
+        guard let installedApp = readInstalledApp(),
+              AppAutoPatchReleaseMatcher.matchesInstalled(expectedRelease: expectedRelease, installedApp: installedApp)
+        else { return AppAutoPatchLocalState(installedApp: nil, compliance: nil, events: []) }
+
+        // Stable 4.1.0 only has documented compliance fields. Do not read the
+        // auxiliary files or query the process table for this release.
+        if installedApp.usesShortComplianceVersion {
+            let compliance = hasInstalledExecutable() ? readCompliance(documentedStableFormat: true) : nil
             return AppAutoPatchLocalState(installedApp: installedApp, compliance: compliance, events: [])
         }
+        let compliance = readCompliance(documentedStableFormat: false)
         var events: [AppAutoPatchLabelEvent] = []
         events.append(contentsOf: readReceipts())
         events.append(contentsOf: readDeferralEvents())
@@ -389,12 +419,24 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         )
     }
 
+    private func hasInstalledExecutable() -> Bool {
+        let executablePath = "\(applicationBundlePath)/Contents/MacOS/App Auto-Patch"
+        let descriptor = Darwin.open(executablePath, O_EVTONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard descriptor >= 0 else { return false }
+        defer { _ = Darwin.close(descriptor) }
+        var metadata = stat()
+        return fstat(descriptor, &metadata) == 0 && (metadata.st_mode & S_IFMT) == S_IFREG
+            && metadata.st_nlink == 1 && metadata.st_size > 0
+            && (metadata.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0
+    }
+
+    private func readStateFile(_ path: String) -> BoundedFileReadResult {
+        BoundedRegularFileReader.read(atPath: path, maximumBytes: maximumFileBytes, requireConfinedPath: true)
+    }
+
     private func readInstalledApp() -> AppAutoPatchInstalledAppInfo? {
         let plistPath = "\(applicationBundlePath)/Contents/Info.plist"
-        guard case .file(let data, _) = BoundedRegularFileReader.read(
-            atPath: plistPath,
-            maximumBytes: maximumFileBytes
-        ),
+        guard case .file(let data, _) = readStateFile(plistPath),
               let plist = try? PropertyListSerialization.propertyList(
                   from: data,
                   options: [],
@@ -417,13 +459,11 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         )
     }
 
-    private func readCompliance() -> AppAutoPatchComplianceSnapshot? {
+    private func readCompliance(documentedStableFormat: Bool) -> AppAutoPatchComplianceSnapshot? {
         let compliancePath = "\(supportDirectoryPath)/compliance.json"
-        guard case .file(let data, let modifiedAt) = BoundedRegularFileReader.read(
-            atPath: compliancePath,
-            maximumBytes: maximumFileBytes
-        ),
+        guard case .file(let data, let modifiedAt) = readStateFile(compliancePath),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              !documentedStableFormat || Self.hasUniqueTopLevelMembers(data, count: object.count),
               Self.validOptionalStringArray(object["pendingLabels"]),
               Self.validOptionalStringArray(object["brokenLabels"])
         else {
@@ -444,7 +484,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         }
         return AppAutoPatchComplianceSnapshot(
             modifiedAt: modifiedAt,
-            helperRunning: helperRunningProbe(),
+            helperRunning: documentedStableFormat ? nil : helperRunningProbe(),
             appVersion: object["appVersion"] as? String,
             status: object["status"] as? String,
             pendingLabels: pendingLabels,
@@ -453,12 +493,40 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         )
     }
 
+    private static func hasUniqueTopLevelMembers(_ bytes: Data, count: Int) -> Bool {
+        // Foundation validates structure and decodes names but collapses duplicate
+        // keys. Count members of the parsed UTF-8 object before trusting its fields.
+        guard String(data: bytes, encoding: .utf8) != nil else { return false }
+        var depth = 0
+        var members = 0
+        var inString = false
+        var escaped = false
+        for byte in bytes {
+            guard byte != 0 else { return false }
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == 0x5C {
+                    escaped = true
+                } else if byte == 0x22 {
+                    inString = false
+                }
+                continue
+            }
+            switch byte {
+            case 0x22: inString = true
+            case 0x7B, 0x5B: depth += 1
+            case 0x7D, 0x5D: depth -= 1
+            case 0x3A where depth == 1: members += 1
+            default: break
+            }
+        }
+        return members == count
+    }
+
     private func readReceipts() -> [AppAutoPatchLabelEvent] {
         let receiptsPath = "\(supportDirectoryPath)/receipts.jsonl"
-        guard case .file(let data, _) = BoundedRegularFileReader.read(
-            atPath: receiptsPath,
-            maximumBytes: maximumFileBytes
-        ),
+        guard case .file(let data, _) = readStateFile(receiptsPath),
               let content = String(data: data, encoding: .utf8)
         else {
             return []
@@ -483,10 +551,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         )
         var events: [AppAutoPatchLabelEvent] = []
         for filePath in files {
-            guard case .file(let data, _) = BoundedRegularFileReader.read(
-                atPath: filePath,
-                maximumBytes: maximumFileBytes
-            ),
+            guard case .file(let data, _) = readStateFile(filePath),
                   let raw = try? JSONSerialization.jsonObject(with: data)
             else {
                 continue
@@ -508,10 +573,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
 
     private func readStagingState() -> [AppAutoPatchLabelEvent] {
         let stagingPath = "\(supportDirectoryPath)/state/staging.json"
-        guard case .file(let data, _) = BoundedRegularFileReader.read(
-            atPath: stagingPath,
-            maximumBytes: maximumFileBytes
-        ),
+        guard case .file(let data, _) = readStateFile(stagingPath),
               let raw = try? JSONSerialization.jsonObject(with: data)
         else {
             return []
@@ -639,7 +701,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         guard maximumFiles > 0 else { return [] }
         let descriptor = Darwin.open(
             directoryPath,
-            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
         )
         guard descriptor >= 0 else { return [] }
         var directoryStatus = stat()
@@ -672,33 +734,32 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         return selected.map { "\(directoryPath)/\($0)" }
     }
 
-    package static func defaultHelperRunningProbe(
-        runner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner()
-    ) -> Bool? {
-        guard let result = runner.run(
-            executablePath: psExecutablePath,
-            arguments: DarwinPendingAppRunningStateObserver.psArguments,
-            maximumBytes: DarwinPendingAppRunningStateObserver.defaultMaximumProcessOutputBytes,
-            timeout: DarwinPendingAppRunningStateObserver.defaultProcessTimeout
-        ),
-              !result.timedOut,
-              !result.truncated,
-              result.exitStatus == 0,
-              let output = String(data: result.stdout, encoding: .utf8)
-        else {
-            return nil
-        }
-        let targetName = AppAutoPatchCollectorDefaults.helperProcessName
-        let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
-        var incomplete = lines.isEmpty
-        for line in lines {
-            guard let path = runner.commandPath(from: line) else {
+    private static func defaultHelperRunningProbe() -> Bool? {
+        let capacity = Int(proc_listallpids(nil, 0))
+        guard capacity > 0, capacity <= 16_384 else { return nil }
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let count = Int(proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride)))
+        guard count > 0, count < capacity, pids.prefix(count).contains(getpid()) else { return nil }
+        return helperRunning(pids.prefix(count).lazy.filter { $0 > 0 }.map {
+            DarwinAppObservationProcessRunner().executablePath(forPID: $0)
+        })
+    }
+
+    package static func helperRunning(_ executablePaths: some Sequence<String?>) -> Bool? {
+        let helperName = AppAutoPatchCollectorDefaults.helperProcessName
+        let bundledHelper = "\(AppAutoPatchCollectorDefaults.applicationBundlePath)/Contents/MacOS/\(helperName)"
+        let privilegedHelper = "/Library/PrivilegedHelperTools/\(helperName)"
+        var sawPath = false
+        var incomplete = false
+        for path in executablePaths {
+            guard let path, path.hasPrefix("/") else {
                 incomplete = true
                 continue
             }
-            if path.hasSuffix("/\(targetName)") { return true }
+            if path == bundledHelper || path == privilegedHelper { return true }
+            sawPath = true
         }
-        return incomplete ? nil : false
+        return sawPath && !incomplete ? false : nil
     }
 
     private static func validOptionalStringArray(_ value: Any?) -> Bool {

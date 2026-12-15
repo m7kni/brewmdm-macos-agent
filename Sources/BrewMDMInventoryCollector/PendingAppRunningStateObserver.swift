@@ -165,10 +165,16 @@ package enum BoundedFileReadResult: Equatable, Sendable {
 }
 
 package enum BoundedRegularFileReader {
-    /// Reads a regular file without following symlinks and within `maximumBytes`.
-    package static func read(atPath path: String, maximumBytes: Int) -> BoundedFileReadResult {
+    /// Bounds reads and refuses a symlink at the leaf. Fixed-path callers can
+    /// also refuse links in parent components and hard links at the leaf.
+    package static func read(
+        atPath path: String,
+        maximumBytes: Int,
+        requireConfinedPath: Bool = false
+    ) -> BoundedFileReadResult {
         guard maximumBytes > 0, !path.isEmpty else { return .unreadable }
-        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        let noFollow = requireConfinedPath ? O_NOFOLLOW_ANY : O_NOFOLLOW
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | noFollow)
         guard descriptor >= 0 else {
             return (errno == ENOENT || errno == ENOTDIR) ? .missing : .unreadable
         }
@@ -177,6 +183,7 @@ package enum BoundedRegularFileReader {
         var metadata = stat()
         guard fstat(descriptor, &metadata) == 0,
               (metadata.st_mode & S_IFMT) == S_IFREG,
+              (!requireConfinedPath || metadata.st_nlink == 1),
               metadata.st_size >= 0,
               metadata.st_size <= off_t(maximumBytes)
         else {

@@ -799,7 +799,7 @@ private struct FixturePairedPatcherState: AppAutoPatchStateReading {
     let compliance: AppAutoPatchComplianceSnapshot
     let events: [AppAutoPatchLabelEvent]
 
-    func read() -> AppAutoPatchLocalState {
+    func read(expectedRelease _: String) -> AppAutoPatchLocalState {
         AppAutoPatchLocalState(
             installedApp: installedApp,
             compliance: compliance,
