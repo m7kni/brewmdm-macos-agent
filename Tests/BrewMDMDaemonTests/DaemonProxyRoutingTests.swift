@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMEndpointUpdate
 import Darwin
+import Dispatch
 import Foundation
 import Testing
 
@@ -27,17 +28,12 @@ struct DaemonProxyRoutingTests {
         let credential = try DeviceSessionCredential(bytes: Data(repeating: 7, count: 32))
 
         // Only record CONNECT; never tunnel to an origin or impersonate its TLS server.
-        let proxyExchange = Task.detached {
-            try proxy.exchange(status: "502 Bad Gateway")
-        }
-        let pacExchange = pac.map { listener in
-            Task.detached {
-                try listener.exchange(
-                    status: "200 OK", type: "application/x-ns-proxy-autoconfig",
-                    body: "function FindProxyForURL(url, host) { return 'PROXY 127.0.0.1:\(proxy.port)'; }"
-                )
-            }
-        }
+        async let connect = proxy.exchange(status: "502 Bad Gateway")
+        // PROXY is a plain HTTP proxy, including for HTTPS origins reached by CONNECT.
+        async let fetch = pac?.exchange(
+            status: "200 OK", type: "application/x-ns-proxy-autoconfig",
+            body: "function FindProxyForURL(url, host) { return 'PROXY 127.0.0.1:\(proxy.port)'; }"
+        )
         // Substitute fixture settings on these sessions only. The shipped transports leave
         // selection to macOS; the test runner never changes a network service or a profile.
         let pacPort = pac?.port
@@ -62,13 +58,20 @@ struct DaemonProxyRoutingTests {
         let succeeded = (try? await requestSucceeded(
             path, origin: origin, credential: credential, configure: configure
         )) ?? false
-        let connect = await proxyExchange.result
-        let fetch = await pacExchange?.result
         #expect(!succeeded)
-        if let fetch {
-            #expect(try fetch.get().hasPrefix("GET /agent.pac HTTP/"))
+        if let pacRequest = await fetch {
+            switch pacRequest {
+            case let .success(headers):
+                #expect(headers.hasPrefix("GET /agent.pac HTTP/"))
+            case let .failure(error):
+                Issue.record("PAC listener did not serve /agent.pac: \(error)")
+            }
         }
-        let headers = try connect.get()
+        let connectRequest = await connect
+        guard case let .success(headers) = connectRequest else {
+            Issue.record("Proxy listener did not complete a CONNECT exchange: \(connectRequest)")
+            return
+        }
         #expect(headers.hasPrefix("CONNECT agent.invalid:8443 HTTP/"))
         #expect(!headers.lowercased().contains("\r\nauthorization:"))
         #expect(!headers.lowercased().contains("\r\nproxy-authorization:"))
@@ -110,8 +113,15 @@ struct DaemonProxyRoutingTests {
     }
 }
 
-/// A bounded single HTTP exchange, on an ephemeral loopback port. No forwarding or TLS.
+/// Records one complete HTTP exchange on an ephemeral loopback port. No forwarding or TLS.
 private final class ProxyFixtureListener: Sendable {
+    private enum ReadError: Error {
+        case oversizedHeaders
+        case incompleteHeaders(bytes: Int, errno: Int32)
+        case invalidUTF8
+        case noRequest(emptyConnections: Int)
+    }
+
     let port: UInt16
     private let descriptor: Int32
 
@@ -128,7 +138,7 @@ private final class ProxyFixtureListener: Sendable {
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, size) }
         }
-        guard bound == 0, Darwin.listen(fd, 1) == 0 else { throw Self.failure() }
+        guard bound == 0, Darwin.listen(fd, SOMAXCONN) == 0 else { throw Self.failure() }
         let named = withUnsafeMutablePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) }
         }
@@ -140,9 +150,38 @@ private final class ProxyFixtureListener: Sendable {
 
     deinit { _ = Darwin.close(descriptor) }
 
-    func exchange(status: String, type: String = "text/plain", body: String = "") throws -> String {
-        var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-        guard Darwin.poll(&event, 1, 8_000) == 1 else { throw URLError(.timedOut) }
+    func exchange(status: String, type: String = "text/plain", body: String = "") async -> Result<String, any Error> {
+        let response = Data(("HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\n"
+                             + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)").utf8)
+        // The proxy accept must not block the Swift executor while Foundation fetches the PAC.
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: Result { try self.serve(response) })
+            }
+        }
+    }
+
+    private func serve(_ response: Data) throws -> String {
+        let deadline = DispatchTime.now() + .seconds(8)
+        var emptyConnections = 0
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline.uptimeNanoseconds else { break }
+            let remaining = deadline.uptimeNanoseconds - now
+            let milliseconds = Int32((remaining + 999_999) / 1_000_000)
+            var event = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&event, 1, milliseconds)
+            if ready == 0 { break }
+            if ready < 0, errno == EINTR { continue }
+            guard ready == 1 else { throw Self.failure() }
+            if let request = try serveConnection(response) { return request }
+            // A peer that closes before sending any HTTP bytes is not the PAC GET or CONNECT.
+            emptyConnections += 1
+        }
+        throw ReadError.noRequest(emptyConnections: emptyConnections)
+    }
+
+    private func serveConnection(_ response: Data) throws -> String? {
         let peer = Darwin.accept(descriptor, nil, nil)
         guard peer >= 0 else { throw Self.failure() }
         defer { _ = Darwin.close(peer) }
@@ -153,9 +192,7 @@ private final class ProxyFixtureListener: Sendable {
               setsockopt(peer, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else { throw Self.failure() }
 
-        let request = try readHeaders(peer: peer)
-        let response = Data(("HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\n"
-                             + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)").utf8)
+        guard let request = try readHeaders(peer: peer) else { return nil }
         try response.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
@@ -167,17 +204,21 @@ private final class ProxyFixtureListener: Sendable {
         return request
     }
 
-    private func readHeaders(peer: Int32) throws -> String {
+    private func readHeaders(peer: Int32) throws -> String? {
         let terminator = Data("\r\n\r\n".utf8)
         var buffer = [UInt8](repeating: 0, count: 1_024)
         var request = Data()
         while request.range(of: terminator) == nil {
-            guard request.count < 4_096 else { throw URLError(.badServerResponse) }
+            guard request.count < 4_096 else { throw ReadError.oversizedHeaders }
             let count = Darwin.recv(peer, &buffer, buffer.count, 0)
-            guard count > 0 else { throw URLError(.badServerResponse) }
+            let error = count < 0 ? errno : 0
+            if count < 0, error == EINTR { continue }
+            if request.isEmpty, count == 0 || error == ECONNRESET { return nil }
+            guard count > 0 else { throw ReadError.incompleteHeaders(bytes: request.count, errno: error) }
             request.append(contentsOf: buffer.prefix(count))
         }
-        return String(decoding: request, as: UTF8.self)
+        guard let headers = String(bytes: request, encoding: .utf8) else { throw ReadError.invalidUTF8 }
+        return headers
     }
 
     private static func failure() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
