@@ -18,8 +18,8 @@ struct DeviceSessionClientTests {
     let transport = SessionTestTransport(
       challenge: { body in
         #expect(body == candidate)
-        let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
-        #expect(decoded.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader])
+        let decoded = try ReaderCapabilitiesProtocolV6.decode(body)
+        #expect(decoded.readerCapabilities == expectedReaderCapabilities)
         return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
       },
       session: { body, idempotencyKey in
@@ -69,8 +69,8 @@ struct DeviceSessionClientTests {
     #expect(transport.requestCounts() == [1, 1])
   }
 
-  @Test("the session challenge advertises the upgrade-safety reader capability")
-  func sessionChallengeAdvertisesUpgradeSafetyReader() async throws {
+  @Test("the session challenge advertises exactly the local Homebrew writes and upgrade-safety readers")
+  func sessionChallengeAdvertisesEnforcingReaders() async throws {
     let sent = SentChallengeBodies()
     let transport = SessionTestTransport(
       challenge: { body in
@@ -94,13 +94,11 @@ struct DeviceSessionClientTests {
 
     let body = try #require(sent.bodies.first)
     let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-    #expect(
-      object["readerCapabilities"] as? [String]
-        == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
-    )
-    #expect(Set(object.keys) == ["deviceId", "keyId", "readerCapabilities"])
-    let decoded = try ReaderCapabilitiesProtocolV1.decode(body)
-    #expect(decoded.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader])
+    #expect(object["readerCapabilities"] as? [String] == expectedReaderCapabilities)
+    #expect(Set(object.keys) == ["deviceId", "keyId", "readerCapabilities", "schemaId"])
+    #expect(object["schemaId"] as? String == "urn:brewmdm:protocol:reader-capability-candidate:v6")
+    let decoded = try ReaderCapabilitiesProtocolV6.decode(body)
+    #expect(decoded.readerCapabilities == expectedReaderCapabilities)
   }
 
   @Test(
@@ -511,11 +509,14 @@ private let trustedDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let trustedKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
+private let expectedReaderCapabilities = ["local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1"]
+
 private func exactCandidateBytes() -> Data {
-  Data(
-    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","readerCapabilities":["upgrade-safety-reader\/v1"]}"#
-      .utf8
-  )
+  let fixture =
+    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","#
+    + #""readerCapabilities":["local-homebrew-writes-reader/v1","upgrade-safety-reader/v1"],"#
+    + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v6"}"#
+  return Data(fixture.utf8)
 }
 
 private func challengeResponse(
@@ -810,10 +811,10 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
   }
 
   func challenge(body: Data) async throws -> AgentHTTPResponse {
-    let candidate = try ReaderCapabilitiesProtocolV1.decode(body)
+    let candidate = try ReaderCapabilitiesProtocolV6.decode(body)
     guard candidate.deviceId == trustedDeviceId,
       candidate.keyId == trustedKeyId,
-      candidate.readerCapabilities == [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+      candidate.readerCapabilities == expectedReaderCapabilities
     else {
       return AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
     }

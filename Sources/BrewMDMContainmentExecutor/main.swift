@@ -217,7 +217,7 @@ enum BrewMDMContainmentExecutorMain {
         reportSink: HomebrewContainmentOneShotReportSink,
         mirrorGuard: HomebrewMirrorLocalGuard
     ) async throws -> HomebrewContainmentExecutionResult {
-        let attempts = try await HomebrewContainmentLocalUpgradeAllRunner(
+        let batch = try await HomebrewContainmentLocalUpgradeAllRunner(
             stateCollector: stateCollector,
             operationRunner: HomebrewContainmentCoordinator(
                 policyProvider: HomebrewPolicyEnforcementContextProvider {
@@ -234,13 +234,13 @@ enum BrewMDMContainmentExecutorMain {
         let recorder = BrewCommandTelemetryRecorder(
             directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
         )
-        for attempt in attempts where !attempt.result.reportDeliveryPending {
+        for attempt in batch.attempts where !attempt.result.reportDeliveryPending {
             recorder.recordContainmentInvocation(
                 commandArguments: ["upgrade", attempt.target.kind.rawValue, attempt.target.identity],
                 outcome: attempt.result.outcome
             )
         }
-        return HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts)
+        return HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch)
     }
 
     /// The closed presentation and terminal log record every local run shares.
@@ -248,10 +248,7 @@ enum BrewMDMContainmentExecutorMain {
         _ result: HomebrewContainmentExecutionResult,
         logger: any BrewMDMEndpointLogging
     ) -> ContainmentCommandPresentation {
-        let presentation = HomebrewContainmentCommandPresentation(
-            outcome: result.outcome,
-            reportDeliveryPending: result.reportDeliveryPending
-        )
+        let presentation = HomebrewContainmentCommandPresentation(result: result)
         logger.record(BrewMDMEndpointLogRecord(
             component: .containment,
             event: .containmentTerminal,

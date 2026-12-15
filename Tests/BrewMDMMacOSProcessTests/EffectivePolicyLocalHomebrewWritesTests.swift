@@ -1,0 +1,247 @@
+import BrewMDMPolicy
+import BrewMDMProtocol
+import CryptoKit
+import Darwin
+import Foundation
+import Testing
+
+@testable import BrewMDMMacOSProcess
+
+@Suite("verified fleet local Homebrew writes policy")
+struct EffectivePolicyLocalHomebrewWritesTests {
+    @Test("cached deny stops every forwarded mutation; newer signed omission restores package-policy admission")
+    func cachedDenyAndNewerSignedOmission() async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let deny = try fixture.bundle(revision: 31, localHomebrewWrites: .deny)
+        let omission = try fixture.bundle(revision: 32, localHomebrewWrites: nil)
+        try await fixture.pinTrust()
+        try await fixture.accept(deny, expecting: .accepted)
+        try await fixture.accept(deny, expecting: .idempotent)
+        try await fixture.refuseForgedOmission(omission, signedWith: deny.signatures)
+
+        let native = LocalWritesNativeFixture()
+        let commands = fixture.commands(native: native)
+        let context = try await commands.policy.enforcementContext()
+        try await fixture.refuseNewerLegacyPolicy(omission, placeholder: deny.signatures)
+        #expect(context.effectiveRevision == 31)
+        #expect(context.authenticatedEnvelopeDigest == (try fixture.digest(of: deny)))
+        for arguments in [
+            ["install", "formula", "homebrew/core/fixture-tool"],
+            ["install", "cask", "homebrew/cask/fixture-app"],
+            ["uninstall", "formula", "homebrew/core/fixture-tool"],
+            ["uninstall", "cask", "homebrew/cask/fixture-app"],
+            ["upgrade", "formula", "homebrew/core/fixture-tool"],
+        ] {
+            let result = try await commands.targeted.run(commandArguments: arguments, executionID: UUID())
+            #expect(result.outcome == .targetDenied, "\(arguments)")
+            #expect(!result.reportDeliveryPending)
+        }
+        #expect(try await commands.update.run().outcome == .targetDenied)
+        let batch = try await commands.upgradeAll.run()
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch).outcome == .targetDenied)
+        #expect(await native.observations == 0)
+        #expect(await native.dispatches.isEmpty)
+        try await expectPendingReportTakesPrecedence(commands, native: native, context: context)
+
+        try await fixture.accept(omission, expecting: .accepted)
+        let restarted = fixture.commands(native: native)
+        let current = try await restarted.policy.enforcementContext()
+        #expect(current.effectiveRevision == 32)
+        #expect(current.authenticatedEnvelopeDigest == (try fixture.digest(of: omission)))
+        let emptyBatch = try await restarted.upgradeAll.run()
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(emptyBatch).outcome == .executedContained)
+        #expect(await native.dispatches.isEmpty)
+        #expect(try await restarted.update.run().outcome == .executedContained)
+        let install = try await restarted.targeted.run(
+            commandArguments: ["install", "formula", "homebrew/core/fixture-tool"], executionID: UUID()
+        )
+        #expect(install.outcome == .executedContained)
+        #expect(await native.dispatches == ["update", "install homebrew/core/fixture-tool"])
+    }
+
+    private func expectPendingReportTakesPrecedence(
+        _ commands: LocalWritesCommands, native: LocalWritesNativeFixture, context: PolicyEnforcementContext
+    ) async throws {
+        let pending = HomebrewContainmentReportV1(
+            executionId: "61000000-0000-4000-8000-000000000003", operation: .install,
+            target: .init(kind: .formula, identity: "homebrew/core/fixture-tool"),
+            effectiveRevision: context.effectiveRevision, authenticatedEnvelopeDigest: context.authenticatedEnvelopeDigest,
+            planDigest: context.authenticatedEnvelopeDigest, preStateDigest: context.authenticatedEnvelopeDigest,
+            postStateDigest: nil, outcome: .containmentUnknown, unexpectedChanges: []
+        )
+        try commands.latch.retain(pending, origin: .remote(operationID: nil))
+        let batch = try await commands.upgradeAll.run()
+        let result = HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch)
+        #expect(result.reportDeliveryPending)
+        #expect(result.outcome == pending.outcome)
+        #expect(commands.latch.pendingReport() == pending)
+        #expect(await native.observations == 0)
+        #expect(await native.dispatches.isEmpty)
+    }
+}
+
+private struct LocalWritesPolicyFixture {
+    let directory: String
+    private let key = P256.Signing.PrivateKey()
+    private let instance = "61000000-0000-4000-8000-000000000001"
+    private let device = "61000000-0000-4000-8000-000000000002"
+    private let epoch: UInt64 = 7
+    private let capabilities: Set<String> = ["local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1"]
+
+    init() throws {
+        directory = "/private/tmp/brewmdm-local-policy-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+        guard chown(directory, geteuid(), getegid()) == 0, chmod(directory, S_IRWXU) == 0 else {
+            try? FileManager.default.removeItem(atPath: directory)
+            throw CocoaError(.fileWriteNoPermission)
+        }
+    }
+
+    private var store: DarwinAtomicPolicyTrustStore {
+        DarwinAtomicPolicyTrustStore(testDirectory: directory, expectedOwnerID: geteuid(), expectedGroupID: getegid())
+    }
+
+    func pinTrust() async throws {
+        let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+        let pinned = PolicyPinnedTrustV2(
+            instanceId: instance, deviceId: device, policyKeyEpoch: epoch, policyRootPublicKey: publicKey,
+            policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+        )
+        let state = try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: pinned)
+        try await store.transaction { _ in .replace(state, ()) }
+    }
+
+    func bundle(revision: UInt64, localHomebrewWrites: LocalHomebrewWritesV1?) throws -> EffectivePolicyEnvelopeV9 {
+        let open = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
+        let payload = EffectivePolicyPayloadV9(formulae: open, casks: open, localHomebrewWrites: localHomebrewWrites)
+        let bytes = try EffectivePolicyProtocolV9.canonicalEffectivePolicyPayloadV9(payload)
+        var bundle = EffectivePolicyEnvelopeV9(
+            instanceId: instance, deviceId: device, baselineRevision: 18, effectiveRevision: revision,
+            signingKeyEpoch: epoch, issuedAt: 1_800_000_000, payload: payload, canonicalPayloadSha256: hash(bytes),
+            canonicalPayloadLength: UInt64(bytes.count)
+        )
+        let signed = try EffectivePolicyProtocolV9.buildEffectivePolicySignedBytesV9(bundle, capabilities: capabilities)
+        let signature = try key.signature(for: signed)
+        bundle.signatures = [.init(epoch: epoch, signature: try DeviceAuthenticationProtocolV2.normalizeP1363Signature(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(signature.rawRepresentation)
+        ))]
+        return bundle
+    }
+
+    func digest(of bundle: EffectivePolicyEnvelopeV9) throws -> String {
+        var bytes = try EffectivePolicyProtocolV9.buildEffectivePolicySignedBytesV9(bundle, capabilities: capabilities)
+        let signature = try #require(bundle.signatures.first)
+        bytes.append(Data("[{\"epoch\":\(signature.epoch),\"signature\":\"\(signature.signature)\"}]".utf8))
+        return hash(bytes)
+    }
+
+    func accept(_ bundle: EffectivePolicyEnvelopeV9, expecting acceptance: PolicyTrustAcceptance) async throws {
+        let bytes = try EffectivePolicyProtocolV9.encodeEffectivePolicyV9(bundle, capabilities: capabilities)
+        let envelope = try TolerantEffectivePolicyEnvelope.decode(bytes)
+        #expect(try await PolicyTrustManager(store: store).accept(envelope) == acceptance)
+    }
+
+    func refuseForgedOmission(_ omission: EffectivePolicyEnvelopeV9, signedWith signatures: [EffectivePolicySignatureV2]) async throws {
+        var forged = omission
+        forged.signatures = signatures
+        let bytes = try EffectivePolicyProtocolV9.encodeEffectivePolicyV9(forged, capabilities: capabilities)
+        let envelope = try TolerantEffectivePolicyEnvelope.decode(bytes)
+        await #expect(throws: PolicyTrustManagerError.bundleRejected) {
+            try await PolicyTrustManager(store: store).accept(envelope)
+        }
+    }
+
+    func refuseNewerLegacyPolicy(_ v9: EffectivePolicyEnvelopeV9, placeholder: [EffectivePolicySignatureV2]) async throws {
+        let payload = EffectivePolicyPayloadV2(formulae: v9.payload.formulae, casks: v9.payload.casks)
+        let bytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
+        var legacy = EffectivePolicyEnvelopeV2(
+            instanceId: instance, deviceId: device, baselineRevision: v9.baselineRevision, effectiveRevision: v9.effectiveRevision,
+            signingKeyEpoch: epoch, issuedAt: v9.issuedAt, payload: payload,
+            canonicalPayloadSha256: hash(bytes), canonicalPayloadLength: UInt64(bytes.count), signatures: placeholder
+        )
+        let signature = try key.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(legacy))
+        legacy.signatures = [.init(epoch: epoch, signature: try DeviceAuthenticationProtocolV2.normalizeP1363Signature(
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(signature.rawRepresentation)
+        ))]
+        let envelope = legacy
+        await #expect(throws: PolicyTrustManagerError.rollback) {
+            try await PolicyTrustManager(store: store).accept(envelope)
+        }
+    }
+
+    func commands(native: LocalWritesNativeFixture) -> LocalWritesCommands {
+        let manager = PolicyTrustManager(store: store)
+        let authority = PolicyBootstrapAuthority(
+            instanceId: instance, deviceId: device,
+            activeDeviceKeyFingerprint: hash(Data("fixture-device-key".utf8)), deviceAuthorityVersion: 1,
+            canonicalOrigin: "https://control.example", expectedPolicyKeyEpoch: epoch
+        )
+        let provider = HomebrewPolicyEnforcementContextProvider { try await manager.enforcementContext(authority: authority) }
+        let gate = DarwinHomebrewContainmentInvocationGate(
+            testDirectory: directory, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        let latch = VolatileHomebrewContainmentReportLatch()
+        return LocalWritesCommands(
+            policy: provider, latch: latch,
+            targeted: HomebrewContainmentLocalInvocationRunner(
+                policyProvider: provider, predictor: native, stateCollector: native,
+                executor: native, reportSink: native, reportLatch: latch, invocationGate: gate,
+                mirrorAdmission: NoHomebrewMirrorAdmission()
+            ),
+            update: HomebrewContainmentLocalUpdateRunner(
+                policyProvider: provider, stateCollector: native, updater: native, reportLatch: latch, invocationGate: gate
+            ),
+            upgradeAll: HomebrewContainmentLocalUpgradeAllRunner(
+                stateCollector: native,
+                operationRunner: HomebrewContainmentCoordinator(
+                    policyProvider: provider, predictor: native, stateCollector: native,
+                    executor: native, reportSink: native, reportLatch: latch, mirrorAdmission: NoHomebrewMirrorAdmission()
+                ),
+                invocationGate: gate
+            )
+        )
+    }
+
+    private func hash(_ bytes: Data) -> String {
+        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: bytes)))
+    }
+}
+
+private struct LocalWritesCommands {
+    let policy: HomebrewPolicyEnforcementContextProvider
+    let latch: VolatileHomebrewContainmentReportLatch
+    let targeted: HomebrewContainmentLocalInvocationRunner
+    let update: HomebrewContainmentLocalUpdateRunner
+    let upgradeAll: HomebrewContainmentLocalUpgradeAllRunner
+}
+
+private actor LocalWritesNativeFixture: HomebrewAuthoritativeStateCollecting, HomebrewDependencyPlanPredicting,
+    HomebrewFixedOperationExecuting, HomebrewLocalUpdateRunning, HomebrewContainmentReportSinking
+{
+    private var entries: [HomebrewAuthoritativePackageState.Entry] = []
+    private(set) var observations = 0
+    private(set) var dispatches: [String] = []
+
+    func collect() throws -> HomebrewAuthoritativePackageState {
+        observations += 1
+        return try HomebrewAuthoritativePackageState(entries: entries)
+    }
+
+    func predict(operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1) throws -> HomebrewDependencyPlanV2 {
+        observations += 1
+        return HomebrewDependencyPlanV2(operation: operation, target: target, references: [target])
+    }
+
+    func execute(operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1) throws {
+        dispatches.append("\(operation.rawValue) \(target.identity)")
+        guard operation == .install else { throw CocoaError(.featureUnsupported) }
+        entries.append(.init(reference: target, contentDigest: Data(repeating: 0x55, count: 32)))
+    }
+
+    func runLocalUpdate(deny _: HomebrewLocalUpdateDenyProjection) {
+        dispatches.append("update")
+    }
+
+    func submit(_ report: HomebrewContainmentReportV1) {}
+}

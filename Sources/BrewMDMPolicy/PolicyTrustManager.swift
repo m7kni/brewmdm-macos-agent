@@ -50,10 +50,9 @@ package struct PolicyEnforcementContext: Sendable {
   package let effectiveRevision: UInt64
   package let authenticatedEnvelopeDigest: String
   package let catalogueFormulaIdentities: [String]
-  /// This is the sole additive policy projection consumed by containment for
-  /// upgrade-safety enforcement. The payload remains authenticated by the
-  /// existing last-known-good policy record.
   package let upgradeSafety: EffectivePolicyEnvelopeV2UpgradeSafety?
+  /// Applies only to mutations forwarded from the local brew command.
+  package let localHomebrewWrites: LocalHomebrewWritesV1?
   /// The pinned enrolment the policy is bound to, for evidence that must name it.
   package let instanceId: String
   package let deviceId: String
@@ -235,6 +234,13 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           throw PolicyTrustManagerError.bundleRejected
         }
 
+        // Once this enrolment has a v9 policy, a legacy projection cannot
+        // withdraw it. A withdrawal must be a newer authenticated v9 omission.
+        let v9 = UInt8(effectivePolicyProtocolVersionV9)
+        if current.lastKnownGood?.protocolVersion == v9, candidateLastKnownGood.protocolVersion != v9 {
+          throw PolicyTrustManagerError.rollback
+        }
+
         switch update {
         case .accepted:
           return .replace(candidate, .accepted)
@@ -261,6 +267,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
             lastKnownGood.payload.formulae
           ),
           upgradeSafety: lastKnownGood.payload.upgradeSafety,
+          localHomebrewWrites: lastKnownGood.localHomebrewWrites,
           instanceId: pinned.instanceId,
           deviceId: pinned.deviceId
         ))

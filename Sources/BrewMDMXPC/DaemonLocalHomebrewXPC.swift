@@ -69,6 +69,7 @@ public struct BrewMDMLocalHomebrewRequest: Equatable, Sendable {
 public enum BrewMDMLocalHomebrewOutcome: String, Equatable, Sendable {
   case succeeded
   case refusedByPolicy = "refused-by-policy"
+  case refusedByFleetLocalWritesPolicy = "refused-by-fleet-local-writes-policy"
   case policyUnavailable = "policy-unavailable"
   case notPermitted = "not-permitted"
   case busy

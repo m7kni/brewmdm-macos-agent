@@ -36,7 +36,7 @@ struct HomebrewContainmentLocalBatchTests {
             LocalOperationCall(operation: .upgrade, target: denied),
             LocalOperationCall(operation: .upgrade, target: tool),
         ])
-        #expect(attempts.map(\.target) == [denied, tool])
+        #expect(attempts.attempts.map(\.target) == [denied, tool])
         #expect(gate.acquisitions() == 1)
         #expect(gate.releases() == 1)
         #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).outcome == .targetDenied)
@@ -55,7 +55,7 @@ struct HomebrewContainmentLocalBatchTests {
             invocationGate: CountingLocalGate()
         ).run()
 
-        #expect(attempts.isEmpty)
+        #expect(attempts.attempts.isEmpty)
         #expect(await runner.calls().isEmpty)
         let aggregate = HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts)
         #expect(aggregate.outcome == .executedContained)
@@ -82,7 +82,7 @@ struct HomebrewContainmentLocalBatchTests {
         ).run()
 
         #expect(await runner.calls() == [LocalOperationCall(operation: .upgrade, target: first)])
-        #expect(attempts.map(\.target) == [first])
+        #expect(attempts.attempts.map(\.target) == [first])
         #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).reportDeliveryPending)
     }
 
@@ -107,7 +107,7 @@ struct HomebrewContainmentLocalBatchTests {
         ).run()
 
         #expect(await runner.calls() == [LocalOperationCall(operation: .upgrade, target: first)])
-        #expect(attempts.map(\.target) == [first])
+        #expect(attempts.attempts.map(\.target) == [first])
         #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).outcome == blockingOutcome)
     }
 
@@ -291,6 +291,8 @@ private actor RecordingLocalOperationRunner: HomebrewContainmentLocalOperationRu
         self.outcomes = outcomes
         self.pendingIdentities = pendingIdentities
     }
+
+    func refusalBeforeCollectingTargets() -> HomebrewContainmentExecutionResult? { nil }
 
     func execute(
         executionID _: UUID,

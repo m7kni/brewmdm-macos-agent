@@ -1421,19 +1421,28 @@ package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
     package let reportDeliveryPending: Bool
     package let greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness
     package let mirrorRefusal: HomebrewMirrorLaunchRefusal?
+    package let localWritesDenied: Bool
+
+    static let fleetLocalWritesRefusal = Self(outcome: .targetDenied, report: nil, localWritesDenied: true)
+
+    init(pendingReport: HomebrewContainmentReportV1) {
+        self.init(outcome: pendingReport.outcome, report: pendingReport, reportDeliveryPending: true)
+    }
 
     package init(
         outcome: HomebrewContainmentOutcomeV1,
         report: HomebrewContainmentReportV1?,
         reportDeliveryPending: Bool = false,
         greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness = .notRequired,
-        mirrorRefusal: HomebrewMirrorLaunchRefusal? = nil
+        mirrorRefusal: HomebrewMirrorLaunchRefusal? = nil,
+        localWritesDenied: Bool = false
     ) {
         self.outcome = outcome
         self.report = report
         self.reportDeliveryPending = reportDeliveryPending
         self.greedyCaskArtifactWitness = greedyCaskArtifactWitness
         self.mirrorRefusal = mirrorRefusal
+        self.localWritesDenied = localWritesDenied
     }
 }
 
@@ -1850,6 +1859,18 @@ package actor HomebrewContainmentCoordinator:
         )
     }
 
+    /// The forwarded batch holds the invocation lease. It must check the
+    /// pending latch and cached policy even if there are no outdated targets.
+    package func refusalBeforeCollectingTargets() async throws -> HomebrewContainmentExecutionResult? {
+        if let pending = try reportLatch.pendingReport() {
+            return HomebrewContainmentExecutionResult(pendingReport: pending)
+        }
+        guard let policy = try? await policyProvider.enforcementContext() else {
+            return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
+        }
+        return policy.localHomebrewWrites == .deny ? .fleetLocalWritesRefusal : nil
+    }
+
     package func executeScheduled(
         executionID: UUID,
         operation requestedOperation: HomebrewContainmentOperation,
@@ -1989,13 +2010,10 @@ package actor HomebrewContainmentCoordinator:
         // A mutation request never doubles as a delivery attempt: the scheduled
         // run and remote recovery own delivery, each under the invocation gate.
         if let pendingReport = try reportLatch.pendingReport() {
-            return HomebrewContainmentExecutionResult(
-                outcome: pendingReport.outcome,
-                report: pendingReport,
-                reportDeliveryPending: true
-            )
+            return HomebrewContainmentExecutionResult(pendingReport: pendingReport)
         }
 
+        let forwardedLocal = !scheduledReconciliation && activeRemoteOperation == nil
         let operation = requestedOperation.protocolOperation
         var policy: PolicyEnforcementContext
         do {
@@ -2018,6 +2036,7 @@ package actor HomebrewContainmentCoordinator:
                 outcome: .policyUnavailableOrCorrupt
             )
         }
+        if forwardedLocal, policy.localHomebrewWrites == .deny { return .fleetLocalWritesRefusal }
         // The operation network boundary (owner decision P6). While a customer
         // mirror assignment is retained, every brew run of this operation (the
         // state reads, prediction, re-prediction, licence evidence and the
@@ -2257,6 +2276,7 @@ package actor HomebrewContainmentCoordinator:
                 outcome: .policyUnavailableOrCorrupt
             )
         }
+        if forwardedLocal, policy.localHomebrewWrites == .deny { return .fleetLocalWritesRefusal }
         guard planIsAuthorized(
             plan,
             requestedOperation: requestedOperation,

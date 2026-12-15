@@ -30,6 +30,8 @@ struct BrewMDMDaemonLocalHomebrewRunnerTests {
         #expect(outcome("executed-with-admitted-divergence\n") == .succeeded)
         #expect(outcome("target-denied\n", 1) == .refusedByPolicy)
         #expect(outcome("predicted-member-denied\n", 1) == .refusedByPolicy)
+        #expect(outcome("fleet-local-homebrew-writes-denied\n", EXIT_FAILURE) == .refusedByFleetLocalWritesPolicy)
+        #expect(outcome("fleet-local-homebrew-writes-denied\n", EXIT_SUCCESS) == .failed)
         #expect(outcome("policy-unavailable-or-corrupt\n", 1) == .policyUnavailable)
         for failed in ["execution-failed-contained", "containment-breach", "containment-unknown", "pre-state-changed"] {
             #expect(outcome(failed + "\n", 1) == .failed)
