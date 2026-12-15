@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Darwin
 import Foundation
 import Testing
@@ -90,22 +91,108 @@ func commandLineToolsMissingAndUndetermined(tool: String) throws {
     #expect(fixture.collect() == .init(state: .undetermined, version: nil, path: nil))
 }
 
+private let receiptHeader = "package-id: com.apple.pkg.CLTools_Executables\n"
+
 @Test("a missing or malformed receipt leaves installed tools with no version", arguments: [
     nil,
     "",
-    "package-id: com.apple.pkg.CLTools_Executables",
-    "version:",
-    "version: 26.1 beta",
-    "version: 26..1",
-    "version: .26",
-    "version: 26.",
-    "version: " + String(repeating: "1", count: 65),
+    receiptHeader,
+    receiptHeader + "version:",
+    "version: 26.1",
+    appleReceipt.replacingOccurrences(of: "com.apple.pkg.CLTools_Executables", with: "com.example.other"),
+    appleReceipt + "\npackage-id: com.apple.pkg.CLTools_Executables",
+    appleReceipt + "\nversion: 26.1",
+    appleReceipt + "\nmalformed line",
+    appleReceipt + "\n\n",
+    receiptHeader + "version: 26.1 beta",
+    receiptHeader + "version: 26.1 ",
+    receiptHeader + "version: 26..1",
+    receiptHeader + "version: .26",
+    receiptHeader + "version: 26.",
+    receiptHeader + "version: " + String(repeating: "1", count: 65),
 ] as [String?])
 func commandLineToolsWithoutVersion(receipt: String?) throws {
     let fixture = try ToolsFixture()
     #expect(fixture.collect(receipt: receipt) == .init(
         state: .installed, version: nil, path: fixture.directory
     ))
+}
+
+private struct ReceiptProcess: AppObservationProcessRunning {
+    let result: AppObservationProcessResult?
+    var mayRun = true
+
+    func executablePath(forPID _: Int32) -> String? { nil }
+
+    func run(
+        executablePath: String, arguments: [String], maximumBytes: Int, timeout: TimeInterval
+    ) -> AppObservationProcessResult? {
+        #expect(mayRun, "The receipt must not be queried without both tools")
+        #expect(executablePath == "/usr/bin/pkgutil")
+        #expect(arguments == ["--pkg-info=com.apple.pkg.CLTools_Executables"])
+        #expect(maximumBytes > 0 && timeout > 0 && timeout.isFinite)
+        return result
+    }
+}
+
+@Test("Mac V4 facts report the exact receipt version from a successful bounded query")
+func commandLineToolsReceiptInDeviceFacts() throws {
+    let fixture = try ToolsFixture()
+    let directory = fixture.directory
+    let process = ReceiptProcess(result: .init(exitStatus: 0, stdout: Data((appleReceipt + "\n").utf8)))
+    let collector = MacOSDeviceFactsCollector(probe: DeviceFactsHostProbe(
+        now: { Date(timeIntervalSince1970: 1_893_585_600) },
+        operatingSystem: { ("27.0.0", "26A100") },
+        modelIdentifier: { nil }, marketingName: { nil }, architecture: { .arm64 }, chip: { nil },
+        physicalMemoryBytes: { nil }, storage: { (nil, nil) }, uptimeSeconds: { nil },
+        locale: { nil }, timeZone: { nil }, serialNumber: { nil },
+        systemIntegrityProtectionEnabled: { nil }, fileVaultEnabled: { nil }, gatekeeperEnabled: { nil },
+        firewallEnabled: { nil }, secureBoot: { nil }, xprotectVersion: { nil },
+        daemonPrivacyGrants: { .init(fullDiskAccess: .undetermined, appManagement: .undetermined) },
+        configurationProfiles: { nil },
+        commandLineTools: {
+            CommandLineToolsProbe.collectForDeviceFacts(toolsDirectory: directory, processRunner: process)
+        }
+    ))
+    #expect(try collector.collectMacOSV4().commandLineTools == .init(
+        state: .installed, version: "26.1.0.0.1.1760670222", path: "/Library/Developer/CommandLineTools"
+    ))
+    // Retain the synthetic files until after the collector's stat calls.
+    withExtendedLifetime(fixture) {}
+}
+
+@Test("unsuccessful or over-bound receipt queries leave installed tools with no version")
+func commandLineToolsReceiptProcessFailure() throws {
+    let fixture = try ToolsFixture()
+    let valid = Data(appleReceipt.utf8)
+    let oversized = Data(appleReceipt.replacingOccurrences(
+        of: "location: /", with: "location: /" + String(repeating: "a", count: 32_768)
+    ).utf8)
+    let results: [AppObservationProcessResult?] = [
+        nil,
+        .init(exitStatus: 1, stdout: valid),
+        .init(exitStatus: 0, stdout: valid, truncated: true),
+        .init(exitStatus: 0, stdout: valid, timedOut: true),
+        .init(exitStatus: 0, stdout: oversized),
+        .init(exitStatus: 0, stdout: valid + Data([0xff])),
+    ]
+    for result in results {
+        let observation = CommandLineToolsProbe.collectForDeviceFacts(
+            toolsDirectory: fixture.directory, processRunner: ReceiptProcess(result: result)
+        )
+        #expect(observation == .init(state: .installed, version: nil, path: fixture.directory))
+    }
+}
+
+@Test("a missing or uninspectable fixed tool prevents the receipt query")
+func commandLineToolsReceiptRequiresBothFiles() throws {
+    let fixture = try ToolsFixture(tools: ["clang"])
+    let process = ReceiptProcess(result: .init(exitStatus: 0, stdout: Data(appleReceipt.utf8)), mayRun: false)
+    #expect(CommandLineToolsProbe.collectForDeviceFacts(toolsDirectory: fixture.directory, processRunner: process)
+        == .init(state: .incomplete, version: nil, path: nil))
+    try FileManager.default.createSymbolicLink(atPath: fixture.path("git"), withDestinationPath: "git")
+    #expect(CommandLineToolsProbe.collectForDeviceFacts(toolsDirectory: fixture.directory, processRunner: process)
+        == .init(state: .undetermined, version: nil, path: nil))
 }
 
 @Test("the live probe agrees with the tools in Apple's install location")

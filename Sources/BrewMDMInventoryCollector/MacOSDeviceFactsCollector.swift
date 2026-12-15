@@ -161,7 +161,7 @@ private extension CommandLineToolsProbe.Observation {
     var fleetFacts: CommandLineToolsV4 {
         switch state {
         case .installed:
-            // Only the standalone installation is in scope. The live file probe does not read receipts.
+            // Only the standalone installation is in scope.
             .init(state: .installed, version: version, path: CommandLineToolsV4.installedPath)
         case .notInstalled:
             .init(state: .notInstalled, version: nil, path: nil)
@@ -302,7 +302,7 @@ private extension DeviceFactsHostProbe {
             configurationProfiles: {
                 try? ConfigurationProfilesSnapshot().readFresh()
             },
-            commandLineTools: { CommandLineToolsProbe.collect() }
+            commandLineTools: { CommandLineToolsProbe.collectForDeviceFacts() }
         )
     }
 }
