@@ -701,7 +701,7 @@ struct AppAutoPatchProgressCollectorTests {
         let discoveryAt = scopeIssuedAt + 60
         try writeComplianceFixture(ComplianceFixture(
             directory: scratch,
-            appVersion: "4.1.0",
+            appVersion: "4.1.0 (360)",
             status: "Pending",
             pendingLabels: ["sample-tool"],
             brokenLabels: [],
