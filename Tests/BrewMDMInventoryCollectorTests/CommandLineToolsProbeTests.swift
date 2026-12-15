@@ -82,6 +82,14 @@ func commandLineToolsUndetermined(tool: String) throws {
     #expect(fixture.collect() == .init(state: .undetermined, version: nil, path: nil))
 }
 
+@Test("a known missing tool does not rule out an undetermined installation", arguments: ["clang", "git"])
+func commandLineToolsMissingAndUndetermined(tool: String) throws {
+    let fixture = try ToolsFixture(tools: [])
+    // Leave the other path absent; the self-link fails inspection with ELOOP.
+    try FileManager.default.createSymbolicLink(atPath: fixture.path(tool), withDestinationPath: tool)
+    #expect(fixture.collect() == .init(state: .undetermined, version: nil, path: nil))
+}
+
 @Test("a missing or malformed receipt leaves installed tools with no version", arguments: [
     nil,
     "",

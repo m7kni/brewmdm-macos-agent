@@ -39,7 +39,7 @@ package struct CommandLineToolsProbe {
             return Observation(state: .installed, version: receiptVersion(in: receiptInfo()), path: toolsDirectory)
         case (.present, .missing), (.missing, .present):
             return Observation(state: .incomplete, version: nil, path: nil)
-        case (.missing, _), (_, .missing):
+        case (.missing, .missing):
             return Observation(state: .notInstalled, version: nil, path: nil)
         default:
             return Observation(state: .undetermined, version: nil, path: nil)
