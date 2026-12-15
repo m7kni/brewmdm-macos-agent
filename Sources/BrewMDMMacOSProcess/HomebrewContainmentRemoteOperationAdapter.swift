@@ -114,17 +114,20 @@ package struct HomebrewContainmentRemoteJournalAuthority: Equatable, Sendable {
     package let deliveryAttemptID: UUID
     package let canonicalOfferDigest: Data
     package let phase: HomebrewContainmentRemoteJournalPhase
+    package let hasPendingStart: Bool
 
     package init(
         operationID: UUID,
         deliveryAttemptID: UUID,
         canonicalOfferDigest: Data,
-        phase: HomebrewContainmentRemoteJournalPhase
+        phase: HomebrewContainmentRemoteJournalPhase,
+        hasPendingStart: Bool = false
     ) {
         self.operationID = operationID
         self.deliveryAttemptID = deliveryAttemptID
         self.canonicalOfferDigest = canonicalOfferDigest
         self.phase = phase
+        self.hasPendingStart = hasPendingStart
     }
 }
 
@@ -185,6 +188,7 @@ package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
     ) async throws -> HomebrewContainmentRemoteRecoveryContext
     func recoverInterruptedOutputCapture() async throws -> HomebrewOperationOutputCapture?
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) async throws
+    func replayExpiredStart(for operation: HomebrewContainmentRemoteOperation) async throws -> Bool
   func beginOutputCapture() async throws
     func persistPrelaunchFailure(
         _ context: HomebrewContainmentRemotePrelaunchFailureContext
@@ -217,6 +221,10 @@ extension HomebrewContainmentRemoteExecutionCommitting {
   package func recoverInterruptedOutputCapture() async throws -> HomebrewOperationOutputCapture? {
     nil
   }
+
+    package func replayExpiredStart(for operation: HomebrewContainmentRemoteOperation) async throws -> Bool {
+        false
+    }
 
     // Test-only committers may model an already acknowledged result boundary.
     // The concrete disk committer always overrides this with exact replay.
@@ -396,30 +404,12 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             return .terminalReplay
         }
         if authority.phase == .startAccepted {
-            guard await targetBindingMatches(operation.targetBinding) else {
-                try await persistTerminalFailure(.targetAuthorityChanged, for: operation)
-                return .targetAuthorityChanged
-            }
-      do { try await policyRefresher.refresh() } catch {
-                try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
-                return .policyChanged
-            }
-      guard
-        (try? await policyIdentityProvider.currentPolicyIdentity())
-                == operation.policyIdentity,
-                await targetBindingMatches(operation.targetBinding)
-            else {
-                try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
-                return .policyChanged
-            }
-            let recovery: HomebrewContainmentRemoteRecoveryContext
-      do { recovery = try await committer.recoverStartAccepted(for: operation.operationID) } catch {
-        return .journalAuthorityUnavailableOrCorrupt
-      }
-      return .executed(
-        try await runner.recoverRemoteStartAccepted(
-                operation, recoveryContext: recovery, committer: committer
-            ))
+            return try await recoverAcceptedStart(operation)
+        }
+        if authority.hasPendingStart,
+           let outcome = try await recoverExpiredUpgradeStart(operation)
+        {
+            return outcome
         }
         guard await targetBindingMatches(operation.targetBinding) else {
             return try await failPrelaunch(
@@ -465,11 +455,54 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             )
         }
 
-        return try await executeCheckedRemoteOperation(operation)
+        return try await executeCheckedRemoteOperation(operation, authority: authority)
+    }
+
+    private func recoverExpiredUpgradeStart(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition? {
+        guard operation.operation == .upgrade, upgradeSafetyGate != nil else { return nil }
+        guard await targetBindingMatches(operation.targetBinding) else { return .targetAuthorityChanged }
+        do {
+            guard try await committer.replayExpiredStart(for: operation) else { return nil }
+        } catch is HomebrewRemoteOperationClientError {
+            // Neither a failed request nor lease expiry proves that start was refused.
+            return .startOutcomeUnknown
+        } catch {
+            return .journalAuthorityUnavailableOrCorrupt
+        }
+        return try await recoverAcceptedStart(operation)
+    }
+
+    private func recoverAcceptedStart(
+        _ operation: HomebrewContainmentRemoteOperation
+    ) async throws -> HomebrewContainmentRemoteOperationDisposition {
+        guard await targetBindingMatches(operation.targetBinding) else {
+            try await persistTerminalFailure(.targetAuthorityChanged, for: operation)
+            return .targetAuthorityChanged
+        }
+        do { try await policyRefresher.refresh() } catch {
+            try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
+            return .policyChanged
+        }
+        guard (try? await policyIdentityProvider.currentPolicyIdentity()) == operation.policyIdentity,
+              await targetBindingMatches(operation.targetBinding)
+        else {
+            try await persistTerminalFailure(.policyUnavailableOrChanged, for: operation)
+            return .policyChanged
+        }
+        let recovery: HomebrewContainmentRemoteRecoveryContext
+        do { recovery = try await committer.recoverStartAccepted(for: operation.operationID) } catch {
+            return .journalAuthorityUnavailableOrCorrupt
+        }
+        return .executed(try await runner.recoverRemoteStartAccepted(
+            operation, recoveryContext: recovery, committer: committer
+        ))
     }
 
     private func executeCheckedRemoteOperation(
-        _ operation: HomebrewContainmentRemoteOperation
+        _ operation: HomebrewContainmentRemoteOperation,
+        authority: HomebrewContainmentRemoteJournalAuthority
     ) async throws -> HomebrewContainmentRemoteOperationDisposition {
         let authorityCheckingCommitter = HomebrewContainmentRemoteAuthorityCheckingCommitter(
             targetBindingProvider: targetBindingProvider,
@@ -490,8 +523,15 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
             let retryAfterSeconds,
             let offerInvalidated
         ) {
+            if offerInvalidated, authority.hasPendingStart,
+               let outcome = try await recoverExpiredUpgradeStart(operation)
+            {
+                return outcome
+            }
             var offerCleared = false
-            if offerInvalidated {
+            if offerInvalidated, authority.phase == .received,
+               let upgradeSafetyGate, await upgradeSafetyGate.expireUnstartedOffer(operation)
+            {
                 do {
                     try await committer.discardExpiredUnstartedOffer(
                         operationID: operation.operationID,

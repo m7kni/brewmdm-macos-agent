@@ -35,37 +35,6 @@ extension UpgradeSafetyDeferralCoordinator {
         .deferred(retryAfterSeconds: evaluator.retrySeconds, offerInvalidated: false)
     }
 
-    func handleExpiredOffer(
-        key: String,
-        binding: UpgradeSafetyOfferBinding,
-        observedAt: UInt64,
-        state: inout UpgradeSafetyDeferralStoreState
-    ) async -> HomebrewUpgradeSafetyDecision {
-        if var record = state.requirements[key],
-           let chain = record.activeChain,
-           chain.binding == binding
-        {
-            _ = appendClosure(
-                chain: chain,
-                reason: .supersededOperationInvalidated,
-                observedAt: observedAt,
-                in: &state
-            )
-            record.activeChain = nil
-            state.requirements[key] = record
-            do {
-                try store.save(state)
-            } catch {
-                return failClosedDecision()
-            }
-            _ = await drainPendingDeliveries()
-        }
-        return .deferred(
-            retryAfterSeconds: OperationTransportLimitsV1.recoveryPollSeconds,
-            offerInvalidated: true
-        )
-    }
-
     func ensureActiveChain(
         context: UpgradeSafetyEvaluationContext,
         binding: UpgradeSafetyOfferBinding,

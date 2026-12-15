@@ -1151,9 +1151,11 @@ package final class HomebrewRemoteOperationJournalCommitter:
               let phase = phase(record.phase),
               let deliveryAttemptID = UUID(uuidString: record.deliveryAttemptId)
         else { throw HomebrewRemoteOperationJournalError.corrupt }
-    return HomebrewContainmentRemoteJournalAuthority(
-      operationID: operationID, deliveryAttemptID: deliveryAttemptID,
-      canonicalOfferDigest: try digestData(record.offerDigest), phase: phase)
+        return HomebrewContainmentRemoteJournalAuthority(
+            operationID: operationID, deliveryAttemptID: deliveryAttemptID,
+            canonicalOfferDigest: try digestData(record.offerDigest), phase: phase,
+            hasPendingStart: phase == .preflightAccepted && envelope.startRequest != nil
+        )
     }
   package func recoverPendingReport(
     executionID: UUID, report: HomebrewContainmentReportV1, canonicalDigest: Data
@@ -1275,20 +1277,12 @@ package final class HomebrewRemoteOperationJournalCommitter:
               let acknowledgementRequest = envelope.acknowledgementRequest,
               envelope.recoveryContext == recoveryBytes
         else { throw HomebrewRemoteOperationJournalError.conflict }
-        let acknowledgementBytes: Data
-        let startRequestBytes: Data
-        if let retainedAcknowledgement = envelope.acknowledgementReceipt,
-      let retainedStartRequest = envelope.startRequest
-    {
-            acknowledgementBytes = retainedAcknowledgement
-            startRequestBytes = retainedStartRequest
-        } else {
+        if envelope.startRequest == nil {
             let acknowledgement = try await client.acknowledge(
                 requestBytes: acknowledgementRequest
             )
-            acknowledgementBytes = try canonicalOperationBytes(acknowledgement)
-      startRequestBytes = try canonicalOperationBytes(
-        OperationStartRequestV1(
+            let acknowledgementBytes = try canonicalOperationBytes(acknowledgement)
+            let startRequestBytes = try canonicalOperationBytes(OperationStartRequestV1(
                 operationId: offer.operationId,
                 deliveryAttemptId: offer.deliveryAttemptId,
                 offerDigest: offer.offerDigest,
@@ -1307,21 +1301,43 @@ package final class HomebrewRemoteOperationJournalCommitter:
             )
             try journal.write(envelope)
         }
-        let receipt = try await client.start(requestBytes: startRequestBytes)
-        let startBytes = try canonicalOperationBytes(receipt)
-    let started = try makeRecord(
-      offer, phase: "start-accepted", pre: context.preStateDigest,
-      start: try hashOperationV1(.startReceipt(receipt)), report: nil, result: nil,
-      disposition: nil, reason: nil)
-    try journal.write(
-      try JournalEnvelopeV1(
-            record: started, offer: envelope.offer, preflightRecord: preflightRecord,
-            acknowledgementRequest: acknowledgementRequest,
-            acknowledgementReceipt: acknowledgementBytes,
-            startRequest: startRequestBytes, startReceipt: startBytes,
-            recoveryContext: recoveryBytes
+        try await commitStartReceipt(envelope, offer: offer)
+    }
+
+    package func replayExpiredStart(for operation: HomebrewContainmentRemoteOperation) async throws -> Bool {
+        let envelope = try require(operation.operationID.uuidString.lowercased())
+        let offer = try decodeOperationOfferV1(envelope.offer)
+        guard try remoteOperation(from: offer) == operation else {
+            throw HomebrewRemoteOperationJournalError.conflict
+        }
+        let record = try decodeOperationJournalRecordV1(envelope.record)
+        guard offer.leaseExpiresAt <= now(), record.phase == "preflight-accepted",
+              envelope.startRequest != nil
+        else { return false }
+        // A replay can resolve a lost response, not give a new invocation launch authority.
+        try await commitStartReceipt(envelope, offer: offer)
+        return true
+    }
+
+    private func commitStartReceipt(_ envelope: JournalEnvelopeV1, offer: OperationOfferV1) async throws {
+        let record = try decodeOperationJournalRecordV1(envelope.record)
+        let preStateDigest = try digestData(try required(record.preStateDigest))
+        let startRequest = try required(envelope.startRequest)
+        let receipt = try await client.start(requestBytes: startRequest)
+        let started = try makeRecord(
+            offer, phase: "start-accepted", pre: preStateDigest,
+            start: try hashOperationV1(.startReceipt(receipt)), report: nil, result: nil,
+            disposition: nil, reason: nil
+        )
+        try journal.write(try JournalEnvelopeV1(
+            record: started, offer: envelope.offer, preflightRecord: envelope.preflightRecord,
+            acknowledgementRequest: envelope.acknowledgementRequest,
+            acknowledgementReceipt: envelope.acknowledgementReceipt,
+            startRequest: startRequest, startReceipt: try canonicalOperationBytes(receipt),
+            recoveryContext: envelope.recoveryContext
         ))
     }
+
   package func beginOutputCapture() async throws {
     let envelope = try requireActiveStart()
     let prior = try decodeOperationJournalRecordV1(envelope.record)

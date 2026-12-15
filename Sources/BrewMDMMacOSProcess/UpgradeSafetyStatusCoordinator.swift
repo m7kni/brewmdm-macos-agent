@@ -61,6 +61,8 @@ package protocol HomebrewUpgradeSafetyGating: Sendable {
         observedBlockingProcesses: [UpgradeSafetyObservedBlockingProcessV1]
     ) async
 
+    func expireUnstartedOffer(_ operation: HomebrewContainmentRemoteOperation) async -> Bool
+
     func closeOfferIfActive(
         operation: HomebrewContainmentRemoteOperation,
         currentPolicy: PolicyEnforcementContext?,
@@ -231,16 +233,10 @@ package actor UpgradeSafetyDeferralCoordinator:
             leaseExpiresAt: operation.leaseExpiresAt,
             observedAt: clampedNow()
         )
-        let binding = Self.makeBinding(operation: operation, policy: policy, entry: entry)
-
         if let leaseExpiresAt = context.leaseExpiresAt, context.observedAt >= leaseExpiresAt {
-            return await handleExpiredOffer(
-                key: context.key,
-                binding: binding,
-                observedAt: context.observedAt,
-                state: &state
-            )
+            return expiredOfferDecision
         }
+        let binding = Self.makeBinding(operation: operation, policy: policy, entry: entry)
         guard var chain = await ensureActiveChain(
             context: context,
             binding: binding,
@@ -298,16 +294,10 @@ package actor UpgradeSafetyDeferralCoordinator:
             leaseExpiresAt: operation.leaseExpiresAt,
             observedAt: clampedNow()
         )
-        let binding = Self.makeBinding(operation: operation, policy: policy, entry: entry)
-
         if let leaseExpiresAt = context.leaseExpiresAt, context.observedAt >= leaseExpiresAt {
-            return await handleExpiredOffer(
-                key: context.key,
-                binding: binding,
-                observedAt: context.observedAt,
-                state: &state
-            )
+            return expiredOfferDecision
         }
+        let binding = Self.makeBinding(operation: operation, policy: policy, entry: entry)
         guard var chain = state.requirements[context.key]?.activeChain,
               chain.binding == binding,
               !chain.conflictExhausted
@@ -375,6 +365,39 @@ package actor UpgradeSafetyDeferralCoordinator:
         }
         try? store.save(state)
         _ = await drainPendingDeliveries()
+    }
+
+    // Expiry closes the deferral only once the adapter has identified a received-only journal.
+    // A start replay must not report an accepted or unknown start as an invalidated offer.
+    private var expiredOfferDecision: HomebrewUpgradeSafetyDecision {
+        .deferred(
+            retryAfterSeconds: OperationTransportLimitsV1.recoveryPollSeconds,
+            offerInvalidated: true
+        )
+    }
+
+    package func expireUnstartedOffer(_ operation: HomebrewContainmentRemoteOperation) async -> Bool {
+        do {
+            guard var state = try store.load() else { return true }
+            let key = Self.requirementKey(for: operation.target)
+            guard var record = state.requirements[key],
+                  let chain = record.activeChain,
+                  Self.matchesOperation(chain.binding, operation: operation)
+            else { return true }
+            _ = appendClosure(
+                chain: chain,
+                reason: .supersededOperationInvalidated,
+                observedAt: clampedNow(),
+                in: &state
+            )
+            record.activeChain = nil
+            state.requirements[key] = record
+            try store.save(state)
+        } catch {
+            return false
+        }
+        _ = await drainPendingDeliveries()
+        return true
     }
 
     package func closeOfferIfActive(
