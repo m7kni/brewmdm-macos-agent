@@ -43,7 +43,7 @@ package struct CommandLineToolsProbe {
     ) -> Observation {
         collect(toolsDirectory: toolsDirectory) {
             guard let result = processRunner.run(
-                executablePath: "/usr/bin/pkgutil",
+                executablePath: "/usr/sbin/pkgutil",
                 arguments: ["--pkg-info=\(receiptID)"],
                 maximumBytes: maximumReceiptBytes,
                 timeout: receiptTimeout
