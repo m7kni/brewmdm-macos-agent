@@ -216,38 +216,40 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     try projectKnownPayload(from: canonicalBytes, protocolVersion: 2).payload
   }
 
+  package struct KnownPayloadProjection {
+    package let payload: EffectivePolicyPayloadV2
+    package let versionLockAssignment: VersionLockAssignmentV1?
+    package let localHomebrewWrites: LocalHomebrewWritesV1?
+  }
+
   package static func projectKnownPayload(
     from canonicalBytes: Data,
     protocolVersion: UInt8
-  ) throws -> (
-    payload: EffectivePolicyPayloadV2,
-    versionLockAssignment: VersionLockAssignmentV1?,
-    localHomebrewWrites: LocalHomebrewWritesV1?
-  ) {
+  ) throws -> KnownPayloadProjection {
     switch protocolVersion {
     case 2:
       guard let object = try JSONSerialization.jsonObject(with: canonicalBytes) as? [String: Any],
             try canonicalJSON(object) == canonicalBytes
       else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
-      return (
-        try EffectivePolicyProtocolV2.decodePayload(
+      return KnownPayloadProjection(
+        payload: try EffectivePolicyProtocolV2.decodePayload(
           from: canonicalJSON(projectV2Payload(object))
         ),
-        nil, nil
+        versionLockAssignment: nil, localHomebrewWrites: nil
       )
     case 3:
       let payload = try JSONDecoder().decode(EffectivePolicyPayloadV3.self, from: canonicalBytes)
       guard try VersionLockProtocolV1.canonicalEffectivePolicyPayloadV3(payload) == canonicalBytes else {
         throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
       }
-      return (
-        EffectivePolicyPayloadV2(
+      return KnownPayloadProjection(
+        payload: EffectivePolicyPayloadV2(
           schemaRevision: "brewmdm.effective-policy/v2", formulae: payload.formulae,
           casks: payload.casks, forbiddenLicences: payload.forbiddenLicences,
           forbiddenPackages: payload.forbiddenPackages, allowedTaps: payload.allowedTaps,
           administratorContact: payload.administratorContact, upgradeSafety: payload.upgradeSafety
         ),
-        payload.versionLockAssignment, nil
+        versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: nil
       )
     case UInt8(effectivePolicyProtocolVersionV9):
       let payload = try EffectivePolicyProtocolV9.decodeCanonicalPayloadV9(canonicalBytes)
@@ -256,7 +258,9 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
       guard payload.versionLockAssignment == nil, payload.versionCeilings == nil,
             payload.managedScripts == nil
       else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
-      return (projectV9(payload), nil, payload.localHomebrewWrites)
+      return KnownPayloadProjection(
+        payload: projectV9(payload), versionLockAssignment: nil, localHomebrewWrites: payload.localHomebrewWrites
+      )
     default:
       throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
     }

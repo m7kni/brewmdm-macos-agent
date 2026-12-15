@@ -96,14 +96,12 @@ struct URLSessionAgentHTTPTransportTests {
       transport: transport,
       idempotencyKey: { "unused-fixture-key" }
     )
-    let candidate = try ReaderCapabilitiesProtocolV1.encode(
-      ReaderCapabilityCandidateV1(
-        deviceId: deviceID,
-        keyId: keyID,
-        readerCapabilities: [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
-      )
-    )
-    // Reuse the synthetic challenge from DeviceSessionClientTests, bound to this candidate.
+    let candidateJSON =
+      #"{"deviceId":"\#(deviceID)","keyId":"\#(keyID)","#
+      + #""readerCapabilities":["local-homebrew-writes-reader/v1","upgrade-safety-reader/v1"],"#
+      + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v6"}"#
+    let candidate = Data(candidateJSON.utf8)
+    // Bind the synthetic challenge to the exact candidate bytes.
     let validChallenge = try JSONSerialization.data(withJSONObject: [
       "messageType": "proof-challenge",
       "protocolVersion": DeviceAuthenticationV2Limits.protocolVersion,

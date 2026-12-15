@@ -351,7 +351,7 @@ package enum VerifiedPolicyStateCodec {
             // Canonical re-encoding below also checks active or predecessor root custody.
             try validateAuthenticatedEnvelope(
                 envelopeBytes, identity: identity,
-                coordinates: (variant, baselineRevision, effectiveRevision),
+                coordinates: EnvelopeCoordinates(version: variant, baseline: baselineRevision, effective: effectiveRevision),
                 payload: (payloadDigest, payloadBytes.count)
             )
             let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
@@ -409,7 +409,10 @@ package enum VerifiedPolicyStateCodec {
         else { throw VerifiedPolicyStateCodecError.invalidState }
         try validateAuthenticatedEnvelope(
             lastKnownGood.authenticatedEnvelopeBytes, identity: verificationIdentity,
-            coordinates: (lastKnownGood.protocolVersion, lastKnownGood.baselineRevision, lastKnownGood.effectiveRevision),
+            coordinates: EnvelopeCoordinates(
+                version: lastKnownGood.protocolVersion, baseline: lastKnownGood.baselineRevision,
+                effective: lastKnownGood.effectiveRevision
+            ),
             payload: (lastKnownGood.canonicalPayloadDigest, lastKnownGood.canonicalPayloadBytes.count)
         )
         let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
@@ -441,10 +444,16 @@ package enum VerifiedPolicyStateCodec {
         else { throw VerifiedPolicyStateCodecError.invalidState }
     }
 
+    private struct EnvelopeCoordinates {
+        let version: UInt8
+        let baseline: UInt64
+        let effective: UInt64
+    }
+
     private static func validateAuthenticatedEnvelope(
         _ bytes: Data,
         identity: VerifiedCachedPolicyVerificationIdentity,
-        coordinates: (version: UInt8, baseline: UInt64, effective: UInt64),
+        coordinates: EnvelopeCoordinates,
         payload: (digest: String, count: Int)
     ) throws {
         // Cache coordinates are untrusted until the signature and key binding pass.
