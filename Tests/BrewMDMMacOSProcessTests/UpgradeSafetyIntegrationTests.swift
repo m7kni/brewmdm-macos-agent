@@ -389,6 +389,72 @@ struct UpgradeSafetyIntegrationTests {
         #expect(allStatuses[4].deferralCount == 2)
     }
 
+    @Test("an expired upgrade recovers its lost start receipt before polling another offer")
+    func expiredUpgradeRecoversPersistedStart() async throws {
+        let startTime: UInt64 = 1_800_000_000
+        let harness = try await UpgradeSafetyHarness(
+            blockingBehavior: .defer,
+            deadlineAt: startTime + 86_400,
+            initialNow: startTime,
+            initialRunning: [],
+            leaseDuration: 120
+        )
+        defer { harness.cleanup() }
+
+        // The server accepts the start, but the daemon never sees the receipt.
+        await harness.operationServer.setStartResponseLost(true)
+        let retry = HomebrewRemoteOperationWorkerCycleOutcome.recoveryRetry(
+            afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds
+        )
+        #expect(await harness.worker.runCycle() == retry)
+        let pending = try #require(try harness.journal.read())
+        let startRequest = try #require(pending.startRequest)
+        #expect(pending.startReceipt == nil)
+        #expect(try decodeOperationJournalRecordV1(pending.record).phase == "preflight-accepted")
+        #expect(await harness.executor.executionCount == 0)
+        let firstAttemptCount = await harness.operationServer.startCount
+
+        harness.clock.set(startTime + 120)
+        harness.detector.setRunning(["com.example.FixtureEditor"])
+        #expect(await harness.worker.runCycle() == retry)
+        #expect(try harness.journal.read()?.record == pending.record)
+        #expect(try harness.journal.read()?.startRequest == startRequest)
+        #expect(await harness.operationServer.startCount > firstAttemptCount)
+        #expect(await harness.statusServer.statuses().map(\.state) == [.evaluating, .ready])
+
+        await harness.operationServer.setStartResponseLost(false)
+        #expect(await harness.worker.runCycle() == .immediateRepoll)
+        let terminal = try #require(try harness.journal.read())
+        #expect(terminal.startRequest == startRequest)
+        let receipt = try decodeOperationStartReceiptV1(try #require(terminal.startReceipt))
+        #expect(receipt.acceptedAt == startTime)
+        #expect(terminal.acknowledgementReceipt == pending.acknowledgementReceipt)
+        #expect(terminal.recoveryContext == pending.recoveryContext)
+        let report = try decodeHomebrewContainmentReportV1(try #require(terminal.report))
+        #expect(report.executionId == receipt.operationId)
+        #expect(report.outcome == .containmentUnknown)
+        let resultReceipt = try decodeOperationResultReceiptV1(try #require(terminal.resultReceipt))
+        #expect(resultReceipt.operationId == receipt.operationId)
+        #expect(resultReceipt.targetState == "failed")
+        #expect(await harness.executor.executionCount == 0)
+        let attempts = await harness.operationServer.startAttempts
+        #expect(attempts.last == startRequest)
+        #expect(attempts.allSatisfy { $0 == startRequest })
+
+        let replacement = try harness.makeOffer(
+            operationID: "40000000-0000-4000-8000-000000000099",
+            deliveryAttemptID: "50000000-0000-4000-8000-000000000099",
+            offeredAt: startTime + 120,
+            leaseExpiresAt: startTime + 240
+        )
+        await harness.operationServer.enqueueOffer(replacement)
+        #expect(await harness.worker.runCycle() == .recoveryRetry(afterSeconds: 60))
+        let statuses = await harness.statusServer.statuses()
+        #expect(statuses.last?.operationId == replacement.operationId)
+        #expect(statuses.last?.state == .deferredBlockingProcess)
+        #expect(await harness.executor.executionCount == 0)
+    }
+
     @Test("AC1: policy requirement removal closes active deferral chain and prunes companion state")
     func policyRequirementRemovalClosesChainAndPrunesCompanion() async throws {
         let startTime: UInt64 = 1_800_000_000
@@ -498,7 +564,7 @@ private final class UpgradeSafetyHarness: Sendable {
     let detector: MutableDetector
     let store: DarwinUpgradeSafetyDeferralStore
     let statusServer: SyntheticUpgradeSafetyStatusServer
-    let operationServer: SyntheticOperationServer
+    let operationServer: UpgradeSafetyOperationServerFixture
     let journal: DarwinHomebrewRemoteOperationJournal
     let policy: PolicyEnforcementContext
     let remoteOperation: HomebrewContainmentRemoteOperation
@@ -556,7 +622,7 @@ private final class UpgradeSafetyHarness: Sendable {
         )
         remoteOperation = try Self.operation(from: initialOffer)
 
-        operationServer = SyntheticOperationServer(
+        operationServer = UpgradeSafetyOperationServerFixture(
             initialOffers: [initialOffer],
             now: { [clock] in clock.current() }
         )
@@ -600,7 +666,9 @@ private final class UpgradeSafetyHarness: Sendable {
             predictor: predictor,
             stateCollector: stateCollector,
             executor: executor,
-            reportSink: HomebrewContainmentReportSink { _ in },
+            reportSink: HomebrewContainmentReportSink { [operationServer] report in
+                await operationServer.recordReport(report)
+            },
             reportLatch: reportLatch,
             mirrorAdmission: NoHomebrewMirrorAdmission(),
             upgradeSafetyGate: upgradeSafety
@@ -879,105 +947,6 @@ private actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
             options: [.sortedKeys, .withoutEscapingSlashes]
         )
         return try UpgradeSafetyProtocolV1.decodeReceipt(raw)
-    }
-}
-
-private actor SyntheticOperationServer {
-    private var offers: [OperationOfferV1]
-    private let now: @Sendable () -> UInt64
-    private(set) var startCount = 0
-
-    init(initialOffers: [OperationOfferV1], now: @escaping @Sendable () -> UInt64) {
-        offers = initialOffers
-        self.now = now
-    }
-
-    func enqueueOffer(_ offer: OperationOfferV1) {
-        offers.append(offer)
-    }
-
-    nonisolated func ports() -> HomebrewRemoteOperationHTTPPorts {
-        HomebrewRemoteOperationHTTPPorts(
-            receiveOffer: { try await self.nextOfferBytes() },
-            acknowledge: { try await self.acknowledge($0) },
-            start: { try await self.start($0) },
-            outputChunk: { _ in Data() },
-            result: { try await self.result($0) },
-            failure: { try await self.failure($0) }
-        )
-    }
-
-    private func nextOfferBytes() throws -> Data? {
-        guard !offers.isEmpty else { return nil }
-        let offer = offers.removeFirst()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(offer)
-    }
-
-    private func acknowledge(_ body: Data) throws -> Data {
-        let request = try decodeOperationAcknowledgementRequestV1(body)
-        return try JSONSerialization.data(withJSONObject: [
-            "schemaId": OperationSchemaIDsV1.operation_acknowledgement_receipt,
-            "protocolVersion": 1,
-            "operationId": request.operationId,
-            "deliveryAttemptId": request.deliveryAttemptId,
-            "offerDigest": request.offerDigest,
-            "journalDigest": request.journalDigest,
-            "state": "acknowledged",
-            "acceptedAt": now(),
-        ], options: [.sortedKeys])
-    }
-
-    private func start(_ body: Data) throws -> Data {
-        startCount += 1
-        let request = try decodeOperationStartRequestV1(body)
-        return try JSONSerialization.data(withJSONObject: [
-            "schemaId": OperationSchemaIDsV1.operation_start_receipt,
-            "protocolVersion": 1,
-            "operationId": request.operationId,
-            "deliveryAttemptId": request.deliveryAttemptId,
-            "offerDigest": request.offerDigest,
-            "state": "running",
-            "policyIdentity": [
-                "effectiveRevision": request.policyIdentity.effectiveRevision,
-                "authenticatedEnvelopeDigest": request.policyIdentity.authenticatedEnvelopeDigest,
-            ],
-            "acceptedAt": now(),
-        ], options: [.sortedKeys])
-    }
-
-    private func result(_ body: Data) throws -> Data {
-        let request = try decodeOperationResultV1(body)
-        return try JSONSerialization.data(withJSONObject: [
-            "schemaId": OperationSchemaIDsV1.operation_result_receipt,
-            "protocolVersion": 1,
-            "operationId": request.operationId,
-            "deliveryAttemptId": request.deliveryAttemptId,
-            "offerDigest": request.offerDigest,
-            "containmentReportDigest": request.containmentReportDigest,
-            "outputManifestDigest": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-                try hashOperationV1(.outputManifest(request.outputManifest))
-            ),
-            "targetState": "succeeded",
-            "acceptedAt": now(),
-        ], options: [.sortedKeys])
-    }
-
-    private func failure(_ body: Data) throws -> Data {
-        let request = try decodeOperationFailureRequestV1(body)
-        return try JSONSerialization.data(withJSONObject: [
-            "schemaId": OperationSchemaIDsV1.operation_failure_receipt,
-            "protocolVersion": 1,
-            "operationId": request.operationId,
-            "deliveryAttemptId": request.deliveryAttemptId,
-            "offerDigest": request.offerDigest,
-            "journalDigest": request.journalDigest,
-            "stage": request.stage,
-            "failureReason": request.failureReason,
-            "targetState": "failed",
-            "acceptedAt": now(),
-        ], options: [.sortedKeys])
     }
 }
 
