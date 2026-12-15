@@ -67,7 +67,7 @@ package struct AppAutoPatchInstalledAppInfo: Equatable, Sendable {
 
 package struct AppAutoPatchComplianceSnapshot: Equatable, Sendable {
     package let modifiedAt: UInt64
-    package let helperRunning: Bool
+    package let helperRunning: Bool?
     package let appVersion: String?
     package let status: String?
     package let pendingLabels: [String]
@@ -76,7 +76,7 @@ package struct AppAutoPatchComplianceSnapshot: Equatable, Sendable {
 
     package init(
         modifiedAt: UInt64,
-        helperRunning: Bool,
+        helperRunning: Bool?,
         appVersion: String?,
         status: String?,
         pendingLabels: [String],
@@ -249,8 +249,10 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         }
 
         let complianceAge = sampledAt - compliance.modifiedAt
-        let complianceIsCurrent = complianceAge < complianceFreshnessSeconds || compliance.helperRunning
+        let complianceIsCurrent = complianceAge < complianceFreshnessSeconds || compliance.helperRunning == true
         if !complianceIsCurrent {
+            // Aged compliance needs a known helper state; fresh compliance stands on its own.
+            guard compliance.helperRunning == false else { return PatcherProgressEvidenceV1(result: .unknown) }
             return staleEvidenceWhenComplianceStopped(
                 target: target,
                 compliance: compliance,
@@ -347,7 +349,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
 
     private let applicationBundlePath: String
     private let supportDirectoryPath: String
-    private let helperRunningProbe: @Sendable () -> Bool
+    private let helperRunningProbe: @Sendable () -> Bool?
     private let maximumFileBytes: Int
     private let maximumDeferralFiles: Int
     private let maximumReceiptLines: Int
@@ -355,7 +357,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     package init(
         applicationBundlePath: String = AppAutoPatchCollectorDefaults.applicationBundlePath,
         supportDirectoryPath: String = AppAutoPatchCollectorDefaults.supportDirectoryPath,
-        helperRunningProbe: (@Sendable () -> Bool)? = nil,
+        helperRunningProbe: (@Sendable () -> Bool?)? = nil,
         maximumFileBytes: Int = AppAutoPatchCollectorDefaults.maximumStateFileBytes,
         maximumDeferralFiles: Int = AppAutoPatchCollectorDefaults.maximumDeferralFiles,
         maximumReceiptLines: Int = AppAutoPatchCollectorDefaults.maximumReceiptLines
@@ -672,7 +674,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
 
     package static func defaultHelperRunningProbe(
         runner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner()
-    ) -> Bool {
+    ) -> Bool? {
         guard let result = runner.run(
             executablePath: psExecutablePath,
             arguments: DarwinPendingAppRunningStateObserver.psArguments,
@@ -684,12 +686,19 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
               result.exitStatus == 0,
               let output = String(data: result.stdout, encoding: .utf8)
         else {
-            return false
+            return nil
         }
         let targetName = AppAutoPatchCollectorDefaults.helperProcessName
-        return output.split(separator: "\n", omittingEmptySubsequences: true).contains { line in
-            runner.commandPath(from: line)?.hasSuffix("/\(targetName)") == true
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
+        var incomplete = lines.isEmpty
+        for line in lines {
+            guard let path = runner.commandPath(from: line) else {
+                incomplete = true
+                continue
+            }
+            if path.hasSuffix("/\(targetName)") { return true }
         }
+        return incomplete ? nil : false
     }
 
     private static func validOptionalStringArray(_ value: Any?) -> Bool {
