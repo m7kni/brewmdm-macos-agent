@@ -52,7 +52,13 @@ struct BrewMDMNoticesView: View {
 
   private func messageRow(_ message: CompanionNoticesMessageV1) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(verbatim: message.title).font(.headline)
+      Text(verbatim: message.title)
+        .font(.headline)
+        // Measure the headline so even a message taller than the viewport can qualify.
+        .onScrollVisibilityChange { isVisible in
+          guard isVisible else { return }
+          Task { await model.messageAppeared(message.id) }
+        }
       Text(verbatim: message.body)
       if let deadline = message.deadlineText {
         Text(verbatim: deadline).foregroundStyle(.secondary)
@@ -73,7 +79,6 @@ struct BrewMDMNoticesView: View {
       Divider()
     }
     .fixedSize(horizontal: false, vertical: true)
-    .task(id: message.id) { await model.messageAppeared(message.id) }
   }
 
   private func pendingChanges(_ pending: CompanionNoticesPendingChangesV1) -> some View {

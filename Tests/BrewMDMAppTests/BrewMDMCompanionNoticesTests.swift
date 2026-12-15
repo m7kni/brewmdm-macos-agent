@@ -1,6 +1,8 @@
+import AppKit
 import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BrewMDMApp
@@ -59,6 +61,47 @@ struct BrewMDMCompanionNoticesTests {
     #expect(await client.events == [.displayed])
   }
 
+  @Test("a clipped notice does not send a receipt until scrolled into view with banners denied")
+  func clippedNoticeNeedsViewportExposure() async throws {
+    let client = try NoticeClientFixture()
+    let center = NoticeCenterFixture(status: .denied)
+    let model = try Self.model(client: client, center: center)
+    await model.refresh()
+    let message = try #require(model.packet?.messages.first)
+    let viewport = NoticeViewportFixture()
+    let host = NSHostingView(rootView: NoticeViewport(model: model, fixture: viewport))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    // Attach and lay out without ordering the window onto anyone's desktop.
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+
+    try await Self.waitForFixture { viewport.mounted }
+    try #require(host.bounds.height > 0 && host.bounds.height < NoticeViewport.spacerHeight)
+    // Let eager row tasks send any erroneous receipt while the viewport is still at the top.
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(await client.events.isEmpty, "Clipped notice sent a receipt before scrolling")
+    #expect(await center.delivered.isEmpty)
+
+    viewport.position.scrollTo(y: NoticeViewport.spacerHeight)
+    try await Self.waitForFixture { !(await client.events.isEmpty) }
+    #expect(await client.events == [.displayed])
+    #expect(await client.displayedMessage == message.id)
+    #expect(model.acknowledgedIDs.isEmpty)
+  }
+
+  private static func waitForFixture(_ condition: @MainActor () async -> Bool) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(3)
+    while clock.now < deadline {
+      if await condition() { return }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(await condition(), "Offscreen host did not mount or deliver the expected receipt")
+  }
+
   private static func model(client: NoticeClientFixture, center: NoticeCenterFixture) throws
     -> BrewMDMNoticesModel
   {
@@ -70,11 +113,36 @@ struct BrewMDMCompanionNoticesTests {
   }
 }
 
+@MainActor
+private final class NoticeViewportFixture: ObservableObject {
+  @Published var position = ScrollPosition(edge: .top)
+  var mounted = false
+}
+
+private struct NoticeViewport: View {
+  static let spacerHeight: CGFloat = 1_200
+  let model: BrewMDMNoticesModel
+  @ObservedObject var fixture: NoticeViewportFixture
+
+  var body: some View {
+    ScrollView {
+      VStack {
+        Color.clear.frame(height: Self.spacerHeight)
+        BrewMDMNoticesView(model: model)
+        Color.clear.frame(height: Self.spacerHeight)
+      }
+    }
+    .scrollPosition($fixture.position)
+    .task { fixture.mounted = true }
+  }
+}
+
 private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompanionNoticesRequesting
 {
   private let response: CompanionNoticesQueryResponseV1
   private var denyNextAcknowledgement = false
   private(set) var events: [CompanionNoticesReceiptEventV1] = []
+  private(set) var displayedMessage: String?
   private(set) var acknowledgedMessage: String?
 
   init() throws {
@@ -87,6 +155,7 @@ private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompani
 
   func reportCompanionNotice(_ id: String, event: CompanionNoticesReceiptEventV1) async throws {
     events.append(event)
+    if event == .displayed { displayedMessage = id }
     if event == .acknowledged {
       if denyNextAcknowledgement {
         denyNextAcknowledgement = false

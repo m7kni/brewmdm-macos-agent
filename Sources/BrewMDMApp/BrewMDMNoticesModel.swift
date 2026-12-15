@@ -74,7 +74,7 @@ final class BrewMDMNoticesModel: ObservableObject {
     }
   }
 
-  /// Window appearance is evidence even when macOS does not allow banners.
+  /// The headline in the scroll viewport is display evidence even when macOS denies banners.
   func messageAppeared(_ id: String) async {
     guard packet?.messages.contains(where: { $0.id == id }) == true else { return }
     presentedIDs.insert(id)
