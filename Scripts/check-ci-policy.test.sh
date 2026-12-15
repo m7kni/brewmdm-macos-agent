@@ -530,4 +530,59 @@ cp "$docs_sync" "$temporary_root/docs-sync.yml"
 perl -0pi -e 's/(broker-token)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' "$temporary_root/docs-sync.yml"
 expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
 
+# Only this repository's exact publisher path earns the hosted-runner exception.
+# Mutate inert copies behind the same checker entry point, never a workflow in the repository.
+(
+  publisher_repo="$temporary_root/publisher-repo"
+  publisher_source="$repo_root/.github/workflows/publish-package.yml"
+  publisher_copy="$publisher_repo/.github/workflows/publish-package.yml"
+  mkdir -p "$publisher_repo/Scripts" "$publisher_repo/.github/workflows" "$publisher_repo/other/.github/workflows"
+  cp "$checker" "$publisher_repo/Scripts/check-ci-policy.sh"
+  checker="$publisher_repo/Scripts/check-ci-policy.sh"
+  cp "$publisher_source" "$publisher_copy"
+  "$checker" "$publisher_copy"
+  (cd "$publisher_repo" && Scripts/check-ci-policy.sh .github/workflows/publish-package.yml)
+
+  cp "$publisher_source" "$publisher_repo/.github/workflows/other-publisher.yml"
+  expect_failure publisher-wrong-name "$publisher_repo/.github/workflows/other-publisher.yml"
+  cp "$publisher_source" "$publisher_repo/other/.github/workflows/publish-package.yml"
+  expect_failure publisher-wrong-directory "$publisher_repo/other/.github/workflows/publish-package.yml"
+  echo 'publisher policy refused both wrong paths'
+
+  reject_publisher_mutation() {
+    mutation_name=$1
+    perl -0pe "$2" "$publisher_source" >"$publisher_copy"
+    if cmp -s "$publisher_source" "$publisher_copy"; then
+      echo "policy mutation made no change: $mutation_name" >&2
+      exit 1
+    fi
+    expect_failure "$mutation_name" "$publisher_copy"
+    printf 'publisher policy refused %s\n' "$mutation_name"
+  }
+
+  reject_publisher_mutation publisher-extra-runner 's/^jobs:\n/jobs:\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n/m'
+  reject_publisher_mutation publisher-matrix 's/^    runs-on: ubuntu-24\.04$/    strategy:\n      matrix:\n        slot: [one, two]\n    runs-on: ubuntu-24.04/m'
+  reject_publisher_mutation publisher-signing-runner 's/^    runs-on: ubuntu-24\.04$/    runs-on: brewmdm-signing/m'
+  # A step guard still lets GitHub allocate the runner; the guard belongs to the job.
+  reject_publisher_mutation publisher-guard-moved-to-step '
+    s/^(    if: >-\n(?:      [^\n]*\n)+)(    runs-on:.*?^      - name: [^\n]*\n)/
+      my ($guard, $step) = ($1, $2); $guard =~ s{^(.+)}{    $1}mg; $step . $guard/mse'
+  reject_publisher_mutation publisher-extra-trigger 's/^on:\n/on:\n  push:\n/m'
+  reject_publisher_mutation publisher-no-dispatch 's/^  workflow_dispatch:/  workflow_call:/m'
+  reject_publisher_mutation publisher-private 's/(toJSON\(github\.event\.repository\.private\) == )\x27false\x27/${1}\x27true\x27/'
+  reject_publisher_mutation publisher-other-repository 's/m7kni\/brewmdm-macos-agent/example\/agent/'
+  reject_publisher_mutation publisher-other-branch 's#refs/heads/main#refs/heads/other#'
+  reject_publisher_mutation publisher-other-actor 's/(github\.actor == )\x27[^\x27]+\x27/${1}\x27someone-else\x27/'
+  reject_publisher_mutation publisher-other-triggering-actor 's/(github\.triggering_actor == )\x27[^\x27]+\x27/${1}\x27someone-else\x27/'
+  reject_publisher_mutation publisher-rerun 's/github\.run_attempt == 1/github.run_attempt >= 1/'
+  reject_publisher_mutation publisher-no-confirmation 's/ && inputs\.immutable_releases_confirmed//'
+  reject_publisher_mutation publisher-checkout 's/^    steps:\n/    steps:\n      - uses: actions\/checkout\@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n/m'
+  reject_publisher_mutation publisher-secret 's/github\.token/secrets.FIXTURE_SECRET/'
+  reject_publisher_mutation publisher-global-write 's/^permissions: \{\}/permissions: write-all/m'
+  reject_publisher_mutation publisher-extra-permission 's/^      contents: write$/      contents: write\n      id-token: write/m'
+  reject_publisher_mutation publisher-actions-write 's/^      actions: read$/      actions: write/m'
+  reject_publisher_mutation publisher-body-without-visibility-readback 's/^          .*gh api .*\.visibility.*\n//m'
+  reject_publisher_mutation publisher-extra-shell-command 's/^(          set -euo pipefail)$/$1\n          printf "extra command\\n"/m'
+)
+
 echo 'private dependency CI policy tests passed'
