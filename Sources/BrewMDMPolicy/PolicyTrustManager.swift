@@ -198,6 +198,13 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
   package func accept(
     _ candidateEnvelope: TolerantEffectivePolicyEnvelope
   ) async throws -> PolicyTrustAcceptance {
+    try await accept(candidateEnvelope, v9Capabilities: MacEffectivePolicyReader.v9Capabilities)
+  }
+
+  func accept(
+    _ candidateEnvelope: TolerantEffectivePolicyEnvelope,
+    v9Capabilities: Set<String>
+  ) async throws -> PolicyTrustAcceptance {
     do {
       return try await store.transaction { record in
         guard case .valid(let current) = record else {
@@ -210,7 +217,8 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           // derives the exact authenticated envelope and canonical payload.
           candidate = try VerifiedPolicyStateCodec.makeLastKnownGood(
             pinnedTrust: current.pinnedTrust,
-            candidate: candidateEnvelope
+            candidate: candidateEnvelope,
+            v9Capabilities: v9Capabilities
           )
         } catch {
           throw PolicyTrustManagerError.bundleRejected

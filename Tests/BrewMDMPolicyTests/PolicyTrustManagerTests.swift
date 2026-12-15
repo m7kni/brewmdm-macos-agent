@@ -463,6 +463,79 @@ struct PolicyTrustManagerTests {
     #expect(context.effectiveRevision == persisted.effectiveRevision)
   }
 
+  @Test("a present signed v9 assignment survives verified cache readback", arguments: [false, true])
+  func versionLockV9Readback(denyLocalWrites: Bool) async throws {
+    let fixture = try PolicyTrustFixture()
+    let capabilities = PolicyTrustFixture.v9LockFixtureCapabilities
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+
+    let envelope = try fixture.signedVersionLockV9(denyLocalWrites: denyLocalWrites)
+    let body = try EffectivePolicyProtocolV9.encodeEffectivePolicyV9(envelope, capabilities: capabilities)
+    #expect(throws: EffectivePolicyProtocolError.invalidEnvelope) {
+      try TolerantEffectivePolicyEnvelope.decode(body)
+    }
+    let candidate = try TolerantEffectivePolicyEnvelope.decode(body, v9Capabilities: capabilities)
+    await #expect(throws: PolicyTrustManagerError.bundleRejected) {
+      try await manager.accept(candidate)
+    }
+    #expect(await store.validState()?.lastKnownGood == nil)
+    #expect(try await manager.accept(candidate, v9Capabilities: capabilities) == .accepted)
+
+    let accepted = try #require(await store.validState())
+    #expect(throws: TolerantEffectivePolicyEnvelopeError.invalidEnvelope) {
+      try VerifiedPolicyStateCodec.encode(accepted)
+    }
+    let bytes = try VerifiedPolicyStateCodec.encode(accepted, v9Capabilities: capabilities)
+    #expect(throws: TolerantEffectivePolicyEnvelopeError.invalidEnvelope) {
+      try VerifiedPolicyStateCodec.decode(bytes)
+    }
+    let restored = try VerifiedPolicyStateCodec.decode(bytes, v9Capabilities: capabilities)
+    let cached = try #require(restored.lastKnownGood)
+    let assignment = try #require(cached.v9VersionLockAssignment)
+    #expect(assignment.manifestDigest == String(repeating: "a", count: 64))
+    #expect(assignment.snapshotId == String(repeating: "b", count: 64))
+    #expect(assignment.effectiveRevision == 11)
+    #expect(cached.effectiveRevision == 11)
+    #expect(cached.payload.upgradeSafety?.quietHours == .init(startMinute: 60, endMinute: 120, timeZone: "Etc/UTC"))
+    #expect(cached.localHomebrewWrites == (denyLocalWrites ? .deny : nil))
+
+    let restartedStore = PolicyTrustManagerTestStore(record: .valid(restored))
+    let restarted = PolicyTrustManager(store: restartedStore)
+    #expect(try await restarted.accept(candidate, v9Capabilities: capabilities) == .idempotent)
+    let previous = try fixture.signedVersionLockV9(effectiveRevision: 10, denyLocalWrites: denyLocalWrites)
+    let previousBody = try EffectivePolicyProtocolV9.encodeEffectivePolicyV9(previous, capabilities: capabilities)
+    let rollback = try TolerantEffectivePolicyEnvelope.decode(previousBody, v9Capabilities: capabilities)
+    await #expect(throws: PolicyTrustManagerError.rollback) {
+      try await restarted.accept(rollback, v9Capabilities: capabilities)
+    }
+    #expect(await restartedStore.validState() == restored)
+  }
+
+  @Test("a present v9 assignment needs both a pinned signature and the envelope's exact revision")
+  func versionLockV9RefusesMismatches() async throws {
+    let fixture = try PolicyTrustFixture()
+    let capabilities = PolicyTrustFixture.v9LockFixtureCapabilities
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+    let trustOnly = try #require(await store.validState())
+
+    let wrongKey = try fixture.signedVersionLockV9(signingKey: fixture.unrelatedKey)
+    let body = try EffectivePolicyProtocolV9.encodeEffectivePolicyV9(wrongKey, capabilities: capabilities)
+    let candidate = try TolerantEffectivePolicyEnvelope.decode(body, v9Capabilities: capabilities)
+    await #expect(throws: PolicyTrustManagerError.bundleRejected) {
+      try await manager.accept(candidate, v9Capabilities: capabilities)
+    }
+    #expect(await store.validState() == trustOnly)
+
+    let mismatchedRevision = try fixture.signedVersionLockV9WithMismatchedRevision()
+    #expect(throws: EffectivePolicyProtocolError.invalidEnvelope) {
+      try TolerantEffectivePolicyEnvelope.decode(mismatchedRevision, v9Capabilities: capabilities)
+    }
+  }
+
   @Test("baseline and effective revisions are independently monotonic with exact retry only")
   func revisionsRetryRollbackAndEquivocation() async throws {
     let fixture = try PolicyTrustFixture()
@@ -896,6 +969,70 @@ private struct PolicyTrustFixture {
       ))
     ]
     return try TolerantEffectivePolicyEnvelope.decode(JSONEncoder().encode(v3))
+  }
+
+  static let v9LockFixtureCapabilities: Set<String> = [
+    "local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1", "version-locking-visibility/v1",
+  ]
+
+  func signedVersionLockV9(
+    effectiveRevision: UInt64 = 11,
+    denyLocalWrites: Bool = true,
+    signingKey: P256.Signing.PrivateKey? = nil
+  ) throws -> EffectivePolicyEnvelopeV9 {
+    let assignment = try JSONDecoder().decode(VersionLockAssignmentV1.self, from: Data("""
+      {
+        "schemaId": "urn:brewmdm:protocol:version-lock-assignment:v1",
+        "schemaVersion": 1,
+        "semantic": "advisory-desired-state",
+        "requiredConsumerCapability": "version-locking-visibility/v1",
+        "effectiveRevision": \(effectiveRevision),
+        "manifestDigest": "\(String(repeating: "a", count: 64))",
+        "snapshotId": "\(String(repeating: "b", count: 64))",
+        "issuedAt": "2027-01-15T08:00:00Z"
+      }
+      """.utf8))
+    let rules = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
+    let payload = EffectivePolicyPayloadV9(
+      formulae: rules, casks: rules,
+      upgradeSafety: EffectivePolicyEnvelopeV2UpgradeSafety(
+        quietHours: .init(startMinute: 60, endMinute: 120, timeZone: "Etc/UTC"), packages: []
+      ),
+      versionLockAssignment: assignment,
+      localHomebrewWrites: denyLocalWrites ? .deny : nil
+    )
+    let canonical = try EffectivePolicyProtocolV9.canonicalEffectivePolicyPayloadV9(payload)
+    var envelope = EffectivePolicyEnvelopeV9(
+      instanceId: instanceId, deviceId: deviceId, baselineRevision: 7, effectiveRevision: effectiveRevision,
+      signingKeyEpoch: 3, issuedAt: 1_800_000_000, payload: payload,
+      canonicalPayloadSha256: Self.digest(canonical), canonicalPayloadLength: UInt64(canonical.count)
+    )
+    let preimage = try EffectivePolicyProtocolV9.buildEffectivePolicySignedBytesV9(
+      envelope, capabilities: Self.v9LockFixtureCapabilities
+    )
+    envelope.signatures = [.init(epoch: 3, signature: try Self.signature(signingKey ?? rootKey, for: preimage))]
+    return envelope
+  }
+
+  func signedVersionLockV9WithMismatchedRevision() throws -> Data {
+    var envelope = try signedVersionLockV9()
+    var preimage = try EffectivePolicyProtocolV9.buildEffectivePolicySignedBytesV9(
+      envelope, capabilities: Self.v9LockFixtureCapabilities
+    )
+    let originalDigest = try DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
+      envelope.canonicalPayloadSha256, expectedByteCount: 32
+    )
+    let range = try #require(preimage.range(of: originalDigest))
+    // Bypass the producer's revision check in the fixture only. Commit to the
+    // mismatched payload and re-sign, so a bad digest or signature cannot explain refusal.
+    envelope.payload.versionLockAssignment?.effectiveRevision = 12
+    let canonical = try EffectivePolicyProtocolV9.canonicalEffectivePolicyPayloadV9(envelope.payload)
+    try #require(UInt64(canonical.count) == envelope.canonicalPayloadLength)
+    let newDigest = Data(SHA256.hash(data: canonical))
+    preimage.replaceSubrange(range, with: newDigest)
+    envelope.canonicalPayloadSha256 = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(newDigest)
+    envelope.signatures = [.init(epoch: 3, signature: try Self.signature(rootKey, for: preimage))]
+    return try JSONEncoder().encode(envelope)
   }
 
   private static func publicKey(_ key: P256.Signing.PrivateKey) -> String {

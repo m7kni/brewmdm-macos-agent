@@ -7,6 +7,7 @@ package enum MacEffectivePolicyReader {
   package static let capabilities = [
     localHomebrewWritesReaderCapabilityV1, ReaderCapabilitiesProtocolV1.upgradeSafetyReader,
   ]
+  static let v9Capabilities = Set(capabilities)
 }
 
 /// Retains the authenticated payload bytes while projecting only policy terms
@@ -41,12 +42,16 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
   }
 
   package static func decode(_ data: Data) throws -> Self {
+    try decode(data, v9Capabilities: MacEffectivePolicyReader.v9Capabilities)
+  }
+
+  static func decode(_ data: Data, v9Capabilities: Set<String>) throws -> Self {
     guard data.count <= EffectivePolicyV2Generated.outerIngressBytes,
           let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
     switch root["schemaId"] as? String {
     case effectivePolicySchemaIdV9:
-      return try decodeV9(data)
+      return try decodeV9(data, capabilities: v9Capabilities)
     case "urn:brewmdm:protocol:effective-policy:v3":
       return try decodeV3(data)
     default:
@@ -134,13 +139,13 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     )
   }
 
-  private static func decodeV9(_ data: Data) throws -> Self {
-    let capabilities = Set(MacEffectivePolicyReader.capabilities)
+  private static func decodeV9(_ data: Data, capabilities: Set<String>) throws -> Self {
     let v9 = try EffectivePolicyProtocolV9.decodeEffectivePolicyV9(data, capabilities: capabilities)
+    let terms = try projectV9(v9.payload, capabilities: capabilities)
     let projected = EffectivePolicyEnvelopeV2(
       instanceId: v9.instanceId, deviceId: v9.deviceId,
       baselineRevision: v9.baselineRevision, effectiveRevision: v9.effectiveRevision,
-      signingKeyEpoch: v9.signingKeyEpoch, issuedAt: v9.issuedAt, payload: projectV9(v9.payload),
+      signingKeyEpoch: v9.signingKeyEpoch, issuedAt: v9.issuedAt, payload: terms.payload,
       canonicalPayloadSha256: v9.canonicalPayloadSha256,
       canonicalPayloadLength: v9.canonicalPayloadLength, signatures: v9.signatures
     )
@@ -150,16 +155,28 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
       canonicalPayloadBytes: try EffectivePolicyProtocolV9.canonicalEffectivePolicyPayloadV9(v9.payload),
       authenticatedEnvelopeBytes: authenticatedBytes(signedBytes: signed, signatures: v9.signatures),
       signedBytes: signed, protocolVersion: UInt8(effectivePolicyProtocolVersionV9),
-      versionLockAssignment: v9.payload.versionLockAssignment, v9Envelope: v9
+      versionLockAssignment: terms.versionLockAssignment, v9Envelope: v9
     )
   }
 
-  private static func projectV9(_ payload: EffectivePolicyPayloadV9) -> EffectivePolicyPayloadV2 {
-    EffectivePolicyPayloadV2(
-      schemaRevision: "brewmdm.effective-policy/v2", formulae: payload.formulae,
-      casks: payload.casks, forbiddenLicences: payload.forbiddenLicences,
-      forbiddenPackages: payload.forbiddenPackages, allowedTaps: payload.allowedTaps,
-      administratorContact: payload.administratorContact, upgradeSafety: payload.upgradeSafety
+  private static func projectV9(
+    _ payload: EffectivePolicyPayloadV9, capabilities: Set<String>
+  ) throws -> KnownPayloadProjection {
+    // The caller supplies reader support at both ingress and cache readback.
+    // Neither wire nor disk can grant support for a term the Mac cannot project.
+    guard capabilities.contains(localHomebrewWritesReaderCapabilityV1),
+          payload.upgradeSafety == nil || capabilities.contains(ReaderCapabilitiesProtocolV1.upgradeSafetyReader),
+          payload.versionLockAssignment == nil || capabilities.contains(VersionLockProtocolV1.capability),
+          payload.versionCeilings == nil, payload.managedScripts == nil
+    else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
+    return KnownPayloadProjection(
+      payload: EffectivePolicyPayloadV2(
+        schemaRevision: "brewmdm.effective-policy/v2", formulae: payload.formulae,
+        casks: payload.casks, forbiddenLicences: payload.forbiddenLicences,
+        forbiddenPackages: payload.forbiddenPackages, allowedTaps: payload.allowedTaps,
+        administratorContact: payload.administratorContact, upgradeSafety: payload.upgradeSafety
+      ),
+      versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: payload.localHomebrewWrites
     )
   }
 
@@ -226,6 +243,16 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     from canonicalBytes: Data,
     protocolVersion: UInt8
   ) throws -> KnownPayloadProjection {
+    try projectKnownPayload(
+      from: canonicalBytes, protocolVersion: protocolVersion, v9Capabilities: MacEffectivePolicyReader.v9Capabilities
+    )
+  }
+
+  static func projectKnownPayload(
+    from canonicalBytes: Data,
+    protocolVersion: UInt8,
+    v9Capabilities: Set<String>
+  ) throws -> KnownPayloadProjection {
     switch protocolVersion {
     case 2:
       guard let object = try JSONSerialization.jsonObject(with: canonicalBytes) as? [String: Any],
@@ -253,14 +280,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
       )
     case UInt8(effectivePolicyProtocolVersionV9):
       let payload = try EffectivePolicyProtocolV9.decodeCanonicalPayloadV9(canonicalBytes)
-      // These optional terms were not negotiated by this reader. Keep cache
-      // reconstruction closed to them as well as transport ingress.
-      guard payload.versionLockAssignment == nil, payload.versionCeilings == nil,
-            payload.managedScripts == nil
-      else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
-      return KnownPayloadProjection(
-        payload: projectV9(payload), versionLockAssignment: nil, localHomebrewWrites: payload.localHomebrewWrites
-      )
+      return try projectV9(payload, capabilities: v9Capabilities)
     default:
       throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
     }

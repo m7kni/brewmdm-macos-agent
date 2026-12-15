@@ -72,6 +72,8 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
     package let payload: EffectivePolicyPayloadV2
     /// Derived from the signed canonical payload, never a separate on-disk flag.
     package let localHomebrewWrites: LocalHomebrewWritesV1?
+    /// Advisory metadata derived from a verified v9 payload, never an enforcement term.
+    let v9VersionLockAssignment: VersionLockAssignmentV1?
 
     fileprivate init(
         verificationIdentity: VerifiedCachedPolicyVerificationIdentity,
@@ -84,7 +86,8 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         canonicalPayloadDigest: String,
         protocolVersion: UInt8,
         payload: EffectivePolicyPayloadV2,
-        localHomebrewWrites: LocalHomebrewWritesV1?
+        localHomebrewWrites: LocalHomebrewWritesV1?,
+        v9VersionLockAssignment: VersionLockAssignmentV1?
     ) {
         self.verificationIdentity = verificationIdentity
         self.cachedPolicySigningEpoch = cachedPolicySigningEpoch
@@ -97,6 +100,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         self.protocolVersion = protocolVersion
         self.payload = payload
         self.localHomebrewWrites = localHomebrewWrites
+        self.v9VersionLockAssignment = v9VersionLockAssignment
     }
 }
 
@@ -163,12 +167,22 @@ package enum VerifiedPolicyStateCodec {
         pinnedTrust: PolicyPinnedTrustV2,
         candidate: TolerantEffectivePolicyEnvelope
     ) throws -> VerifiedPolicyState {
+        try makeLastKnownGood(
+            pinnedTrust: pinnedTrust, candidate: candidate, v9Capabilities: MacEffectivePolicyReader.v9Capabilities
+        )
+    }
+
+    static func makeLastKnownGood(
+        pinnedTrust: PolicyPinnedTrustV2,
+        candidate: TolerantEffectivePolicyEnvelope,
+        v9Capabilities: Set<String>
+    ) throws -> VerifiedPolicyState {
         try validatePinnedTrust(pinnedTrust)
         let envelope = candidate.envelope
         guard envelope.instanceId == pinnedTrust.instanceId,
               envelope.deviceId == pinnedTrust.deviceId,
               envelope.signingKeyEpoch == pinnedTrust.policyKeyEpoch,
-              try verify(candidate, publicKey: pinnedTrust.policyRootPublicKey)
+              try verify(candidate, publicKey: pinnedTrust.policyRootPublicKey, v9Capabilities: v9Capabilities)
         else {
             throw VerifiedPolicyStateCodecError.invalidState
         }
@@ -183,13 +197,14 @@ package enum VerifiedPolicyStateCodec {
             canonicalPayloadDigest: digest(candidate.canonicalPayloadBytes),
             protocolVersion: candidate.protocolVersion,
             payload: envelope.payload,
-            localHomebrewWrites: candidate.v9Envelope?.payload.localHomebrewWrites
+            localHomebrewWrites: candidate.v9Envelope?.payload.localHomebrewWrites,
+            v9VersionLockAssignment: candidate.v9Envelope?.payload.versionLockAssignment
         )
         let state = VerifiedPolicyState.lastKnownGood(
             VerifiedPinnedPolicyTrust(pinnedTrust),
             lastKnownGood
         )
-        try validate(state)
+        try validate(state, v9Capabilities: v9Capabilities)
         return state
     }
 
@@ -226,7 +241,11 @@ package enum VerifiedPolicyStateCodec {
     }
 
     package static func encode(_ state: VerifiedPolicyState) throws -> Data {
-        try validate(state)
+        try encode(state, v9Capabilities: MacEffectivePolicyReader.v9Capabilities)
+    }
+
+    static func encode(_ state: VerifiedPolicyState, v9Capabilities: Set<String>) throws -> Data {
+        try validate(state, v9Capabilities: v9Capabilities)
         let trust: VerifiedPinnedPolicyTrust
         let lastKnownGood: VerifiedPolicyLastKnownGood?
         let variant: UInt8
@@ -284,6 +303,10 @@ package enum VerifiedPolicyStateCodec {
     }
 
     package static func decode(_ bytes: Data) throws -> VerifiedPolicyState {
+        try decode(bytes, v9Capabilities: MacEffectivePolicyReader.v9Capabilities)
+    }
+
+    static func decode(_ bytes: Data, v9Capabilities: Set<String>) throws -> VerifiedPolicyState {
         guard bytes.count <= maximumRecordBytes else {
             throw VerifiedPolicyStateCodecError.limitExceeded
         }
@@ -355,7 +378,7 @@ package enum VerifiedPolicyStateCodec {
                 payload: (payloadDigest, payloadBytes.count)
             )
             let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
-                from: payloadBytes, protocolVersion: variant
+                from: payloadBytes, protocolVersion: variant, v9Capabilities: v9Capabilities
             )
             state = .lastKnownGood(
                 VerifiedPinnedPolicyTrust(pinnedTrust),
@@ -370,17 +393,22 @@ package enum VerifiedPolicyStateCodec {
                     canonicalPayloadDigest: payloadDigest,
                     protocolVersion: variant,
                     payload: projected.payload,
-                    localHomebrewWrites: projected.localHomebrewWrites
+                    localHomebrewWrites: projected.localHomebrewWrites,
+                    v9VersionLockAssignment: variant == UInt8(effectivePolicyProtocolVersionV9)
+                        ? projected.versionLockAssignment : nil
                 )
             )
         }
-        guard try encode(state) == bytes else {
+        guard try encode(state, v9Capabilities: v9Capabilities) == bytes else {
             throw VerifiedPolicyStateCodecError.malformedRecord
         }
         return state
     }
 
-    private static func validate(_ state: VerifiedPolicyState) throws {
+    private static func validate(
+        _ state: VerifiedPolicyState,
+        v9Capabilities: Set<String> = MacEffectivePolicyReader.v9Capabilities
+    ) throws {
         let pinnedTrust = state.pinnedTrust
         try validatePinnedTrust(pinnedTrust)
         guard let lastKnownGood = state.lastKnownGood else { return }
@@ -416,10 +444,14 @@ package enum VerifiedPolicyStateCodec {
             payload: (lastKnownGood.canonicalPayloadDigest, lastKnownGood.canonicalPayloadBytes.count)
         )
         let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
-            from: lastKnownGood.canonicalPayloadBytes, protocolVersion: lastKnownGood.protocolVersion
+            from: lastKnownGood.canonicalPayloadBytes, protocolVersion: lastKnownGood.protocolVersion,
+            v9Capabilities: v9Capabilities
         )
+        let v9Assignment = lastKnownGood.protocolVersion == UInt8(effectivePolicyProtocolVersionV9)
+            ? projected.versionLockAssignment : nil
         guard projected.payload == lastKnownGood.payload,
               projected.localHomebrewWrites == lastKnownGood.localHomebrewWrites,
+              v9Assignment == lastKnownGood.v9VersionLockAssignment,
               projected.versionLockAssignment?.effectiveRevision == lastKnownGood.effectiveRevision
                 || projected.versionLockAssignment == nil
         else { throw VerifiedPolicyStateCodecError.invalidState }
@@ -501,10 +533,12 @@ package enum VerifiedPolicyStateCodec {
         return result
     }
 
-    private static func verify(_ candidate: TolerantEffectivePolicyEnvelope, publicKey: String) throws -> Bool {
+    private static func verify(
+        _ candidate: TolerantEffectivePolicyEnvelope, publicKey: String, v9Capabilities: Set<String>
+    ) throws -> Bool {
         if let v9 = candidate.v9Envelope {
             return try EffectivePolicyProtocolV9.verifyEffectivePolicyV9(
-                v9, publicKey: publicKey, capabilities: Set(MacEffectivePolicyReader.capabilities)
+                v9, publicKey: publicKey, capabilities: v9Capabilities
             )
         }
         guard let signature = candidate.envelope.signatures.last,
