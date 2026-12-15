@@ -5,22 +5,23 @@ section with the trigger for reading it.
 
 ## Package.resolved identity after a repin
 
-**Check `Package.resolved`'s `identity` by eye after any repin, and never trust the local gate to catch
-it.** SwiftPM derives package identity from the **mirror URL's last path component**, so resolving
-against a revision-named mirror writes `protocol-<revision>` where every consumer requires `protocol`.
-`Scripts/check-package-policy.sh` asserts the literal `protocol` and still fails *silently* on it, and
-that is deliberate: the committed lockfile must never carry a mirrored identity.
+**Check `Package.resolved`'s `identity` by eye after any repin.** SwiftPM derives package identity
+from the dependency URL's last path component. The canonical identity is `brewmdm-protocol`;
+`protocol-<revision>` identifies a revision-named file mirror and must not be committed.
+
+The pinned agent-core still contains the old origin. The mirror entries for that origin are
+lookup keys, not fetch URLs. They make both manifests resolve to the same package. Run `just setup`
+before resolving locally; hosted jobs set both keys to the same verified checkout. Remove the
+legacy entries once the pinned agent-core declares the canonical origin.
 
 The **resolvers** accept it: `Scripts/protocol-pinned-revision.sh` is the one pin reader for both
 private dependencies (`protocol` by default, `agent-core` as an optional second argument). It accepts
 the canonical identity plus the anchored mirror-rewritten `<stem>-<40 hex>` forms, because a release
 run resolves the root package against revision-named file mirrors *before* packaging runs.
 
-It is structurally invisible from a local run: a local `swift build` re-resolves against
-`.build/checkouts/protocol` and **rewrites the identity back to `protocol` on disk** before any checker
-reads it, so `just check` passes against a file it silently repaired itself, while CI's
-plain-checkout jobs (`Policy checks`, `installer`) read the committed bytes. Diff `Package.resolved`
-against `git show HEAD:Package.resolved`, or run the checker against the committed version.
+A local Swift build can rewrite the lockfile before a check reads it, while CI's plain-checkout
+jobs read the committed bytes. Diff `Package.resolved` against `git show HEAD:Package.resolved`, or
+run the checker against the committed version.
 
 ## Linux-neutral Swift source boundary
 

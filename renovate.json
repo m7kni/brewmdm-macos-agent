@@ -4,7 +4,7 @@
   "packageRules": [
     {
       "description": "The protocol revision moves only through the three-repository lockstep cut.",
-      "matchPackageNames": ["github.com/brewmdm/protocol"],
+      "matchPackageNames": ["github.com/m7kni/brewmdm-protocol"],
       "enabled": false
     }
   ],

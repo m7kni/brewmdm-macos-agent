@@ -58,7 +58,7 @@ package=${2:-protocol}
 # a mirrored resolution writes as `<mirror_stem>-<revision>` instead.
 case "$package" in
     protocol)
-        canonical=protocol
+        canonical=brewmdm-protocol
         mirror_stem=protocol
         ;;
     agent-core)

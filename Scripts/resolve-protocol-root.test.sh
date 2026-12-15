@@ -20,7 +20,7 @@ new_fixture() {
     /bin/mkdir -p "$fixture/Scripts"
     /bin/cp "$resolver" "$fixture/Scripts/resolve-protocol-root.sh"
     /bin/cp "$pinned_revision_reader" "$fixture/Scripts/protocol-pinned-revision.sh"
-    printf '{"pins":[{"identity":"protocol","state":{"revision":"%s"}}],"version":3}\n' \
+    printf '{"pins":[{"identity":"brewmdm-protocol","state":{"revision":"%s"}}],"version":3}\n' \
         "$pinned" > "$fixture/Package.resolved"
 }
 
@@ -29,10 +29,10 @@ add_checkout() {
     printf '{"maximumPackageSizeBytes":1}\n' > "$1/schema/endpoint-update-limits.v1.json"
 }
 
-# The mirrored release-workflow layout resolves, and wins over the legacy path.
+# The mirrored release-workflow layout resolves, and wins over the unmirrored path.
 new_fixture precedence
 add_checkout "$fixture/.private-dependencies/protocol-$pinned"
-add_checkout "$fixture/.build/checkouts/protocol"
+add_checkout "$fixture/.build/checkouts/brewmdm-protocol"
 test "$("$fixture/Scripts/resolve-protocol-root.sh")" \
     = "$fixture/.private-dependencies/protocol-$pinned"
 
@@ -66,7 +66,7 @@ test -s "$temporary_root/unrelated.stderr"
 # Both identity spellings present at DIFFERENT revisions is ambiguous. Widening
 # the match must not turn that into a silent pick of either one.
 new_fixture ambiguous_identity
-printf '{"pins":[{"identity":"protocol","state":{"revision":"%s"}},{"identity":"protocol-%s","state":{"revision":"%s"}}],"version":3}\n' \
+printf '{"pins":[{"identity":"brewmdm-protocol","state":{"revision":"%s"}},{"identity":"protocol-%s","state":{"revision":"%s"}}],"version":3}\n' \
     "$pinned" "$other" "$other" > "$fixture/Package.resolved"
 add_checkout "$fixture/.private-dependencies/protocol-$pinned"
 add_checkout "$fixture/.private-dependencies/protocol-$other"
@@ -81,9 +81,9 @@ test -s "$temporary_root/ambiguous.stderr"
 # A checkout carrying the schema at the WRONG revision must not be accepted:
 # silently testing against unpinned protocol schema is the failure this guards.
 new_fixture wrong_revision
-add_checkout "$fixture/.build/checkouts/protocol"
-git -C "$fixture/.build/checkouts/protocol" init --quiet
-git -C "$fixture/.build/checkouts/protocol" -c user.email=t@example.com -c user.name=t \
+add_checkout "$fixture/.build/checkouts/brewmdm-protocol"
+git -C "$fixture/.build/checkouts/brewmdm-protocol" init --quiet
+git -C "$fixture/.build/checkouts/brewmdm-protocol" -c user.email=t@example.com -c user.name=t \
     commit --quiet --allow-empty -m fixture
 if "$fixture/Scripts/resolve-protocol-root.sh" \
     > "$temporary_root/wrong.stdout" 2> "$temporary_root/wrong.stderr"; then

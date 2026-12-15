@@ -12,6 +12,9 @@ default:
 # install the pre-push hook, resolve SwiftPM dependencies and name any dev tool the gate needs
 setup:
     @if git rev-parse --git-dir >/dev/null 2>&1; then git config core.hooksPath .githooks; fi
+    # Register the canonical origin too, so SwiftPM's reverse mirror lookup can keep it in the lockfile.
+    swift package config set-mirror --original https://github.com/m7kni/brewmdm-protocol.git --mirror https://github.com/m7kni/brewmdm-protocol.git
+    swift package config set-mirror --original https://github.com/brewmdm/protocol.git --mirror https://github.com/m7kni/brewmdm-protocol.git
     swift package resolve
     @command -v swiftlint >/dev/null || echo 'missing swiftlint: brew install swiftlint' >&2
     @command -v actionlint >/dev/null || echo 'missing actionlint: brew install actionlint' >&2

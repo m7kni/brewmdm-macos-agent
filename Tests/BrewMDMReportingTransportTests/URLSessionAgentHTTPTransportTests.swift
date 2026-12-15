@@ -2046,7 +2046,7 @@ private func macOSFactsProtocolVector() throws -> MacOSDeviceFactsV3 {
     .deletingLastPathComponent().deletingLastPathComponent()
   let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
     .map { URL(fileURLWithPath: $0) }
-    ?? repository.appendingPathComponent(".build/checkouts/protocol")
+    ?? repository.appendingPathComponent(".build/checkouts/brewmdm-protocol")
   let bytes = try Data(contentsOf: protocolRoot.appendingPathComponent("vectors/valid/device-facts-macos-v3.json"))
   guard case .macos(let vector) = try DeviceFactsProtocolV3.decode(bytes) else {
     throw DeviceInventoryProtocolError.invalidRecord

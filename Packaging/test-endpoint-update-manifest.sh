@@ -2,7 +2,7 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-protocol_root=${BREWMDM_PROTOCOL_ROOT:-"$repo_root/.build/checkouts/protocol"}
+protocol_root=${BREWMDM_PROTOCOL_ROOT:-"$repo_root/.build/checkouts/brewmdm-protocol"}
 limits="$protocol_root/schema/endpoint-update-limits.v1.json"
 roots_source="$protocol_root/schema/endpoint-update-trust-roots.v1.json"
 signer="$repo_root/Packaging/generate-endpoint-update-manifest.swift"

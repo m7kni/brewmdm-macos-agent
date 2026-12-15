@@ -814,7 +814,7 @@ func vectorMessage(_ identifier: String) throws -> Data {
     ?? source.deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-      .appending(path: ".build/checkouts/protocol")
+      .appending(path: ".build/checkouts/brewmdm-protocol")
   let url = protocolRoot.appending(path: "typescript/vectors/preauthorised-enrolment-v2.json")
   let root = try #require(
     try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]

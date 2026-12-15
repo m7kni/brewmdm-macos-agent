@@ -55,8 +55,18 @@ perl -0pi -e 's/6c470a1910f5145a0c69e2f6eaf9c54302194f54/aaaaaaaaaaaaaaaaaaaaaaa
 expect_failure changed-manifest-revision "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
-perl -0pi -e 's#https://github.com/brewmdm/protocol\.git#https://github.com/brewmdm/protocol#' "$temporary_root/Package.swift"
+perl -0pi -e 's#https://github.com/m7kni/brewmdm-protocol\.git#https://github.com/m7kni/brewmdm-protocol#' "$temporary_root/Package.swift"
 expect_failure changed-url "$temporary_root/Package.swift" "$repo_root/Package.resolved"
+
+cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
+perl -0pi -e 's#github.com/m7kni/brewmdm-protocol\.git#github.com/brewmdm/protocol.git#' "$temporary_root/Package.swift"
+expect_failure redirected-manifest-url "$temporary_root/Package.swift" "$repo_root/Package.resolved"
+grep -Fq "expected exactly one occurrence of 'url:" "$temporary_root/redirected-manifest-url.stderr"
+
+cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
+perl -0pi -e 's#github.com/m7kni/brewmdm-protocol\.git#github.com/brewmdm/protocol.git#' "$temporary_root/Package.resolved"
+expect_failure redirected-lockfile-url "$repo_root/Package.swift" "$temporary_root/Package.resolved"
+grep -Fq 'expected protocol pin location ==' "$temporary_root/redirected-lockfile-url.stderr"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
 perl -0pi -e 's/BrewMDMProtocol/BrewMDMProtocolMutable/' "$temporary_root/Package.swift"
@@ -96,7 +106,7 @@ perl -0pi -e 's/6c470a1910f5145a0c69e2f6eaf9c54302194f54/bbbbbbbbbbbbbbbbbbbbbbb
 expect_failure changed-resolution "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
-perl -0pi -e 's/"identity" : "swift-asn1"/"identity" : "protocol"/; s#https://github.com/apple/swift-asn1\.git#https://github.com/brewmdm/protocol.git#' "$temporary_root/Package.resolved"
+perl -0pi -e 's/"identity" : "swift-asn1"/"identity" : "brewmdm-protocol"/; s#https://github.com/apple/swift-asn1\.git#https://github.com/m7kni/brewmdm-protocol.git#' "$temporary_root/Package.resolved"
 expect_failure duplicate-protocol-pin "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 : >"$temporary_root/Package.resolved"

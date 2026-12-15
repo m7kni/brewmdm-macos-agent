@@ -16,7 +16,7 @@ struct VersionLockApplicationReceiptReporterTests {
       .deletingLastPathComponent().deletingLastPathComponent()
     let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
       .map { URL(fileURLWithPath: $0) }
-      ?? root.appendingPathComponent(".build/checkouts/protocol")
+      ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
     let source = try Data(
       contentsOf: protocolRoot.appendingPathComponent(
         "vectors/valid/effective-policy-v2.json"))

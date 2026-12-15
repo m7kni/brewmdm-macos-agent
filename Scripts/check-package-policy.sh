@@ -28,7 +28,7 @@ if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then
 fi
 
 revision='6c470a1910f5145a0c69e2f6eaf9c54302194f54'
-url='https://github.com/brewmdm/protocol.git'
+url='https://github.com/m7kni/brewmdm-protocol.git'
 core_revision='905973c3390880d432cc523e06d69d592789313b'
 core_tag='v0.1.27'
 core_url='https://github.com/m7kni/brewmdm-agent-core.git'
@@ -80,7 +80,7 @@ core_index=
 index=0
 while test "$index" -lt "$pin_count"; do
   identity=$(plutil_value "pins.$index.identity")
-  if test "$identity" = 'protocol'; then
+  if test "$identity" = 'brewmdm-protocol'; then
     protocol_count=$((protocol_count + 1))
     protocol_index=$index
   fi

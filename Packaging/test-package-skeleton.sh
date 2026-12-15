@@ -275,13 +275,16 @@ fi
 # Build the opposite variant under a separate scratch path. This is a real
 # compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
 # object to differ byte-for-byte before asking the packager to reject it.
-/usr/bin/swift package --package-path "$test_package_root" config set-mirror \
-    --original https://github.com/brewmdm/protocol.git \
-    --mirror "file://$protocol_checkout"
+# The pinned agent-core still declares the second origin. Neither URL is fetched.
+for origin in https://github.com/m7kni/brewmdm-protocol.git https://github.com/brewmdm/protocol.git; do
+    /usr/bin/swift package --package-path "$test_package_root" config set-mirror \
+        --original "$origin" \
+        --mirror "file://$protocol_checkout"
+    test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original "$origin")" = "file://$protocol_checkout"
+done
 /usr/bin/swift package --package-path "$test_package_root" config set-mirror \
     --original https://github.com/m7kni/brewmdm-agent-core.git \
     --mirror "file://$agent_core_checkout"
-test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original https://github.com/brewmdm/protocol.git)" = "file://$protocol_checkout"
 test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original https://github.com/m7kni/brewmdm-agent-core.git)" = "file://$agent_core_checkout"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --package-path "$test_package_root" \

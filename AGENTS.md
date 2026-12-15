@@ -106,7 +106,7 @@ rg --hidden -io -F <sha> . | wc -l
 - Acceptance: a search for the old SHA returns nothing and the new count equals the old. A repin
   proves compilation, not that a changed field is read; say which.
 - After any repin, diff `Package.resolved` against `git show HEAD:Package.resolved` and check its
-  `identity` is `protocol`, not `protocol-<revision>`. A local build silently repairs it, so
+  `identity` is `brewmdm-protocol`, not `protocol-<revision>`. A local build silently repairs it, so
   `just check` will not catch it; CI will.
 
 ## Task interface
