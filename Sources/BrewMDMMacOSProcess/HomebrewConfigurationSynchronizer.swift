@@ -2,9 +2,8 @@ import BrewMDMProtocol
 import CryptoKit
 import Foundation
 
-/// Coordinates the distinct configuration facts: acknowledgement proves the
-/// complete document reached durable local storage; the subsequent effective
-/// report proves the document currently projected into Homebrew children.
+/// V1 and V2 retain their receipt and report sequence. V3 requires the
+/// server's independent receipt check before replacing local state.
 public struct HomebrewConfigurationSynchronizer: Sendable {
     public typealias Fetch = @Sendable () async throws -> Data
     public typealias Acknowledge = @Sendable (UInt64, String) async throws -> Void
@@ -22,8 +21,14 @@ public struct HomebrewConfigurationSynchronizer: Sendable {
         reportEffective: ReportEffective
     ) async throws {
         let document = try await fetch()
+        if (try? BrewConfigurationProtocolV3.decode(document)) != nil {
+            try await store.applyPublicProxy(document, verify: acknowledge)
+            // The poll cannot attest that any eligible child passed the
+            // launch-time boundary and file checks. Do not report V3 here.
+            return
+        }
         try store.apply(document)
-        guard let effective = try store.effective() else {
+        guard case .legacy(let effective)? = try store.effective() else {
             throw HomebrewConfigurationStoreError.persistenceFailure
         }
         let canonical = try HomebrewConfigurationCodec.encode(effective)

@@ -105,6 +105,107 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(fileManaged["https_proxy"] == nil)
     }
 
+    @Test("verified V3 binds all four keys in public inventory, read-only and package launches")
+    func verifiedPublicProxyReachesEligibleChildren() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let configuration = try await root.verifiedProxyConfiguration()
+        let spawner = EnvironmentRecordingSpawner()
+        let runner = root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore(),
+            readSystemProxies: Self.staticProxySettings, configuration: configuration
+        )
+        _ = try await runner.run(.inventory)
+        let command = try HomebrewReadOnlyCommand(offer: unverifiedCommandOffer(subcommand: "config", target: nil))
+        let readOnly = MacOSHomebrewReadOnlyCommandExecutor(runner: runner, homeDirectory: root.home)
+        #expect(await readOnly.executeCapturing(command).exitStatus == 0)
+        let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let packages = MacOSHomebrewFixedOperationExecutor(runner: runner)
+        #expect(await packages.executeCapturing(operation: .install, target: target).succeeded)
+        #expect(spawner.environments.count == 3)
+        for environment in spawner.environments {
+            #expect(environment["https_proxy"] == "https://edge.example:443")
+            #expect(environment["http_proxy"] == "http://edge.example:8080")
+            #expect(environment["all_proxy"] == "socks5h://edge.example:1080")
+            #expect(environment["no_proxy"] == "")
+        }
+    }
+
+    @Test("a partial public proxy block suppresses all defaults and a brew.env assignment refuses launch", arguments: [
+        (#"{"no_proxy":""}"#, nil as String?, "" as String?),
+        (#"{"http_proxy":"http://edge.example:8080"}"#, "http://edge.example:8080", nil),
+    ])
+    func managedPublicProxyIsWholeBlock(proxy: String, expectedHTTP: String?, expectedBypass: String?) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let configuration = try await root.verifiedProxyConfiguration(PublicProxyConfigurationFixture.bytes(proxy: proxy))
+        let executor = BoundaryRecordingExecutor()
+        let runner = root.runner(
+            executor: executor, store: MirrorBoundaryMemoryStore(), readSystemProxies: Self.staticProxySettings,
+            configuration: configuration
+        )
+        _ = try await runner.run(.inventory)
+        let managed = try #require(await executor.environments.last)
+        #expect(managed["http_proxy"] == expectedHTTP)
+        #expect(managed["https_proxy"] == nil)
+        #expect(managed["all_proxy"] == nil)
+        #expect(managed["no_proxy"] == expectedBypass)
+
+        try root.write("https_proxy=http://shadow.example:3128\n", to: root.locations.systemFile)
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.run(.inventory) }
+        #expect(await executor.environments.count == 1)
+
+        // A later document without a proxy block keeps the original file priority.
+        let legacy = BrewConfigurationV1(
+            hashRevision: BrewConfigurationV1Constants.hashRevision, revision: 13,
+            issuedAt: "2026-12-15T00:00:00Z", settings: []
+        )
+        try configuration.apply(HomebrewConfigurationCodec.encode(legacy))
+        _ = try await runner.run(.inventory)
+        let fileWins = try #require(await executor.environments.last)
+        #expect(HomebrewSystemProxy.names.isDisjoint(with: fileWins.keys))
+    }
+
+    @Test("a file that starts shadowing managed proxy during spawn setup prevents launch")
+    func managedProxyRechecksFilesAtSpawn() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let configuration = try await root.verifiedProxyConfiguration()
+        let spawner = EnvironmentRecordingSpawner {
+            do { try root.write("no_proxy=shadow.example\n", to: root.locations.systemFile) }
+            catch { Issue.record("could not set up the file-shadow fixture") }
+        }
+        let runner = root.runner(
+            executor: POSIXHomebrewProcessExecutor(spawner: spawner), store: MirrorBoundaryMemoryStore(),
+            configuration: configuration
+        )
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await runner.run(.inventory) }
+        #expect(spawner.environments.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: root.locations.systemFile))
+    }
+
+    @Test("verified V3 never changes direct mirror or unavailable launch behaviour")
+    func managedPublicProxyDoesNotLeavePublicBoundary() async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let configuration = try await root.verifiedProxyConfiguration()
+        let executor = BoundaryRecordingExecutor()
+        let mirror = root.runner(
+            executor: executor, store: MirrorBoundaryMemoryStore(assignment: try MirrorBoundaryFixture.assignment()),
+            readSystemProxies: Self.staticProxySettings, configuration: configuration
+        )
+        _ = try await mirror.run(.inventory)
+        let environment = try #require(await executor.environments.last)
+        #expect(environment["HOMEBREW_CURLRC"] != nil)
+        #expect(HomebrewSystemProxy.names.isDisjoint(with: environment.keys))
+
+        let unknown = root.runner(
+            executor: executor, store: MirrorBoundaryMemoryStore(unreadable: true), configuration: configuration
+        )
+        await #expect(throws: MacOSHomebrewProcessError.launchFailed) { try await unknown.run(.inventory) }
+        #expect(await executor.environments.count == 1)
+    }
+
     @Test("the install child receives static proxy defaults unless brew.env exports a proxy", arguments: [
         "", "HTTPS_PROXY=http://ignored.example:3128\n", "https_proxy=http://configured.example:3128\n",
     ])
@@ -769,7 +870,7 @@ enum MirrorSecretFixture {
 }
 
 /// A short boundary root: the denied proxy socket path must fit sockaddr_un.
-private struct BoundaryRoot {
+private struct BoundaryRoot: Sendable {
     let path = "/tmp/bmdm-" + String(UUID().uuidString.prefix(8)).lowercased()
 
     init() throws {}
@@ -778,7 +879,8 @@ private struct BoundaryRoot {
         executor: any HomebrewProcessExecuting,
         store: any HomebrewMirrorAssignmentPersisting,
         refusals: RecordingBrewEnvironmentRefusals = RecordingBrewEnvironmentRefusals(),
-        readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] }
+        readSystemProxies: @escaping @Sendable () -> [String: Any] = { [:] },
+        configuration: DarwinHomebrewConfigurationStore = DarwinHomebrewConfigurationStore()
     ) -> MacOSHomebrewProcessRunner {
         // The host's own Homebrew and brew.env files are not part of these tests.
         MacOSHomebrewProcessRunner(
@@ -786,9 +888,22 @@ private struct BoundaryRoot {
             makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) },
             networkBoundary: StoredHomebrewNetworkBoundary(store: store),
             mirrorBoundaryRoot: path,
+            launchConfigurationStore: configuration,
             readSystemProxies: readSystemProxies,
             brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(locations: locations, reporter: refusals)
         )
+    }
+
+    func verifiedProxyConfiguration(
+        _ bytes: Data = PublicProxyConfigurationFixture.bytes()
+    ) async throws -> DarwinHomebrewConfigurationStore {
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let writer = DarwinHomebrewConfigurationStore(testDirectory: home)
+        try await HomebrewConfigurationSynchronizer(store: writer).synchronize(
+            fetch: { bytes }, acknowledge: { _, _ in },
+            reportEffective: { _ in Issue.record("poll must not report V3 effective") }
+        )
+        return DarwinHomebrewConfigurationStore(testDirectory: home)
     }
 
     /// A synthetic Homebrew and the system brew.env file for these tests.
