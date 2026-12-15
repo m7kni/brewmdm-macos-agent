@@ -1,9 +1,9 @@
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 
-// Mirror admission for remote formula operations (protocol batch
-// 2026-11-29, macos-agent #284). This file depends only on Foundation and the
-// protocol so its decisions can be exercised without a Homebrew launch.
+// Mirror admission for remote formula operations. Its decisions can be
+// exercised without launching Homebrew.
 
 /// The answer to the device's mirror assignment request.
 package enum HomebrewMirrorAssignmentFetch: Equatable, Sendable {
@@ -22,7 +22,7 @@ package enum HomebrewMirrorOfferAnswer: Equatable, Sendable {
 
 /// The answer to an admission request.
 package enum HomebrewMirrorAdmissionAnswer: Equatable, Sendable {
-    case admitted
+    case grant(HomebrewMirrorArtefactAdmissionGrantV1)
     case refused
 }
 
@@ -180,11 +180,79 @@ package enum HomebrewMirrorAdmissionDecision: Equatable, Sendable {
     /// No mirror applies: the operation runs exactly as before.
     case noMirror
     /// Admitted under this exact assignment, including its cache scope.
-    case admitted(boundary: HomebrewMirrorNetworkBoundary)
+    case admitted(HomebrewVerifiedMirrorAdmission)
     /// The control plane refused, or its offer did not match this device.
     case refused
     /// No answer could be obtained; the operation must not fall back upstream.
     case unavailable
+}
+
+package enum HomebrewMirrorLaunchRefusal: String, Error, Equatable, Sendable {
+    case refused = "mirror-admission-refused"
+    case unavailable = "mirror-admission-unavailable"
+}
+
+/// Reads the checked enrolment and active policy root again on each invocation.
+/// It is synchronous so no task may suspend between the final check and spawn.
+package typealias HomebrewMirrorPinnedTrustReader = @Sendable () throws -> PolicyPinnedTrustV2
+
+/// One in-memory launch authority. A boundary alone confines traffic but does
+/// not authorise a mutation. Never write this value to the operation journal.
+package struct HomebrewVerifiedMirrorAdmission: Equatable, Sendable {
+    package let boundary: HomebrewMirrorNetworkBoundary
+    private let request: HomebrewMirrorAdmissionRequest
+    private let offer: HomebrewMirrorArtefactAdmissionV1
+    private let grant: HomebrewMirrorArtefactAdmissionGrantV1
+    private let checkCurrent: @Sendable () throws -> Void
+
+    fileprivate init(
+        boundary: HomebrewMirrorNetworkBoundary,
+        request: HomebrewMirrorAdmissionRequest,
+        offer: HomebrewMirrorArtefactAdmissionV1,
+        grant: HomebrewMirrorArtefactAdmissionGrantV1,
+        checkCurrent: @escaping @Sendable () throws -> Void
+    ) throws {
+        try checkCurrent()
+        self.boundary = boundary
+        self.request = request
+        self.offer = offer
+        self.grant = grant
+        self.checkCurrent = checkCurrent
+    }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.boundary == rhs.boundary && lhs.request == rhs.request && lhs.offer == rhs.offer && lhs.grant == rhs.grant
+    }
+
+    func revalidate(for request: HomebrewMirrorAdmissionRequest) throws {
+        guard self.request == request else { throw HomebrewMirrorLaunchRefusal.refused }
+        try checkCurrent()
+    }
+
+    func revalidate(operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1) throws {
+        guard request.operation == operation, request.target == target else { throw HomebrewMirrorLaunchRefusal.refused }
+        try checkCurrent()
+    }
+}
+
+/// Process-local high-water mark. A wall-clock correction cannot revive a grant
+/// after we have observed its expiry; no authority or clock is restored on restart.
+private final class HomebrewMirrorGrantClock: Sendable {
+    private let highest = Mutex<UInt64>(0)
+    private let now: @Sendable () -> Date
+
+    init(now: @escaping @Sendable () -> Date) { self.now = now }
+
+    func observe() throws -> UInt64 {
+        try highest.withLock { highest in
+            let seconds = now().timeIntervalSince1970.rounded(.down)
+            guard seconds.isFinite, seconds >= 0 else { throw HomebrewMirrorLaunchRefusal.unavailable }
+            let ceiling = Double(HomebrewMirrorArtefactAdmissionGrantLimitsV1.maximumTimestampSeconds)
+            // There are no grants valid at or past this ceiling, even after a rollback.
+            highest = max(highest, UInt64(min(seconds, ceiling)))
+            return highest
+        }
+    }
 }
 
 package protocol HomebrewMirrorAdmitting: Sendable {
@@ -308,6 +376,8 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     private let store: any HomebrewMirrorAssignmentPersisting
     private let formulaMetadata: any HomebrewMirrorFormulaMetadataReading
     private let identity: @Sendable () async throws -> HomebrewMirrorEndpointIdentity
+    private let trustReader: @Sendable () async throws -> HomebrewMirrorPinnedTrustReader
+    private let grantClock: HomebrewMirrorGrantClock
     private let bottleTag: @Sendable () -> String?
     private let now: @Sendable () -> Date
     private let newEventID: @Sendable () -> String
@@ -318,6 +388,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         store: any HomebrewMirrorAssignmentPersisting,
         formulaMetadata: any HomebrewMirrorFormulaMetadataReading,
         identity: @escaping @Sendable () async throws -> HomebrewMirrorEndpointIdentity,
+        trustReader: @escaping @Sendable () async throws -> HomebrewMirrorPinnedTrustReader,
         bottleTag: @escaping @Sendable () -> String? = { HomebrewBottleTag.current() },
         now: @escaping @Sendable () -> Date = { Date() },
         newEventID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
@@ -326,6 +397,8 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         self.store = store
         self.formulaMetadata = formulaMetadata
         self.identity = identity
+        self.trustReader = trustReader
+        self.grantClock = HomebrewMirrorGrantClock(now: now)
         self.bottleTag = bottleTag
         self.now = now
         self.newEventID = newEventID
@@ -341,6 +414,8 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
     package func admit(_ request: HomebrewMirrorAdmissionRequest) async -> HomebrewMirrorAdmissionDecision {
         // Cut 1 is formula-only and uninstall fetches nothing: those run as before.
         guard request.requiresFormulaAdmission else { return .noMirror }
+        // Observe clock advances even on attempts that fail before the grant arrives.
+        _ = try? grantClock.observe()
         let endpoint: HomebrewMirrorEndpointIdentity
         do { endpoint = try await identity() } catch { return .unavailable }
         let selected: (raw: Data, assignment: HomebrewMirrorAssignmentV1)
@@ -403,15 +478,83 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         } catch {
             return .unavailable
         }
+        return await admitGrant(
+            offer: (offer, offerBytes), assignment: selected.raw,
+            boundary: boundary, endpoint: endpoint, request: request
+        )
+    }
+
+    private func admitGrant(
+        offer: (value: HomebrewMirrorArtefactAdmissionV1, raw: Data),
+        assignment: Data,
+        boundary: HomebrewMirrorNetworkBoundary,
+        endpoint: HomebrewMirrorEndpointIdentity,
+        request: HomebrewMirrorAdmissionRequest
+    ) async -> HomebrewMirrorAdmissionDecision {
+        let grant: HomebrewMirrorArtefactAdmissionGrantV1
         do {
-            switch try await transport.requestMirrorArtefactAdmission(offerBytes) {
+            switch try await transport.requestMirrorArtefactAdmission(offer.raw) {
             case .refused: return .refused
-            case .admitted: break
+            case .grant(let value): grant = value
             }
         } catch {
             return .unavailable
         }
-        return .admitted(boundary: boundary)
+        guard Self.grant(grant, answers: offer.value, request: request) else { return .refused }
+        let readTrust: HomebrewMirrorPinnedTrustReader
+        do { readTrust = try await trustReader() } catch { return .unavailable }
+        let clock = grantClock
+        let store = self.store
+        do {
+            return try .admitted(HomebrewVerifiedMirrorAdmission(
+                boundary: boundary, request: request, offer: offer.value, grant: grant,
+                checkCurrent: {
+                    _ = try clock.observe()
+                    let pinned: PolicyPinnedTrustV2
+                    let retained: HomebrewMirrorAssignmentRecord?
+                    do {
+                        pinned = try readTrust()
+                        retained = try store.load()
+                    } catch {
+                        throw HomebrewMirrorLaunchRefusal.unavailable
+                    }
+                    guard pinned.instanceId == endpoint.instanceID, pinned.deviceId == endpoint.deviceID,
+                          retained?.assignment == assignment, retained?.selectedDelivered == true,
+                          retained?.receiptDelivered == true
+                    else { throw HomebrewMirrorLaunchRefusal.refused }
+                    let seconds = try clock.observe()
+                    guard (try? HomebrewMirrorArtefactAdmissionGrantProtocolV1.verify(
+                        grant, pinned: pinned, nowUnixSeconds: seconds
+                    )) == true else { throw HomebrewMirrorLaunchRefusal.refused }
+                }
+            ))
+        } catch HomebrewMirrorLaunchRefusal.refused {
+            return .refused
+        } catch {
+            return .unavailable
+        }
+    }
+
+    private static func grant(
+        _ grant: HomebrewMirrorArtefactAdmissionGrantV1,
+        answers offer: HomebrewMirrorArtefactAdmissionV1,
+        request: HomebrewMirrorAdmissionRequest
+    ) -> Bool {
+        grant.operationId == request.operationID
+            && grant.deliveryAttemptId == request.deliveryAttemptID
+            && grant.offerDigest == request.offerDigest
+            && grant.operation == request.operation.rawValue
+            && grant.materialisationJobId == offer.materialisationJobId
+            && grant.materialisationJobDigest == offer.materialisationJobDigest
+            && grant.assignmentId == offer.assignmentId
+            && grant.assignmentRevision == offer.assignmentRevision
+            && grant.assignmentDigest == offer.assignmentDigest
+            && grant.materialisationPlanId == offer.materialisationPlanId
+            && grant.materialisationPlanDigest == offer.materialisationPlanDigest
+            && grant.formulaName == offer.formulaName
+            && grant.bottleTag == offer.bottleTag
+            && grant.artefactSha256 == offer.artefactSha256
+            && grant.mirrorUrl == offer.mirrorUrl
     }
 
     package func localOperationPermitted(

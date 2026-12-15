@@ -5,7 +5,7 @@ import XCTest
 @testable import BrewMDMMacOSProcess
 
 final class HomebrewMirrorAdmissionGateTests: XCTestCase {
-    private static let instanceID = "00112233-4455-6677-8899-aabbccddeeff"
+    fileprivate static let instanceID = "00112233-4455-6677-8899-aabbccddeeff"
     private static let deviceID = "10112233-4455-6778-899a-bbccddeeff00"
     private static let target = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
     private static let artefact = String(repeating: "a", count: 64)
@@ -73,7 +73,9 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         _ store: MemoryMirrorStore,
         bottleTag: String? = "arm64_tahoe",
         instanceID: String = HomebrewMirrorAdmissionGateTests.instanceID,
-        metadata: RecordingFormulaMetadataReader? = nil
+        metadata: RecordingFormulaMetadataReader? = nil,
+        clock: MirrorGrantFixtureClock = MirrorGrantFixtureClock(),
+        pinned: PolicyPinnedTrustV2? = nil
     ) -> HomebrewMirrorAdmissionGate {
         let counter = EventCounter()
         return HomebrewMirrorAdmissionGate(
@@ -83,8 +85,9 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
                 answer: Result { try HomebrewFormulaMetadataFixture.json(bottles: ["arm64_tahoe": Self.artefact]) }
             ),
             identity: { HomebrewMirrorEndpointIdentity(instanceID: instanceID, deviceID: Self.deviceID) },
+            trustReader: { { try pinned ?? MirrorGrantFixture.pinned(instanceID: instanceID, deviceID: Self.deviceID) } },
             bottleTag: { bottleTag },
-            now: { Date(timeIntervalSince1970: 1_800_000_000) },
+            now: { clock.now() },
             newEventID: { counter.next() }
         )
     }
@@ -104,10 +107,11 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
     func testAdmittedOperationGetsTheMirrorEnvironmentAfterRetentionAndSelection() async throws {
         let raw = try Self.assignment()
         let offer = try Self.offer(assignmentRaw: raw)
-        let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.admitted))
+        let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), signsOffer: true)
         let store = MemoryMirrorStore()
         let decision = await gate(transport, store).admit(Self.request)
-        guard case .admitted(let boundary) = decision else { return XCTFail("decision = \(decision)") }
+        guard case .admitted(let admission) = decision else { return XCTFail("expected a verified grant") }
+        let boundary = admission.boundary
         XCTAssertEqual(boundary.admissionEnvironment, [
             "HOMEBREW_API_DOMAIN": "https://mirror.internal.example:8443/homebrew/api",
             "HOMEBREW_ARTIFACT_DOMAIN": "https://10.20.30.40/homebrew/v2",
@@ -143,6 +147,87 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         XCTAssertFalse(localUpgrade)
         XCTAssertTrue(localUninstall)
         XCTAssertTrue(cask)
+    }
+
+    func testSignedUpgradeCanOnlyAuthoriseTheSameOperation() async throws {
+        let raw = try Self.assignment()
+        let offer = try Self.offer(assignmentRaw: raw)
+        let grant = try MirrorGrantFixture.signed(offerBytes: offer, instanceID: Self.instanceID, operation: .upgrade)
+        let transport = FakeMirrorTransport(
+            fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.grant(grant))
+        )
+        let request = HomebrewMirrorAdmissionRequest(
+            operationID: Self.request.operationID, deliveryAttemptID: Self.request.deliveryAttemptID,
+            offerDigest: Self.request.offerDigest, operation: .upgrade, target: Self.target
+        )
+        let gate = gate(transport, MemoryMirrorStore())
+        guard case .admitted = await gate.admit(request) else { return XCTFail("expected the signed upgrade grant") }
+        let wrongOperation = await gate.admit(Self.request)
+        XCTAssertEqual(wrongOperation, .refused)
+    }
+
+    func testEverySignedCoordinateMustMatchTheOriginalOffer() async throws {
+        let raw = try Self.assignment()
+        let offer = try Self.offer(assignmentRaw: raw)
+        let otherID = "018f3f66-2bd9-7b70-8000-000000000799"
+        let otherDigest = "E2Stb-2Wax_Bns6u3iRSNwatmKOUH0DAgE1pbFUEzrY"
+        let thirdDigest = "Yq7eWLp1SAU4zy7d0PF7dwRjNRSc99V_9-V8OoPvl6o"
+        func rejects<Value>(_ key: WritableKeyPath<HomebrewMirrorArtefactAdmissionGrantV1, Value>, _ value: Value) async throws {
+            let grant = try MirrorGrantFixture.signed(offerBytes: offer, instanceID: Self.instanceID) { $0[keyPath: key] = value }
+            let pinned = try MirrorGrantFixture.pinned(instanceID: Self.instanceID)
+            XCTAssertTrue(try HomebrewMirrorArtefactAdmissionGrantProtocolV1.verify(grant, pinned: pinned, nowUnixSeconds: MirrorGrantFixture.issuedAt))
+            let transport = FakeMirrorTransport(
+                fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.grant(grant))
+            )
+            let decision = await gate(transport, MemoryMirrorStore()).admit(Self.request)
+            XCTAssertEqual(decision, .refused, "accepted a different coordinate: \(key)")
+        }
+        try await rejects(\.operationId, otherID)
+        try await rejects(\.deliveryAttemptId, otherID)
+        try await rejects(\.offerDigest, otherDigest)
+        try await rejects(\.operation, "upgrade")
+        try await rejects(\.materialisationJobId, otherID)
+        try await rejects(\.materialisationJobDigest, thirdDigest)
+        try await rejects(\.assignmentId, otherID)
+        try await rejects(\.assignmentRevision, 43)
+        try await rejects(\.assignmentDigest, otherDigest)
+        try await rejects(\.materialisationPlanId, otherID)
+        try await rejects(\.materialisationPlanDigest, otherDigest)
+        try await rejects(\.formulaName, "homebrew/core/curl")
+        try await rejects(\.bottleTag, "arm64_sequoia")
+        try await rejects(\.artefactSha256, String(repeating: "b", count: 64))
+        try await rejects(\.mirrorUrl, "https://10.20.30.40/homebrew/v2/homebrew/core/wget/other")
+    }
+
+    func testSignedGrantRequiresTheActiveRootAndEpoch() async throws {
+        let raw = try Self.assignment()
+        let offer = try Self.offer(assignmentRaw: raw)
+        let roots = [
+            try MirrorGrantFixture.pinned(instanceID: Self.instanceID, keyByte: 0x22),
+            try MirrorGrantFixture.pinned(instanceID: Self.instanceID, epoch: 2),
+        ]
+        for pinned in roots {
+            let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), signsOffer: true)
+            let decision = await gate(transport, MemoryMirrorStore(), pinned: pinned).admit(Self.request)
+            XCTAssertEqual(decision, .refused)
+        }
+    }
+
+    func testObservedExpiryCannotBeUndoneByClockRollback() async throws {
+        let raw = try Self.assignment()
+        let offer = try Self.offer(assignmentRaw: raw)
+        let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), signsOffer: true)
+        let clock = MirrorGrantFixtureClock()
+        let gate = gate(transport, MemoryMirrorStore(), clock: clock)
+        guard case .admitted(let admission) = await gate.admit(Self.request) else { return XCTFail("expected a verified grant") }
+
+        clock.set(MirrorGrantFixture.expiresAt)
+        XCTAssertThrowsError(try admission.revalidate(for: Self.request)) {
+            XCTAssertEqual($0 as? HomebrewMirrorLaunchRefusal, .refused)
+        }
+        clock.set(MirrorGrantFixture.issuedAt)
+        let retried = await gate.admit(Self.request)
+        XCTAssertEqual(retried, .refused)
     }
 
     func testRefusedOfferAndRefusedAdmissionFailTheOperation() async throws {
@@ -185,7 +270,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
             try Self.offer(assignmentRaw: raw, mirrorURL: "https://10.20.30.40/homebrew/v2x/blob"),
             try Self.offer(assignmentRaw: raw, bottleTag: "x86_64_linux"),
         ] {
-            let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.admitted))
+            let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), signsOffer: true)
             let decision = await gate(transport, MemoryMirrorStore()).admit(Self.request)
             XCTAssertEqual(decision, .refused)
             let calls = await transport.calls
@@ -204,7 +289,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         let firstReceipt = try await receiptDown.firstBody("receiptBodies")
 
         let recovered = FakeMirrorTransport(
-            fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+            fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), signsOffer: true
         )
         let second = await gate(recovered, store).admit(Self.request)
         guard case .admitted = second else { return XCTFail("decision = \(second)") }
@@ -218,7 +303,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
         let selecting = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.refused))
         _ = await gate(selecting, store).admit(Self.request)
         // A selected mirror is still enforced when the assignment route is down.
-        let down = FakeMirrorTransport(fetch: .failure(FakeMirrorTransport.Down()), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted))
+        let down = FakeMirrorTransport(fetch: .failure(FakeMirrorTransport.Down()), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), signsOffer: true)
         let enforced = await gate(down, store).admit(Self.request)
         guard case .admitted = enforced else { return XCTFail("decision = \(enforced)") }
         let calls = await down.calls
@@ -434,7 +519,8 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
                 transport: transport,
                 store: store,
                 formulaMetadata: RecordingFormulaMetadataReader(answer: .failure(RecordingFormulaMetadataReader.Unanswered())),
-                identity: { throw NoIdentity() }
+                identity: { throw NoIdentity() },
+                trustReader: { { throw NoIdentity() } }
             )
             let boundary = await anonymous.networkBoundary(converging: true)
             XCTAssertEqual(boundary, expected)
@@ -452,11 +538,12 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
     func testAdmittedBoundaryIsTheSelectedAssignment() async throws {
         let raw = try Self.assignment()
         let offer = try Self.offer(assignmentRaw: raw)
-        let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), admission: .success(.admitted))
+        let transport = FakeMirrorTransport(fetch: .success(.assignment(raw)), offer: .success(.offer(offer)), signsOffer: true)
         let metadata = try RecordingFormulaMetadataReader(bottles: ["arm64_tahoe": Self.artefact, "arm64_sequoia": Self.otherArtefact])
         let decision = await gate(transport, MemoryMirrorStore(), metadata: metadata).admit(Self.request)
         let boundary = try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw))
-        XCTAssertEqual(decision, .admitted(boundary: boundary))
+        guard case .admitted(let admission) = decision else { return XCTFail("expected a verified grant") }
+        XCTAssertEqual(admission.boundary, boundary)
         // Homebrew's metadata was read for the target, under the selected assignment only.
         let targets = await metadata.targets
         let boundaries = await metadata.boundaries
@@ -484,7 +571,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
             try HomebrewFormulaMetadataFixture.json(tap: "example/tools", bottles: ["arm64_tahoe": Self.artefact]),
         ] {
             let transport = FakeMirrorTransport(
-                fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+                fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), signsOffer: true
             )
             let reader = RecordingFormulaMetadataReader(answer: .success(metadata))
             let decision = await gate(transport, MemoryMirrorStore(), metadata: reader).admit(Self.request)
@@ -516,7 +603,7 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
             .success(twoFormulae),
         ] {
             let transport = FakeMirrorTransport(
-                fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+                fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), signsOffer: true
             )
             let reader = RecordingFormulaMetadataReader(answer: answer)
             let decision = await gate(transport, MemoryMirrorStore(), metadata: reader).admit(Self.request)
@@ -529,11 +616,12 @@ final class HomebrewMirrorAdmissionGateTests: XCTestCase {
     func testTheAllPlatformBottleIsTheObjectWhenNoExactTagExists() async throws {
         let raw = try Self.assignment()
         let transport = FakeMirrorTransport(
-            fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), admission: .success(.admitted)
+            fetch: .success(.assignment(raw)), offer: .success(.offer(try Self.offer(assignmentRaw: raw))), signsOffer: true
         )
         let reader = try RecordingFormulaMetadataReader(bottles: ["all": Self.artefact, "x86_64_linux": Self.otherArtefact])
         let decision = await gate(transport, MemoryMirrorStore(), metadata: reader).admit(Self.request)
-        XCTAssertEqual(decision, .admitted(boundary: try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw))))
+        guard case .admitted(let admission) = decision else { return XCTFail("expected a verified grant") }
+        XCTAssertEqual(admission.boundary, try XCTUnwrap(HomebrewMirrorNetworkBoundary(assignment: raw)))
         let calls = await transport.calls
         XCTAssertEqual(calls.last, "admission")
     }
@@ -580,6 +668,7 @@ private actor FakeMirrorTransport: HomebrewMirrorAdmissionTransporting {
     private let effective: Result<Void, Error>
     private let offer: Result<HomebrewMirrorOfferAnswer, Error>
     private let admission: Result<HomebrewMirrorAdmissionAnswer, Error>
+    private let signsOffer: Bool
     private(set) var calls: [String] = []
     private(set) var receiptBodies: [Data] = []
     private(set) var effectiveBodies: [Data] = []
@@ -591,13 +680,15 @@ private actor FakeMirrorTransport: HomebrewMirrorAdmissionTransporting {
         receipt: Result<Void, Error> = .success(()),
         effective: Result<Void, Error> = .success(()),
         offer: Result<HomebrewMirrorOfferAnswer, Error> = .failure(Down()),
-        admission: Result<HomebrewMirrorAdmissionAnswer, Error> = .failure(Down())
+        admission: Result<HomebrewMirrorAdmissionAnswer, Error> = .failure(Down()),
+        signsOffer: Bool = false
     ) {
         self.fetch = fetch
         self.receipt = receipt
         self.effective = effective
         self.offer = offer
         self.admission = admission
+        self.signsOffer = signsOffer
     }
 
     func firstBody(_ name: String) throws -> Data {
@@ -628,6 +719,11 @@ private actor FakeMirrorTransport: HomebrewMirrorAdmissionTransporting {
     func requestMirrorArtefactAdmission(_ body: Data) async throws -> HomebrewMirrorAdmissionAnswer {
         calls.append("admission")
         admissionBodies.append(body)
+        if signsOffer {
+            return .grant(try MirrorGrantFixture.signed(
+                offerBytes: body, instanceID: HomebrewMirrorAdmissionGateTests.instanceID
+            ))
+        }
         return try admission.get()
     }
 }

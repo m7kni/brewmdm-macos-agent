@@ -84,6 +84,11 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
         }
     }
 
+    /// A verified snapshot for a last-moment launch check that cannot suspend.
+    package func currentRecord() throws -> PolicyTrustStoreRecord {
+        try withExclusiveLock { try readRecord() }
+    }
+
     /// Display only: reads a complete, atomically published record without creating a lock file or
     /// waiting for a writer. This does not re-authorise the policy or report convergence.
     package func appliedPolicyRevisionForDiagnostics() -> UInt64? {

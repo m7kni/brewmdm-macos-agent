@@ -368,8 +368,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         // assignment before they start (macos-agent #284).
         let mirrorAdmission = Self.makeMirrorAdmission(
             transport: authenticatedTransport,
-            bindingStore: bindingStore,
-            keyProvider: keyProvider
+            policyProvider: policyProvider
         )
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: policyProvider,
@@ -495,21 +494,28 @@ package struct HomebrewRemoteOperationComposition: Sendable {
 
     private static func makeMirrorAdmission(
         transport: HomebrewRemoteAuthenticatedTransport,
-        bindingStore: any BrewMDMEnrollmentBindingStoring,
-        keyProvider: any DeviceIdentityKeyProvider
+        policyProvider: HomebrewRemotePolicyProvider
     ) -> HomebrewMirrorAdmissionGate {
         HomebrewMirrorAdmissionGate(
             transport: transport,
             store: DarwinHomebrewMirrorAssignmentStore(),
             formulaMetadata: MacOSHomebrewMirrorFormulaMetadataReader(),
             identity: {
-                let signingKey = try await keyProvider.loadOrCreateSigningKey()
-                let publicKey = try await signingKey.publicKeyX963()
-                let binding = try bindingStore.read(verifyingWith: publicKey)
+                let publicKey = try await policyProvider.devicePublicKey()
+                let binding = try policyProvider.checkedBinding(verifyingWith: publicKey)
                 return HomebrewMirrorEndpointIdentity(
                     instanceID: binding.instanceID,
                     deviceID: binding.deviceID
                 )
+            },
+            trustReader: {
+                let publicKey = try await policyProvider.devicePublicKey()
+                return {
+                    let binding = try policyProvider.checkedBinding(verifyingWith: publicKey)
+                    return try PolicyTrustManager(store: policyProvider.store).currentPinnedTrust(
+                        authority: binding.policyBootstrapAuthority()
+                    )
+                }
             }
         )
     }
@@ -852,10 +858,10 @@ extension HomebrewRemoteAuthenticatedTransport: HomebrewMirrorAdmissionTransport
     }
 
     package func requestMirrorArtefactAdmission(_ body: Data) async throws -> HomebrewMirrorAdmissionAnswer {
-        let admitted = try await authenticatedRequest { transport, credential in
+        let grant = try await authenticatedRequest { transport, credential in
             try await transport.mirrorArtefactAdmission(body, credential: credential)
         }
-        return admitted ? .admitted : .refused
+        return grant.map { .grant($0) } ?? .refused
     }
 }
 
@@ -955,8 +961,19 @@ private struct HomebrewRemotePolicyProvider:
     }
 
     func enforcementContext() async throws -> PolicyEnforcementContext {
+        let publicKey = try await devicePublicKey()
+        let binding = try checkedBinding(verifyingWith: publicKey)
+        return try await PolicyTrustManager(store: store).enforcementContext(
+            authority: try binding.policyBootstrapAuthority()
+        )
+    }
+
+    func devicePublicKey() async throws -> Data {
         let signingKey = try await keyProvider.loadOrCreateSigningKey()
-        let publicKey = try await signingKey.publicKeyX963()
+        return try await signingKey.publicKeyX963()
+    }
+
+    func checkedBinding(verifyingWith publicKey: Data) throws -> BrewMDMEnrollmentBinding {
         let binding = try bindingStore.read(verifyingWith: publicKey)
         guard publicKey.count == DeviceAuthenticationV2Limits.publicKeyBytes,
               publicKey.first == 0x04,
@@ -965,9 +982,7 @@ private struct HomebrewRemotePolicyProvider:
         else {
             throw HomebrewRemoteOperationCompositionError.unavailable
         }
-        return try await PolicyTrustManager(store: store).enforcementContext(
-            authority: try binding.policyBootstrapAuthority()
-        )
+        return binding
     }
 }
 
