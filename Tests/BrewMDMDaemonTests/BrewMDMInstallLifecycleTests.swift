@@ -288,6 +288,65 @@ struct BrewMDMInstallLifecycleTests {
         #expect(service.createCalls == 1)
     }
 
+    @Test("a rerun after the lifecycle finished leaves cleanup for the uninstaller")
+    func uninstallRerunsAfterLifecycleFinished() throws {
+        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
+        let service = LifecycleServiceSystemFixture()
+        let ownership = LifecycleOwnershipSystemFixture(resolvesNamesAfterRestore: true)
+        let key = LifecycleDeviceIdentityKeyFixture(isPresent: true)
+        let root = try ShimRootFixture()
+        let shim = try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .absent),
+            files: root.fileSystem()
+        )
+        let activation = "private/etc/paths.d/00-brewmdm"
+        let runtime = "private/var/db/brewmdm-runtime"
+        try root.write(activation, Data("/opt/brewmdm/bin\n".utf8), mode: 0o644)
+        try root.makeDirectory(runtime, mode: 0o771)
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: ownership,
+            stateStore: state,
+            deviceIdentityKeyRemover: key,
+            commandPathShim: shim
+        )
+        var retirements = 0
+
+        try lifecycle.uninstall { retirements += 1 }
+        #expect(state.isAbsent)
+        try lifecycle.uninstall { retirements += 1 }
+
+        #expect(retirements == 1)
+        #expect(service.removalCalls == 1)
+        #expect(key.removalCalls == 1)
+        #expect(!ownership.isMigrated)
+    }
+
+    @Test("a rerun without install state leaves residual shim state untouched", arguments: [
+        "private/etc/paths.d/00-brewmdm",
+        "private/var/db/brewmdm-runtime",
+    ])
+    func uninstallWithoutStateRefusesResidualShim(path: String) throws {
+        let root = try ShimRootFixture()
+        let sentinel = root.root.appendingPathComponent(path)
+        // A dangling symlink is not absence; neither readback should follow it.
+        let target = "fixture-missing-target"
+        try FileManager.default.createSymbolicLink(atPath: sentinel.path, withDestinationPath: target)
+        let shim = try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .absent),
+            files: root.fileSystem()
+        )
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: LifecycleServiceSystemFixture(initialState: .absent),
+            ownershipSystem: LifecycleOwnershipSystemFixture(initiallyMigrated: false),
+            stateStore: LifecycleStateStoreFixture(state: nil),
+            commandPathShim: shim
+        )
+
+        #expect(throws: BrewMDMInstallStateError.absent) { try lifecycle.uninstall() }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: sentinel.path) == target)
+    }
+
     @Test("reinstall does not remove a partial account it did not create")
     func reinstallRejectsUnownedPartialAccount() {
         let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: false))

@@ -134,6 +134,11 @@ private enum BrewCommandPathShimActivation {
 package protocol BrewCommandPathShimReconciling: Sendable {
     func reconcile(recordFailure: (BrewCommandPathShimFailure) -> Void) throws -> BrewCommandPathShimStatus
     func uninstallToTombstone() throws
+    func isInactiveAfterUninstall() throws -> Bool
+}
+
+extension BrewCommandPathShimReconciling {
+    package func isInactiveAfterUninstall() throws -> Bool { false }
 }
 
 package protocol BrewCommandPathShimProbe: Sendable {
@@ -798,6 +803,11 @@ package protocol BrewCommandPathShimFileSystem: Sendable {
     func removeHandoffRuntimeDirectory() throws
     func atomicallyActivatePath(_ bytes: Data) throws
     func uninstallToForwardingTombstone() throws
+    func isInactiveAfterUninstall() throws -> Bool
+}
+
+extension BrewCommandPathShimFileSystem {
+    package func isInactiveAfterUninstall() throws -> Bool { false }
 }
 
 package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
@@ -947,6 +957,23 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
             try removeRuntimeDirectory(parent: parent, leaf: leaf)
         }
     }
+    package func isInactiveAfterUninstall() throws -> Bool {
+        for path in ["private/etc/paths.d/00-brewmdm", BrewCommandPathShimRuntime.directoryRelativePath] {
+            do {
+                let missing = try withParentDescriptor(of: path) { parent, leaf in
+                    var metadata = stat()
+                    if fstatat(parent, leaf, &metadata, AT_SYMLINK_NOFOLLOW) == 0 { return false }
+                    guard errno == ENOENT else { throw Self.posixError() }
+                    return true
+                }
+                if !missing { return false }
+            } catch let error as POSIXError where error.code == .ENOENT {
+                continue
+            }
+        }
+        return true
+    }
+
     package func atomicallyActivatePath(_ bytes: Data) throws { try atomic(bytes, at: "private/etc/paths.d/00-brewmdm", mode: 0o644) }
     package func uninstallToForwardingTombstone() throws { try atomic(Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8), at: "opt/brewmdm/bin/brew", mode: 0o755) }
 
@@ -1488,6 +1515,10 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             )
             return .collisionCheckUnavailable
         }
+    }
+
+    package func isInactiveAfterUninstall() throws -> Bool {
+        try files.isInactiveAfterUninstall()
     }
 
     package func uninstallToTombstone() throws {
@@ -2041,7 +2072,16 @@ package struct BrewMDMInstallLifecycle: Sendable {
 
     private func uninstallLocked(retirePreauthorisation: () throws -> Void) throws {
         stageRecorder.record(.stateRead)
-        let state = try stateStore.read()
+        let state: BrewMDMInstallState
+        do {
+            state = try stateStore.read()
+        } catch BrewMDMInstallStateError.absent {
+            // The shell can be interrupted after the lifecycle deletes the
+            // state but before it removes the payload. Nothing may be restored
+            // without the snapshot; only prove the earlier teardown is done.
+            try requireCompletedUninstall()
+            return
+        }
         stageRecorder.record(.homebrewOwnershipInspection)
         let current = try ownershipSystem.inspectBoundHomebrewOwnership()
         let verifiedPrefix = try validateRecordedPrefixIdentity(state, current: current)
@@ -2084,6 +2124,18 @@ package struct BrewMDMInstallLifecycle: Sendable {
         try deviceIdentityKeyRemover.removeDeviceIdentityKeyIfPresent()
         stageRecorder.record(.stateRemoval)
         try stateStore.remove()
+    }
+
+    private func requireCompletedUninstall() throws {
+        guard try serviceSystem.inspectBrewMDMServiceAccount() == .absent,
+              try commandPathShimFactory().isInactiveAfterUninstall()
+        else { throw BrewMDMInstallStateError.absent }
+
+        let current = try ownershipSystem.inspectBoundHomebrewOwnership()
+        try validateCurrentPrefixIdentity(current)
+        guard let root = current.snapshot.entries.first(where: { $0.path == Self.prefix }),
+              !root.owner.isEmpty, root.owner != Self.serviceAccount
+        else { throw BrewMDMInstallStateError.absent }
     }
 
     private func validateRecordedPrefixIdentity(
