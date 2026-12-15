@@ -11,9 +11,9 @@ make command analytics audit evidence.
 
 ## Managed prefix and local changes
 
-After migration the `brewmdm` service account owns the Homebrew prefix, so
-every package change is checked against the device's verified package policy
-and recorded ([macOS-agent issue 440](https://github.com/m7kni/brewmdm-macos-agent/issues/440)).
+After migration, the `brewmdm` service account owns the Homebrew prefix.
+The launcher forwards supported changes so BrewMDM can check them against the
+verified package policy without making the prefix writable by your account.
 A signed-in user still runs `brew update`, `brew upgrade`, `brew install` and
 `brew uninstall` as usual. The launcher hands these subcommands to the signed
 CLI, `/usr/local/bin/brewmdm brew`, which forwards one closed request over the
@@ -40,20 +40,38 @@ account), and runs it through the containment executor as the service account:
   `migrate`, `postinstall`, `fetch`, `update-reset`, `services`) and options
   are refused.
 
-A refused or failed request prints one line that starts "This Homebrew prefix
-is managed by BrewMDM." and says what to do next. It never shows native
-Homebrew's output or its advice to change the prefix's ownership. Do not
-change the ownership: that bypasses policy and is not a repair. Read-only
-subcommands such as `list`,
-`info` and `outdated` still go straight to native Homebrew.
+Read-only subcommands such as `list`, `info` and `outdated` still go straight
+to native Homebrew. A working `brew list` does not prove that your shell is
+using the launcher or that policy allows a change.
 
-In a fresh login shell, `command -v brew` shows whether you reached the
-installed launcher, and `brewmdm doctor` verifies the packaged template, active
-launcher and `/etc/paths.d/00-brewmdm` entry together. An absolute path to
-native Homebrew bypasses it and fails on the managed prefix. So does an option
-written before the subcommand (for example `brew --verbose install`), because
-the launcher only reads the first argument. If the launcher is missing, ask
-your administrator to check the signed agent installation.
+### Troubleshoot local `brew` commands
+
+If you see `Cellar is not writable`, a permission error for a Homebrew lock,
+or advice to change ownership, do not use `chown` or `sudo brew`. The managed
+prefix is not meant to be writable by your account. First check how your shell
+resolves `brew`. In a fresh login shell on a Mac with the active launcher,
+`command -v brew` should print `/opt/brewmdm/bin/brew`.
+
+Run `/usr/local/bin/brewmdm doctor` to check the installation. A failure on
+`path-shim-intact` means the packaged template, active launcher or PATH entry
+is missing or does not match what the agent expects. Ask your administrator to
+check the signed agent installation. If that check passes but your shell
+still resolves another command, check for an alias, shell function or PATH
+setting that takes precedence. `doctor` checks the installed files, not your
+shell's lookup order.
+
+Use the subcommand first, as in `brew upgrade`. Calling the native Homebrew
+executable directly or putting an option before the subcommand skips managed
+forwarding. A refused or failed **forwarded** request starts with "This
+Homebrew prefix is managed by BrewMDM." and gives a next step instead of
+showing native Homebrew output. If it says the package policy does not allow
+the change, ask your administrator. Changing prefix permissions does not
+resolve a policy refusal.
+
+A failed command with several packages does not mean none changed. Named
+packages are requested one at a time. An `upgrade` without names can upgrade
+allowed formulae even when another formula is refused. Check installed or
+outdated packages before retrying.
 
 An already-open macOS Bash 3.2 process can retain the old wrapper path in
 its command cache. Uninstall leaves a forwarding tombstone at that path

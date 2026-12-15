@@ -11,6 +11,7 @@ package installation, not that the daemon can reply or reach BrewMDM.
 | **Waiting for approval** | The interactive claim has not finished. Use the current code as described in [setup](setup.md). Do not paste the Terminal `status` output into a support ticket: it can include the code and verification URL. |
 | Status unavailable | Run `/usr/local/bin/brewmdm doctor`. An unavailable reply does not tell you whether the daemon is stopped or whether the local status connection failed. |
 | Enrolled but not applying policy | Check the blocking reason, if present, and the last successful check-in. Record both from the diagnostics bundle. |
+| `brew` reports a prefix permission error | [Check shell resolution and launcher health](brew-command-path-shim.md#troubleshoot-local-brew-commands) before retrying. |
 | Agent update has not applied | Look for `endpoint-update-poll-failed` in the bundle. The `stage` says where the poll failed and `cause` says why. A compatibility refusal means the Mac or agent version is outside the release window. A trust refusal at admission means the manifest was not trusted. See [how updates work](endpoint-update.md). |
 
 `doctor` checks the local daemon reply and the presence of local executables. It
