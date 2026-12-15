@@ -2177,12 +2177,9 @@ struct HomebrewContainmentCoordinatorTests {
             "HOMEBREW_ARTIFACT_DOMAIN": "https://10.20.30.40/homebrew/v2",
             "HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK": "1",
         ]
-        // Admission is only valid under the boundary prediction ran in.
-        let boundary = try MirrorBoundaryFixture.boundary()
-        let admission = RecordingMirrorAdmission(
-            decision: .admitted(boundary: boundary),
-            networkBoundary: .mirror(boundary)
-        )
+        let operation = remoteOperation(id: "10000000-0000-4000-8000-000000000284", target: target, policy: policy)
+        let grant = try await verifiedMirrorAdmission(for: operation)
+        let admission = RecordingMirrorAdmission(decision: .admitted(grant), networkBoundary: .mirror(grant.boundary))
         let committer = RecordingRemoteCommitter()
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
@@ -2195,10 +2192,7 @@ struct HomebrewContainmentCoordinatorTests {
             brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
         )
 
-        let result = try await coordinator.executeRemote(
-            remoteOperation(id: "10000000-0000-4000-8000-000000000284", target: target, policy: policy),
-            committer: committer
-        )
+        let result = try await coordinator.executeRemote(operation, committer: committer)
 
         #expect(result.outcome == .executedContained)
         #expect(await executor.environments == [environment])
@@ -2211,6 +2205,43 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(await admission.boundaryRequests == [true])
     }
 
+    @Test("mirror grant expiry during output preparation records a terminal refusal without launching")
+    func mirrorGrantExpiresDuringPostStartPreparation() async throws {
+        let directory = try ContainmentReportLatchDirectoryFixture()
+        let target = reference(.formula, "homebrew/core/wget")
+        let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
+        let operation = remoteOperation(id: "10000000-0000-4000-8000-000000000304", target: target, policy: policy)
+        let before = try authoritativeState([])
+        let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        let clock = MirrorGrantFixtureClock()
+        let grant = try await verifiedMirrorAdmission(for: operation, clock: clock)
+        let executor = MirrorEnvironmentRecordingExecutor()
+        let committer = RecordingRemoteCommitter(onBeginCapture: { clock.set(MirrorGrantFixture.expiresAt) })
+        let latch = directory.latch()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
+            stateCollector: StateCollector(states: [before, before, before, before, after]),
+            executor: executor, reportSink: ReportSink(), reportLatch: latch,
+            mirrorAdmission: RecordingMirrorAdmission(decision: .admitted(grant), networkBoundary: .mirror(grant.boundary)),
+            managedConfiguration: NoHomebrewManagedConfiguration(),
+            brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
+        )
+
+        let result = try await coordinator.executeRemote(operation, committer: committer)
+
+        #expect(result.outcome == .targetDenied)
+        #expect(result.mirrorRefusal?.rawValue == "mirror-admission-refused")
+        #expect(await committer.startCount == 1)
+        #expect(await committer.prelaunchFailures.isEmpty)
+        #expect(await executor.environments.isEmpty)
+        #expect(await executor.plainCalls == 0)
+        #expect(await committer.capturedTerminations == ["io-failed"])
+        #expect(await committer.reportDeliveryCount == 1)
+        #expect(await committer.resultDeliveryCount == 1)
+        #expect(try latch.pendingReport() == nil)
+    }
+
     @Test("a remote operation whose mirror boundary cannot be established refuses before any brew run")
     func unavailableMirrorBoundaryRefusesRemoteOperationBeforeAnyBrewRun() async throws {
         let target = reference(.formula, "homebrew/core/wget")
@@ -2220,10 +2251,7 @@ struct HomebrewContainmentCoordinatorTests {
         let committer = RecordingRemoteCommitter()
         let predictor = PlanPredictor(plan: .init(operation: .install, target: target, references: [target]))
         let stateCollector = StateCollector(states: [before, before, before, before])
-        let admission = RecordingMirrorAdmission(
-            decision: .admitted(boundary: try MirrorBoundaryFixture.boundary()),
-            networkBoundary: .unavailable
-        )
+        let admission = RecordingMirrorAdmission(decision: .unavailable, networkBoundary: .unavailable)
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
             predictor: predictor,
@@ -2287,6 +2315,8 @@ struct HomebrewContainmentCoordinatorTests {
         let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
         let before = try authoritativeState([])
         let other = try MirrorBoundaryFixture.boundary(apiBaseURL: "https://other.internal.example/homebrew/api")
+        let operation = remoteOperation(id: "10000000-0000-4000-8000-000000000292", target: target, policy: policy)
+        let grant = try await verifiedMirrorAdmission(for: operation)
         for boundary in [HomebrewNetworkBoundary.publicDefault, .mirror(other)] {
             let executor = MirrorEnvironmentRecordingExecutor()
             let committer = RecordingRemoteCommitter()
@@ -2297,17 +2327,13 @@ struct HomebrewContainmentCoordinatorTests {
                 executor: executor,
                 reportSink: ReportSink(),
                 mirrorAdmission: RecordingMirrorAdmission(
-                    decision: .admitted(boundary: try MirrorBoundaryFixture.boundary()),
-                    networkBoundary: boundary
+                    decision: .admitted(grant), networkBoundary: boundary
                 ),
                 managedConfiguration: NoHomebrewManagedConfiguration(),
                 brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
-            _ = try await coordinator.executeRemote(
-                remoteOperation(id: "10000000-0000-4000-8000-000000000292", target: target, policy: policy),
-                committer: committer
-            )
+            _ = try await coordinator.executeRemote(operation, committer: committer)
 
             #expect(await committer.prelaunchFailures == [.mirrorAdmissionUnavailable])
             #expect(await committer.startCount == 0)
@@ -2347,8 +2373,9 @@ struct HomebrewContainmentCoordinatorTests {
             mirrorAdmission: HomebrewMirrorAdmissionGate(
                 transport: transport, store: store,
                 formulaMetadata: try RecordingFormulaMetadataReader(bottles: ["arm64_golden_gate": String(repeating: "a", count: 64)]),
-                identity: { identity }, bottleTag: { "arm64_golden_gate" },
-                now: { Date(timeIntervalSince1970: 1_800_000_000) }
+                identity: { identity },
+                trustReader: { { try MirrorGrantFixture.pinned(instanceID: identity.instanceID, deviceID: identity.deviceID) } },
+                bottleTag: { "arm64_golden_gate" }, now: { Date(timeIntervalSince1970: 1_800_000_000) }
             ),
             managedConfiguration: NoHomebrewManagedConfiguration(),
             brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
@@ -2399,8 +2426,8 @@ struct HomebrewContainmentCoordinatorTests {
             reportSink: ReportSink(),
             mirrorAdmission: HomebrewMirrorAdmissionGate(
                 transport: transport, store: store, formulaMetadata: metadata,
-                identity: { identity }, bottleTag: { "arm64_golden_gate" },
-                now: { Date(timeIntervalSince1970: 1_800_000_000) }
+                identity: { identity }, trustReader: { { throw TestBoundaryError.unavailable } },
+                bottleTag: { "arm64_golden_gate" }, now: { Date(timeIntervalSince1970: 1_800_000_000) }
             ),
             managedConfiguration: NoHomebrewManagedConfiguration(),
             brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
@@ -2463,10 +2490,7 @@ struct HomebrewContainmentCoordinatorTests {
             let committer = RecordingRemoteCommitter()
             let stateCollector = StateCollector(states: [before, before, before, before])
             let boundary = try MirrorBoundaryFixture.boundary()
-            let admission = RecordingMirrorAdmission(
-                decision: .admitted(boundary: boundary),
-                networkBoundary: .mirror(boundary)
-            )
+            let admission = RecordingMirrorAdmission(decision: .unavailable, networkBoundary: .mirror(boundary))
             let coordinator = HomebrewContainmentCoordinator(
                 policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
                 predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
@@ -2500,10 +2524,7 @@ struct HomebrewContainmentCoordinatorTests {
         let committer = RecordingRemoteCommitter()
         let stateCollector = StateCollector(states: [before, before, before, before])
         let boundary = try MirrorBoundaryFixture.boundary()
-        let admission = RecordingMirrorAdmission(
-            decision: .admitted(boundary: boundary),
-            networkBoundary: .mirror(boundary)
-        )
+        let admission = RecordingMirrorAdmission(decision: .unavailable, networkBoundary: .mirror(boundary))
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy, policy]),
             predictor: PlanPredictor(plan: .init(operation: .install, target: target, references: [target])),
@@ -2533,6 +2554,8 @@ struct HomebrewContainmentCoordinatorTests {
         let policy = try await makePolicyContext(formulae: rules(admission: .open), casks: rules(admission: .open))
         let before = try authoritativeState([])
         let after = try authoritativeState([stateEntry(target, marker: 0x51)])
+        let operation = remoteOperation(id: "10000000-0000-4000-8000-000000000295", target: target, policy: policy)
+        let grant = try await verifiedMirrorAdmission(for: operation)
         for (name, launches) in [("HOMEBREW_NO_INSTALL_FROM_API", false), ("HOMEBREW_GITHUB_API_TOKEN", true)] {
             let executor = MirrorEnvironmentRecordingExecutor()
             let committer = RecordingRemoteCommitter()
@@ -2544,17 +2567,13 @@ struct HomebrewContainmentCoordinatorTests {
                 reportSink: ReportSink(),
                 endpointSecrets: FixedEndpointSecrets(context: try MirrorSecretFixture.context(binding: name)),
                 mirrorAdmission: RecordingMirrorAdmission(
-                    decision: .admitted(boundary: try MirrorBoundaryFixture.boundary()),
-                    networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())
+                    decision: .admitted(grant), networkBoundary: .mirror(grant.boundary)
                 ),
                 managedConfiguration: NoHomebrewManagedConfiguration(),
                 brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
-            let result = try await coordinator.executeRemote(
-                remoteOperation(id: "10000000-0000-4000-8000-000000000295", target: target, policy: policy),
-                committer: committer
-            )
+            let result = try await coordinator.executeRemote(operation, committer: committer)
 
             // Secrets arrive only after the start, so the denial is a report.
             #expect(await committer.startCount == 1)
@@ -2666,7 +2685,8 @@ struct HomebrewContainmentCoordinatorTests {
                 mirrorAdmission: HomebrewMirrorAdmissionGate(
                     transport: transport, store: DarwinHomebrewMirrorAssignmentStore(directory: directory.path),
                     formulaMetadata: RecordingFormulaMetadataReader(answer: .failure(RecordingFormulaMetadataReader.Unanswered())),
-                    identity: { identity }, now: { Date(timeIntervalSince1970: 1_800_000_000) }
+                    identity: { identity }, trustReader: { { throw TestBoundaryError.unavailable } },
+                    now: { Date(timeIntervalSince1970: 1_800_000_000) }
                 ),
                 managedConfiguration: NoHomebrewManagedConfiguration(),
                 brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
@@ -2744,7 +2764,8 @@ struct HomebrewContainmentCoordinatorTests {
                 stateCollector: StateCollector(states: [before, before, before, before]),
                 executor: executor,
                 reportSink: ReportSink(),
-                mirrorAdmission: RecordingMirrorAdmission(decision: decision),
+                mirrorAdmission: RecordingMirrorAdmission(decision: decision, networkBoundary: .mirror(try MirrorBoundaryFixture.boundary())),
+                managedConfiguration: NoHomebrewManagedConfiguration(),
                 brewEnvironmentFiles: NoHomebrewBrewEnvironmentFiles()
             )
 
@@ -3909,6 +3930,20 @@ struct HomebrewContainmentCoordinatorTests {
         )
     }
 
+    private func verifiedMirrorAdmission(
+        for operation: HomebrewContainmentRemoteOperation,
+        clock: MirrorGrantFixtureClock = MirrorGrantFixtureClock()
+    ) async throws -> HomebrewVerifiedMirrorAdmission {
+        try await MirrorGrantFixture.verified(
+            assignment: MirrorBoundaryFixture.assignment(), request: HomebrewMirrorAdmissionRequest(
+                operationID: operation.operationID.uuidString.lowercased(),
+                deliveryAttemptID: operation.deliveryAttemptID.uuidString.lowercased(),
+                offerDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(operation.canonicalOfferDigest),
+                operation: .install, target: operation.target
+            ), store: MirrorGrantFixtureStore(), clock: clock
+        )
+    }
+
     private func remoteOperation(
         id: String,
         target: HomebrewPackageReferenceV1,
@@ -5003,8 +5038,12 @@ private actor MirrorAssignmentChangeTransport: HomebrewMirrorAdmissionTransporti
         return .offer(bytes)
     }
 
-    func requestMirrorArtefactAdmission(_ body: Data) -> HomebrewMirrorAdmissionAnswer {
-        body == offeredBytes ? .admitted : .refused
+    func requestMirrorArtefactAdmission(_ body: Data) throws -> HomebrewMirrorAdmissionAnswer {
+        guard body == offeredBytes else { return .refused }
+        let instance = try HomebrewMirrorAssignmentProtocolV1.decodeAssignment(selected).instanceId
+        return .grant(try MirrorGrantFixture.signed(
+            offerBytes: body, instanceID: instance, deviceID: "20000000-0000-4000-8000-000000000001"
+        ))
     }
 }
 
@@ -5025,6 +5064,17 @@ private actor RecordingRemoteCommitter: HomebrewContainmentRemoteExecutionCommit
     private(set) var terminalFailures: [HomebrewContainmentRemoteTerminalFailure] = []
     private(set) var prelaunchFailures: [HomebrewContainmentRemotePrelaunchFailure] = []
     private(set) var reportDeliveryCount = 0
+    private(set) var capturedTerminations: [String] = []
+    private(set) var resultDeliveryCount = 0
+    private let onBeginCapture: @Sendable () -> Void
+
+    init(onBeginCapture: @escaping @Sendable () -> Void = {}) { self.onBeginCapture = onBeginCapture }
+
+    func beginOutputCapture() async throws { onBeginCapture() }
+    func persistOutputCapture(_ capture: HomebrewOperationOutputCapture) async throws {
+        capturedTerminations.append(capture.summary.termination)
+    }
+    func deliverPendingResult() async throws { resultDeliveryCount += 1 }
 
     func acceptStart(_ context: HomebrewContainmentRemoteStartContext) {
         startCount += 1
