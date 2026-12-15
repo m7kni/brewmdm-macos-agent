@@ -303,6 +303,7 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
 )
 let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
 let localHomebrewRunner = BrewMDMDaemonLocalHomebrewRunner()
+let noticesService = BrewMDMDaemonCompanionNotices(custodian: custodian)
 private let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
 let statusListener = BrewMDMDaemonStatusListener(
   machServiceName: statusConfiguration.machServiceName,
@@ -314,6 +315,7 @@ let statusListener = BrewMDMDaemonStatusListener(
       provider: statusStore,
       selfInstallSubmitter: catalogueSubmitter,
       catalogueSubmitter: catalogueSubmitter,
+      noticesService: noticesService,
       peer: peer,
       permitsSelfInstall: permitsMutation,
       diagnosticsLog: diagnosticsLogReader,

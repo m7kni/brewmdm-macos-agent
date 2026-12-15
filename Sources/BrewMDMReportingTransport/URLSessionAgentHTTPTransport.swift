@@ -422,6 +422,27 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  public func companionNotices(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await sendNotice(body, path: "/agent/v1/notices/query", credential: credential)
+  }
+
+  public func companionNoticeReceipt(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await sendNotice(body, path: "/agent/v1/notices/receipts", credential: credential)
+  }
+
+  private func sendNotice(
+    _ body: Data, path: String, credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    try await send(
+      body: body,
+      bodyLimit: Int(DeviceAuthenticationV2Limits.authenticationIngressBytes),
+      responseBodyLimit: Int(CompanionNoticesLimitsV1.responseBytes),
+      path: path,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
   public func managedCatalogueQuery(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
     try await send(
       body: body,
