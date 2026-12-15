@@ -241,8 +241,27 @@ an older curl treats one as a host name that never matches and sends that addres
 
 The agent does not translate PAC, automatic discovery, SOCKS settings, macOS's setting to exclude
 simple hostnames, or a bypass entry curl cannot express, such as a wildcard inside a name, a port or
-a scoped IPv6 address. If any of those are configured, it adds no proxy default at all. Managed
-Homebrew settings do not yet accept proxy URLs or PAC settings.
+a scoped IPv6 address. If any of those are configured, it adds no proxy default at all.
+
+### Managed public Homebrew proxy
+
+The macOS reader can accept a Brew Configuration v3 proxy block. The control plane does not
+publish that block, so you cannot configure it in the console. Continue to use macOS system proxy
+settings for the agent. BrewMDM does not offer managed authenticated proxies.
+
+The block accepts `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`. Proxy URLs must name a
+public IPv4 or bracketed IPv6 literal and an explicit port, with no credentials. `http_proxy` and
+`https_proxy` accept HTTP and HTTPS proxies; `all_proxy` also accepts SOCKS5. An optional `no_proxy`
+is a comma-separated list of public IP literals, with IPv6 unbracketed. An empty list is valid.
+Names, private and other special-purpose addresses, ranges and wildcards are refused. The reader
+checks the addresses as written; it does not check that they are reachable.
+
+The verified block replaces the entire macOS proxy default for eligible public Homebrew runs,
+including a contained, forwarded `brew update`. Omitted keys are not filled from macOS. The agent
+refuses to launch under the block if a `brew.env` proxy assignment would override it or the files
+cannot be checked. The block does not apply to the agent's own requests or to customer mirrors.
+
+### System defaults and local Homebrew settings
 
 An explicit proxy setting for the child or a lower-case proxy assignment in a `brew.env` file
 Homebrew would load suppresses every system default, not just the one for the matching scheme.
@@ -285,16 +304,7 @@ the system file, but can reload the system file last when `HOMEBREW_SYSTEM_ENV_T
 is set there. A signed-in user's file does not configure the service, and package runs have their
 own isolated home. Never put credentials in `brew.env`.
 
-**A proxy URL that holds a credential:** create an endpoint secret in the control plane with the
-variable name (for example `https_proxy`) and the whole URL as its value. The agent holds it in memory
-for one remote package operation and passes it only in that Homebrew run's environment. Receipts name
-the variable and never its value, Homebrew output passes through the secret redactor, and only closed
-output categories are reported. It does not reach the steps before the launch (inventory, metadata and
-dependency prediction) or read-only commands. A network where those steps also need an
-authenticated proxy is not supported yet.
-
-A `brew.env` line replaces a secret of the same name, because Homebrew loads the files after its
-environment. Set a name in one place only. A customer mirror assignment ignores all four names for
-`curl`: the mirror hosts must be reachable directly, as described above.
+A customer mirror assignment ignores all four names for `curl`: the mirror hosts must be
+reachable directly, as described above.
 
 The Homebrew proxy settings above do not change how the BrewMDM agent itself connects.
