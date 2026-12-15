@@ -32,6 +32,13 @@ package struct CommandLineToolsProbe {
         collect(toolsDirectory: toolsDirectory)
     }
 
+    static func collectForDeviceFacts(
+        toolsDirectory: String,
+        processRunner _: any AppObservationProcessRunning
+    ) -> Observation {
+        collect(toolsDirectory: toolsDirectory)
+    }
+
     /// The installed files decide, not the receipt: Apple's removal instructions delete the
     /// directory and leave the receipt behind.
     ///
