@@ -45,7 +45,7 @@ struct BrewMDMPendingNativeUpdatesSection: View {
           }
           ForEach(packet.updates, id: \.itemId) { row in
             VStack(alignment: .leading, spacing: 4) {
-              Text(verbatim: row.title).font(.headline)
+              Text("Managed app").font(.headline)
               Text(verbatim: "Target version: \(row.targetVersion)")
               Text("Deadline: \(utcLabel(row.deadlineAt))")
               Text(verbatim: processLabel(row.process)).foregroundStyle(.secondary)
