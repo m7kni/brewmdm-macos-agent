@@ -33,11 +33,14 @@ struct AppObservationReportClientTests {
             patcherBundle: "example.invalid.PatchedApp",
             patcherLabel: "patched-app"
         )
+        let datedPage = Self.datedNativeScopePageData()
         AppReportingStubURLProtocol.enqueue([
             .json(path: Self.scopePath, query: nil, body: pageOneBody),
             .json(path: Self.scopePath, query: "after=\(Self.itemOneID)", body: pageTwoBody),
             .noContent(path: Self.pendingPath),
             .noContent(path: Self.patcherPath),
+            .json(path: Self.scopePath, query: nil, body: datedPage),
+            .noContent(path: Self.pendingPath),
         ])
 
         let transport = try URLSessionAgentHTTPTransport(
@@ -77,6 +80,20 @@ struct AppObservationReportClientTests {
             observedAt: observedPatcherAt,
             stage: .deferred
         )
+
+        let datedSummary = try await client.reportOnce()
+        #expect(datedSummary == AppObservationReportPassSummary(disposition: .completed, scopesFetched: 1, receiptsSubmitted: 1))
+        #expect(await client.retainedGeneration() == Self.generation(version: 1))
+        #expect(await client.retainedScopeIdentifiers() == [Self.pendingScopeID])
+        let oldPage = try AppReportingScopeDecoder.decodePage(Self.pendingScopePageData(scopeID: Self.pendingScopeID))
+        #expect(try AppReportingScopeDecoder.decodePage(datedPage) == oldPage)
+        let datedRequests = Array(AppReportingStubURLProtocol.capturedRequests().dropFirst(requests.count))
+        try #require(datedRequests.count == 2)
+        verifyScopeRequest(datedRequests[0], expectedQuery: nil)
+        try verifyPendingPost(datedRequests[1], expectedBundle: "example.invalid.NativeApp")
+        #expect(requests[2].authorization == requests[0].authorization)
+        #expect(datedRequests[1].authorization == requests[2].authorization)
+        #expect(datedRequests[1].body == requests[2].body)
     }
 
     @Test("empty and withdrawn scopes perform no uploads and clear retained scope state")
@@ -297,6 +314,15 @@ struct AppObservationReportClientTests {
         }
         #expect(await transport.pendingPosts().isEmpty)
         #expect(await transport.patcherPosts().isEmpty)
+
+        for payload in Self.invalidDatedScopePayloads() {
+            await transport.setScopeResponses([Self.jsonResponse(payload)])
+            await #expect(throws: AppObservationReportError.invalidScopeResponse) {
+                _ = try await client.reportOnce()
+            }
+            #expect(await transport.pendingPosts().isEmpty)
+            #expect(await transport.patcherPosts().isEmpty)
+        }
 
         await transport.setScopeResponses([
             AgentHTTPResponse(
@@ -617,6 +643,46 @@ struct AppObservationReportClientTests {
             Data(traversalLabel.utf8),
             Data(leadingZeroIssuedAt.utf8),
         ]
+    }
+
+    private static func invalidDatedScopePayloads() -> [Data] {
+        let oversizedTitle = String(repeating: "é", count: 128) // 256 UTF-8 bytes, not 128.
+        let displayMembers = [
+            #""title":"Example Editor","#,
+            #""deadlineAt":1800172800,"#,
+            #""title":null,"deadlineAt":1800172800,"#,
+            #""title":"","deadlineAt":1800172800,"#,
+            #""title":"\u0085Example Editor","deadlineAt":1800172800,"#,
+            #""title":"Example\u007fEditor","deadlineAt":1800172800,"#,
+            #""title":"\#(oversizedTitle)","deadlineAt":1800172800,"#,
+            #""title":"Example Editor","deadlineAt":true,"#,
+            #""title":"Example Editor","deadlineAt":"1800172800","#,
+            #""title":"Example Editor","deadlineAt":1800172800.0,"#,
+            #""title":"Example Editor","deadlineAt":18e8,"#,
+            #""title":"Example Editor","deadlineAt":-1,"#,
+            #""title":"Example Editor","deadlineAt":0,"#,
+            #""title":"Example Editor","deadlineAt":253402300800,"#,
+            #""title":"Example Editor","deadlineAt":1,"deadlineAt":2,"#,
+            #""title":"Example Editor","deadlineAt":1800172800,"extra":1,"#,
+        ]
+        let patcher = Data("""
+        {"protocolVersion":1,"scopes":[{"title":"Example Editor","deadlineAt":1800172800,\
+        "scopeId":"\(patcherScopeID)","itemId":"\(itemTwoID)","kind":"patcher-progress",\
+        "bundleIdentifier":"example.invalid.PatchedApp","targetVersion":"2.3.0",\
+        "expectedPatcherRelease":"4.0.0-301","patcherLabel":"patched-app","issuedAt":\(issuedAt)}],"nextAfter":null}
+        """.utf8)
+        return displayMembers.map { datedNativeScopePageData(displayMembers: $0) } + [patcher]
+    }
+
+    private static func datedNativeScopePageData(
+        displayMembers: String = #""title":"Example Editor","deadlineAt":1800172800,"#
+    ) -> Data {
+        // Go's mounted app-reporting route marshals observation.ReportingScope in this order.
+        Data("""
+        {"protocolVersion":1,"scopes":[{\(displayMembers)"scopeId":"\(pendingScopeID)","itemId":"\(itemOneID)",\
+        "kind":"pending-app","bundleIdentifier":"example.invalid.NativeApp","targetVersion":"1.2.0",\
+        "issuedAt":\(issuedAt)}],"nextAfter":null}\n
+        """.utf8)
     }
 
     private static func dualScopePageData(
