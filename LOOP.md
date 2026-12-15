@@ -22,8 +22,6 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 ## Queue
 
 - The queue is open GitHub issues labelled `ready`. The retired board is historical only.
-- Only the root writes issues and labels, using `gh`. A lane reports its proposed
-  label changes and acceptance evidence.
 - A queue row names `#N`; a legacy id (`BMA-0074`) resolves with `just issue <ID>`.
 - Never queue the Dependency Dashboard (#70) or a `blocked`, `needs-owner` or `needs-triage` issue.
 

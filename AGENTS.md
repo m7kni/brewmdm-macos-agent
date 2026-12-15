@@ -139,8 +139,6 @@ an `Acceptance criteria` list of `- [ ] ACn` lines.
   only relates to an issue, or `Task: none, <reason>` when there is no issue. The `ac-evidence` job
   in `.github/workflows/pr-metadata.yml` checks every pull request, and `pr-metadata-success`
   covers it.
-- A pull request that changes `.github/workflows/` or `.github/actions/` carries no closing keyword:
-  `Task: none, <reason>`, optionally beside `Refs #N`.
 - Contributors never need the project board or the tracker tooling.
 - Board ids from before the move (`BMA-0001`) stay valid wherever code, commits or docs cite them.
   `just issue <ID>` prints the issue each one became; `.github/tracker/id-map.json` is the map.
