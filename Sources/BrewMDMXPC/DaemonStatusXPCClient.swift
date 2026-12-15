@@ -353,6 +353,17 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
 
 extension BrewMDMDaemonStatusClient: BrewMDMCompanionNoticesRequesting {}
 
+extension BrewMDMDaemonStatusClient: BrewMDMPendingNativeUpdatesRequesting {
+  package func pendingNativeUpdates() async throws -> PendingNativeUpdatesResponseV1 {
+    let payload: Data = try await statusRequest { proxy, resolver in
+      proxy.pendingNativeUpdates { data in
+        resolver.resume(data.map { .success($0) } ?? .failure(.invalidReply))
+      }
+    }
+    return try PendingNativeUpdatesProtocolV1.decodeResponse(payload)
+  }
+}
+
 extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
   package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV2 {
     let identifier = UUID()

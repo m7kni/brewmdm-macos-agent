@@ -422,6 +422,15 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  package func pendingNativeUpdates(credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    try await send(
+      method: "GET", body: nil, bodyLimit: nil,
+      responseBodyLimit: Int(CompanionNoticesLimitsV1.responseBytes),
+      path: "/agent/v1/notices/pending-native-updates", sendsJSON: false,
+      idempotencyKey: nil, credential: credential
+    )
+  }
+
   public func companionNotices(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
     try await sendNotice(body, path: "/agent/v1/notices/query", credential: credential)
   }
