@@ -15,7 +15,8 @@ expect_failure() {
   workflow=$2
   package_skeleton=${3:-}
   justfile=${4:-}
-  if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow"; } && \
+  if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow" || \
+      cmp -s "$repo_root/.github/workflows/trigger-docs-sync.yml" "$workflow"; } && \
       { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; } && \
       { test -z "$justfile" || cmp -s "$repo_root/justfile" "$justfile"; }; then
     echo "policy mutation made no change: $name" >&2
@@ -496,5 +497,37 @@ expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure installer-uninstall-back-on-arc "$temporary_root/ci.yml"
+
+# Every workflow has assertions: a new file fails here until the checker knows it. The release
+# workflow has its own checker.
+for workflow_file in "$repo_root"/.github/workflows/*.y*ml; do
+  case $workflow_file in
+    */release-package.yml) ;;
+    *) "$checker" "$workflow_file" ;;
+  esac
+done
+
+# Only the release workflow may name the signing runner.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/jobs:\n/jobs:\n  extra:\n    runs-on: brewmdm-signing\n    steps:\n      - run: true\n/' "$temporary_root/ci.yml"
+expect_failure ci-job-on-signing-runner "$temporary_root/ci.yml"
+
+# The docs sync job holds an OIDC token: no pull request trigger, no repository code.
+docs_sync="$repo_root/.github/workflows/trigger-docs-sync.yml"
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^  workflow_dispatch:\n/  workflow_dispatch:\n  pull_request:\n/m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-pull-request-trigger "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^    if: github\.repository == .*\n//m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-without-repository-guard "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^    steps:\n/    steps:\n      - run: true\n/m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-runs-a-script "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/(broker-token)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
 
 echo 'private dependency CI policy tests passed'
