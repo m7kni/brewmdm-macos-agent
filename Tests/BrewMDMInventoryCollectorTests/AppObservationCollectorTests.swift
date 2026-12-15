@@ -124,14 +124,48 @@ struct PendingAppRunningStateObserverTests {
             observer.observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
                 == PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
         )
-        #expect(DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: runner))
+        #expect(DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: runner) == true)
         let unresolved = FixtureProcessRunner(result: result)
-        #expect(!DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: unresolved))
+        let helperRunning: Bool? = DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: unresolved)
+        #expect(helperRunning == nil)
         #expect(
             DarwinPendingAppRunningStateObserver(processRunner: unresolved)
                 .observeRunningState(bundleIdentifier: "example.invalid.SampleTool", sampledAt: sampledAt)
                 == PendingAppEvidenceV1(result: .unknown)
         )
+    }
+
+    @Test("a sampled app path with missing metadata does not prove the app stopped")
+    func missingBundleMetadataDoesNotProveAbsence() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let app = scratch.appendingPathComponent("Sample Tool.app", isDirectory: true)
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist = contents.appendingPathComponent("Info.plist")
+        let bundleID = "example.invalid.SampleTool"
+        try writeObservationPlist(["CFBundleIdentifier": bundleID], to: plist)
+
+        let runner = FixtureProcessRunner(result: .init(
+            exitStatus: 0,
+            stdout: Data("  1 /sbin/launchd\n  42 \(contents.path)/MacOS/Sample Tool\n".utf8)
+        ))
+        let observer = DarwinPendingAppRunningStateObserver(processRunner: runner)
+        #expect(observer.observeRunningState(bundleIdentifier: bundleID, sampledAt: sampledAt) == .init(
+            result: .observed, observedAt: sampledAt, runningState: .running
+        ))
+
+        try FileManager.default.removeItem(at: plist)
+        #expect(observer.observeRunningState(bundleIdentifier: bundleID, sampledAt: sampledAt) == .init(result: .unknown))
+        try FileManager.default.removeItem(at: app)
+        #expect(observer.observeRunningState(bundleIdentifier: bundleID, sampledAt: sampledAt) == .init(result: .unknown))
+
+        let withoutAppProcess = DarwinPendingAppRunningStateObserver(
+            processRunner: FixtureProcessRunner(result: .init(exitStatus: 0, stdout: Data("  1 /sbin/launchd\n".utf8)))
+        )
+        #expect(withoutAppProcess.observeRunningState(bundleIdentifier: bundleID, sampledAt: sampledAt) == .init(
+            result: .observed, observedAt: sampledAt, runningState: .notRunning
+        ))
     }
 
     @Test("fails closed to unknown on probe error, truncation, timeout, or unreadable bundles")
@@ -657,6 +691,60 @@ struct AppAutoPatchProgressCollectorTests {
             runningCollector.observeProgress(target: target, sampledAt: currentSampleAt)
                 == PatcherProgressEvidenceV1(result: .observed, observedAt: eventAt, stage: .detected)
         )
+    }
+
+    @Test("aged compliance distinguishes unresolved helper state from a stopped helper")
+    func agedComplianceRequiresKnownHelperState() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let appPath = try createAppAutoPatchBundle(in: scratch, shortVersion: "4.1.0", buildVersion: "360")
+        let discoveryAt = scopeIssuedAt + 60
+        try writeComplianceFixture(ComplianceFixture(
+            directory: scratch,
+            appVersion: "4.1.0 (360)",
+            status: "Pending",
+            pendingLabels: ["sample-tool"],
+            brokenLabels: [],
+            lastDiscoveryAt: discoveryAt,
+            modifiedAt: discoveryAt
+        ))
+        let target = PatcherProgressScopeTarget(
+            bundleIdentifier: "example.invalid.SampleTool",
+            expectedPatcherRelease: "4.1.0.360",
+            patcherLabel: "sample-tool",
+            targetVersion: "2.1.0",
+            issuedAt: scopeIssuedAt
+        )
+        func observe(_ runner: FixtureProcessRunner, at time: UInt64) -> PatcherProgressEvidenceV1 {
+            AppAutoPatchProgressCollector(
+                stateReader: DarwinAppAutoPatchStateReader(
+                    applicationBundlePath: appPath,
+                    supportDirectoryPath: scratch.path,
+                    helperRunningProbe: { DarwinAppAutoPatchStateReader.defaultHelperRunningProbe(runner: runner) }
+                ),
+                complianceFreshnessSeconds: 300,
+                maxEvidenceAgeSeconds: 1_200
+            ).observeProgress(target: target, sampledAt: time)
+        }
+
+        let resolved = AppObservationProcessResult(exitStatus: 0, stdout: Data("  1 /sbin/launchd\n".utf8))
+        let hidden = AppObservationProcessResult(
+            exitStatus: 0,
+            stdout: Data("  1 /sbin/launchd\n  42 (AppAutoPatchRoot)\n  43 (other)\n".utf8)
+        )
+        let unresolved = FixtureProcessRunner(result: hidden)
+        #expect(observe(unresolved, at: sampledAt) == .init(result: .unknown))
+        #expect(observe(FixtureProcessRunner(result: nil), at: sampledAt) == .init(result: .unknown))
+        #expect(observe(FixtureProcessRunner(result: resolved), at: sampledAt) == .init(
+            result: .stale, observedAt: discoveryAt
+        ))
+
+        let running = FixtureProcessRunner(result: hidden, paths: [
+            42: "/Library/PrivilegedHelperTools/AppAutoPatchRootHelper",
+        ])
+        let detected = PatcherProgressEvidenceV1(result: .observed, observedAt: discoveryAt, stage: .detected)
+        #expect(observe(running, at: sampledAt) == detected)
+        #expect(observe(unresolved, at: discoveryAt + 60) == detected)
     }
 
     @Test("filesystem reader rejects symlinks and over-bound state files")

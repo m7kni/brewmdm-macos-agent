@@ -302,9 +302,8 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
                         runningState: .running
                     )
                 }
-            case .missing:
-                continue
-            case .unreadable:
+            case .missing, .unreadable:
+                // A sampled executable can outlive its on-disk bundle metadata.
                 incomplete = true
             }
         }
