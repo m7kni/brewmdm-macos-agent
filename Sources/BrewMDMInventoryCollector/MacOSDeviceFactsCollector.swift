@@ -33,6 +33,7 @@ package struct DeviceFactsHostProbe: Sendable {
     package let xprotectVersion: @Sendable () throws -> String?
     package let daemonPrivacyGrants: @Sendable () throws -> DaemonPrivacyGrantsPayload
     package let configurationProfiles: @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?
+    package let commandLineTools: @Sendable () -> CommandLineToolsProbe.Observation
 
     package init(
         now: @escaping @Sendable () throws -> Date,
@@ -54,7 +55,10 @@ package struct DeviceFactsHostProbe: Sendable {
         secureBoot: @escaping @Sendable () throws -> SecureBootStateV1?,
         xprotectVersion: @escaping @Sendable () throws -> String?,
         daemonPrivacyGrants: @escaping @Sendable () throws -> DaemonPrivacyGrantsPayload,
-        configurationProfiles: @escaping @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?
+        configurationProfiles: @escaping @Sendable () throws -> [ConfigurationProfilesSnapshotRecord]?,
+        commandLineTools: @escaping @Sendable () -> CommandLineToolsProbe.Observation = {
+            .init(state: .undetermined, version: nil, path: nil)
+        }
     ) {
         self.now = now
         self.operatingSystem = operatingSystem
@@ -76,6 +80,7 @@ package struct DeviceFactsHostProbe: Sendable {
         self.xprotectVersion = xprotectVersion
         self.daemonPrivacyGrants = daemonPrivacyGrants
         self.configurationProfiles = configurationProfiles
+        self.commandLineTools = commandLineTools
     }
 }
 
@@ -276,7 +281,8 @@ private extension DeviceFactsHostProbe {
             },
             configurationProfiles: {
                 try? ConfigurationProfilesSnapshot().readFresh()
-            }
+            },
+            commandLineTools: { CommandLineToolsProbe.collect() }
         )
     }
 }

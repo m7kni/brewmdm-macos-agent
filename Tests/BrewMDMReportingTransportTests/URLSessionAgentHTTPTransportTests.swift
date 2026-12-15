@@ -34,7 +34,7 @@ struct URLSessionAgentHTTPTransportTests {
       #expect(request.idempotencyKey == nil)
     }
   }
-  @Test("authenticated Mac facts match the shared v3 contract, including uncollected values", arguments: [false, true])
+  @Test("authenticated Mac facts match the shared V4 contract, including uncollected values", arguments: [false, true])
   func macOSFactsReportWireContract(uncollected: Bool) async throws {
     let credential = try DeviceSessionCredential(bytes: Data(0...31))
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
@@ -53,8 +53,7 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
     #expect(request.contentType == "application/json")
     #expect(request.idempotencyKey == nil)
-    let json = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
-    try #require(json["hashRevision"] as? String == "brewmdm.device-facts/v3")
+    let facts = try DeviceFactsProtocolV4.decode(request.body)
     var expected = try macOSFactsProtocolVector()
     // The daemon has no read surface for the pair, regardless of its enrolment prefix.
     expected.homebrewPrefixObservations = nil
@@ -66,7 +65,18 @@ struct URLSessionAgentHTTPTransportTests {
       expected.security.secureBoot = nil
       expected.configurationProfiles = nil
     }
-    #expect(try DeviceFactsProtocolV3.decode(request.body) == .macos(expected))
+    #expect(facts.collectedAt == expected.collectedAt)
+    #expect(facts.operatingSystem == expected.operatingSystem)
+    #expect(facts.hardware == expected.hardware)
+    #expect(facts.runtime == expected.runtime)
+    #expect(facts.security == expected.security)
+    #expect(facts.configurationProfiles == expected.configurationProfiles)
+    #expect(facts.homebrewPrefixObservations == expected.homebrewPrefixObservations)
+    #expect(facts.commandLineTools == .init(
+      state: uncollected ? .undetermined : .installed,
+      version: nil,
+      path: uncollected ? nil : "/Library/Developer/CommandLineTools"
+    ))
   }
 
   @Test("synthetic post-enrolment challenge refusals separate HTTP evidence from endpoint rejection")
@@ -2074,7 +2084,11 @@ private func macOSFactsFixtureCollector(uncollected: Bool) throws -> MacOSDevice
     secureBoot: { uncollected ? nil : .full },
     xprotectVersion: { "5301" },
     daemonPrivacyGrants: { privacyGrants },
-    configurationProfiles: { uncollected ? nil : profiles }
+    configurationProfiles: { uncollected ? nil : profiles },
+    commandLineTools: {
+      uncollected ? .init(state: .undetermined, version: nil, path: nil) :
+        .init(state: .installed, version: nil, path: "/Library/Developer/CommandLineTools")
+    }
   ))
 }
 

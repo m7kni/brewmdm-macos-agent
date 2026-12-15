@@ -6,9 +6,15 @@ import Foundation
 /// It never runs `xcode-select`, `git` or any other developer-tool shim: on a Mac without the tools
 /// those ask the signed-in user to install them.
 package struct CommandLineToolsProbe {
-    package enum State: Equatable { case installed, notInstalled, incomplete, undetermined }
+    package enum State: Equatable, Sendable { case installed, notInstalled, incomplete, undetermined }
 
-    package struct Observation: Equatable {
+    package struct Observation: Equatable, Sendable {
+        package init(state: State, version: String?, path: String?) {
+            self.state = state
+            self.version = version
+            self.path = path
+        }
+
         package let state: State
         /// The receipt's version, unchanged. Nil when the tools have no readable receipt, which
         /// says nothing about whether they work.
