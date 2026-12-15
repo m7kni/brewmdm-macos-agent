@@ -126,8 +126,8 @@ private actor PendingNativeAuthorityFixture {
   }
 }
 
-private final class PendingNativeURLFixture: URLProtocol, @unchecked Sendable {
-  private struct State {
+private final class PendingNativeURLFixture: URLProtocol {
+  private struct State: Sendable {
     let status: Int
     let body: Data
     var requests: [URLRequest] = []
