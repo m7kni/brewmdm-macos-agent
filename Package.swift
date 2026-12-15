@@ -52,7 +52,7 @@ let package = Package(
     dependencies: [
         .package(
             name: "protocol",
-            url: "https://github.com/m7kni/brewmdm-protocol.git",
+            url: "https://github.com/brewmdm/protocol.git",
             revision: protocolRevision
         ),
         .package(
