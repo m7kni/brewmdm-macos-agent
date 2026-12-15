@@ -166,6 +166,7 @@ let package = Package(
             sources: [
                 "BrewMDMDaemonLaunchGate.swift",
                 "BrewMDMDaemonStatusService.swift",
+                "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
@@ -230,6 +231,7 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewMDMDaemonCompanionNotices.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -267,6 +269,7 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewMDMDaemonCompanionNotices.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
