@@ -26,14 +26,19 @@ struct BrewMDMPendingNativeUpdatesTests {
       baseOrigin: origin, protocolClasses: [PendingNativeURLFixture.self])
     let fixtureBytes = Data((0..<DeviceAuthenticationV2Limits.credentialBytes).map(UInt8.init))
     let credential = try DeviceSessionCredential(bytes: fixtureBytes)
-    var cases: [(status: Int, body: Data, allowed: Bool, changesSession: Bool, expected: Data?)] = [
-      (200, provision, true, false, provision),
-      (200, provision, false, false, nil),
-      (200, provision, true, true, nil),
-      (503, refusal, true, false, nil),
-      (503, provision, true, false, nil),
-    ]
-    cases += [duplicate, wrong, extra, "{"].map { (200, Data($0.utf8), true, false, nil) }
+    let cases: [PendingNativeReadCase] =
+      [
+        .init(
+          status: 200, body: provision, allowed: true, changesSession: false, expected: provision),
+        .init(status: 200, body: provision, allowed: false, changesSession: false, expected: nil),
+        .init(status: 200, body: provision, allowed: true, changesSession: true, expected: nil),
+        .init(status: 503, body: refusal, allowed: true, changesSession: false, expected: nil),
+        .init(status: 503, body: provision, allowed: true, changesSession: false, expected: nil),
+      ]
+      + [duplicate, wrong, extra, "{"].map {
+        PendingNativeReadCase(
+          status: 200, body: Data($0.utf8), allowed: true, changesSession: false, expected: nil)
+      }
 
     for sample in cases {
       PendingNativeURLFixture.prepare(status: sample.status, body: sample.body)
@@ -82,31 +87,42 @@ struct BrewMDMPendingNativeUpdatesTests {
   }
 
   private static func mountedPacket(_ name: String, status: Int) throws -> Data {
-    struct Manifest: Decodable {
-      struct Packet: Decodable {
-        let httpStatus: Int
-        let sha256: String
-        let bytes: Int
-
-        enum CodingKeys: String, CodingKey {
-          case httpStatus = "http_status"
-          case sha256, bytes
-        }
-      }
-      let synthetic: Bool
-      let packets: [String: Packet]
-    }
     let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent()
       .appendingPathComponent("Fixtures/PendingNativeUpdates")
     let manifest = try JSONDecoder().decode(
-      Manifest.self, from: Data(contentsOf: fixtures.appendingPathComponent("manifest.json")))
+      MountedPendingNativeManifest.self,
+      from: Data(contentsOf: fixtures.appendingPathComponent("manifest.json")))
     let entry = try #require(manifest.packets[name])
     let data = try Data(contentsOf: fixtures.appendingPathComponent(name))
     try #require(manifest.synthetic && entry.httpStatus == status && data.count == entry.bytes)
     try #require(
       SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == entry.sha256)
     return data
+  }
+}
+
+private struct PendingNativeReadCase {
+  let status: Int
+  let body: Data
+  let allowed: Bool
+  let changesSession: Bool
+  let expected: Data?
+}
+
+private struct MountedPendingNativeManifest: Decodable {
+  let synthetic: Bool
+  let packets: [String: MountedPendingNativePacket]
+}
+
+private struct MountedPendingNativePacket: Decodable {
+  let httpStatus: Int
+  let sha256: String
+  let bytes: Int
+
+  enum CodingKeys: String, CodingKey {
+    case httpStatus = "http_status"
+    case sha256, bytes
   }
 }
 
@@ -121,7 +137,9 @@ private actor PendingNativeAuthorityFixture {
   init(changesSession: Bool) { self.changesSession = changesSession }
 
   func check() throws {
-    if checked && changesSession { throw AgentHTTPTransportError.unauthorized }
+    if checked && changesSession {
+      throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+    }
     checked = true
   }
 }
@@ -141,8 +159,8 @@ private final class PendingNativeURLFixture: URLProtocol {
 
   static var requests: [URLRequest] { state.withLock { $0.requests } }
 
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override static func canInit(with request: URLRequest) -> Bool { true }
+  override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
     let plan = Self.state.withLock { state in
