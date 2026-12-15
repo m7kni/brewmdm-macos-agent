@@ -179,7 +179,12 @@ private func fixtureMacCollector(_ sample: MacToolsSample) -> MacOSDeviceFactsCo
         locale: { nil }, timeZone: { nil }, serialNumber: { nil },
         systemIntegrityProtectionEnabled: { true }, fileVaultEnabled: { nil }, gatekeeperEnabled: { nil },
         firewallEnabled: { nil }, secureBoot: { nil }, xprotectVersion: { nil },
-        daemonPrivacyGrants: { .init(fullDiskAccess: .denied, appManagement: .undetermined) },
+        daemonPrivacyGrants: {
+            try JSONDecoder().decode(
+                DaemonPrivacyGrantsPayload.self,
+                from: Data(#"{"fullDiskAccess":"denied","appManagement":"undetermined"}"#.utf8)
+            )
+        },
         configurationProfiles: { [] }, commandLineTools: { sample.observation }
     ))
 }
