@@ -280,9 +280,34 @@ enum ReceiptFailure: Error, Equatable, Sendable { case mismatch, lost }
     PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","no_proxy":"*"}"#),
     PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":null}"#),
     PublicProxyConfigurationFixture.bytes(proxy: "{}"),
-    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","http_proxy":"http://edge.example:8080"}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","http_proxy":"http://[2fff::1]:8080"}"#),
 ])
 func malformedPublicProxyDoesNotReplaceEffective(bytes: Data) async throws {
+    try await expectPublicProxyRefusal(bytes: bytes)
+}
+
+@Test("R5 refuses non-public proxy or bypass literals before receipt", arguments: [
+    #"{"https_proxy":"https://edge.example:443"}"#,
+    #"{"http_proxy":"http://10.0.0.1:8080"}"#,
+    #"{"http_proxy":"http://100.64.0.1:8080"}"#,
+    #"{"http_proxy":"http://127.0.0.1:8080"}"#,
+    #"{"http_proxy":"http://169.254.0.1:8080"}"#,
+    #"{"http_proxy":"http://192.0.2.1:8080"}"#,
+    #"{"all_proxy":"socks5h://[fc00::1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[fe80::1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[::ffff:a00:1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[64:ff9b::a00:1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[2002:a00:1::1]:1080"}"#,
+    #"{"https_proxy":"https://[2fff::1]:443","no_proxy":"2fff::2,192.168.0.1"}"#,
+    #"{"no_proxy":"edge.example"}"#,
+    #"{"no_proxy":"2fff::/32"}"#,
+    #"{"no_proxy":"*"}"#,
+])
+func nonPublicProxyDoesNotReplaceEffective(proxy: String) async throws {
+    try await expectPublicProxyRefusal(bytes: PublicProxyConfigurationFixture.bytes(proxy: proxy))
+}
+
+private func expectPublicProxyRefusal(bytes: Data) async throws {
     let directory = try makeConfigurationDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
