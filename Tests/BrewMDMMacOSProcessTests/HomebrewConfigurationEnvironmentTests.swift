@@ -196,6 +196,46 @@ func v2AttestationDocumentSurvivesStoreAndSynchronizer() async throws {
     #expect(try restarted.environment(over: ["PATH": "/usr/bin"])["HOMEBREW_VERIFY_ATTESTATIONS"] == "1")
 }
 
+/// The control plane's field order, independent of the receiving encoder.
+enum PublicProxyConfigurationFixture {
+    static let allKeys = #"{"https_proxy":"https://edge.example:443","http_proxy":"http://edge.example:8080","all_proxy":"socks5h://edge.example:1080","no_proxy":""}"#
+    static let digest = "3dc25cf0058cf2e8a6f5a025c51833bfcb770489ca0f521b54657fd088e16d49"
+
+    static func bytes(revision: Int = 12, proxy: String = PublicProxyConfigurationFixture.allKeys) -> Data {
+        let header = #"{"hashRevision":"brewmdm.brew-configuration/v3","revision":\#(revision),"issuedAt":"2026-12-15T00:00:00Z","#
+        return Data((header + #""settings":[{"name":"HOMEBREW_VERBOSE","value":true}],"proxy":\#(proxy)}"#).utf8)
+    }
+}
+
+@Test("V3 is verified against the exact canonical digest before the effective record is replaced")
+func publicProxyReceiptPrecedesPersistence() async throws {
+    let directory = try makeConfigurationDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    let legacy = configuration(revision: 9)
+    let legacyBytes = try HomebrewConfigurationCodec.encode(legacy)
+    let record = directory.appendingPathComponent("brew-configuration.v1.json")
+    try store.apply(legacyBytes)
+    let bytes = PublicProxyConfigurationFixture.bytes()
+    let recorder = ConfigurationSyncRecorder()
+
+    try await HomebrewConfigurationSynchronizer(store: store).synchronize(
+        fetch: { bytes },
+        acknowledge: { revision, digest in
+            #expect(try Data(contentsOf: record) == legacyBytes)
+            guard revision == 12, digest == PublicProxyConfigurationFixture.digest else { throw RedReceiptMismatch() }
+            await recorder.acknowledge(revision, digest)
+        },
+        reportEffective: { await recorder.report($0) }
+    )
+
+    #expect(await recorder.acknowledgements.first?.0 == 12)
+    #expect(await recorder.effective.isEmpty)
+    #expect(try Data(contentsOf: record) == bytes)
+}
+
+private struct RedReceiptMismatch: Error {}
+
 private func makeConfigurationDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
