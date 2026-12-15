@@ -73,7 +73,7 @@ struct ManagedCatalogueV2VectorTests {
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
       .map { URL(fileURLWithPath: $0) }
-      ?? root.appendingPathComponent(".build/checkouts/protocol")
+      ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
     let url = protocolRoot.appendingPathComponent("vectors/managed-catalogue-v2.json")
     let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
     return try #require(object as? [String: Any])

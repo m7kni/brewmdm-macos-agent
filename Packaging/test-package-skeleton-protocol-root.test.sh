@@ -84,7 +84,7 @@ run_assertion() {
 # The plain lockfile identity, with the checkout supplied explicitly: the
 # resolver is not needed and must not be reached.
 new_assertion_fixture
-printf '{"pins":[{"identity":"protocol","state":{"revision":"%s"}}],"version":3}\n' \
+printf '{"pins":[{"identity":"brewmdm-protocol","state":{"revision":"%s"}}],"version":3}\n' \
     "$checkout_head" > "$case_root/Package.resolved"
 run_assertion
 
@@ -99,7 +99,7 @@ run_assertion
 # checkout is NOT at must be rejected, naming Package.resolved.
 new_assertion_fixture
 allow_resolver
-printf '{"pins":[{"identity":"protocol","state":{"revision":"%s"}}],"version":3}\n' \
+printf '{"pins":[{"identity":"brewmdm-protocol","state":{"revision":"%s"}}],"version":3}\n' \
     aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$case_root/Package.resolved"
 if run_assertion > "$temporary_root/stale.stdout" 2> "$temporary_root/stale.stderr"; then
     echo 'assertion accepted a checkout at a revision Package.resolved does not pin' >&2

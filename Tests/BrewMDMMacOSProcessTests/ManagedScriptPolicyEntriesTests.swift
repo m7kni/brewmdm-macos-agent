@@ -245,6 +245,6 @@ private func manifestURL() -> URL {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
         .map { URL(fileURLWithPath: $0) }
-        ?? root.appendingPathComponent(".build/checkouts/protocol")
+        ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
     return protocolRoot.appendingPathComponent("schema/managed-script-limits.v1.json")
 }

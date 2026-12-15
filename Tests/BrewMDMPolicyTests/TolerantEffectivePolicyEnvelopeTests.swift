@@ -112,7 +112,7 @@ struct TolerantEffectivePolicyEnvelopeTests {
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
       .map { URL(fileURLWithPath: $0) }
-      ?? root.appendingPathComponent(".build/checkouts/protocol")
+      ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
     let url = protocolRoot.appendingPathComponent("vectors/valid/effective-policy-v2.json")
     return try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
   }

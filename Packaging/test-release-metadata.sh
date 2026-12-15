@@ -11,7 +11,7 @@ trap 'case $- in *e*) echo "test-release-metadata: FAILED at line $LINENO: $BASH
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-release-metadata-test.XXXXXX")
 trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
-protocol_root=${BREWMDM_PROTOCOL_ROOT:-"$repo_root/.build/checkouts/protocol"}
+protocol_root=${BREWMDM_PROTOCOL_ROOT:-"$repo_root/.build/checkouts/brewmdm-protocol"}
 limits="$protocol_root/schema/endpoint-update-limits.v1.json"
 test -f "$limits"
 maximum_package_size=$(/usr/bin/plutil -extract maximumPackageSizeBytes raw -o - "$limits")

@@ -246,9 +246,12 @@ jobs:
             set -euo pipefail
             mkdir -p /src && tar -xf - -C /src && cd /src
             swift --version
-            swift package config set-mirror \
-              --original "https://github.com/brewmdm/protocol.git" \
-              --mirror "file:///src/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
+            # The pinned agent-core still declares the second origin. Neither URL is fetched.
+            for origin in "https://github.com/m7kni/brewmdm-protocol.git" "https://github.com/brewmdm/protocol.git"; do
+              swift package config set-mirror \
+                --original "$origin" \
+                --mirror "file:///src/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
+            done
             swift package config set-mirror \
               --original "https://github.com/m7kni/brewmdm-agent-core.git" \
               --mirror "file:///src/.private-dependencies/agent-core-2515cc9ec37110a2a376a37e1aed88ee694aff67"
@@ -413,9 +416,12 @@ jobs:
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da" rev-parse HEAD)" = \
             'e4440297984b512b4e0edcfd80eab874d36800da'
-          swift package config set-mirror \
-            --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
+          # The pinned agent-core still declares the second origin. Neither URL is fetched.
+          for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
+            swift package config set-mirror \
+              --original "$origin" \
+              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
+          done
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-2515cc9ec37110a2a376a37e1aed88ee694aff67" rev-parse HEAD)" = \
             '2515cc9ec37110a2a376a37e1aed88ee694aff67'
           swift package config set-mirror \
@@ -503,9 +509,12 @@ jobs:
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da" rev-parse HEAD)" = \
             'e4440297984b512b4e0edcfd80eab874d36800da'
-          swift package config set-mirror \
-            --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
+          # The pinned agent-core still declares the second origin. Neither URL is fetched.
+          for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
+            swift package config set-mirror \
+              --original "$origin" \
+              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
+          done
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-2515cc9ec37110a2a376a37e1aed88ee694aff67" rev-parse HEAD)" = \
             '2515cc9ec37110a2a376a37e1aed88ee694aff67'
           swift package config set-mirror \

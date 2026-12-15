@@ -256,6 +256,10 @@ jobs:
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da" rev-parse HEAD)" = \
             'e4440297984b512b4e0edcfd80eab874d36800da'
+          # The pinned agent-core still declares the second origin. Neither URL is fetched.
+          swift package config set-mirror \
+            --original 'https://github.com/m7kni/brewmdm-protocol.git' \
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e4440297984b512b4e0edcfd80eab874d36800da"
@@ -308,7 +312,7 @@ jobs:
         # BREWMDM_PROTOCOL_ROOT must be set here for the same reason ci.yml sets
         # it. The protocol dependency arrives through a swift package mirror
         # pointed at .private-dependencies/protocol-<sha>, so SPM never
-        # materialises .build/checkouts/protocol - and that is exactly the path
+        # materialises .build/checkouts/brewmdm-protocol - and that is exactly the path
         # the vector-reading tests fall back to when this variable is unset.
         # Run 33383255112 failed the gate on 2026-08-31 with
         # "effective-policy-v2.json couldn't be opened" while the identical

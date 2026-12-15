@@ -352,14 +352,18 @@ test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 6 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 13 || fail
 test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 3 || fail
 test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "            --original 'https://github.com/brewmdm/protocol.git' \\" "$workflow")" -eq 2 || fail
-test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "          for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do" "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '              --original "$origin" \' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \\" "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 2 || fail
 # linux-neutral sets the same mirrors inside the Swift image, where the workspace is /src.
 linux_neutral_section=$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow")
-test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/brewmdm/protocol.git" \')" -eq 2 || fail
-test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/protocol-$revision\"")" -eq 2 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '            for origin in "https://github.com/m7kni/brewmdm-protocol.git" "https://github.com/brewmdm/protocol.git"; do')" -eq 1 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '                --original "$origin" \')" -eq 1 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "                --mirror \"file:///src/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/brewmdm/protocol.git" \')" -eq 1 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/m7kni/brewmdm-agent-core.git" \')" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
@@ -439,11 +443,14 @@ test "$(grep -Fxc 'test_package_root="$temporary_root/test-variant-package"' "$p
 test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    --original https://github.com/brewmdm/protocol.git \' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'for origin in https://github.com/m7kni/brewmdm-protocol.git https://github.com/brewmdm/protocol.git; do' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    /usr/bin/swift package --package-path "$test_package_root" config set-mirror \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '        --original "$origin" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '        --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --original https://github.com/m7kni/brewmdm-agent-core.git \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --mirror "file://$agent_core_checkout"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '/usr/bin/swift package --package-path "$test_package_root" config set-mirror \' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fxc '/usr/bin/swift package --package-path "$test_package_root" config set-mirror \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original "$origin")" = "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc '/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original' "$package_skeleton")" -eq 2 || fail
 test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --package-path "$test_package_root" \' "$package_skeleton")" -eq 2 || fail
@@ -468,13 +475,13 @@ test "$(grep -Fc 'if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$ag
 test "$(grep -Fxc 'agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$test_package_root/Package.resolved" agent-core)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc '$("$repo_root/Scripts/resolve-agent-core-root.sh")' "$package_skeleton")" -eq 1 || fail
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
-if grep -F '.build/checkouts/protocol/schema/homebrew-containment-runtime-limits.v1.json' "$package_skeleton" >/dev/null; then fail; fi
+if grep -E '\.build/checkouts/(brewmdm-)?protocol/schema/homebrew-containment-runtime-limits\.v1\.json' "$package_skeleton" >/dev/null; then fail; fi
 if grep -F '.build/checkouts/brewmdm-agent-core' "$package_skeleton" >/dev/null; then fail; fi
 packaging_section=$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow")
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc '      - name: Run packaging gate under release mirror topology')" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private-dependencies/protocol-$revision")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private-dependencies/agent-core-$core_revision")" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
+test "$(printf '%s\n' "$packaging_section" | grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
 # The packaging job runs the build-variant check once per variant, after the packaging gate.

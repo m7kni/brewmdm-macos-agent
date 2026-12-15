@@ -18,7 +18,7 @@ dependency_block=$(awk '
   /^let package = Package\(/ { capture = 0 }
   capture { print }
 ' "$manifest" | tr -d '[:space:]')
-expected_dependencies='letendpointUpdateDependencies:[Target.Dependency]=[.product(name:"BrewMDMProtocol",package:"protocol"),]+(buildVariant=="test"?[.product(name:"BrewMDMProtocolTestTrust",package:"protocol"),]:[])'
+expected_dependencies='letendpointUpdateDependencies:[Target.Dependency]=[.product(name:"BrewMDMProtocol",package:"brewmdm-protocol"),]+(buildVariant=="test"?[.product(name:"BrewMDMProtocolTestTrust",package:"brewmdm-protocol"),]:[])'
 test "$dependency_block" = "$expected_dependencies" || fail
 
 target_block=$(awk '

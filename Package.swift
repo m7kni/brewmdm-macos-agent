@@ -19,9 +19,9 @@ let agentCoreBuildDependency: Target.Dependency =
 let agentCoreInventoryDependency: Target.Dependency =
     .product(name: "BrewMDMInventoryCore", package: "brewmdm-agent-core")
 let endpointUpdateDependencies: [Target.Dependency] = [
-    .product(name: "BrewMDMProtocol", package: "protocol"),
+    .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
 ] + (buildVariant == "test" ? [
-    .product(name: "BrewMDMProtocolTestTrust", package: "protocol"),
+    .product(name: "BrewMDMProtocolTestTrust", package: "brewmdm-protocol"),
 ] : [])
 
 let package = Package(
@@ -51,7 +51,7 @@ let package = Package(
     ],
     dependencies: [
         .package(
-            url: "https://github.com/brewmdm/protocol.git",
+            url: "https://github.com/m7kni/brewmdm-protocol.git",
             revision: protocolRevision
         ),
         .package(
@@ -65,7 +65,7 @@ let package = Package(
             name: "BrewMDMDiagnostics",
             dependencies: [
                 "BrewMDMLogging",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
@@ -73,7 +73,7 @@ let package = Package(
             dependencies: [
                 agentCoreBuildDependency,
                 agentCoreInventoryDependency,
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
@@ -81,13 +81,13 @@ let package = Package(
             dependencies: [
                 "BrewMDMInventoryCollector",
                 "BrewMDMPolicy",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
             name: "BrewMDMDeviceIdentity",
             dependencies: [
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
@@ -96,7 +96,7 @@ let package = Package(
                 agentCoreBuildDependency,
                 "BrewMDMDeviceIdentity",
                 "BrewMDMLogging",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
@@ -105,7 +105,7 @@ let package = Package(
                 "BrewMDMDeviceIdentity",
                 "BrewMDMInventoryCollector",
                 "BrewMDMPolicy",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
@@ -113,13 +113,13 @@ let package = Package(
             dependencies: [
                 agentCoreBuildDependency,
                 "BrewMDMDeviceIdentity",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
             name: "BrewMDMPolicy",
             dependencies: [
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .target(
@@ -156,7 +156,7 @@ let package = Package(
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
                 "BrewMDMXPC",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ],
             path: "Sources/BrewMDMDaemon",
             exclude: [
@@ -279,7 +279,7 @@ let package = Package(
             dependencies: [
                 agentCoreBuildDependency,
                 "BrewMDMReportingTransport",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ],
             path: "Sources/BrewMDMCommandObserver"
         ),
@@ -311,7 +311,7 @@ let package = Package(
             name: "BrewMDMXPC",
             dependencies: [
                 agentCoreBuildDependency,
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .executableTarget(
@@ -331,7 +331,7 @@ let package = Package(
             dependencies: [
                 agentCoreBuildDependency,
                 "BrewMDMXPC",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
@@ -340,7 +340,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BrewMDMDiagnosticsTests",
-            dependencies: ["BrewMDMDiagnostics", "BrewMDMLogging", .product(name: "BrewMDMProtocol", package: "protocol")]
+            dependencies: ["BrewMDMDiagnostics", "BrewMDMLogging", .product(name: "BrewMDMProtocol", package: "brewmdm-protocol")]
         ),
         .testTarget(
             name: "BrewMDMInventoryCollectorTests",
@@ -348,7 +348,7 @@ let package = Package(
                 agentCoreBuildDependency,
                 "BrewMDMInventoryCollector",
                 "BrewMDMMacOSProcess",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
@@ -357,14 +357,14 @@ let package = Package(
                 "BrewMDMDaemon",
                 "BrewMDMMacOSProcess",
                 "BrewMDMPolicy",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
             name: "BrewMDMDeviceIdentityTests",
             dependencies: [
                 "BrewMDMDeviceIdentity",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
@@ -373,7 +373,7 @@ let package = Package(
                 "BrewMDMEndpointLogStreaming",
                 "BrewMDMDeviceIdentity",
                 "BrewMDMLogging",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
@@ -383,7 +383,7 @@ let package = Package(
                 "BrewMDMDeviceIdentity",
                 "BrewMDMInventoryCollector",
                 "BrewMDMPolicy",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
@@ -392,14 +392,14 @@ let package = Package(
                 agentCoreBuildDependency,
                 "BrewMDMEnrollmentTransport",
                 "BrewMDMDeviceIdentity",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
             name: "BrewMDMPolicyTests",
             dependencies: [
                 "BrewMDMPolicy",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(
@@ -444,7 +444,7 @@ let package = Package(
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
                 "BrewMDMXPC",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(name: "BrewMDMServiceLifecycleTests", dependencies: ["BrewMDMServiceLifecycle"]),
@@ -454,7 +454,7 @@ let package = Package(
             dependencies: [
                 agentCoreBuildDependency,
                 "BrewMDMXPC",
-                .product(name: "BrewMDMProtocol", package: "protocol"),
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .testTarget(

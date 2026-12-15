@@ -91,7 +91,7 @@ struct BrewMDMDaemonCompanionNoticesTests {
     let protocolRoot =
       ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
       .map { URL(fileURLWithPath: $0) }
-      ?? root.appendingPathComponent(".build/checkouts/protocol")
+      ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
     let raw = try Data(
       contentsOf: protocolRoot.appendingPathComponent("vectors/companion-notices-v1.json"))
     let object = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
