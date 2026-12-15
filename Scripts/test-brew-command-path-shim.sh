@@ -14,7 +14,11 @@ trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 test "$(tail -n 1 "$launcher_template")" = 'exec /opt/homebrew/bin/brew "$@"'
 test "$(cat "$tombstone_template")" = "#!/bin/sh
 exec /opt/homebrew/bin/brew \"\$@\""
-! rg -n '(^|[[:space:]])(wait|trap|if)[[:space:]]' "$launcher_template"
+# Not `! grep`: errexit ignores an inverted status, so that form could never fail.
+if grep -En '(^|[[:space:]])(wait|trap|if)[[:space:]]' "$launcher_template"; then
+  echo 'the brew launcher must not wait, trap or branch' >&2
+  exit 1
+fi
 
 native="$temporary_root/native-brew"
 observer="$temporary_root/observer-is-absent"

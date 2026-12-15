@@ -12,17 +12,20 @@ struct BrewMDMCompanionNotification: Equatable, Sendable {
     let title: String
     let body: String
     let urgency: BrewMDMNotificationUrgency
+    let identifier: String?
 
     init(
         category: BrewMDMNotificationCategory = .status,
         title: String,
         body: String,
-        urgency: BrewMDMNotificationUrgency = .standard
+        urgency: BrewMDMNotificationUrgency = .standard,
+        identifier: String? = nil
     ) {
         self.category = category
         self.title = title
         self.body = body
         self.urgency = urgency
+        self.identifier = identifier
     }
 }
 
@@ -31,6 +34,7 @@ enum BrewMDMNotificationCategory: String, CaseIterable, Sendable {
     case operations
     case requests
     case updates
+    case administratorMessages
 
     var preferenceKey: String { "notifications.\(rawValue).enabled" }
 }
@@ -51,6 +55,11 @@ final class BrewMDMNotificationPreferences: @unchecked Sendable {
 protocol BrewMDMNotificationDelivering: Sendable {
     func prepare() async
     func deliver(_ notification: BrewMDMCompanionNotification) async
+    func post(_ notification: BrewMDMCompanionNotification) async -> Bool
+}
+
+extension BrewMDMNotificationDelivering {
+    func post(_: BrewMDMCompanionNotification) async -> Bool { false }
 }
 
 struct BrewMDMNoopNotificationDelivery: BrewMDMNotificationDelivering {
@@ -88,18 +97,20 @@ actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
     }
 
     func deliver(_ notification: BrewMDMCompanionNotification) async {
-        if !preferences.isEnabled(notification.category) {
-            return
+        _ = await post(notification)
+    }
+
+    /// Success means Notification Centre accepted the request, not that the user read it.
+    func post(_ notification: BrewMDMCompanionNotification) async -> Bool {
+        guard preferences.isEnabled(notification.category), await center.authorization() == .authorized else {
+            return false
         }
-        switch await center.authorization() {
-        case .denied:
-            return
-        case .notDetermined:
-            return
-        case .authorized:
-            break
+        do {
+            try await center.deliver(notification)
+            return true
+        } catch {
+            return false
         }
-        try? await center.deliver(notification)
     }
 }
 
@@ -142,7 +153,7 @@ private final class BrewMDMSystemNotificationCenter: BrewMDMNotificationCenterPr
             ? .timeSensitive
             : .active
         try await center.add(UNNotificationRequest(
-            identifier: UUID().uuidString,
+            identifier: notification.identifier ?? UUID().uuidString,
             content: content,
             trigger: nil
         ))

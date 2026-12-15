@@ -3,7 +3,7 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "5925e5bd08d0b8e6e90acc788f568a1e70817c83"
+let protocolRevision = "6c470a1910f5145a0c69e2f6eaf9c54302194f54"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
@@ -56,7 +56,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "v0.1.24"
+            revision: "v0.1.27"
         ),
     ] as [Package.Dependency],
     targets: [
@@ -166,6 +166,7 @@ let package = Package(
             sources: [
                 "BrewMDMDaemonLaunchGate.swift",
                 "BrewMDMDaemonStatusService.swift",
+                "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMDaemonDeviceIdentityKeyProvider.swift",
                 "BrewMDMDaemonSelfInstallSubmitter.swift",
                 "BrewMDMDaemonPolicyConvergence.swift",
@@ -230,6 +231,7 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewMDMDaemonCompanionNotices.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -267,6 +269,7 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewMDMDaemonCompanionNotices.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]

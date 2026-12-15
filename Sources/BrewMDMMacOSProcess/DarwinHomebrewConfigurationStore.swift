@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -40,21 +41,39 @@ public final class DarwinHomebrewConfigurationStore: Sendable {
         try persist(canonical)
     }
 
-    /// Corrupt or absent persisted input is deliberately the default.
-    public func effective() throws -> BrewConfigurationV1? {
-        guard let bytes = try readBytes() else { return nil }
-        guard let configuration = try? HomebrewConfigurationCodec.decode(bytes),
-              (try? HomebrewConfigurationCodec.encode(configuration)) != nil
-        else { return nil }
-        return configuration
+    /// The independent receipt checks the selected immutable revision and its
+    /// exact canonical byte digest. No disk write precedes successful receipt.
+    func applyPublicProxy(
+        _ bytes: Data, verify: (UInt64, String) async throws -> Void
+    ) async throws {
+        guard let document = try? HomebrewConfigurationCodec.decodeCanonicalV3(bytes) else {
+            throw HomebrewConfigurationStoreError.rejected
+        }
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        try await verify(document.revision, digest)
+        try Task.checkCancellation()
+        try persist(bytes)
     }
 
-    /// Projects the persisted effective state into an individual child
-    /// environment. No persisted configuration means the supplied baseline.
+    /// Corrupt or absent persisted input is deliberately the default.
+    public func effective() throws -> HomebrewConfigurationDocument? {
+        guard let bytes = try readBytes() else { return nil }
+        return try? HomebrewConfigurationCodec.decodeStored(bytes)
+    }
+
+    /// Projects the non-network settings over the supplied baseline. Only the
+    /// public launch boundary may project the separate proxy block.
     public func environment(over baseline: [String: String]) throws -> [String: String] {
-        guard let configuration = try effective() else { return baseline }
-        let bytes = try HomebrewConfigurationCodec.encode(configuration)
-        return try HomebrewConfigurationEnvironment.applying(bytes, to: baseline)
+        try launchConfiguration(over: baseline).environment
+    }
+
+    func launchConfiguration(over baseline: [String: String]) throws -> (
+        environment: [String: String], proxy: BrewConfigurationProxyV3?
+    ) {
+        guard let configuration = try effective() else { return (baseline, nil) }
+        let proxy: BrewConfigurationProxyV3?
+        if case .publicProxy(let document) = configuration { proxy = document.proxy } else { proxy = nil }
+        return (HomebrewConfigurationEnvironment.applying(configuration.settings, to: baseline), proxy)
     }
 
     /// The managed settings alone, as they reach a brew child.

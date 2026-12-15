@@ -37,13 +37,7 @@ public struct DeviceFactsReportClient: Sendable {
     transport: any AgentHTTPTransport
   ) {
     self.init(
-      makeBody: {
-        let body = try DeviceFactsWireEncoder.encode(macOSCollector.collectMacOSV3())
-        guard case .macos = try DeviceFactsProtocolV3.decode(body) else {
-          throw DeviceFactsReportError.invalidFacts
-        }
-        return body
-      },
+      makeBody: { try DeviceFactsProtocolV4.encode(macOSCollector.collectMacOSV4()) },
       sessionAcquirer: sessionAcquirer,
       transport: transport
     )

@@ -68,6 +68,7 @@ public enum AppReportingScopeDecoder {
     private static let pendingAppKeys: Set<String> = [
         "scopeId", "itemId", "kind", "bundleIdentifier", "targetVersion", "issuedAt",
     ]
+    private static let datedPendingAppKeys = pendingAppKeys.union(["title", "deadlineAt"])
     private static let patcherProgressKeys: Set<String> = [
         "scopeId", "itemId", "kind", "bundleIdentifier", "targetVersion", "issuedAt",
         "expectedPatcherRelease", "patcherLabel",
@@ -144,8 +145,17 @@ public enum AppReportingScopeDecoder {
         let kind: AppReportingScopeKindV1
         switch rawKind {
         case "pending-app":
-            guard keys == pendingAppKeys else {
-                throw AppObservationReportError.invalidScopeResponse
+            // The server adds this display pair after resolving the scope. Neither value is an observation input.
+            if keys != pendingAppKeys {
+                guard keys == datedPendingAppKeys,
+                      let title = object["title"] as? String,
+                      isValidNativeTitle(title),
+                      let deadlineAt = (object["deadlineAt"] as? NSNumber)?.uint64Value,
+                      deadlineAt > 0,
+                      deadlineAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds)
+                else {
+                    throw AppObservationReportError.invalidScopeResponse
+                }
             }
             kind = .pendingApp
         case "patcher-progress":
@@ -218,6 +228,18 @@ public enum AppReportingScopeDecoder {
             return false
         }
         return bytes.allSatisfy { byte in byte >= 0x20 && byte != 0x7F }
+    }
+
+    private static func isValidNativeTitle(_ value: String) -> Bool {
+        // Match native catalogue display names: trimmed UTF-8 text without ASCII controls.
+        let scalars = value.unicodeScalars
+        guard value.utf8.count <= CatalogueLimitsV1.managedTextUtf8BytesMaximum,
+              let first = scalars.first, let last = scalars.last,
+              !first.properties.isWhitespace, !last.properties.isWhitespace
+        else {
+            return false
+        }
+        return scalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
     }
 
     private static func isValidPatcherLabel(_ value: String) -> Bool {
@@ -351,7 +373,7 @@ public enum AppObservationReceiptEncoder {
 }
 
 private struct StrictAppReportingScopeJSONPreflight {
-    private static let unsignedIntegerMembers: Set<String> = ["protocolVersion", "issuedAt"]
+    private static let unsignedIntegerMembers: Set<String> = ["protocolVersion", "issuedAt", "deadlineAt"]
 
     private let bytes: [UInt8]
     private var position = 0

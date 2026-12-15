@@ -2,6 +2,10 @@
 # The fast local tier: the portable legs of the gate, no Swift build. See `just check-fast`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# Git exports GIT_DIR to a hook run from a linked worktree. Tests that build their own repositories
+# would then write into this one: its config, its identity and its current branch.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 if ! just privacy </dev/null; then
   echo "pre-push: just privacy failed; run 'just privacy </dev/null' to see the findings" >&2
   exit 1

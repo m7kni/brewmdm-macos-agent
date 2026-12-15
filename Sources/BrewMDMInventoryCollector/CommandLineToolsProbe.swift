@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import Darwin
 import Foundation
 
@@ -6,9 +7,15 @@ import Foundation
 /// It never runs `xcode-select`, `git` or any other developer-tool shim: on a Mac without the tools
 /// those ask the signed-in user to install them.
 package struct CommandLineToolsProbe {
-    package enum State: Equatable { case installed, notInstalled, incomplete, undetermined }
+    package enum State: Equatable, Sendable { case installed, notInstalled, incomplete, undetermined }
 
-    package struct Observation: Equatable {
+    package struct Observation: Equatable, Sendable {
+        package init(state: State, version: String?, path: String?) {
+            self.state = state
+            self.version = version
+            self.path = path
+        }
+
         package let state: State
         /// The receipt's version, unchanged. Nil when the tools have no readable receipt, which
         /// says nothing about whether they work.
@@ -18,12 +25,33 @@ package struct CommandLineToolsProbe {
     }
 
     /// Apple's fixed install location.
-    static let toolsDirectory = "/Library/Developer/CommandLineTools"
-    private static let maximumVersionUTF8Bytes = 64
+    static let toolsDirectory = CommandLineToolsV4.installedPath
 
     /// Inspect the installed files. A receipt lookup is not needed for the status response.
     package static func collect() -> Observation {
         collect(toolsDirectory: toolsDirectory)
+    }
+
+    private static let receiptID = "com.apple.pkg.CLTools_Executables"
+    private static let maximumReceiptBytes = 4096
+    private static let receiptTimeout: TimeInterval = 5
+
+    /// Inventory alone reads the receipt. The diagnostic remains a file-only observation.
+    static func collectForDeviceFacts(
+        toolsDirectory: String = CommandLineToolsProbe.toolsDirectory,
+        processRunner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner(environment: ["LC_ALL": "C"])
+    ) -> Observation {
+        collect(toolsDirectory: toolsDirectory) {
+            guard let result = processRunner.run(
+                executablePath: "/usr/sbin/pkgutil",
+                arguments: ["--pkg-info=\(receiptID)"],
+                maximumBytes: maximumReceiptBytes,
+                timeout: receiptTimeout
+            ), result.exitStatus == 0, !result.truncated, !result.timedOut,
+               result.stdout.count <= maximumReceiptBytes
+            else { return nil }
+            return String(data: result.stdout, encoding: .utf8)
+        }
     }
 
     /// The installed files decide, not the receipt: Apple's removal instructions delete the
@@ -39,7 +67,7 @@ package struct CommandLineToolsProbe {
             return Observation(state: .installed, version: receiptVersion(in: receiptInfo()), path: toolsDirectory)
         case (.present, .missing), (.missing, .present):
             return Observation(state: .incomplete, version: nil, path: nil)
-        case (.missing, _), (_, .missing):
+        case (.missing, .missing):
             return Observation(state: .notInstalled, version: nil, path: nil)
         default:
             return Observation(state: .undetermined, version: nil, path: nil)
@@ -57,12 +85,29 @@ package struct CommandLineToolsProbe {
     }
 
     private static func receiptVersion(in info: String?) -> String? {
-        guard let version = field("version", in: info),
-              version.utf8.count <= maximumVersionUTF8Bytes,
+        guard let info else { return nil }
+        var lines = info.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last == "" { lines.removeLast() }
+        var fields: [Substring: Substring] = [:]
+        for line in lines {
+            let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, parts[1].hasPrefix(" ") else { return nil }
+            let key = parts[0]
+            let value = parts[1].dropFirst()
+            // Only the documented single-receipt fields are expected. Do not trim version text.
+            guard ["package-id", "version", "volume", "location", "install-time"].contains(key),
+                  fields[key] == nil, !value.isEmpty,
+                  value.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x7f }),
+                  key != "install-time" || value.utf8.allSatisfy({ (0x30...0x39).contains($0) })
+            else { return nil }
+            fields[key] = value
+        }
+        guard fields["package-id"] == receiptID[...], let version = fields["version"],
+              UInt64(version.utf8.count) <= DeviceFactsLimitsV4.commandLineToolsVersionUtf8Bytes,
               version.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ component in
                   !component.isEmpty && component.utf8.allSatisfy { (0x30...0x39).contains($0) }
               })
         else { return nil }
-        return version
+        return String(version)
     }
 }

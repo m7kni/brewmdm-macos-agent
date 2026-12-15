@@ -7,7 +7,7 @@ package struct HomebrewEndpointSecretContext: Sendable,
   package let environment: [String: String]
   package let redactionValues: [String]
   package let receipt: EndpointSecretReceiptV1?
-  let admittedMirror: HomebrewMirrorNetworkBoundary?
+  let mirrorAdmission: HomebrewVerifiedMirrorAdmission?
 
   package static let empty = HomebrewEndpointSecretContext(
     environment: [:], redactionValues: [], receipt: nil
@@ -17,12 +17,12 @@ package struct HomebrewEndpointSecretContext: Sendable,
     environment: [String: String],
     redactionValues: [String],
     receipt: EndpointSecretReceiptV1?,
-    admittedMirror: HomebrewMirrorNetworkBoundary? = nil
+    mirrorAdmission: HomebrewVerifiedMirrorAdmission? = nil
   ) {
     self.environment = environment
     self.redactionValues = redactionValues
     self.receipt = receipt
-    self.admittedMirror = admittedMirror
+    self.mirrorAdmission = mirrorAdmission
   }
 
   package init(delivery: EndpointSecretDeliveryV1, acceptedAt: UInt64) throws {
@@ -60,14 +60,13 @@ package struct HomebrewEndpointSecretContext: Sendable,
     )
   }
 
-  /// Carries the admitted assignment to the process boundary, including the
-  /// scope that cannot be inferred from its environment. A secret binding
-  /// that names a coordinate is refused rather than silently overridden.
-  package func addingMirrorBoundary(
-    _ mirror: HomebrewMirrorNetworkBoundary?
+  /// Carries authority and the exact mirror scope to the process boundary.
+  /// A secret naming a coordinate is refused rather than silently overridden.
+  package func addingMirrorAdmission(
+    _ admission: HomebrewVerifiedMirrorAdmission?
   ) throws -> HomebrewEndpointSecretContext {
-    guard let mirror else { return self }
-    let coordinates = mirror.admissionEnvironment
+    guard let admission else { return self }
+    let coordinates = admission.boundary.admissionEnvironment
     guard Set(coordinates.keys).isDisjoint(with: environment.keys) else {
       throw HomebrewEndpointSecretContextError.invalidDelivery
     }
@@ -75,7 +74,7 @@ package struct HomebrewEndpointSecretContext: Sendable,
       environment: environment.merging(coordinates) { current, _ in current },
       redactionValues: redactionValues,
       receipt: receipt,
-      admittedMirror: mirror
+      mirrorAdmission: admission
     )
   }
 
@@ -97,11 +96,20 @@ package struct HomebrewOperationOutputCapture: Equatable, Sendable {
   package let summary: OperationOutputSummaryV1
   package let truncated: Bool
   package let succeeded: Bool
+  let mirrorRefusal: HomebrewMirrorLaunchRefusal?
 
   package init(summary: OperationOutputSummaryV1, truncated: Bool, succeeded: Bool) {
     self.summary = summary
     self.truncated = truncated
     self.succeeded = succeeded
+    self.mirrorRefusal = nil
+  }
+
+  init(mirrorRefusal: HomebrewMirrorLaunchRefusal) {
+    self.summary = OperationOutputSummaryV1(stdoutCategories: [], stderrCategories: [], termination: "io-failed")
+    self.truncated = false
+    self.succeeded = false
+    self.mirrorRefusal = mirrorRefusal
   }
 }
 

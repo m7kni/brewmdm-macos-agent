@@ -113,7 +113,7 @@ func configurationPersistsAndProjectsAfterRestart() throws {
     try initial.apply(bytes)
 
     let restarted = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
-    #expect(try restarted.effective() == configuration)
+    #expect(try restarted.effective() == .legacy(configuration))
     #expect(try restarted.environment(over: ["PATH": "/usr/bin"])["HOMEBREW_VERBOSE"] == "1")
 }
 
@@ -194,6 +194,112 @@ func v2AttestationDocumentSurvivesStoreAndSynchronizer() async throws {
     #expect(acknowledgements.first?.1 == SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
     let restarted = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
     #expect(try restarted.environment(over: ["PATH": "/usr/bin"])["HOMEBREW_VERIFY_ATTESTATIONS"] == "1")
+}
+
+/// The control plane's field order, independent of the receiving encoder.
+enum PublicProxyConfigurationFixture {
+    static let allKeys = #"{"https_proxy":"https://edge.example:443","http_proxy":"http://edge.example:8080","all_proxy":"socks5h://edge.example:1080","no_proxy":""}"#
+    static let digest = "3dc25cf0058cf2e8a6f5a025c51833bfcb770489ca0f521b54657fd088e16d49"
+
+    static func bytes(revision: Int = 12, proxy: String = PublicProxyConfigurationFixture.allKeys) -> Data {
+        let header = #"{"hashRevision":"brewmdm.brew-configuration/v3","revision":\#(revision),"issuedAt":"2026-12-15T00:00:00Z","#
+        return Data((header + #""settings":[{"name":"HOMEBREW_VERBOSE","value":true}],"proxy":\#(proxy)}"#).utf8)
+    }
+}
+
+@Test("V3 is verified against the exact canonical digest before the effective record is replaced")
+func publicProxyReceiptPrecedesPersistence() async throws {
+    let directory = try makeConfigurationDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    let legacy = configuration(revision: 9)
+    let legacyBytes = try HomebrewConfigurationCodec.encode(legacy)
+    let record = directory.appendingPathComponent("brew-configuration.v1.json")
+    try store.apply(legacyBytes)
+    let bytes = PublicProxyConfigurationFixture.bytes()
+    let recorder = ConfigurationSyncRecorder()
+
+    try await HomebrewConfigurationSynchronizer(store: store).synchronize(
+        fetch: { bytes },
+        acknowledge: { revision, digest in
+            #expect(try Data(contentsOf: record) == legacyBytes)
+            guard revision == 12, digest == PublicProxyConfigurationFixture.digest else { throw ReceiptFailure.mismatch }
+            await recorder.acknowledge(revision, digest)
+        },
+        reportEffective: { await recorder.report($0) }
+    )
+
+    #expect(await recorder.acknowledgements.first?.0 == 12)
+    #expect(await recorder.effective.isEmpty)
+    #expect(try Data(contentsOf: record) == bytes)
+}
+
+@Test("a V3 mismatch or lost receipt response keeps the previous record", arguments: [ReceiptFailure.mismatch, .lost])
+func refusedPublicProxyReceiptDoesNotReplaceEffective(refusal: ReceiptFailure) async throws {
+    let directory = try makeConfigurationDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    let previous = PublicProxyConfigurationFixture.bytes()
+    let record = directory.appendingPathComponent("brew-configuration.v1.json")
+    let sync = HomebrewConfigurationSynchronizer(store: store)
+    let recorder = ConfigurationSyncRecorder()
+    try await sync.synchronize(
+        fetch: { previous },
+        acknowledge: { revision, digest in
+            guard revision == 12, digest == PublicProxyConfigurationFixture.digest else { throw ReceiptFailure.mismatch }
+        },
+        reportEffective: { await recorder.report($0) }
+    )
+    let intendedDigest = "19c12e94a8ba6ba0a1e214b7793aaff7666532c98ba346439734574bee14f158"
+    let incoming = refusal == .lost
+        ? PublicProxyConfigurationFixture.bytes(revision: 13)
+        : PublicProxyConfigurationFixture.bytes(revision: 13, proxy: #"{"no_proxy":""}"#)
+    await #expect(throws: refusal) {
+        try await sync.synchronize(
+            fetch: { incoming },
+            acknowledge: { revision, digest in
+                await recorder.acknowledge(revision, digest)
+                guard revision == 13, digest == intendedDigest else { throw ReceiptFailure.mismatch }
+                throw ReceiptFailure.lost
+            },
+            reportEffective: { await recorder.report($0) }
+        )
+    }
+    #expect(await recorder.acknowledgements.first?.0 == 13)
+    #expect(await recorder.effective.isEmpty)
+    #expect(try Data(contentsOf: record) == previous)
+}
+
+enum ReceiptFailure: Error, Equatable, Sendable { case mismatch, lost }
+
+@Test("malformed, noncanonical and unassigned V3 never reach receipt or replace effective state", arguments: [
+    PublicProxyConfigurationFixture.bytes(revision: 0),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"https_proxy":"https://@edge.example:443"}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"http_proxy":{"url":"http://edge.example:8080"}}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"HTTP_PROXY":"http://edge.example:8080"}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","no_proxy":"*"}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":null}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: "{}"),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","http_proxy":"http://edge.example:8080"}"#),
+])
+func malformedPublicProxyDoesNotReplaceEffective(bytes: Data) async throws {
+    let directory = try makeConfigurationDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
+    let legacyBytes = try HomebrewConfigurationCodec.encode(configuration(revision: 9))
+    let record = directory.appendingPathComponent("brew-configuration.v1.json")
+    try store.apply(legacyBytes)
+    let recorder = ConfigurationSyncRecorder()
+    await #expect(throws: HomebrewConfigurationStoreError.rejected) {
+        try await HomebrewConfigurationSynchronizer(store: store).synchronize(
+            fetch: { bytes },
+            acknowledge: { revision, digest in await recorder.acknowledge(revision, digest) },
+            reportEffective: { await recorder.report($0) }
+        )
+    }
+    #expect(await recorder.acknowledgements.isEmpty)
+    #expect(await recorder.effective.isEmpty)
+    #expect(try Data(contentsOf: record) == legacyBytes)
 }
 
 private func makeConfigurationDirectory() throws -> URL {

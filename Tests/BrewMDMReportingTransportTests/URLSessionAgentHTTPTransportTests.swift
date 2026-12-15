@@ -10,7 +10,31 @@ import Testing
 
 @Suite("URLSession agent HTTP transport", .serialized)
 struct URLSessionAgentHTTPTransportTests {
-  @Test("authenticated Mac facts match the shared v3 contract, including uncollected values", arguments: [false, true])
+  @Test("companion notices use authenticated JSON POSTs without an idempotency header")
+  func companionNoticeRoutes() async throws {
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let localUser = #"{"kind":"local-macos-user","uid":501,"auditSessionId":100001}"#
+    let query = Data(#"{"schemaVersion":1,"localUser":\#(localUser)}"#.utf8)
+    let receipt = Data(
+      #"{"schemaVersion":1,"messageId":"10000000-0000-4000-8000-000000000001","event":"acknowledged","localUser":\#(localUser)}"#.utf8
+    )
+    _ = try await transport.companionNotices(body: query, credential: credential)
+    _ = try await transport.companionNoticeReceipt(body: receipt, credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.map(\.path) == ["/agent/v1/notices/query", "/agent/v1/notices/receipts"])
+    #expect(requests.map(\.body) == [query, receipt])
+    for request in requests {
+      #expect(request.method == "POST")
+      #expect(request.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+      #expect(request.contentType == "application/json")
+      #expect(request.idempotencyKey == nil)
+    }
+  }
+  @Test("authenticated Mac facts match the shared V4 contract, including uncollected values", arguments: [false, true])
   func macOSFactsReportWireContract(uncollected: Bool) async throws {
     let credential = try DeviceSessionCredential(bytes: Data(0...31))
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
@@ -29,8 +53,7 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.authorization == "Bearer AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
     #expect(request.contentType == "application/json")
     #expect(request.idempotencyKey == nil)
-    let json = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
-    try #require(json["hashRevision"] as? String == "brewmdm.device-facts/v3")
+    let facts = try DeviceFactsProtocolV4.decode(request.body)
     var expected = try macOSFactsProtocolVector()
     // The daemon has no read surface for the pair, regardless of its enrolment prefix.
     expected.homebrewPrefixObservations = nil
@@ -42,7 +65,18 @@ struct URLSessionAgentHTTPTransportTests {
       expected.security.secureBoot = nil
       expected.configurationProfiles = nil
     }
-    #expect(try DeviceFactsProtocolV3.decode(request.body) == .macos(expected))
+    #expect(facts.collectedAt == expected.collectedAt)
+    #expect(facts.operatingSystem == expected.operatingSystem)
+    #expect(facts.hardware == expected.hardware)
+    #expect(facts.runtime == expected.runtime)
+    #expect(facts.security == expected.security)
+    #expect(facts.configurationProfiles == expected.configurationProfiles)
+    #expect(facts.homebrewPrefixObservations == expected.homebrewPrefixObservations)
+    #expect(facts.commandLineTools == .init(
+      state: uncollected ? .undetermined : .installed,
+      version: nil,
+      path: uncollected ? nil : "/Library/Developer/CommandLineTools"
+    ))
   }
 
   @Test("synthetic post-enrolment challenge refusals separate HTTP evidence from endpoint rejection")
@@ -648,7 +682,7 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.body.isEmpty)
   }
 
-  @Test("only the existing empty non-cacheable mirror reply admits the submitted offer")
+  @Test("only a bounded non-cacheable signed grant answers the mirror admission POST")
   func mirrorAdmissionResponseEnvelope() async throws {
     defer { AgentHTTPStubURLProtocol.reset() }
     let transport = try URLSessionAgentHTTPTransport(
@@ -665,27 +699,80 @@ struct URLSessionAgentHTTPTransportTests {
       bottleTag: "arm64_tahoe"
     ))
     let offer = try mirrorOfferResponseBytes()
-    let noStore = ["Cache-Control": "no-store"]
+    let headers = ["Cache-Control": "no-store", "Content-Type": "application/json"]
+    let path = "/agent/v1/homebrew-mirror-artefact-admission-grants"
+    // Transport checks the wire shape only. Authentication of the signature
+    // belongs to the offline verifier, tested at the mutation boundary.
+    let grant = HomebrewMirrorArtefactAdmissionGrantV1(
+      schemaId: HomebrewMirrorArtefactAdmissionGrantV1Schema.grantID, protocolVersion: 1,
+      grantId: "90000000-0000-4000-8000-000000000001",
+      instanceId: "80000000-0000-4000-8000-000000000001",
+      deviceId: "70000000-0000-4000-8000-000000000001",
+      operationId: "10000000-0000-4000-8000-000000000001",
+      deliveryAttemptId: "20000000-0000-4000-8000-000000000001",
+      offerDigest: Self.digest, operation: "install",
+      materialisationJobId: "30000000-0000-4000-8000-000000000001", materialisationJobDigest: Self.digest,
+      assignmentId: "40000000-0000-4000-8000-000000000001", assignmentRevision: 1, assignmentDigest: Self.digest,
+      materialisationPlanId: "50000000-0000-4000-8000-000000000001", materialisationPlanDigest: Self.digest,
+      formulaName: "homebrew/core/wget", bottleTag: "arm64_tahoe", artefactSha256: String(repeating: "a", count: 64),
+      mirrorUrl: "https://artefacts.example.invalid/bottles/wget.tar.gz",
+      signingKeyEpoch: 1, issuedAt: 1_800_000_000, expiresAt: 1_800_000_050,
+      signature: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 1, count: 64))
+    )
+    let grantBody = try HomebrewMirrorArtefactAdmissionGrantProtocolV1.encode(grant)
     AgentHTTPStubURLProtocol.reset(plansByRequestBody: [
-      offerRequest: .http(statusCode: 200, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"], bodyChunks: [offer]),
-      offer: .http(statusCode: 204, headers: noStore, bodyChunks: []),
+      offerRequest: .http(statusCode: 200, headers: headers, bodyChunks: [offer]),
+      offer: .http(statusCode: 200, headers: headers, bodyChunks: [grantBody]),
     ])
 
     let offeredBytes = try #require(try await transport.mirrorArtefactOffer(offerRequest, credential: credential))
-    #expect(try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential))
+    #expect(try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential) == grant)
     let requests = AgentHTTPStubURLProtocol.capturedRequests()
-    #expect(requests.map(\.path) == ["/agent/v1/homebrew-mirror-artefact-offers", "/agent/v1/homebrew-mirror-artefact-admissions"])
+    #expect(requests.map(\.path) == ["/agent/v1/homebrew-mirror-artefact-offers", path])
+    #expect(requests.map(\.method) == ["POST", "POST"])
     #expect(requests.map(\.body) == [offerRequest, offer])
 
-    for headers in [[:], ["Cache-Control": "public, max-age=60"], ["Cache-Control": "no-store", "Content-Encoding": "identity"]] {
-      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, headers: headers, bodyChunks: []))
+    for status in [204, 404] {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: status, headers: headers, bodyChunks: []))
       await #expect(throws: AgentHTTPTransportError.invalidResponse) {
         _ = try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential)
       }
+      #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
     }
+    let invalidHeaders = [
+      ["Content-Type": "application/json"],
+      ["Cache-Control": "no-store", "Content-Type": "text/plain"],
+      headers.merging(["Content-Encoding": "identity"]) { _, right in right },
+    ]
+    for responseHeaders in invalidHeaders {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: responseHeaders, bodyChunks: [grantBody]))
+      await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+        _ = try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential)
+      }
+      #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
+    }
+    for body in [Data(), Data("{}".utf8)] {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: headers, bodyChunks: [body]))
+      await #expect(throws: HomebrewMirrorArtefactAdmissionGrantProtocolError.invalidEnvelope) {
+        _ = try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential)
+      }
+      #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
+    }
+    let oversized = Data(repeating: 0x20, count: Int(HomebrewMirrorArtefactAdmissionGrantLimitsV1.ingressBytes) + 1)
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: headers, bodyChunks: [oversized]))
+    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+      _ = try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential)
+    }
+    #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
 
-    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 409, headers: noStore, bodyChunks: []))
-    #expect(try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential) == false)
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 409, headers: headers, bodyChunks: []))
+    #expect(try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential) == nil)
+    #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 401, headers: headers, bodyChunks: []))
+    await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
+      _ = try await transport.mirrorArtefactAdmission(offeredBytes, credential: credential)
+    }
+    #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
   }
 
   @Test("remote operation poll cancellation invalidates the URLSession with a fixed error")
@@ -2001,7 +2088,11 @@ private func macOSFactsFixtureCollector(uncollected: Bool) throws -> MacOSDevice
     secureBoot: { uncollected ? nil : .full },
     xprotectVersion: { "5301" },
     daemonPrivacyGrants: { privacyGrants },
-    configurationProfiles: { uncollected ? nil : profiles }
+    configurationProfiles: { uncollected ? nil : profiles },
+    commandLineTools: {
+      uncollected ? .init(state: .undetermined, version: nil, path: nil) :
+        .init(state: .installed, version: nil, path: "/Library/Developer/CommandLineTools")
+    }
   ))
 }
 

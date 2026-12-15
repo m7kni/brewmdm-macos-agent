@@ -67,6 +67,10 @@ public protocol AgentHTTPTransport: Sendable {
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
 
+  func companionNotices(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse
+
+  func companionNoticeReceipt(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse
+
   func managedCatalogueQuery(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse
 
   func managedCatalogueRequest(
@@ -90,6 +94,14 @@ public protocol AgentHTTPTransport: Sendable {
 }
 
 extension AgentHTTPTransport {
+  public func companionNotices(body _: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func companionNoticeReceipt(body _: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
   public func managedCatalogueQuery(body _: Data, credential _: DeviceSessionCredential) async throws -> AgentHTTPResponse {
     throw AgentHTTPTransportError.invalidRequest
   }

@@ -1,6 +1,7 @@
 import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -100,12 +101,15 @@ extension BrewMDMEnrollmentStarting {
 
 package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
     private let transitionRecorder: any PreauthorisedEnrollmentTransitionRecording
+    private let logger: any BrewMDMEndpointLogging
 
     package init(
         transitionRecorder: any PreauthorisedEnrollmentTransitionRecording =
-            DiscardingPreauthorisedEnrollmentTransitionRecorder()
+            DiscardingPreauthorisedEnrollmentTransitionRecorder(),
+        logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) {
         self.transitionRecorder = transitionRecorder
+        self.logger = logger
     }
 
     package func begin(
@@ -142,7 +146,7 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
             let client = PreauthorisedDeviceEnrollmentClient(
                 origin: configuration.origin,
                 signingKey: signingKey,
-                authorizer: ProductionBrewMDMPreauthorisedEnrollmentAuthorizer(),
+                authorizer: ProductionBrewMDMPreauthorisedEnrollmentAuthorizer(logger: logger),
                 unixSeconds: Self.now,
                 idempotencyKey: { UUID().uuidString.lowercased() },
                 transitionRecorder: transitionRecorder
@@ -187,7 +191,7 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
     }
 
     package func releasePreauthorisedBindingAfterTerminal() async throws {
-        try await ProductionBrewMDMPreauthorisedEnrollmentAuthorizer().client()
+        try await ProductionBrewMDMPreauthorisedEnrollmentAuthorizer.client()
             .releasePrepareBindingAfterTerminal()
     }
 
@@ -200,7 +204,19 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
 package struct ProductionBrewMDMPreauthorisedEnrollmentAuthorizer:
     PreauthorisedEnrollmentRequestAuthorizing
 {
-    package init() {}
+    package typealias PrepareSign = @Sendable (BrewMDMPreauthorisedPrepareRequest) async throws
+        -> BrewMDMPreauthorisedPrepareSigningResult
+
+    private let logger: any BrewMDMEndpointLogging
+    private let prepareSign: PrepareSign
+
+    package init(
+        logger: any BrewMDMEndpointLogging,
+        prepareSign: PrepareSign? = nil
+    ) {
+        self.logger = logger
+        self.prepareSign = prepareSign ?? { try await Self.client().prepareSign($0) }
+    }
 
     package func authorizeRequest(
         mode: PreauthorisedEnrollmentRequestMode,
@@ -230,7 +246,21 @@ package struct ProductionBrewMDMPreauthorisedEnrollmentAuthorizer:
             requestNonce: nonce,
             capability: capability
         )
-        let signed = try await client().prepareSign(request)
+        let signed: BrewMDMPreauthorisedPrepareSigningResult
+        do {
+            signed = try await prepareSign(request)
+        } catch let error as BrewMDMRootHelperDeviceIdentityClientError
+            where error == .custodyUnavailable || error == .signingFailed
+        {
+            // Keep the local cause before enrolment transport maps it to terminal.
+            logger.record(.init(
+                component: .daemon,
+                event: .enrollmentRefused,
+                stage: .prepareSign,
+                cause: error == .custodyUnavailable ? .custodyUnavailable : .signingFailed
+            ))
+            throw error
+        }
         var value = try PreauthorisedEnrollmentProtocolV2.parseRequestSignedBytes(
             signed.signedFrames
         )
@@ -246,10 +276,10 @@ package struct ProductionBrewMDMPreauthorisedEnrollmentAuthorizer:
     }
 
     package func verifyResponse(_ response: Data) async throws -> Data {
-        try await client().verifyPrepareResponse(response)
+        try await Self.client().verifyPrepareResponse(response)
     }
 
-    package func client() throws -> BrewMDMRootHelperDeviceIdentityClient {
+    fileprivate static func client() throws -> BrewMDMRootHelperDeviceIdentityClient {
         let identity = try BrewMDMSecuritySelfSigningInfoProvider().selfSigningInfo()
         return BrewMDMRootHelperDeviceIdentityClient(
             machServiceName: try BrewMDMRootHelperDeviceIdentityMachServiceName(

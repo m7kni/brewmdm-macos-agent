@@ -1,0 +1,20 @@
+{
+  "source_head": "8ab9f6f1cfb02418a9dc1e64a2abef5a62b56275",
+  "landed_head": "8b101264259dd04ff97b5c82368f48d4e9c3e24e",
+  "shared_tree": "8855845cf8e46e33c266d1fbddab450e4aab3da5",
+  "workflow_run": 49474617546,
+  "job": 152303064894,
+  "synthetic": true,
+  "packets": {
+    "pending-v1.json": {
+      "http_status": 200,
+      "sha256": "a678efbd62306e8f7263fce831846efe64af35cf15a660ea5afef6b33fca124d",
+      "bytes": 309
+    },
+    "unavailable.json": {
+      "http_status": 503,
+      "sha256": "86b291697ba2e1cec762bfb6bef27f4aec1388d9deeb19bcffe5858992c14dc5",
+      "bytes": 136
+    }
+  }
+}

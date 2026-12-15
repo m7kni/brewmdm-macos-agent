@@ -588,6 +588,15 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
   )
 
+  func companionNotices(reply: @escaping (Data?) -> Void)
+  func pendingNativeUpdates(reply: @escaping (Data?) -> Void)
+
+  func companionNoticeReceipt(
+    _ messageIdentifier: NSUUID,
+    acknowledged: Bool,
+    reply: @escaping (Data?) -> Void
+  )
+
   func localHomebrew(
     _ request: BrewMDMDaemonLocalHomebrewXPCRequest,
     reply: @escaping (BrewMDMDaemonLocalHomebrewXPCReply) -> Void
@@ -1262,6 +1271,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let provider: any BrewMDMDaemonStatusProviding
   private let selfInstallSubmitter: (any BrewMDMDaemonSelfInstallSubmitting)?
   private let catalogueSubmitter: (any BrewMDMDaemonCatalogueSubmitting)?
+  private let noticesService: (any BrewMDMCompanionNoticesServing)?
   private let peer: BrewMDMTrustedPeerIdentity?
   private let permitsSelfInstall: Bool
   private let diagnosticsLogProvider: (any BrewMDMDaemonDiagnosticsLogProviding)?
@@ -1281,6 +1291,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.provider = provider
     selfInstallSubmitter = nil
     catalogueSubmitter = nil
+    noticesService = nil
     peer = nil
     permitsSelfInstall = false
     diagnosticsLogProvider = diagnosticsLog
@@ -1302,6 +1313,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
     catalogueSubmitter = nil
+    noticesService = nil
     self.peer = peer
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
@@ -1316,6 +1328,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     provider: any BrewMDMDaemonStatusProviding,
     selfInstallSubmitter: any BrewMDMDaemonSelfInstallSubmitting,
     catalogueSubmitter: any BrewMDMDaemonCatalogueSubmitting,
+    noticesService: (any BrewMDMCompanionNoticesServing)? = nil,
     peer: BrewMDMTrustedPeerIdentity,
     permitsSelfInstall: Bool,
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
@@ -1328,6 +1341,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.provider = provider
     self.selfInstallSubmitter = selfInstallSubmitter
     self.catalogueSubmitter = catalogueSubmitter
+    self.noticesService = noticesService
     self.peer = peer
     self.permitsSelfInstall = permitsSelfInstall
     diagnosticsLogProvider = diagnosticsLog
@@ -1506,6 +1520,49 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     Task {
       let result = await operation(submitter, user)
       replySink.send(Self.catalogueReply(identifier, result: result))
+    }
+  }
+
+  public func companionNotices(reply: @escaping (Data?) -> Void) {
+    performNoticeRequest(reply: reply) { service, user in
+      try await service.notices(for: user)
+    }
+  }
+
+  public func pendingNativeUpdates(reply: @escaping (Data?) -> Void) {
+    performNoticeRequest(reply: reply) { service, _ in
+      guard let reader = service as? any BrewMDMPendingNativeUpdatesServing else {
+        throw BrewMDMDaemonStatusClientError.invalidReply
+      }
+      return try await reader.pendingNativeUpdates()
+    }
+  }
+
+  public func companionNoticeReceipt(
+    _ messageIdentifier: NSUUID,
+    acknowledged: Bool,
+    reply: @escaping (Data?) -> Void
+  ) {
+    let id = messageIdentifier.uuidString.lowercased()
+    performNoticeRequest(reply: reply) { service, user in
+      try await service.reportNotice(id, event: acknowledged ? .acknowledged : .displayed, for: user)
+    }
+  }
+
+  private func performNoticeRequest(
+    reply: @escaping (Data?) -> Void,
+    operation: @escaping @Sendable (any BrewMDMCompanionNoticesServing, BrewMDMLocalMacOSUser) async throws -> Data
+  ) {
+    // The listener's companion-specific authorisation also gates the catalogue.
+    // No notice selector accepts a user claim from the caller.
+    guard permitsSelfInstall, let noticesService, let peer else {
+      reply(nil)
+      return
+    }
+    let user = Self.localUser(peer)
+    let replySink = BrewMDMDaemonStatusReplySink(reply)
+    Task {
+      replySink.send(try? await operation(noticesService, user))
     }
   }
 

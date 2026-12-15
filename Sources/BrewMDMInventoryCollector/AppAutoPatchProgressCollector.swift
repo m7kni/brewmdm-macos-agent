@@ -57,11 +57,17 @@ package struct AppAutoPatchInstalledAppInfo: Equatable, Sendable {
         self.shortVersion = shortVersion
         self.buildVersion = buildVersion
     }
+
+    // The versioned 4.1.0 stable package reports only the short version in
+    // compliance.json. The 4.0.0 release and early 4.1.0 betas include the build.
+    fileprivate var usesShortComplianceVersion: Bool {
+        shortVersion == "4.1.0" && buildVersion == "160"
+    }
 }
 
 package struct AppAutoPatchComplianceSnapshot: Equatable, Sendable {
     package let modifiedAt: UInt64
-    package let helperRunning: Bool
+    package let helperRunning: Bool?
     package let appVersion: String?
     package let status: String?
     package let pendingLabels: [String]
@@ -70,7 +76,7 @@ package struct AppAutoPatchComplianceSnapshot: Equatable, Sendable {
 
     package init(
         modifiedAt: UInt64,
-        helperRunning: Bool,
+        helperRunning: Bool?,
         appVersion: String?,
         status: String?,
         pendingLabels: [String],
@@ -127,9 +133,8 @@ package protocol AppAutoPatchStateReading: Sendable {
 }
 
 package enum AppAutoPatchReleaseMatcher {
-    /// Verifies both the installed App Auto-Patch 4 bundle and `compliance.json`
-    /// match `expectedRelease`. A build-qualified expected release requires an
-    /// exact version and build match.
+    /// Checks the installed bundle against the exact release and checks that
+    /// the compliance file reports a version consistent with it.
     package static func matches(
         expectedRelease: String,
         installedApp: AppAutoPatchInstalledAppInfo?,
@@ -147,6 +152,9 @@ package enum AppAutoPatchReleaseMatcher {
               )
         else {
             return false
+        }
+        if installedApp.usesShortComplianceVersion {
+            return complianceVersion == installedApp.shortVersion
         }
         return matchesComplianceVersion(expectedRelease: expectedRelease, raw: complianceVersion)
     }
@@ -241,8 +249,10 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         }
 
         let complianceAge = sampledAt - compliance.modifiedAt
-        let complianceIsCurrent = complianceAge < complianceFreshnessSeconds || compliance.helperRunning
+        let complianceIsCurrent = complianceAge < complianceFreshnessSeconds || compliance.helperRunning == true
         if !complianceIsCurrent {
+            // Aged compliance needs a known helper state; fresh compliance stands on its own.
+            guard compliance.helperRunning == false else { return PatcherProgressEvidenceV1(result: .unknown) }
             return staleEvidenceWhenComplianceStopped(
                 target: target,
                 compliance: compliance,
@@ -339,7 +349,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
 
     private let applicationBundlePath: String
     private let supportDirectoryPath: String
-    private let helperRunningProbe: @Sendable () -> Bool
+    private let helperRunningProbe: @Sendable () -> Bool?
     private let maximumFileBytes: Int
     private let maximumDeferralFiles: Int
     private let maximumReceiptLines: Int
@@ -347,7 +357,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     package init(
         applicationBundlePath: String = AppAutoPatchCollectorDefaults.applicationBundlePath,
         supportDirectoryPath: String = AppAutoPatchCollectorDefaults.supportDirectoryPath,
-        helperRunningProbe: (@Sendable () -> Bool)? = nil,
+        helperRunningProbe: (@Sendable () -> Bool?)? = nil,
         maximumFileBytes: Int = AppAutoPatchCollectorDefaults.maximumStateFileBytes,
         maximumDeferralFiles: Int = AppAutoPatchCollectorDefaults.maximumDeferralFiles,
         maximumReceiptLines: Int = AppAutoPatchCollectorDefaults.maximumReceiptLines
@@ -363,6 +373,11 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     package func read() -> AppAutoPatchLocalState {
         let installedApp = readInstalledApp()
         let compliance = readCompliance()
+        // For stable 4.1.0, only the compliance fields have a documented wire shape.
+        // Do not promote the legacy auxiliary file decoders to evidence for this release.
+        if installedApp?.usesShortComplianceVersion == true {
+            return AppAutoPatchLocalState(installedApp: installedApp, compliance: compliance, events: [])
+        }
         var events: [AppAutoPatchLabelEvent] = []
         events.append(contentsOf: readReceipts())
         events.append(contentsOf: readDeferralEvents())
@@ -659,7 +674,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
 
     package static func defaultHelperRunningProbe(
         runner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner()
-    ) -> Bool {
+    ) -> Bool? {
         guard let result = runner.run(
             executablePath: psExecutablePath,
             arguments: DarwinPendingAppRunningStateObserver.psArguments,
@@ -671,12 +686,19 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
               result.exitStatus == 0,
               let output = String(data: result.stdout, encoding: .utf8)
         else {
-            return false
+            return nil
         }
         let targetName = AppAutoPatchCollectorDefaults.helperProcessName
-        return output.split(separator: "\n", omittingEmptySubsequences: true).contains { line in
-            runner.commandPath(from: line)?.hasSuffix("/\(targetName)") == true
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
+        var incomplete = lines.isEmpty
+        for line in lines {
+            guard let path = runner.commandPath(from: line) else {
+                incomplete = true
+                continue
+            }
+            if path.hasSuffix("/\(targetName)") { return true }
         }
+        return incomplete ? nil : false
     }
 
     private static func validOptionalStringArray(_ value: Any?) -> Bool {

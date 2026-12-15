@@ -252,18 +252,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
   ) async throws -> PolicyEnforcementContext {
     do {
       return try await store.transaction { record in
-        guard case .valid(let state) = record,
-          let lastKnownGood = state.lastKnownGood
-        else {
-          throw PolicyTrustManagerError.stateUnavailable
-        }
-        let pinned = state.pinnedTrust
-        guard pinned.instanceId == authority.context.instanceId,
-          pinned.deviceId == authority.context.deviceId,
-          pinned.policyKeyEpoch >= authority.context.expectedPolicyKeyEpoch
-        else {
-          throw PolicyTrustManagerError.authorityChanged
-        }
+        let (pinned, lastKnownGood) = try Self.enforcementAuthority(record, authority: authority)
         return .noChange(PolicyEnforcementContext(
           evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
           effectiveRevision: lastKnownGood.effectiveRevision,
@@ -276,6 +265,35 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           deviceId: pinned.deviceId
         ))
       }
+    } catch {
+      throw Self.mapStoreError(error, fallback: .stateUnavailable)
+    }
+  }
+
+  private static func enforcementAuthority(
+    _ record: PolicyTrustStoreRecord,
+    authority: PolicyBootstrapAuthority
+  ) throws -> (PolicyPinnedTrustV2, VerifiedPolicyLastKnownGood) {
+    guard case .valid(let state) = record, let lastKnownGood = state.lastKnownGood else {
+      throw PolicyTrustManagerError.stateUnavailable
+    }
+    let pinned = state.pinnedTrust
+    guard pinned.instanceId == authority.context.instanceId,
+      pinned.deviceId == authority.context.deviceId,
+      pinned.policyKeyEpoch >= authority.context.expectedPolicyKeyEpoch
+    else {
+      throw PolicyTrustManagerError.authorityChanged
+    }
+    return (pinned, lastKnownGood)
+  }
+
+  /// The same checked authority as enforcementContext, without a suspension
+  /// point for the grant verifier at the process launch boundary.
+  package func currentPinnedTrust(authority: PolicyBootstrapAuthority) throws -> PolicyPinnedTrustV2
+    where Store == DarwinAtomicPolicyTrustStore
+  {
+    do {
+      return try Self.enforcementAuthority(store.currentRecord(), authority: authority).0
     } catch {
       throw Self.mapStoreError(error, fallback: .stateUnavailable)
     }

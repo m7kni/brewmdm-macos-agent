@@ -15,7 +15,8 @@ expect_failure() {
   workflow=$2
   package_skeleton=${3:-}
   justfile=${4:-}
-  if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow"; } && \
+  if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow" || \
+      cmp -s "$repo_root/.github/workflows/trigger-docs-sync.yml" "$workflow"; } && \
       { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; } && \
       { test -z "$justfile" || cmp -s "$repo_root/justfile" "$justfile"; }; then
     echo "policy mutation made no change: $name" >&2
@@ -66,11 +67,11 @@ perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}aaaaaaaaaaaaaaaaa
 expect_failure changed-linux-neutral-swift-image-digest "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/5925e5bd08d0b8e6e90acc788f568a1e70817c83/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/6c470a1910f5145a0c69e2f6eaf9c54302194f54/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/84d7e04454bd9eeca2306d21b2c00694dc6e382d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/905973c3390880d432cc523e06d69d592789313b/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-agent-core-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -496,5 +497,92 @@ expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure installer-uninstall-back-on-arc "$temporary_root/ci.yml"
+
+# Every workflow has assertions: a new file fails here until the checker knows it. The release
+# workflow has its own checker.
+for workflow_file in "$repo_root"/.github/workflows/*.y*ml; do
+  case $workflow_file in
+    */release-package.yml) ;;
+    *) "$checker" "$workflow_file" ;;
+  esac
+done
+
+# Only the release workflow may name the signing runner.
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/jobs:\n/jobs:\n  extra:\n    runs-on: brewmdm-signing\n    steps:\n      - run: true\n/' "$temporary_root/ci.yml"
+expect_failure ci-job-on-signing-runner "$temporary_root/ci.yml"
+
+# The docs sync job holds an OIDC token: no pull request trigger, no repository code.
+docs_sync="$repo_root/.github/workflows/trigger-docs-sync.yml"
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^  workflow_dispatch:\n/  workflow_dispatch:\n  pull_request:\n/m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-pull-request-trigger "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^    if: github\.repository == .*\n//m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-without-repository-guard "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^    steps:\n/    steps:\n      - run: true\n/m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-runs-a-script "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/(broker-token)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
+
+# Only this repository's exact publisher path earns the hosted-runner exception.
+# Mutate inert copies behind the same checker entry point, never a workflow in the repository.
+(
+  publisher_repo="$temporary_root/publisher-repo"
+  publisher_source="$repo_root/.github/workflows/publish-package.yml"
+  publisher_copy="$publisher_repo/.github/workflows/publish-package.yml"
+  mkdir -p "$publisher_repo/Scripts" "$publisher_repo/.github/workflows" "$publisher_repo/other/.github/workflows"
+  cp "$checker" "$publisher_repo/Scripts/check-ci-policy.sh"
+  checker="$publisher_repo/Scripts/check-ci-policy.sh"
+  cp "$publisher_source" "$publisher_copy"
+  "$checker" "$publisher_copy"
+  (cd "$publisher_repo" && Scripts/check-ci-policy.sh .github/workflows/publish-package.yml)
+
+  cp "$publisher_source" "$publisher_repo/.github/workflows/other-publisher.yml"
+  expect_failure publisher-wrong-name "$publisher_repo/.github/workflows/other-publisher.yml"
+  cp "$publisher_source" "$publisher_repo/other/.github/workflows/publish-package.yml"
+  expect_failure publisher-wrong-directory "$publisher_repo/other/.github/workflows/publish-package.yml"
+  echo 'publisher policy refused both wrong paths'
+
+  reject_publisher_mutation() {
+    mutation_name=$1
+    perl -0pe "$2" "$publisher_source" >"$publisher_copy"
+    if cmp -s "$publisher_source" "$publisher_copy"; then
+      echo "policy mutation made no change: $mutation_name" >&2
+      exit 1
+    fi
+    expect_failure "$mutation_name" "$publisher_copy"
+    printf 'publisher policy refused %s\n' "$mutation_name"
+  }
+
+  reject_publisher_mutation publisher-extra-runner 's/^jobs:\n/jobs:\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n/m'
+  reject_publisher_mutation publisher-matrix 's/^    runs-on: ubuntu-24\.04$/    strategy:\n      matrix:\n        slot: [one, two]\n    runs-on: ubuntu-24.04/m'
+  reject_publisher_mutation publisher-signing-runner 's/^    runs-on: ubuntu-24\.04$/    runs-on: brewmdm-signing/m'
+  # A step guard still lets GitHub allocate the runner; the guard belongs to the job.
+  reject_publisher_mutation publisher-guard-moved-to-step '
+    s/^(    if: >-\n(?:      [^\n]*\n)+)(    runs-on:.*?^      - name: [^\n]*\n)/
+      my ($guard, $step) = ($1, $2); $guard =~ s{^(.+)}{    $1}mg; $step . $guard/mse'
+  reject_publisher_mutation publisher-extra-trigger 's/^on:\n/on:\n  push:\n/m'
+  reject_publisher_mutation publisher-no-dispatch 's/^  workflow_dispatch:/  workflow_call:/m'
+  reject_publisher_mutation publisher-private 's/(toJSON\(github\.event\.repository\.private\) == )\x27false\x27/${1}\x27true\x27/'
+  reject_publisher_mutation publisher-other-repository 's/m7kni\/brewmdm-macos-agent/example\/agent/'
+  reject_publisher_mutation publisher-other-branch 's#refs/heads/main#refs/heads/other#'
+  reject_publisher_mutation publisher-other-actor 's/(github\.actor == )\x27[^\x27]+\x27/${1}\x27someone-else\x27/'
+  reject_publisher_mutation publisher-other-triggering-actor 's/(github\.triggering_actor == )\x27[^\x27]+\x27/${1}\x27someone-else\x27/'
+  reject_publisher_mutation publisher-rerun 's/github\.run_attempt == 1/github.run_attempt >= 1/'
+  reject_publisher_mutation publisher-no-confirmation 's/ && inputs\.immutable_releases_confirmed//'
+  reject_publisher_mutation publisher-checkout 's/^    steps:\n/    steps:\n      - uses: actions\/checkout\@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n/m'
+  reject_publisher_mutation publisher-secret 's/github\.token/secrets.FIXTURE_SECRET/'
+  reject_publisher_mutation publisher-global-write 's/^permissions: \{\}/permissions: write-all/m'
+  reject_publisher_mutation publisher-extra-permission 's/^      contents: write$/      contents: write\n      id-token: write/m'
+  reject_publisher_mutation publisher-actions-write 's/^      actions: read$/      actions: write/m'
+  reject_publisher_mutation publisher-body-without-visibility-readback 's/^          .*gh api .*\.visibility.*\n//m'
+  reject_publisher_mutation publisher-extra-shell-command 's/^(          set -euo pipefail)$/$1\n          printf "extra command\\n"/m'
+)
 
 echo 'private dependency CI policy tests passed'
