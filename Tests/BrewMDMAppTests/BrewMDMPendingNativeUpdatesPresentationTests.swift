@@ -1,3 +1,4 @@
+import AppKit
 import BrewMDMProtocol
 import Foundation
 import SwiftUI
@@ -12,7 +13,6 @@ struct BrewMDMPendingNativeUpdatesPresentationTests {
   func rendersMountedPacket() throws {
     let packet = try PendingNativeUpdatesProtocolV1.decodeResponse(Self.mountedBytes())
     let text = try Self.renderedText(packet)
-    try #require(text.contains("example tool"), "The mounted managed title must be drawn")
     #expect(text.contains("target version: 1.2.3"))
     #expect(text.contains("deadline:"))
     #expect(text.filter(\.isNumber).contains("20261217055412"))
@@ -23,6 +23,7 @@ struct BrewMDMPendingNativeUpdatesPresentationTests {
     ] {
       #expect(!text.contains(action), "The pending updates section must not offer \(action)")
     }
+    try #require(text.contains("example tool"), "The mounted managed title must be drawn")
   }
 
   @Test("the read-only section distinguishes closed, stale, unknown, incomplete and unavailable")
@@ -73,16 +74,32 @@ struct BrewMDMPendingNativeUpdatesPresentationTests {
   }
 
   private static func renderedText(_ packet: PendingNativeUpdatesResponseV1?) throws -> String {
-    // Render the actual SwiftUI section offscreen. No window, focus, notifications or user data.
-    let renderer = ImageRenderer(
-      content: BrewMDMPendingNativeUpdatesSection(packet: packet)
+    let width: CGFloat = 720
+    let host = NSHostingView(
+      rootView: BrewMDMPendingNativeUpdatesSection(packet: packet)
         .font(.title3)
         .padding(20)
-        .frame(width: 720)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: width)
         .background(.white)
         .environment(\.colorScheme, .light))
-    renderer.scale = 3
-    let image = try #require(renderer.cgImage)
+    // Mount native descendants for AppKit layout, but never order the fixture window on screen.
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: width, height: 240),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let height = ceil(host.fittingSize.height)
+    try #require(height.isFinite && height > 0, "The AppKit host did not resolve its content size")
+    window.setContentSize(NSSize(width: width, height: height))
+    host.layoutSubtreeIfNeeded()
+    let bounds = host.bounds
+    try #require(
+      bounds.width >= width && bounds.height >= height, "The AppKit host clipped its content")
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: bounds))
+    host.cacheDisplay(in: bounds, to: bitmap)
+    let image = try #require(bitmap.cgImage)
     let recognition = VNRecognizeTextRequest()
     recognition.recognitionLanguages = ["en-US"]
     recognition.usesLanguageCorrection = false
