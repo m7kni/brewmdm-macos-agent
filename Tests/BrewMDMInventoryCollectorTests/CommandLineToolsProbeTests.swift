@@ -128,7 +128,7 @@ private struct ReceiptProcess: AppObservationProcessRunning {
         executablePath: String, arguments: [String], maximumBytes: Int, timeout: TimeInterval
     ) -> AppObservationProcessResult? {
         #expect(mayRun, "The receipt must not be queried without both tools")
-        #expect(executablePath == "/usr/bin/pkgutil")
+        #expect(executablePath == "/usr/sbin/pkgutil")
         #expect(arguments == ["--pkg-info=com.apple.pkg.CLTools_Executables"])
         #expect(maximumBytes > 0 && timeout > 0 && timeout.isFinite)
         return result
