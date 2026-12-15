@@ -5,6 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BrewMDMMainView: View {
+  @Environment(\.scenePhase) private var scenePhase
   @ObservedObject var viewModel: BrewMDMStatusViewModel
   @State private var selection: BrewMDMMainDestination? = .overview
   @State private var catalogueSearch = ""
@@ -149,6 +150,11 @@ struct BrewMDMMainView: View {
           normalOverview
         }
         BrewMDMNoticesView(model: viewModel.notices)
+        if scenePhase == .active, let client = viewModel.pendingNativeUpdatesClient {
+          BrewMDMPendingNativeUpdatesRead(client: client)
+        } else {
+          BrewMDMPendingNativeUpdatesSection(packet: nil)
+        }
         if viewModel.canReadSetupProgress {
           BrewMDMSetupProgressView(progress: viewModel.setupProgress)
             .task(id: viewModel.setupProgressReadID) { [readID = viewModel.setupProgressReadID] in

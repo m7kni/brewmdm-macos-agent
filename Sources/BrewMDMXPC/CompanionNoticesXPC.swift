@@ -14,6 +14,14 @@ public protocol BrewMDMCompanionNoticesServing: Sendable {
     async throws -> Data
 }
 
+package protocol BrewMDMPendingNativeUpdatesRequesting: Sendable {
+  func pendingNativeUpdates() async throws -> PendingNativeUpdatesResponseV1
+}
+
+package protocol BrewMDMPendingNativeUpdatesServing: Sendable {
+  func pendingNativeUpdates() async throws -> Data
+}
+
 package enum BrewMDMCompanionNoticePayload {
   /// A successful acknowledgement must confirm this message and this event.
   package static func validateReceipt(

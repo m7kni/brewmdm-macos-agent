@@ -578,6 +578,7 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
   )
 
   func companionNotices(reply: @escaping (Data?) -> Void)
+  func pendingNativeUpdates(reply: @escaping (Data?) -> Void)
 
   func companionNoticeReceipt(
     _ messageIdentifier: NSUUID,
@@ -1513,6 +1514,15 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     }
   }
 
+  public func pendingNativeUpdates(reply: @escaping (Data?) -> Void) {
+    performNoticeRequest(reply: reply) { service, _ in
+      guard let reader = service as? any BrewMDMPendingNativeUpdatesServing else {
+        throw BrewMDMDaemonStatusClientError.invalidReply
+      }
+      return try await reader.pendingNativeUpdates()
+    }
+  }
+
   public func companionNoticeReceipt(
     _ messageIdentifier: NSUUID,
     acknowledged: Bool,
@@ -1529,7 +1539,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     operation: @escaping @Sendable (any BrewMDMCompanionNoticesServing, BrewMDMLocalMacOSUser) async throws -> Data
   ) {
     // The listener's companion-specific authorisation also gates the catalogue.
-    // Neither selector accepts a user claim from the caller.
+    // No notice selector accepts a user claim from the caller.
     guard permitsSelfInstall, let noticesService, let peer else {
       reply(nil)
       return

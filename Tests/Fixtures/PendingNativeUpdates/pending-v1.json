@@ -1,0 +1,1 @@
+{"schemaId":"brewmdm.pending-native-updates/v1","state":"known","updates":[{"itemId":"b7536888-3924-4bc1-8198-8d05eea18df2","title":"Example Tool","targetVersion":"1.2.3","deadlineAt":"2026-12-17T05:54:12.727821Z","process":{"result":"observed","observedAt":"2026-12-15T05:54:12Z","runningState":"running"}}]}

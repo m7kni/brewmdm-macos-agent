@@ -277,6 +277,11 @@ final class BrewMDMStatusViewModel: ObservableObject {
 
   var isDaemonReachable: Bool { daemonConnection == .connected }
 
+  var pendingNativeUpdatesClient: (any BrewMDMPendingNativeUpdatesRequesting)? {
+    guard status == .enrolled, isDaemonReachable else { return nil }
+    return client as? any BrewMDMPendingNativeUpdatesRequesting
+  }
+
   var daemonConnection: BrewMDMDaemonConnectionPresentation {
     snapshot == nil || isSnapshotStale ? .disconnected : .connected
   }

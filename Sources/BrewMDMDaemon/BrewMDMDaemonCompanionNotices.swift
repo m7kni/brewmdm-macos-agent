@@ -4,10 +4,18 @@ import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
 
-package struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing {
+package struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing,
+  BrewMDMPendingNativeUpdatesServing
+{
+  struct PendingNativeContext: Sendable {
+    let transport: URLSessionAgentHTTPTransport
+    let credential: DeviceSessionCredential
+    let requireCurrent: @Sendable () async throws -> Void
+  }
   private let requestContext:
     @Sendable () async throws -> (any AgentHTTPTransport, DeviceSessionCredential)
   private let invalidateSession: @Sendable (DeviceSessionCredential) async -> Void
+  private let pendingNativeContext: @Sendable () async throws -> PendingNativeContext
 
   package init(custodian: BrewMDMEnrollmentCustodian) {
     self.init(
@@ -16,17 +24,42 @@ package struct BrewMDMDaemonCompanionNotices: BrewMDMCompanionNoticesServing {
         let credential = try await custodian.acquireSession()
         return (try URLSessionAgentHTTPTransport(baseOrigin: origin), credential)
       },
-      invalidateSession: { await custodian.invalidateSession(rejectedCredential: $0) }
+      invalidateSession: { await custodian.invalidateSession(rejectedCredential: $0) },
+      pendingNativeContext: {
+        let context = try await custodian.verifiedReportingContext()
+        let credential = try await custodian.acquireSession()
+        return PendingNativeContext(
+          transport: try URLSessionAgentHTTPTransport(baseOrigin: context.origin),
+          credential: credential,
+          requireCurrent: {
+            try await custodian.requireCurrentReportingSession(credential, binding: context.binding)
+          }
+        )
+      }
     )
   }
 
   init(
     requestContext:
       @escaping @Sendable () async throws -> (any AgentHTTPTransport, DeviceSessionCredential),
-    invalidateSession: @escaping @Sendable (DeviceSessionCredential) async -> Void = { _ in }
+    invalidateSession: @escaping @Sendable (DeviceSessionCredential) async -> Void = { _ in },
+    pendingNativeContext: @escaping @Sendable () async throws -> PendingNativeContext = {
+      throw AgentHTTPTransportError.invalidRequest
+    }
   ) {
     self.requestContext = requestContext
     self.invalidateSession = invalidateSession
+    self.pendingNativeContext = pendingNativeContext
+  }
+
+  package func pendingNativeUpdates() async throws -> Data {
+    let context = try await pendingNativeContext()
+    try await context.requireCurrent()
+    let response = try await context.transport.pendingNativeUpdates(credential: context.credential)
+    let payload = try await checkedPayload(response, credential: context.credential)
+    _ = try PendingNativeUpdatesProtocolV1.decodeResponse(payload)
+    try await context.requireCurrent()
+    return payload
   }
 
   package func notices(for user: BrewMDMLocalMacOSUser) async throws -> Data {
