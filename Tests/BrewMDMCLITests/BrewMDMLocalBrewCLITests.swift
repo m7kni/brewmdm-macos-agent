@@ -57,6 +57,27 @@ struct BrewMDMLocalBrewCLITests {
         }
     }
 
+    @Test("Homebrew's built-in write aliases keep the same managed admission and refusals")
+    func builtInWriteAliasesUseManagedAdmission() async {
+        let client = LocalBrewClientFixture(outcomes: [.refusedByFleetLocalWritesPolicy, .succeeded])
+        let cli = BrewMDMLocalBrewCLI(client: client)
+
+        let denied = await cli.run(arguments: ["instal", "fixture-tool"])
+        let allowed = await cli.run(arguments: ["uninstal", "--cask", "fixture-app"])
+        let caskInstall = await cli.run(arguments: ["instal", "--cask", "fixture-app"])
+        let postinstall = await cli.run(arguments: ["post_install", "fixture-tool"])
+
+        #expect(denied.exitStatus == EXIT_FAILURE)
+        #expect(denied.standardOutput.contains("fleet's local Homebrew writes policy"))
+        #expect(allowed.exitStatus == EXIT_SUCCESS)
+        #expect(allowed.standardOutput == "BrewMDM uninstalled fixture-app.\n")
+        #expect(caskInstall.exitStatus == EXIT_FAILURE)
+        #expect(caskInstall.standardOutput.contains("cannot be installed from the command line"))
+        #expect(postinstall.exitStatus == EXIT_FAILURE)
+        #expect(postinstall.standardOutput.contains("not available here"))
+        #expect(await client.actions() == [.install, .uninstall])
+    }
+
     @Test("a local user's brew update and brew upgrade succeed through the daemon")
     func updateAndUpgradeSucceed() async {
         let client = LocalBrewClientFixture(outcomes: [.succeeded, .succeeded])
