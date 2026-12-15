@@ -29,11 +29,17 @@ public enum HomebrewConfigurationEnvironment {
             throw Error.rejected
         }
 
+        return applying(configuration.settings, to: environment)
+    }
+
+    static func applying(
+        _ settings: [BrewConfigurationSettingV1], to environment: [String: String]
+    ) -> [String: String] {
         // The caller supplies a fresh runner baseline for each child. A later
         // revision that removes an override therefore reverts to that baseline;
         // only explicit settings replace a baseline value.
         var successor = environment
-        for setting in configuration.settings {
+        for setting in settings {
             if setting.name == verifyAttestationsName {
                 // Presence enables the upstream boolean, so `0` or `false`
                 // would opt in. An explicit false requests no managed opt-in:
