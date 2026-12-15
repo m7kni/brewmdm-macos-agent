@@ -171,7 +171,7 @@ struct PinnedEndpointLogVocabulary {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
             .map { URL(fileURLWithPath: $0) }
-            ?? repository.appendingPathComponent(".build/checkouts/protocol")
+            ?? repository.appendingPathComponent(".build/checkouts/brewmdm-protocol")
         let url = protocolRoot.appendingPathComponent("schema/endpoint-log-batch.v1.schema.json")
         let schema = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let definitions = try #require(schema["$defs"] as? [String: Any])

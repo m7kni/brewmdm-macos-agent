@@ -1,5 +1,5 @@
 {
-  "originHash" : "7caecb7c0ca80ef06629a2035fc72299864b30cf1f41e00e086633c1da9c26e0",
+  "originHash" : "eac0b405248593b51fd86a74723d3c17254acb696635e99c5df8e4994aab5aed",
   "pins" : [
     {
       "identity" : "brewmdm-agent-core",
@@ -11,9 +11,9 @@
       }
     },
     {
-      "identity" : "protocol",
+      "identity" : "brewmdm-protocol",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/brewmdm/protocol.git",
+      "location" : "https://github.com/m7kni/brewmdm-protocol.git",
       "state" : {
         "revision" : "e4440297984b512b4e0edcfd80eab874d36800da"
       }

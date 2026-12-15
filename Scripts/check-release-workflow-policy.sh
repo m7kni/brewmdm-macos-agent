@@ -193,6 +193,11 @@ test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
+protocol_mirror="file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision"
+for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
+  test "$(grep -Fxc "            --original '$origin' \\" "$workflow")" -eq 1 || fail
+  test "$(grep -FxA 1 "            --original '$origin' \\" "$workflow" | grep -Fxc "            --mirror \"$protocol_mirror\"")" -eq 1 || fail
+done
 test "$(grep -Fxc "            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-limits.v1.json\" \\" "$workflow")" -eq 1 || fail

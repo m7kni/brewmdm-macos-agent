@@ -28,7 +28,7 @@ if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then
 fi
 
 revision='e4440297984b512b4e0edcfd80eab874d36800da'
-url='https://github.com/brewmdm/protocol.git'
+url='https://github.com/m7kni/brewmdm-protocol.git'
 core_revision='2515cc9ec37110a2a376a37e1aed88ee694aff67'
 core_tag='v0.1.28'
 core_url='https://github.com/m7kni/brewmdm-agent-core.git'
@@ -52,8 +52,8 @@ if grep -Eq 'BREWMDM_PROTOCOL_REVISION_[0-9a-f]{40}' "$manifest"; then
   fail "found a hard-coded protocol revision in a BREWMDM_PROTOCOL_REVISION_ define in $manifest; it must interpolate \\(protocolRevision) so a repin cannot silently leave it behind"
 fi
 
-count=$(grep -Fc '.product(name: "BrewMDMProtocol", package: "protocol")' "$manifest" || true)
-test "$count" -eq 23 || fail "expected exactly 23 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"protocol\")' in $manifest, found $count"
+count=$(grep -Fo '.product(name: "BrewMDMProtocol", package: "brewmdm-protocol")' "$manifest" | wc -l | tr -d ' ')
+test "$count" -eq 23 || fail "expected exactly 23 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"brewmdm-protocol\")' in $manifest, found $count"
 
 count=$(grep -Fc '.package(' "$manifest" || true)
 test "$count" -eq 2 || fail "expected exactly two '.package(' declarations in $manifest, found $count"
@@ -80,7 +80,7 @@ core_index=
 index=0
 while test "$index" -lt "$pin_count"; do
   identity=$(plutil_value "pins.$index.identity")
-  if test "$identity" = 'protocol'; then
+  if test "$identity" = 'brewmdm-protocol'; then
     protocol_count=$((protocol_count + 1))
     protocol_index=$index
   fi

@@ -396,7 +396,7 @@ private struct PolicyDeliveryFixture {
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
-      .map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent(".build/checkouts/protocol")
+      .map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
     let data = try Data(contentsOf: protocolRoot.appendingPathComponent("vectors/valid/effective-policy-v2.json"))
     let vector = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let bootstrap = try JSONSerialization.data(withJSONObject: #require(vector["bootstrap"]), options: [.sortedKeys])

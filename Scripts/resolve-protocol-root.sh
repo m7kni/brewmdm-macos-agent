@@ -14,8 +14,8 @@ trap 'case $- in *e*) echo "resolve-protocol-root: FAILED at line $LINENO: $BASH
 # Package.resolved.
 #
 # The packaging checks read protocol schema files directly from that checkout.
-# Their built-in default is `.build/checkouts/protocol`, which SwiftPM stopped
-# always producing: a revision-qualified local mirror resolves to
+# Their built-in default is `.build/checkouts/brewmdm-protocol`, but a
+# revision-qualified local mirror resolves to
 # `.build/checkouts/protocol-<revision>` instead, and the release workflow
 # supplies the dependency as `.private-dependencies/protocol-<revision>`.
 #
@@ -49,7 +49,7 @@ protocol_root=''
 for candidate in \
     "$repo_root/.private-dependencies/protocol-$pinned_revision" \
     "$repo_root/.build/checkouts/protocol-$pinned_revision" \
-    "$repo_root/.build/checkouts/protocol"; do
+    "$repo_root/.build/checkouts/brewmdm-protocol"; do
     test -f "$candidate/schema/endpoint-update-limits.v1.json" || continue
     if [ -e "$candidate/.git" ]; then
         candidate_head=$(git -C "$candidate" rev-parse HEAD 2>/dev/null || echo '')
@@ -60,7 +60,7 @@ for candidate in \
 done
 
 if [ -z "$protocol_root" ]; then
-    echo "resolve-protocol-root: no checkout of protocol $pinned_revision carrying schema/endpoint-update-limits.v1.json under .private-dependencies/protocol-<revision>, .build/checkouts/protocol-<revision> or .build/checkouts/protocol" >&2
+    echo "resolve-protocol-root: no checkout of protocol $pinned_revision carrying schema/endpoint-update-limits.v1.json under .private-dependencies/protocol-<revision>, .build/checkouts/protocol-<revision> or .build/checkouts/brewmdm-protocol" >&2
     exit 1
 fi
 

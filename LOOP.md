@@ -44,9 +44,9 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   SHA into prose here; the counter counts it. A repin proves the repo compiles against the new
   revision, never that it reads a changed field.
 - **Check `Package.resolved`'s `identity` by eye after any repin.** A revision-named mirror makes
-  SwiftPM write `protocol-<revision>` where consumers require `protocol`. A local `swift build`
-  rewrites it back, so local `just check` passes while CI's plain-checkout jobs read the committed
-  bytes. Diff `Package.resolved` against `git show HEAD:Package.resolved`.
+  SwiftPM write `protocol-<revision>` where the committed pin requires `brewmdm-protocol`. A local
+  `swift build` rewrites it back, so local `just check` passes while CI's plain-checkout jobs read
+  the committed bytes. Diff `Package.resolved` against `git show HEAD:Package.resolved`.
 - **A rarely dispatched workflow rots silently.** After any dependency-path change, dispatch the manual
   workflows too, or move the resolution into the shared script.
 - **The root helper signs and does nothing else.** No command execution, no Homebrew mutation.

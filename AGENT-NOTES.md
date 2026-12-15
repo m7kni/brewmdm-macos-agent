@@ -7,9 +7,8 @@ section with the trigger for reading it.
 
 **Check `Package.resolved`'s `identity` by eye after any repin, and never trust the local gate to catch
 it.** SwiftPM derives package identity from the **mirror URL's last path component**, so resolving
-against a revision-named mirror writes `protocol-<revision>` where every consumer requires `protocol`.
-`Scripts/check-package-policy.sh` asserts the literal `protocol` and still fails *silently* on it, and
-that is deliberate: the committed lockfile must never carry a mirrored identity.
+against a revision-named mirror writes `protocol-<revision>` instead of `brewmdm-protocol`.
+`Scripts/check-package-policy.sh` requires the canonical identity in the committed lockfile.
 
 The **resolvers** accept it: `Scripts/protocol-pinned-revision.sh` is the one pin reader for both
 private dependencies (`protocol` by default, `agent-core` as an optional second argument). It accepts
@@ -17,9 +16,9 @@ the canonical identity plus the anchored mirror-rewritten `<stem>-<40 hex>` form
 run resolves the root package against revision-named file mirrors *before* packaging runs.
 
 It is structurally invisible from a local run: a local `swift build` re-resolves against
-`.build/checkouts/protocol` and **rewrites the identity back to `protocol` on disk** before any checker
-reads it, so `just check` passes against a file it silently repaired itself, while CI's
-plain-checkout jobs (`Policy checks`, `installer`) read the committed bytes. Diff `Package.resolved`
+`.build/checkouts/brewmdm-protocol` and **rewrites the identity back to `brewmdm-protocol` on disk**
+before any checker reads it, so `just check` passes against a file it silently repaired itself,
+while CI's plain-checkout jobs (`Policy checks`, `installer`) read the committed bytes. Diff `Package.resolved`
 against `git show HEAD:Package.resolved`, or run the checker against the committed version.
 
 ## Linux-neutral Swift source boundary
