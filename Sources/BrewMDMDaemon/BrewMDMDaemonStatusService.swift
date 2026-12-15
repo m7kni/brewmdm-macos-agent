@@ -1,5 +1,6 @@
 import BrewMDMBuild
 import BrewMDMDiagnostics
+import BrewMDMMacOSProcess
 import BrewMDMProtocol
 import BrewMDMXPC
 import Darwin
@@ -241,8 +242,11 @@ package final class BrewMDMDaemonLocalHomebrewRunner: BrewMDMDaemonLocalHomebrew
   }
 
   static func outcome(standardOutput: Data, exitStatus: Int32) -> BrewMDMLocalHomebrewOutcome {
-    guard let text = String(data: standardOutput, encoding: .utf8),
-      let line = text.split(separator: "\n", omittingEmptySubsequences: false).first,
+    let text = String(data: standardOutput, encoding: .utf8)
+    if exitStatus == EXIT_FAILURE, text == HomebrewContainmentCommandPresentation.fleetLocalWritesRefusalLine + "\n" {
+      return .refusedByFleetLocalWritesPolicy
+    }
+    guard let line = text?.split(separator: "\n", omittingEmptySubsequences: false).first,
       let outcome = HomebrewContainmentOutcomeV1(rawValue: String(line))
     else {
       // The executor prints nothing on stdout when another containment run

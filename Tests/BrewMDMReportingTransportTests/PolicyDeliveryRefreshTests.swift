@@ -103,6 +103,63 @@ struct PolicyDeliveryRefreshTests {
     #expect(actual == (try PolicyDeliveryFixture.committedVector()))
   }
 
+  @Test func v9AcknowledgesThePersistedRevisionOnBothDeliveryPaths() async throws {
+    let instanceId = "60000000-0000-4000-8000-000000000001"
+    let deviceId = "60000000-0000-4000-8000-000000000002"
+    let key = P256.Signing.PrivateKey()
+    let publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(key.publicKey.x963Representation)
+    let pinned = PolicyPinnedTrustV2(
+      instanceId: instanceId, deviceId: deviceId, policyKeyEpoch: 4, policyRootPublicKey: publicKey,
+      policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
+    )
+    let store = InMemoryPolicyTrustStore()
+    let trustOnly = try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: pinned)
+    try await store.transaction { _ in .replace(trustOnly, ()) }
+    let authority = PolicyBootstrapAuthority(
+      instanceId: instanceId, deviceId: deviceId, activeDeviceKeyFingerprint: pinned.policyRootFingerprint,
+      deviceAuthorityVersion: 1, canonicalOrigin: "https://control.example", expectedPolicyKeyEpoch: 4
+    )
+    let rules = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
+    let payload = EffectivePolicyPayloadV9(formulae: rules, casks: rules, localHomebrewWrites: .deny)
+    let canonical = try EffectivePolicyProtocolV9.canonicalEffectivePolicyPayloadV9(payload)
+    let capabilities: Set<String> = ["local-homebrew-writes-reader/v1"]
+    var envelope = EffectivePolicyEnvelopeV9(
+      instanceId: instanceId, deviceId: deviceId, baselineRevision: 3, effectiveRevision: 5, signingKeyEpoch: 4,
+      issuedAt: 1_800_000_000, payload: payload,
+      canonicalPayloadSha256: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: canonical))),
+      canonicalPayloadLength: UInt64(canonical.count)
+    )
+    let signed = try EffectivePolicyProtocolV9.buildEffectivePolicySignedBytesV9(envelope, capabilities: capabilities)
+    let signature = try key.signature(for: signed)
+    envelope.signatures = [.init(epoch: 4, signature: try DeviceAuthenticationProtocolV2.normalizeP1363Signature(
+      DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(signature.rawRepresentation)
+    ))]
+    let body = try EffectivePolicyProtocolV9.encodeEffectivePolicyV9(envelope, capabilities: capabilities)
+    let directory = try makePolicyAcknowledgementTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    let transport = try Self.transport()
+    let delivery = "60000000-0000-4000-8000-000000000003"
+    PolicyDeliveryURLProtocol.plan([
+      .effective(body, field: nil), .receipt("committed"),
+      .effective(body, field: delivery), .receipt("committed"),
+    ])
+    defer { PolicyDeliveryURLProtocol.reset() }
+
+    let first = Self.client(store: store, transport: transport, journal: journal, id: Self.firstAck)
+    #expect(try await first.refresh(authority: authority) == .accepted)
+    #expect(try await PolicyTrustManager(store: store).enforcementContext(authority: authority).effectiveRevision == 5)
+    let second = Self.client(store: store, transport: transport, journal: journal, id: Self.currentAck)
+    #expect(try await second.refresh(authority: authority) == .idempotent)
+    let posts = PolicyDeliveryURLProtocol.posts
+    #expect(posts.map(\.delivery) == [nil, delivery])
+    for posted in posts {
+      let report = try PolicyApplicationAcknowledgementProtocolV1.decode(posted.body)
+      #expect(report.outcome == .applied && report.effectiveRevision == 5)
+    }
+    #expect(PolicyDeliveryURLProtocol.remaining == 0)
+  }
+
   @Test func malformedMetadataDoesNotStopVerifiedApplication() async throws {
     let fixture = try PolicyDeliveryFixture.local()
     var tampered = try EffectivePolicyProtocolV2.decodeEffectivePolicyEnvelope(from: fixture.policy)

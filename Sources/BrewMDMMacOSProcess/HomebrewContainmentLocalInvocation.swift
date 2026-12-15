@@ -57,13 +57,29 @@ package enum HomebrewContainmentLocalInvocationError: Error, Equatable, Sendable
 }
 
 package struct HomebrewContainmentCommandPresentation: Equatable, Sendable {
+    // Local executor IPC only. Not a protocol containment report outcome.
+    package static let fleetLocalWritesRefusalLine = "fleet-local-homebrew-writes-denied"
+
     package let standardOutput: String
     package let exitStatus: Int32
 
-    package init(
-        outcome: HomebrewContainmentOutcomeV1,
-        reportDeliveryPending: Bool = false
-    ) {
+    package init(result: HomebrewContainmentExecutionResult) {
+        self.init(
+            outcome: result.outcome, reportDeliveryPending: result.reportDeliveryPending,
+            localWritesDenied: result.localWritesDenied
+        )
+    }
+
+    package init(outcome: HomebrewContainmentOutcomeV1, reportDeliveryPending: Bool = false) {
+        self.init(outcome: outcome, reportDeliveryPending: reportDeliveryPending, localWritesDenied: false)
+    }
+
+    private init(outcome: HomebrewContainmentOutcomeV1, reportDeliveryPending: Bool, localWritesDenied: Bool) {
+        if localWritesDenied, !reportDeliveryPending {
+            standardOutput = Self.fleetLocalWritesRefusalLine + "\n"
+            exitStatus = EXIT_FAILURE
+            return
+        }
         standardOutput = "\(outcome.rawValue)\n"
         // A pending report means this change, or an earlier one whose outcome
         // is printed, is not yet recorded; it gets its own status.

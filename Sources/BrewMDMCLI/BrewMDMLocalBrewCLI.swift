@@ -117,6 +117,8 @@ public enum BrewMDMLocalBrewCommand {
       }
     case .refusedByPolicy:
       return managedPrefix + " Your organisation's package policy does not allow this change. Contact your administrator.\n"
+    case .refusedByFleetLocalWritesPolicy:
+      return managedPrefix + " Your fleet's local Homebrew writes policy does not allow this change. Contact your administrator.\n"
     case .policyUnavailable:
       return managedPrefix + " The device's package policy could not be verified, so nothing was changed. Try again later.\n"
     case .notPermitted:

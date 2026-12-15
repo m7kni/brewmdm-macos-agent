@@ -87,6 +87,16 @@ struct BrewMDMLocalBrewCLITests {
         #expect(await client.actions() == [.upgrade, .upgrade])
     }
 
+    @Test("the local brew refusal names the fleet policy, not a package restriction")
+    func fleetRefusalNamesLocalWritesPolicy() async {
+        let client = LocalBrewClientFixture(outcomes: [.refusedByFleetLocalWritesPolicy])
+        let result = await BrewMDMLocalBrewCLI(client: client).run(arguments: ["upgrade"])
+
+        #expect(result.exitStatus == EXIT_FAILURE)
+        #expect(result.standardOutput.contains("fleet's local Homebrew writes policy"))
+        #expect(!result.standardOutput.contains("package policy"))
+    }
+
     @Test(arguments: [
         BrewMDMLocalHomebrewOutcome.refusedByPolicy, .policyUnavailable, .notPermitted, .busy, .recordingPending, .failed,
         .unavailable,

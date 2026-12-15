@@ -5,6 +5,7 @@ import Foundation
 /// One package operation through the containment coordinator. The production
 /// conformance is the coordinator itself; tests use a recording double.
 package protocol HomebrewContainmentLocalOperationRunning: Sendable {
+    func refusalBeforeCollectingTargets() async throws -> HomebrewContainmentExecutionResult?
     func execute(
         executionID: UUID,
         operation: HomebrewContainmentOperation,
@@ -24,12 +25,21 @@ package struct HomebrewContainmentLocalUpgradeAttempt: Equatable, Sendable {
     }
 }
 
+package enum HomebrewContainmentLocalUpgradeBatch: Sendable {
+    case refused(HomebrewContainmentExecutionResult)
+    case attempted([HomebrewContainmentLocalUpgradeAttempt])
+
+    package var attempts: [HomebrewContainmentLocalUpgradeAttempt] {
+        guard case .attempted(let attempts) = self else { return [] }
+        return attempts
+    }
+}
+
 /// A user's forwarded `brew upgrade` with no operand (macos-agent #440): every
 /// installed, outdated formula goes through the coordinator one at a time, as
-/// its own audited, policy-admitted upgrade. A refused or failed formula does
-/// not stop the others, as native Homebrew carries on past one failure; the
-/// aggregate outcome names the first one that did not complete. Casks are not
-/// included: cask upgrade stays a policy-admitted remote operation.
+/// its own audited, policy-admitted upgrade. Package refusals do not stop the
+/// others, but a fleet refusal or pending report does. Cask upgrade stays a
+/// policy-admitted remote operation.
 package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
     private let operationRunner: any HomebrewContainmentLocalOperationRunning
@@ -50,9 +60,12 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
         self.executionID = executionID
     }
 
-    package func run() async throws -> [HomebrewContainmentLocalUpgradeAttempt] {
+    package func run() async throws -> HomebrewContainmentLocalUpgradeBatch {
         let lease = try invocationGate.acquire()
         defer { lease.release() }
+        if let refusal = try await operationRunner.refusalBeforeCollectingTargets() {
+            return .refused(refusal)
+        }
         let state = try await stateCollector.collect()
         let targets = state.entries
             .filter { $0.reference.kind == .formula && $0.isOutdated }
@@ -68,18 +81,19 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
                 target: target
             )
             attempts.append(HomebrewContainmentLocalUpgradeAttempt(target: target, result: result))
-            if result.reportDeliveryPending || stopOutcomes.contains(result.outcome) {
+            if result.localWritesDenied || result.reportDeliveryPending || stopOutcomes.contains(result.outcome) {
                 break
             }
         }
-        return attempts
+        return .attempted(attempts)
     }
 
-    /// Executed-contained when every attempted formula completed (or none was
-    /// outdated); otherwise the first outcome that did not complete.
-    package static func aggregate(
-        _ attempts: [HomebrewContainmentLocalUpgradeAttempt]
-    ) -> HomebrewContainmentExecutionResult {
+    /// Preserve a batch-wide refusal, including one received after an earlier
+    /// package-level refusal. An admitted empty batch still succeeds.
+    package static func aggregate(_ batch: HomebrewContainmentLocalUpgradeBatch) -> HomebrewContainmentExecutionResult {
+        if case .refused(let result) = batch { return result }
+        let attempts = batch.attempts
+        if let refused = attempts.first(where: { $0.result.localWritesDenied }) { return refused.result }
         let completed: Set<HomebrewContainmentOutcomeV1> = [.executedContained, .executedWithAdmittedDivergence]
         let incomplete = attempts.first { !completed.contains($0.result.outcome) }
         return HomebrewContainmentExecutionResult(
@@ -134,7 +148,8 @@ package struct HomebrewLocalUpdatePolicy: Sendable {
 /// does before any mutation, nothing runs while a containment report still
 /// awaits delivery or recovery: the prefix must not change under it.
 package struct HomebrewContainmentLocalUpdateRunner: Sendable {
-    private let policy: @Sendable () async throws -> HomebrewLocalUpdatePolicy
+    // Nil means a verified fleet refusal, not a missing or unreadable policy.
+    private let localAdmission: @Sendable () async throws -> HomebrewLocalUpdatePolicy?
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
     private let updater: any HomebrewLocalUpdateRunning
     private let invocationGate: any HomebrewContainmentInvocationGating
@@ -148,18 +163,18 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
         invocationGate: any HomebrewContainmentInvocationGating =
             DarwinHomebrewContainmentInvocationGate()
     ) {
-        self.init(
-            policy: {
-                guard let policy = HomebrewLocalUpdatePolicy(
-                    context: try await policyProvider.enforcementContext()
-                ) else { throw HomebrewContainmentCoordinatorError.invalidState }
-                return policy
-            },
-            stateCollector: stateCollector,
-            updater: updater,
-            invocationGate: invocationGate,
-            reportLatch: reportLatch
-        )
+        localAdmission = {
+            let context = try await policyProvider.enforcementContext()
+            guard context.localHomebrewWrites != .deny else { return nil }
+            guard let policy = HomebrewLocalUpdatePolicy(context: context) else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            return policy
+        }
+        self.stateCollector = stateCollector
+        self.updater = updater
+        self.invocationGate = invocationGate
+        self.reportLatch = reportLatch
     }
 
     package init(
@@ -169,7 +184,7 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
         invocationGate: any HomebrewContainmentInvocationGating,
         reportLatch: any HomebrewContainmentReportLatching = VolatileHomebrewContainmentReportLatch()
     ) {
-        self.policy = policy
+        localAdmission = { try await policy() }
         self.stateCollector = stateCollector
         self.updater = updater
         self.invocationGate = invocationGate
@@ -180,29 +195,35 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
         let lease = try invocationGate.acquire()
         defer { lease.release() }
         if let pending = try reportLatch.pendingReport() {
-            return HomebrewContainmentExecutionResult(
-                outcome: pending.outcome,
-                report: pending,
-                reportDeliveryPending: true
-            )
+            return HomebrewContainmentExecutionResult(pendingReport: pending)
         }
-        return HomebrewContainmentExecutionResult(outcome: try await update(), report: nil)
-    }
-
-    private func update() async throws -> HomebrewContainmentOutcomeV1 {
-        let admitted: HomebrewLocalUpdatePolicy
         do {
-            admitted = try await policy()
+            guard try await localAdmission() != nil else { return .fleetLocalWritesRefusal }
         } catch {
-            return .policyUnavailableOrCorrupt
+            return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
         }
         let before: HomebrewAuthoritativePackageState
         do {
             before = try await stateCollector.collect()
         } catch {
             // Without a before state no appearing package could be checked.
-            return .predictionUnavailableOrAmbiguous
+            return HomebrewContainmentExecutionResult(outcome: .predictionUnavailableOrAmbiguous, report: nil)
         }
+        let admitted: HomebrewLocalUpdatePolicy
+        do {
+            // Policy refresh may publish a deny while collection is in progress.
+            guard let latest = try await localAdmission() else { return .fleetLocalWritesRefusal }
+            admitted = latest
+        } catch {
+            return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
+        }
+        return HomebrewContainmentExecutionResult(outcome: await update(using: admitted, before: before), report: nil)
+    }
+
+    private func update(
+        using admitted: HomebrewLocalUpdatePolicy,
+        before: HomebrewAuthoritativePackageState
+    ) async -> HomebrewContainmentOutcomeV1 {
         var childSucceeded = true
         do {
             try await updater.runLocalUpdate(deny: admitted.deny)

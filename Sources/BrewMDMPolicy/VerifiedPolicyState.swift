@@ -70,6 +70,8 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
     /// The version is persisted by the last-known-good record variant.
     package let protocolVersion: UInt8
     package let payload: EffectivePolicyPayloadV2
+    /// Derived from the signed canonical payload, never a separate on-disk flag.
+    package let localHomebrewWrites: LocalHomebrewWritesV1?
 
     fileprivate init(
         verificationIdentity: VerifiedCachedPolicyVerificationIdentity,
@@ -81,7 +83,8 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         canonicalPayloadBytes: Data,
         canonicalPayloadDigest: String,
         protocolVersion: UInt8,
-        payload: EffectivePolicyPayloadV2
+        payload: EffectivePolicyPayloadV2,
+        localHomebrewWrites: LocalHomebrewWritesV1?
     ) {
         self.verificationIdentity = verificationIdentity
         self.cachedPolicySigningEpoch = cachedPolicySigningEpoch
@@ -93,6 +96,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         self.canonicalPayloadDigest = canonicalPayloadDigest
         self.protocolVersion = protocolVersion
         self.payload = payload
+        self.localHomebrewWrites = localHomebrewWrites
     }
 }
 
@@ -164,13 +168,7 @@ package enum VerifiedPolicyStateCodec {
         guard envelope.instanceId == pinnedTrust.instanceId,
               envelope.deviceId == pinnedTrust.deviceId,
               envelope.signingKeyEpoch == pinnedTrust.policyKeyEpoch,
-              let signature = envelope.signatures.last,
-              signature.epoch == envelope.signingKeyEpoch,
-              try verify(
-                publicKey: pinnedTrust.policyRootPublicKey,
-                signature: signature.signature,
-                signedBytes: candidate.signedBytes
-              )
+              try verify(candidate, publicKey: pinnedTrust.policyRootPublicKey)
         else {
             throw VerifiedPolicyStateCodecError.invalidState
         }
@@ -184,7 +182,8 @@ package enum VerifiedPolicyStateCodec {
             canonicalPayloadBytes: candidate.canonicalPayloadBytes,
             canonicalPayloadDigest: digest(candidate.canonicalPayloadBytes),
             protocolVersion: candidate.protocolVersion,
-            payload: envelope.payload
+            payload: envelope.payload,
+            localHomebrewWrites: candidate.v9Envelope?.payload.localHomebrewWrites
         )
         let state = VerifiedPolicyState.lastKnownGood(
             VerifiedPinnedPolicyTrust(pinnedTrust),
@@ -240,7 +239,7 @@ package enum VerifiedPolicyStateCodec {
             trust = value
             lastKnownGood = cached
             switch cached.protocolVersion {
-            case 2, 3: variant = cached.protocolVersion
+            case 2, 3, UInt8(effectivePolicyProtocolVersionV9): variant = cached.protocolVersion
             default: throw VerifiedPolicyStateCodecError.invalidState
             }
         }
@@ -295,7 +294,7 @@ package enum VerifiedPolicyStateCodec {
         let expectedTags: [UInt8]
         switch variant {
         case 1: expectedTags = trustOnlyTags
-        case 2, 3: expectedTags = lastKnownGoodTags
+        case 2, 3, UInt8(effectivePolicyProtocolVersionV9): expectedTags = lastKnownGoodTags
         default: throw VerifiedPolicyStateCodecError.malformedRecord
         }
         guard Int(bytes[9]) == expectedTags.count else {
@@ -335,32 +334,45 @@ package enum VerifiedPolicyStateCodec {
         if variant == 1 {
             state = try makeTrustOnly(pinnedTrust: pinnedTrust)
         } else {
-            let canonicalPayloadBytes = try field(fields[11])
+            let identity = VerifiedCachedPolicyVerificationIdentity(
+                instanceId: pinnedTrust.instanceId,
+                deviceId: pinnedTrust.deviceId,
+                signingKeyEpoch: try uint64(fields[6]),
+                rootPublicKey: try string(fields[13]),
+                rootFingerprint: try string(fields[14])
+            )
+            let baselineRevision = try uint64(fields[7])
+            let effectiveRevision = try uint64(fields[8])
+            let envelopeBytes = try field(fields[9])
+            let payloadBytes = try field(fields[11])
+            let payloadDigest = try string(fields[12])
+            guard payloadDigest == digest(payloadBytes) else { throw VerifiedPolicyStateCodecError.invalidState }
+            // Authenticate the committed bytes before reconstructing their projection.
+            // Canonical re-encoding below also checks active or predecessor root custody.
+            try validateAuthenticatedEnvelope(
+                envelopeBytes, identity: identity,
+                coordinates: (variant, baselineRevision, effectiveRevision),
+                payload: (payloadDigest, payloadBytes.count)
+            )
             let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
-                from: canonicalPayloadBytes, protocolVersion: variant
+                from: payloadBytes, protocolVersion: variant
             )
             state = .lastKnownGood(
                 VerifiedPinnedPolicyTrust(pinnedTrust),
                 VerifiedPolicyLastKnownGood(
-                    verificationIdentity: VerifiedCachedPolicyVerificationIdentity(
-                        instanceId: pinnedTrust.instanceId,
-                        deviceId: pinnedTrust.deviceId,
-                        signingKeyEpoch: try uint64(fields[6]),
-                        rootPublicKey: try string(fields[13]),
-                        rootFingerprint: try string(fields[14])
-                    ),
-                    cachedPolicySigningEpoch: try uint64(fields[6]),
-                    baselineRevision: try uint64(fields[7]),
-                    effectiveRevision: try uint64(fields[8]),
-                    authenticatedEnvelopeBytes: try field(fields[9]),
+                    verificationIdentity: identity,
+                    cachedPolicySigningEpoch: identity.signingKeyEpoch,
+                    baselineRevision: baselineRevision,
+                    effectiveRevision: effectiveRevision,
+                    authenticatedEnvelopeBytes: envelopeBytes,
                     authenticatedEnvelopeDigest: try string(fields[10]),
-                    canonicalPayloadBytes: canonicalPayloadBytes,
-                    canonicalPayloadDigest: try string(fields[12]),
+                    canonicalPayloadBytes: payloadBytes,
+                    canonicalPayloadDigest: payloadDigest,
                     protocolVersion: variant,
-                    payload: projected.payload
+                    payload: projected.payload,
+                    localHomebrewWrites: projected.localHomebrewWrites
                 )
             )
-            try validate(state)
         }
         guard try encode(state) == bytes else {
             throw VerifiedPolicyStateCodecError.malformedRecord
@@ -390,29 +402,24 @@ package enum VerifiedPolicyStateCodec {
               lastKnownGood.cachedPolicySigningEpoch <= maximumSafeInteger,
               lastKnownGood.baselineRevision <= maximumSafeInteger,
               lastKnownGood.effectiveRevision <= maximumSafeInteger,
-              lastKnownGood.protocolVersion == 2 || lastKnownGood.protocolVersion == 3,
               lastKnownGood.authenticatedEnvelopeBytes.count <= maximumAuthenticatedEnvelopeBytes,
               lastKnownGood.canonicalPayloadBytes.count <= EffectivePolicyV2Generated.canonicalPayloadBytes,
               lastKnownGood.authenticatedEnvelopeDigest == digest(lastKnownGood.authenticatedEnvelopeBytes),
-              lastKnownGood.canonicalPayloadDigest == digest(lastKnownGood.canonicalPayloadBytes),
-              try TolerantEffectivePolicyEnvelope.projectKnownPayload(
-                from: lastKnownGood.canonicalPayloadBytes,
-                protocolVersion: lastKnownGood.protocolVersion
-              ).payload == lastKnownGood.payload
+              lastKnownGood.canonicalPayloadDigest == digest(lastKnownGood.canonicalPayloadBytes)
         else { throw VerifiedPolicyStateCodecError.invalidState }
-        if lastKnownGood.protocolVersion == 3 {
-            let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
-                from: lastKnownGood.canonicalPayloadBytes,
-                protocolVersion: lastKnownGood.protocolVersion
-            )
-            guard projected.versionLockAssignment?.effectiveRevision == lastKnownGood.effectiveRevision
-                || projected.versionLockAssignment == nil
-            else { throw VerifiedPolicyStateCodecError.invalidState }
-        }
         try validateAuthenticatedEnvelope(
-            lastKnownGood.authenticatedEnvelopeBytes,
-            lastKnownGood: lastKnownGood
+            lastKnownGood.authenticatedEnvelopeBytes, identity: verificationIdentity,
+            coordinates: (lastKnownGood.protocolVersion, lastKnownGood.baselineRevision, lastKnownGood.effectiveRevision),
+            payload: (lastKnownGood.canonicalPayloadDigest, lastKnownGood.canonicalPayloadBytes.count)
         )
+        let projected = try TolerantEffectivePolicyEnvelope.projectKnownPayload(
+            from: lastKnownGood.canonicalPayloadBytes, protocolVersion: lastKnownGood.protocolVersion
+        )
+        guard projected.payload == lastKnownGood.payload,
+              projected.localHomebrewWrites == lastKnownGood.localHomebrewWrites,
+              projected.versionLockAssignment?.effectiveRevision == lastKnownGood.effectiveRevision
+                || projected.versionLockAssignment == nil
+        else { throw VerifiedPolicyStateCodecError.invalidState }
     }
 
     private static func validatePinnedTrust(_ trust: PolicyPinnedTrustV2) throws {
@@ -436,33 +443,38 @@ package enum VerifiedPolicyStateCodec {
 
     private static func validateAuthenticatedEnvelope(
         _ bytes: Data,
-        lastKnownGood: VerifiedPolicyLastKnownGood
+        identity: VerifiedCachedPolicyVerificationIdentity,
+        coordinates: (version: UInt8, baseline: UInt64, effective: UInt64),
+        payload: (digest: String, count: Int)
     ) throws {
-        let verificationIdentity = lastKnownGood.verificationIdentity
+        // Cache coordinates are untrusted until the signature and key binding pass.
+        guard isCanonicalUUID(identity.instanceId), isCanonicalUUID(identity.deviceId),
+              bytes.count <= maximumAuthenticatedEnvelopeBytes,
+              payload.count <= EffectivePolicyV2Generated.canonicalPayloadBytes
+        else { throw VerifiedPolicyStateCodecError.invalidState }
         let (frames, signatureOffset) = try decodeFramePrefix(bytes, count: signedFrameCount)
         let issuedAt = try uint64(frames[7])
         guard frames[0] == Data(EffectivePolicyProtocolV2.effectivePolicyDomain.utf8),
-              frames[1] == Data([lastKnownGood.protocolVersion]),
-              frames[2] == canonicalUUIDBytes(verificationIdentity.instanceId),
-              frames[3] == canonicalUUIDBytes(verificationIdentity.deviceId),
-              try uint64(frames[4]) == lastKnownGood.baselineRevision,
-              try uint64(frames[5]) == lastKnownGood.effectiveRevision,
-              try uint64(frames[6]) == lastKnownGood.cachedPolicySigningEpoch,
+              frames[1] == Data([coordinates.version]),
+              frames[2] == canonicalUUIDBytes(identity.instanceId),
+              frames[3] == canonicalUUIDBytes(identity.deviceId),
+              try uint64(frames[4]) == coordinates.baseline,
+              try uint64(frames[5]) == coordinates.effective,
+              try uint64(frames[6]) == identity.signingKeyEpoch,
               issuedAt <= maximumSafeInteger,
               frames[8] == (try DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
-                  lastKnownGood.canonicalPayloadDigest,
+                  payload.digest,
                   expectedByteCount: payloadDigestBytes
               )),
-              try uint64(frames[9]) == UInt64(lastKnownGood.canonicalPayloadBytes.count)
+              try uint64(frames[9]) == UInt64(payload.count)
         else { throw VerifiedPolicyStateCodecError.invalidState }
         let signatures = try validateCanonicalSignatures(
-            Data(bytes[signatureOffset...]),
-            cachedPolicySigningEpoch: lastKnownGood.cachedPolicySigningEpoch
+            Data(bytes[signatureOffset...]), cachedPolicySigningEpoch: identity.signingKeyEpoch
         )
         guard let signature = signatures.last,
-              signature.epoch == lastKnownGood.cachedPolicySigningEpoch,
+              signature.epoch == identity.signingKeyEpoch,
               try verify(
-                publicKey: verificationIdentity.rootPublicKey,
+                publicKey: identity.rootPublicKey,
                 signature: signature.signature,
                 signedBytes: Data(bytes[..<signatureOffset])
               )
@@ -478,6 +490,17 @@ package enum VerifiedPolicyStateCodec {
         }.joined(separator: ",")
         result.append(Data("[\(signatures)]".utf8))
         return result
+    }
+
+    private static func verify(_ candidate: TolerantEffectivePolicyEnvelope, publicKey: String) throws -> Bool {
+        if let v9 = candidate.v9Envelope {
+            return try EffectivePolicyProtocolV9.verifyEffectivePolicyV9(
+                v9, publicKey: publicKey, capabilities: Set(MacEffectivePolicyReader.capabilities)
+            )
+        }
+        guard let signature = candidate.envelope.signatures.last,
+              signature.epoch == candidate.envelope.signingKeyEpoch else { return false }
+        return try verify(publicKey: publicKey, signature: signature.signature, signedBytes: candidate.signedBytes)
     }
 
     private static func verify(

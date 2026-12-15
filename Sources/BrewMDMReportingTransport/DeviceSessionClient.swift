@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
 import Foundation
@@ -110,11 +111,12 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         throw DeviceSessionAcquisitionError.terminal
       }
 
-      let candidateBytes = try ReaderCapabilitiesProtocolV1.encode(
-        ReaderCapabilityCandidateV1(
+      let candidateBytes = try ReaderCapabilitiesProtocolV6.encode(
+        ReaderCapabilityCandidateV6(
+          schemaId: readerCapabilityCandidateSchemaIdV6,
           deviceId: deviceId,
           keyId: keyId,
-          readerCapabilities: [ReaderCapabilitiesProtocolV1.upgradeSafetyReader]
+          readerCapabilities: MacEffectivePolicyReader.capabilities
         )
       )
       let challengeResponse = try await transport.challenge(body: candidateBytes)
