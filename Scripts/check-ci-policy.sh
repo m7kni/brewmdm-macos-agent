@@ -480,7 +480,7 @@ packaging_section=$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow")
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc '      - name: Run packaging gate under release mirror topology')" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private-dependencies/protocol-$revision")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private-dependencies/agent-core-$core_revision")" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
+test "$(printf '%s\n' "$packaging_section" | grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
 # The packaging job runs the build-variant check once per variant, after the packaging gate.
