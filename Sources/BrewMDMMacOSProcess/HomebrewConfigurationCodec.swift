@@ -68,7 +68,9 @@ public enum HomebrewConfigurationCodec {
             hashRevision: document.hashRevision, revision: document.revision,
             issuedAt: document.issuedAt, settings: document.settings
         ) + ",\"proxy\":{\(fields)}}"
-        guard document.revision != 0, data == Data(canonical.utf8) else {
+        guard document.revision != 0, data == Data(canonical.utf8),
+              HomebrewPublicProxyAddresses.permits(document.proxy)
+        else {
             throw BrewConfigurationProtocolError.invalidEnvelope
         }
         return document

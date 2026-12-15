@@ -124,16 +124,16 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(await packages.executeCapturing(operation: .install, target: target).succeeded)
         #expect(spawner.environments.count == 3)
         for environment in spawner.environments {
-            #expect(environment["https_proxy"] == "https://edge.example:443")
-            #expect(environment["http_proxy"] == "http://edge.example:8080")
-            #expect(environment["all_proxy"] == "socks5h://edge.example:1080")
-            #expect(environment["no_proxy"] == "")
+            #expect(environment["https_proxy"] == "https://[2fff::1]:443")
+            #expect(environment["http_proxy"] == "http://[2fff::1]:8080")
+            #expect(environment["all_proxy"] == "socks5h://[2fff::1]:1080")
+            #expect(environment["no_proxy"] == "2fff::2")
         }
     }
 
     @Test("a partial public proxy block suppresses all defaults and a brew.env assignment refuses launch", arguments: [
         (#"{"no_proxy":""}"#, nil as String?, "" as String?),
-        (#"{"http_proxy":"http://edge.example:8080"}"#, "http://edge.example:8080", nil),
+        (#"{"http_proxy":"http://[2fff::1]:8080"}"#, "http://[2fff::1]:8080", nil),
     ])
     func managedPublicProxyIsWholeBlock(proxy: String, expectedHTTP: String?, expectedBypass: String?) async throws {
         let root = try BoundaryRoot()
@@ -871,8 +871,8 @@ extension HomebrewMirrorBoundaryRunnerTests {
             try #require(spawner.environments.count == 1)
             let environment = try #require(spawner.environments.first)
             let expected = scenario == .bypassOnly ? ["no_proxy": ""] : [
-                "http_proxy": "http://edge.example:8080", "https_proxy": "https://edge.example:443",
-                "all_proxy": "socks5h://edge.example:1080", "no_proxy": "",
+                "http_proxy": "http://[2fff::1]:8080", "https_proxy": "https://[2fff::1]:443",
+                "all_proxy": "socks5h://[2fff::1]:1080", "no_proxy": "2fff::2",
             ]
             let proxyNames: Set<String> = ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]
             #expect(environment.filter { proxyNames.contains($0.key.lowercased()) } == expected)

@@ -198,8 +198,9 @@ func v2AttestationDocumentSurvivesStoreAndSynchronizer() async throws {
 
 /// The control plane's field order, independent of the receiving encoder.
 enum PublicProxyConfigurationFixture {
-    static let allKeys = #"{"https_proxy":"https://edge.example:443","http_proxy":"http://edge.example:8080","all_proxy":"socks5h://edge.example:1080","no_proxy":""}"#
-    static let digest = "3dc25cf0058cf2e8a6f5a025c51833bfcb770489ca0f521b54657fd088e16d49"
+    // Synthetic global-unicast literals. The launch fixtures never connect to them.
+    static let allKeys = #"{"https_proxy":"https://[2fff::1]:443","http_proxy":"http://[2fff::1]:8080","all_proxy":"socks5h://[2fff::1]:1080","no_proxy":"2fff::2"}"#
+    static let digest = "d2d931ea6b70f59949ba1ef9d03d70ab0bdeeb4c1dd2f2d358afc59f16eeaeac"
 
     static func bytes(revision: Int = 12, proxy: String = PublicProxyConfigurationFixture.allKeys) -> Data {
         let header = #"{"hashRevision":"brewmdm.brew-configuration/v3","revision":\#(revision),"issuedAt":"2026-12-15T00:00:00Z","#
@@ -250,7 +251,7 @@ func refusedPublicProxyReceiptDoesNotReplaceEffective(refusal: ReceiptFailure) a
         },
         reportEffective: { await recorder.report($0) }
     )
-    let intendedDigest = "19c12e94a8ba6ba0a1e214b7793aaff7666532c98ba346439734574bee14f158"
+    let intendedDigest = "6bf3d7c1166f939926ac9ec90079b04cf00a59d25fd09d09bbb3a5b0926c301e"
     let incoming = refusal == .lost
         ? PublicProxyConfigurationFixture.bytes(revision: 13)
         : PublicProxyConfigurationFixture.bytes(revision: 13, proxy: #"{"no_proxy":""}"#)
@@ -280,9 +281,34 @@ enum ReceiptFailure: Error, Equatable, Sendable { case mismatch, lost }
     PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","no_proxy":"*"}"#),
     PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":null}"#),
     PublicProxyConfigurationFixture.bytes(proxy: "{}"),
-    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","http_proxy":"http://edge.example:8080"}"#),
+    PublicProxyConfigurationFixture.bytes(proxy: #"{"no_proxy":"","http_proxy":"http://[2fff::1]:8080"}"#),
 ])
 func malformedPublicProxyDoesNotReplaceEffective(bytes: Data) async throws {
+    try await expectPublicProxyRefusal(bytes: bytes)
+}
+
+@Test("R5 refuses non-public proxy or bypass literals before receipt", arguments: [
+    #"{"https_proxy":"https://edge.example:443"}"#,
+    #"{"http_proxy":"http://10.0.0.1:8080"}"#,
+    #"{"http_proxy":"http://100.64.0.1:8080"}"#,
+    #"{"http_proxy":"http://127.0.0.1:8080"}"#,
+    #"{"http_proxy":"http://169.254.0.1:8080"}"#,
+    #"{"http_proxy":"http://192.0.2.1:8080"}"#,
+    #"{"all_proxy":"socks5h://[fc00::1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[fe80::1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[::ffff:a00:1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[64:ff9b::a00:1]:1080"}"#,
+    #"{"all_proxy":"socks5h://[2002:a00:1::1]:1080"}"#,
+    #"{"https_proxy":"https://[2fff::1]:443","no_proxy":"2fff::2,192.168.0.1"}"#,
+    #"{"no_proxy":"edge.example"}"#,
+    #"{"no_proxy":"2fff::/32"}"#,
+    #"{"no_proxy":"*"}"#,
+])
+func nonPublicProxyDoesNotReplaceEffective(proxy: String) async throws {
+    try await expectPublicProxyRefusal(bytes: PublicProxyConfigurationFixture.bytes(proxy: proxy))
+}
+
+private func expectPublicProxyRefusal(bytes: Data) async throws {
     let directory = try makeConfigurationDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = DarwinHomebrewConfigurationStore(testDirectory: directory.path)
