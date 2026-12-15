@@ -48,7 +48,11 @@ extension AppObservationProcessRunning {
 /// Runs one fixed read-only executable with no shell, closed arguments, no stdin,
 /// and hard byte and wall-clock limits.
 package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
-    package init() {}
+    private let environment: [String: String]?
+
+    package init(environment: [String: String]? = nil) {
+        self.environment = environment
+    }
 
     package func executablePath(forPID pid: Int32) -> String? {
         // XNU proc_pidinfo exempts PROC_PIDPATHINFO from the same-user check.
@@ -71,6 +75,7 @@ package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = arguments
+        if let environment { process.environment = environment }
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
