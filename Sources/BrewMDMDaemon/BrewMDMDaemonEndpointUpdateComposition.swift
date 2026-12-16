@@ -268,30 +268,31 @@ package func logAndReportSwallowedEndpointUpdateFailure(
     return pollAfterSeconds
 }
 
-private struct BrewMDMDaemonEndpointUpdateTransport:
+struct BrewMDMDaemonEndpointUpdateTransport:
     EndpointUpdateHTTPTransport,
     EndpointUpdatePackageTransport,
     Sendable
 {
     private let baseOrigin: URL
     private let credential: DeviceSessionCredential
+    private let configureSession: @Sendable (URLSessionConfiguration) -> Void
 
-    init(baseOrigin: URL, credential: DeviceSessionCredential) throws {
+    init(
+        baseOrigin: URL,
+        credential: DeviceSessionCredential,
+        configureSession: @escaping @Sendable (URLSessionConfiguration) -> Void = { _ in }
+    ) throws {
         guard Self.isExactHTTPSOrigin(baseOrigin) else {
             throw BrewMDMDaemonEndpointUpdateTransportError.invalidRequest
         }
         self.baseOrigin = baseOrigin
         self.credential = credential
+        self.configureSession = configureSession
     }
 
     func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
         let urlRequest = try makeRequest(request)
-        let delegate = BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate()
-        let session = URLSession(
-            configuration: Self.configuration(),
-            delegate: delegate,
-            delegateQueue: nil
-        )
+        let session = makeSession()
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: urlRequest)
         guard let response = response as? HTTPURLResponse else {
@@ -385,8 +386,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
             contentType: contentType,
             body: body
         )
-        let delegate = BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate()
-        let session = URLSession(configuration: Self.configuration(), delegate: delegate, delegateQueue: nil)
+        let session = makeSession()
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: urlRequest)
         guard let response = response as? HTTPURLResponse else {
@@ -414,12 +414,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
 
     func get(path: String) async throws -> EndpointUpdatePackageResponse {
         let request = try makeRequest(method: "GET", path: path, contentType: nil, body: nil)
-        let delegate = BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate()
-        let session = URLSession(
-            configuration: Self.configuration(),
-            delegate: delegate,
-            delegateQueue: nil
-        )
+        let session = makeSession()
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let response = response as? HTTPURLResponse else {
@@ -527,7 +522,7 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
         return parsed
     }
 
-    private static func configuration() -> URLSessionConfiguration {
+    private func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
@@ -535,7 +530,12 @@ private struct BrewMDMDaemonEndpointUpdateTransport:
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         configuration.urlCredentialStorage = nil
-        return configuration
+        configureSession(configuration)
+        return URLSession(
+            configuration: configuration,
+            delegate: BrewMDMDaemonEndpointUpdateRedirectDenyingDelegate(),
+            delegateQueue: nil
+        )
     }
 
     private static func isExactHTTPSOrigin(_ url: URL) -> Bool {

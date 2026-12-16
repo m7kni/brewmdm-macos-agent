@@ -17,31 +17,36 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
   private let redirectDelegate: EnrollmentHTTPRedirectDenyingDelegate
   private let session: URLSession
 
-  init(baseOrigin: URL) throws {
-    try self.init(baseOrigin: baseOrigin, protocolClasses: nil)
-  }
-
   init(origin: EnrollmentOrigin) {
     self.init(validatedBaseOrigin: origin.url, protocolClasses: nil)
   }
 
-  init(baseOrigin: URL, protocolClasses: [AnyClass]) throws {
-    try self.init(baseOrigin: baseOrigin, protocolClasses: Optional(protocolClasses))
-  }
-
-  private init(baseOrigin: URL, protocolClasses: [AnyClass]?) throws {
+  init(
+    baseOrigin: URL,
+    protocolClasses: [AnyClass]? = nil,
+    configureSession: (URLSessionConfiguration) -> Void = { _ in }
+  ) throws {
     guard Self.isExactHTTPSOrigin(baseOrigin) else {
       throw EnrollmentHTTPTransportError.invalidOrigin
     }
-    self.init(validatedBaseOrigin: baseOrigin, protocolClasses: protocolClasses)
+    self.init(
+      validatedBaseOrigin: baseOrigin, protocolClasses: protocolClasses,
+      configureSession: configureSession
+    )
   }
 
-  private init(validatedBaseOrigin: URL, protocolClasses: [AnyClass]?) {
+  private init(
+    validatedBaseOrigin: URL,
+    protocolClasses: [AnyClass]?,
+    configureSession: (URLSessionConfiguration) -> Void = { _ in }
+  ) {
     baseOrigin = validatedBaseOrigin
     let delegate = EnrollmentHTTPRedirectDenyingDelegate()
     redirectDelegate = delegate
+    let configuration = Self.makeConfiguration(protocolClasses: protocolClasses)
+    configureSession(configuration)
     session = URLSession(
-      configuration: Self.makeConfiguration(protocolClasses: protocolClasses),
+      configuration: configuration,
       delegate: delegate,
       delegateQueue: nil
     )

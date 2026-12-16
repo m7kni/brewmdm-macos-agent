@@ -113,12 +113,22 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private let baseOrigin: URL
   private let protocolClasses: [AnyClass]?
   private let webSocketConnectionFactory: AgentWebSocketConnectionFactory
+  private let configureSession: @Sendable (URLSessionConfiguration) -> Void
 
   public init(baseOrigin: URL) throws {
     try self.init(
       baseOrigin: baseOrigin,
       protocolClasses: nil,
       webSocketConnectionFactory: Self.makeWebSocketConnection
+    )
+  }
+
+  init(baseOrigin: URL, configureSession: @escaping @Sendable (URLSessionConfiguration) -> Void) throws {
+    try self.init(
+      baseOrigin: baseOrigin,
+      protocolClasses: nil,
+      webSocketConnectionFactory: Self.makeWebSocketConnection,
+      configureSession: configureSession
     )
   }
 
@@ -145,7 +155,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private init(
     baseOrigin: URL,
     protocolClasses: [AnyClass]?,
-    webSocketConnectionFactory: @escaping AgentWebSocketConnectionFactory
+    webSocketConnectionFactory: @escaping AgentWebSocketConnectionFactory,
+    configureSession: @escaping @Sendable (URLSessionConfiguration) -> Void = { _ in }
   ) throws {
     guard Self.isExactHTTPSOrigin(baseOrigin) else {
       throw AgentHTTPTransportError.invalidOrigin
@@ -153,6 +164,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     self.baseOrigin = baseOrigin
     self.protocolClasses = protocolClasses
     self.webSocketConnectionFactory = webSocketConnectionFactory
+    self.configureSession = configureSession
   }
 
   public func challenge(body: Data) async throws -> AgentHTTPResponse {
@@ -819,11 +831,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-    let connection = webSocketConnectionFactory(
-      request,
-      Self.makeConfiguration(protocolClasses: nil),
-      Self.operationOfferBodyLimit
-    )
+    let configuration = Self.makeConfiguration(protocolClasses: nil)
+    configureSession(configuration)
+    let connection = webSocketConnectionFactory(request, configuration, Self.operationOfferBodyLimit)
 
     do {
       let message = try await withTaskCancellationHandler {
@@ -1068,12 +1078,14 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     }
 
     let delegate = AgentHTTPRedirectDenyingDelegate()
+    let configuration = Self.makeConfiguration(
+      protocolClasses: protocolClasses,
+      requestTimeoutInterval: timeoutInterval,
+      resourceTimeoutInterval: resourceTimeoutInterval
+    )
+    configureSession(configuration)
     let session = URLSession(
-      configuration: Self.makeConfiguration(
-        protocolClasses: protocolClasses,
-        requestTimeoutInterval: timeoutInterval,
-        resourceTimeoutInterval: resourceTimeoutInterval
-      ),
+      configuration: configuration,
       delegate: delegate,
       delegateQueue: nil
     )

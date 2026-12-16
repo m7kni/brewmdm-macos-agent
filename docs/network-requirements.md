@@ -32,17 +32,21 @@ request to it.
 ### Agent behind a proxy
 
 The agent leaves proxy selection to the [macOS system defaults used by Foundation](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/connectionproxydictionary).
-It does not set a proxy, proxy credentials or a proxy auto-configuration (PAC) URL. For proxy-only
-networks, check the configuration from the non-login `launchd` daemon, not from a browser or a shell
-in a signed-in user's session. A working browser does not show what proxy the daemon will use.
+It does not set a proxy, proxy credentials or a proxy auto-configuration (PAC) URL. If your Mac's
+system settings use a proxy, allow the Mac to reach the proxy as well as allowing the destinations
+above through it. With PAC, also allow the Mac to fetch the configured PAC URL. For proxy-only
+networks, check from the non-login `launchd` daemon: a working browser does not show what proxy the
+daemon will use.
 
 [Enrolment](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
 and [agent API requests](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift)
 use separate ephemeral sessions. The operation WebSocket uses the API session configuration in a
 separate session. [Endpoint update polling and package downloads](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMDaemon/BrewMDMDaemonEndpointUpdateComposition.swift)
 use their own ephemeral sessions, with the same proxy default. Ephemeral sessions affect cache,
-cookie and credential persistence. They do not mean that requests bypass a proxy. A configuration
-fixture can show that a session leaves the proxy unset, but not that a daemon uses a given proxy.
+cookie and credential persistence, not whether macOS chooses a proxy. The hosted routing fixture
+checks whether these transports send `CONNECT` to a loopback proxy with fixed settings and with a
+locally served PAC file. It sets the proxy on each test session, not on the Mac. It does not replace
+a check of the settings that `launchd` actually sees, or an end-to-end download through a proxy.
 
 The wave.7 test agent ran under `launchd` as the non-login service account on macOS 27.3. A
 fixed system proxy and a PAC file were configured separately with `networksetup`, not with a
