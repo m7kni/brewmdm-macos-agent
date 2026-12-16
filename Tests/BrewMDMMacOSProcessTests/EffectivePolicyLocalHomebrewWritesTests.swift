@@ -60,6 +60,31 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         #expect(await native.dispatches == ["update", "install homebrew/core/fixture-tool"])
     }
 
+    @Test("signed package policy admits update and a non-empty upgrade but refuses a denied formula before launch")
+    func localWritesUnderPackagePolicy() async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try await fixture.pinTrust()
+        let denied = "homebrew/core/fixture-denied"
+        let bundle = try fixture.bundle(revision: 31, localHomebrewWrites: nil, prohibitedFormulae: [denied])
+        try await fixture.accept(bundle, expecting: .accepted)
+        let tool = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/fixture-tool")
+        let native = LocalWritesNativeFixture(outdated: tool)
+        let commands = fixture.commands(native: native)
+
+        #expect(try await commands.update.run().outcome == .executedContained)
+        let batch = try await commands.upgradeAll.run()
+        #expect(batch.attempts.map(\.target) == [tool])
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch).outcome == .executedContained)
+        let refused = try await commands.targeted.run(commandArguments: ["install", "formula", denied], executionID: UUID())
+        #expect(refused.outcome == .targetDenied)
+        #expect(await native.dispatches == ["update", "upgrade homebrew/core/fixture-tool"])
+        let reports = await native.reports
+        #expect(reports.map(\.operation) == [.upgrade, .install])
+        #expect(reports.map(\.outcome) == [.executedContained, .targetDenied])
+        #expect(reports.map { $0.target.identity } == [tool.identity, denied])
+    }
+
     private func expectPendingReportTakesPrecedence(
         _ commands: LocalWritesCommands, native: LocalWritesNativeFixture, context: PolicyEnforcementContext
     ) async throws {
@@ -112,9 +137,12 @@ private struct LocalWritesPolicyFixture {
         try await store.transaction { _ in .replace(state, ()) }
     }
 
-    func bundle(revision: UInt64, localHomebrewWrites: LocalHomebrewWritesV1?) throws -> EffectivePolicyEnvelopeV9 {
+    func bundle(
+        revision: UInt64, localHomebrewWrites: LocalHomebrewWritesV1?, prohibitedFormulae: [String] = []
+    ) throws -> EffectivePolicyEnvelopeV9 {
         let open = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
-        let payload = EffectivePolicyPayloadV9(formulae: open, casks: open, localHomebrewWrites: localHomebrewWrites)
+        let formulae = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: prohibitedFormulae)
+        let payload = EffectivePolicyPayloadV9(formulae: formulae, casks: open, localHomebrewWrites: localHomebrewWrites)
         let bytes = try EffectivePolicyProtocolV9.canonicalEffectivePolicyPayloadV9(payload)
         var bundle = EffectivePolicyEnvelopeV9(
             instanceId: instance, deviceId: device, baselineRevision: 18, effectiveRevision: revision,
@@ -222,6 +250,13 @@ private actor LocalWritesNativeFixture: HomebrewAuthoritativeStateCollecting, Ho
     private var entries: [HomebrewAuthoritativePackageState.Entry] = []
     private(set) var observations = 0
     private(set) var dispatches: [String] = []
+    private(set) var reports: [HomebrewContainmentReportV1] = []
+
+    init(outdated: HomebrewPackageReferenceV1? = nil) {
+        if let outdated {
+            entries = [.init(reference: outdated, contentDigest: Data(repeating: 0x44, count: 32), isOutdated: true)]
+        }
+    }
 
     func collect() throws -> HomebrewAuthoritativePackageState {
         observations += 1
@@ -235,6 +270,10 @@ private actor LocalWritesNativeFixture: HomebrewAuthoritativeStateCollecting, Ho
 
     func execute(operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1) throws {
         dispatches.append("\(operation.rawValue) \(target.identity)")
+        if operation == .upgrade, let index = entries.firstIndex(where: { $0.reference == target && $0.isOutdated }) {
+            entries[index] = .init(reference: target, contentDigest: Data(repeating: 0x55, count: 32))
+            return
+        }
         guard operation == .install else { throw CocoaError(.featureUnsupported) }
         entries.append(.init(reference: target, contentDigest: Data(repeating: 0x55, count: 32)))
     }
@@ -243,5 +282,5 @@ private actor LocalWritesNativeFixture: HomebrewAuthoritativeStateCollecting, Ho
         dispatches.append("update")
     }
 
-    func submit(_ report: HomebrewContainmentReportV1) {}
+    func submit(_ report: HomebrewContainmentReportV1) { reports.append(report) }
 }

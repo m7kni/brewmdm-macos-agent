@@ -1380,6 +1380,70 @@ struct BrewMDMInstallLifecycleTests {
         ])
     }
 
+    @Test("the installed brew routes writes even behind leading options, without treating read operands as verbs")
+    func installedLauncherRoutesLocalWrites() throws {
+        let fixture = try ShimRootFixture()
+        let template = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/BrewCommandPathShim/brew-command-launcher")
+        let support = "Library/Application Support/BrewMDM"
+        // Relocate only the three executable paths. Install via the real lifecycle,
+        // then use the resulting paths.d order, not a direct call to the template.
+        var launcher = try String(contentsOf: template, encoding: .utf8)
+        for path in ["/\(support)/brewmdm-command-observer", "/usr/local/bin/brewmdm", "/opt/homebrew/bin/brew"] {
+            try #require(launcher.contains(path))
+            launcher = launcher.replacingOccurrences(of: path, with: fixture.root.path + path)
+        }
+        try fixture.write("\(support)/brew-command-launcher", Data(launcher.utf8), mode: 0o755)
+        try fixture.write("\(support)/brewmdm-command-observer", Data("#!/bin/sh\nexit 1\n".utf8), mode: 0o755)
+        let status = try BrewCommandPathShimLifecycle(
+            probe: ShimProbeFixture(collision: .absent), files: fixture.fileSystem()
+        ).reconcile()
+        try #require(status == .available)
+        for directory in ["opt/homebrew", "opt/homebrew/bin", "usr", "usr/local", "usr/local/bin"] {
+            try fixture.makeDirectory(directory, mode: 0o755)
+        }
+        let native = """
+        #!/bin/sh
+        case "$*" in
+            '--verbose list upgrade') echo native-read ;;
+            *) echo 'not writable: sudo chown' >&2; exit 73 ;;
+        esac
+        """
+        let cli = """
+        #!/bin/sh
+        printf '<%s>' "$@"
+        case "$*" in
+            'brew update'|'brew upgrade') exit 0 ;;
+            *) exit 1 ;;
+        esac
+        """
+        try fixture.write("opt/homebrew/bin/brew", Data(native.utf8), mode: 0o755)
+        try fixture.write("usr/local/bin/brewmdm", Data(cli.utf8), mode: 0o755)
+        let activation = try fixture.read("private/etc/paths.d/00-brewmdm")
+        let directories = try #require(String(data: activation, encoding: .utf8))
+        let path = directories.split(separator: "\n")
+            .map { fixture.root.path + String($0) }.joined(separator: ":")
+        func invoke(_ arguments: [String]) throws -> String {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", #"brew "$@" 2>&1; printf ':%s' "$?""#, "fixture"] + arguments
+            process.environment = ["PATH": path, "HOME": fixture.root.path]
+            process.standardInput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            let bytes = try DarwinBrewCommandPathShimProbe.boundedOutput(
+                from: process, maximumBytes: 4096, timeout: .seconds(5)
+            )
+            return try #require(String(data: bytes, encoding: .utf8))
+        }
+        #expect(try invoke(["update"]) == "<brew><update>:0")
+        #expect(try invoke(["upgrade"]) == "<brew><upgrade>:0")
+        #expect(try invoke(["install", "fixture-denied"]) == "<brew><install><fixture-denied>:1")
+        #expect(try invoke(["--verbose", "-d", "upgrade"]) == "<brew><--verbose><-d><upgrade>:1")
+        #expect(try invoke(["-v", "rm", "two words"]) == "<brew><-v><rm><two words>:1")
+        #expect(try invoke(["--verbose", "list", "upgrade"]) == "native-read\n:0")
+    }
+
     @Test("descriptor-relative shim writes exact root-owned metadata and bytes")
     func descriptorRelativeShimWritesAndReadsBack() throws {
         let fixture = try ShimRootFixture()
