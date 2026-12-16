@@ -1164,9 +1164,9 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         self.brewEnvironment = brewEnvironment
     }
 
-    /// The boundary and environment overlay for one brew child. A public
-    /// launch can get a proxy default only in the absence of explicit proxy
-    /// configuration. A mirror overlay is merged last, over the managed
+    /// The boundary and environment overlay for one brew child. Only the
+    /// public path can add a proxy from macOS or verified Brew Configuration.
+    /// A mirror overlay is merged last, over the managed
     /// configuration, any secret binding and the protected baseline, so none
     /// of them can replace a boundary value. Merging last cannot stop a Homebrew name the overlay
     /// does not set from moving Homebrew off the mirror, so under a mirror the
@@ -1192,14 +1192,14 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         if let expectedBoundary, boundary != expectedBoundary {
             throw MacOSHomebrewProcessError.launchFailed
         }
+        let names = HomebrewSystemProxy.names
+        // Check names, not values. Endpoint secret bindings must not supply
+        // proxy credentials or override routing, including under a mirror.
+        guard !childEnvironment.keys.contains(where: { names.contains($0.lowercased()) }) else {
+            throw MacOSHomebrewProcessError.launchFailed
+        }
         switch boundary {
         case .publicDefault:
-            let names = HomebrewSystemProxy.names
-            // Existing explicit child bindings keep their current path. In
-            // particular, never mix public policy with a proxy secret binding.
-            guard !childEnvironment.keys.contains(where: { names.contains($0.lowercased()) }) else {
-                return .init(boundary: boundary, environment: [:])
-            }
             if let managedProxy {
                 guard brewEnvironment.allowsProxyDefault(childEnvironment: childEnvironment, proxyNames: names)
                 else { throw MacOSHomebrewProcessError.launchFailed }
