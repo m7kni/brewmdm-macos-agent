@@ -2,9 +2,15 @@
 (
     printf '%s\000' "$@" | "/Library/Application Support/BrewMDM/brewmdm-command-observer" >/dev/null 2>&1
 ) >/dev/null 2>&1 &
-case "${1-}" in
-    update | up | upgrade | install | instal | reinstall | uninstall | uninstal | remove | rm | tap | untap | cleanup | autoremove | link | ln | unlink | pin | unpin | migrate | postinstall | post_install | fetch | update-reset | services)
-        exec /usr/local/bin/brewmdm brew "$@"
-        ;;
-esac
+# Find the verb without stripping options: the CLI must refuse unsupported
+# forms, not perform a different change. Never scan a read command's operands.
+for brewmdm_argument in "$@"; do
+    case "$brewmdm_argument" in
+        -*) continue ;;
+        update | up | upgrade | install | instal | reinstall | uninstall | uninstal | remove | rm | tap | untap | cleanup | autoremove | link | ln | unlink | pin | unpin | migrate | postinstall | post_install | fetch | update-reset | services)
+            exec /usr/local/bin/brewmdm brew "$@"
+            ;;
+        *) break ;;
+    esac
+done
 exec /opt/homebrew/bin/brew "$@"
