@@ -54,14 +54,14 @@ package enum ManagedScriptSchedule: Equatable, Sendable {
 
     package func isDue(revision: UInt64, lastStart: ManagedScriptRunRecord?, now: UInt64) -> Bool {
         guard let lastStart else { return true }
+        // Never advance a revision or replace its start with an earlier time.
+        guard now >= lastStart.startedAt else { return false }
         guard lastStart.revision == revision else { return lastStart.revision < revision }
         switch self {
         case .once:
             return false
         case .every(let seconds):
-            // A clock that moved backwards must not hold a script off until
-            // it catches up, so it counts as due and is recorded again.
-            return now < lastStart.startedAt || now - lastStart.startedAt >= seconds
+            return now - lastStart.startedAt >= seconds
         }
     }
 }

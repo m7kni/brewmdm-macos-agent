@@ -18,6 +18,35 @@ struct ManagedScriptStart: Sendable {
     let startedAt: UInt64
 }
 
+/// A snapshot-only provider cannot serialise admission with publication.
+private protocol ScriptAdmissionProviding: HomebrewPolicyEnforcementContextProviding {
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result
+}
+
+package struct ManagedScriptPolicyProvider<Store: PolicyTrustStore>: HomebrewPolicyEnforcementContextProviding {
+    private let manager: PolicyTrustManager<Store>
+    private let authority: PolicyBootstrapAuthority
+
+    package init(store: Store, authority: PolicyBootstrapAuthority) {
+        manager = PolicyTrustManager(store: store)
+        self.authority = authority
+    }
+
+    package func enforcementContext() async throws -> PolicyEnforcementContext {
+        try await manager.enforcementContext(authority: authority)
+    }
+}
+
+extension ManagedScriptPolicyProvider: ScriptAdmissionProviding {
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result {
+        try await manager.withEnforcementContext(authority: authority, decide)
+    }
+}
+
 /// What one coordinator step needs to pick and run a due script.
 package struct ManagedScriptRunPlan: Sendable {
     let authority: any ManagedScriptAuthorityReading
@@ -51,23 +80,28 @@ package struct ManagedScriptRunPlan: Sendable {
             )
         }
         guard let candidate else { return nil }
-        try await checkAdmission(candidate, policy: policy, provider: provider)
-        try ledger.recordStart(
-            of: candidate.identity,
-            ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt),
-            current: Set(scripts.map(\.identity))
-        )
-        // Persistence can block. A lost head here is like a crash after
-        // reservation: never undo a durable start or launch on stale authority.
-        try await checkAdmission(candidate, policy: policy, provider: provider)
-        return ManagedScriptStart(script: candidate, startedAt: startedAt)
+        guard let admission = provider as? any ScriptAdmissionProviding else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let reservation = ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt)
+        try await admission.withAcceptedHead { head in
+            try checkAdmission(candidate, policy: policy, head: head)
+            try ledger.recordStart(of: candidate.identity, reservation, current: Set(scripts.map(\.identity)))
+        }
+        // A withdrawal can win after reservation. Mint the start only inside
+        // the final transaction; execution takes place after it returns.
+        return try await admission.withAcceptedHead { head in
+            try checkAdmission(candidate, policy: policy, head: head)
+            guard try ledger.records()[candidate.identity] == reservation, now() >= startedAt else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            return ManagedScriptStart(script: candidate, startedAt: startedAt)
+        }
     }
 
     private func checkAdmission(
-        _ candidate: ManagedScript, policy: PolicyEnforcementContext,
-        provider: any HomebrewPolicyEnforcementContextProviding
-    ) async throws {
-        let head = try await provider.enforcementContext()
+        _ candidate: ManagedScript, policy: PolicyEnforcementContext, head: PolicyEnforcementContext
+    ) throws {
         guard head.instanceId == policy.instanceId, head.deviceId == policy.deviceId,
               head.effectiveRevision == policy.effectiveRevision,
               head.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest,
@@ -138,7 +172,8 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     ) throws {
         try lock.withLock {
             var records = try read()
-            guard current.contains(identity), record.revision >= (records[identity]?.revision ?? 0) else {
+            guard current.contains(identity), record.revision >= (records[identity]?.revision ?? 0),
+                  record.startedAt >= (records[identity]?.startedAt ?? 0) else {
                 throw DarwinManagedScriptRunLedgerError.persistenceFailure
             }
             records[identity] = record
@@ -155,10 +190,9 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         guard directoryFD >= 0 else { throw DarwinManagedScriptRunLedgerError.unreadable }
         defer { _ = close(directoryFD) }
         let fileFD = openat(directoryFD, Self.recordName, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
-        if fileFD < 0 {
-            if errno == ENOENT { return [:] }
-            throw DarwinManagedScriptRunLedgerError.unreadable
-        }
+        // Only enrolment provisioning can establish an empty history. A
+        // scheduler cannot distinguish first use from a lost replay ledger.
+        guard fileFD >= 0 else { throw DarwinManagedScriptRunLedgerError.unreadable }
         defer { _ = close(fileFD) }
         var status = stat()
         guard fstat(fileFD, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
