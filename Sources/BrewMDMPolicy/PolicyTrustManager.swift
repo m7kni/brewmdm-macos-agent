@@ -265,23 +265,30 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     authority: PolicyBootstrapAuthority
   ) async throws -> PolicyEnforcementContext {
     do {
-      return try await store.transaction { record in
-        let (pinned, lastKnownGood) = try Self.enforcementAuthority(record, authority: authority)
-        return .noChange(PolicyEnforcementContext(
-          evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
-          effectiveRevision: lastKnownGood.effectiveRevision,
-          authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,
-          catalogueFormulaIdentities: Self.catalogueFormulaIdentities(
-            lastKnownGood.payload.formulae
-          ),
-          upgradeSafety: lastKnownGood.payload.upgradeSafety,
-          localHomebrewWrites: lastKnownGood.localHomebrewWrites,
-          instanceId: pinned.instanceId,
-          deviceId: pinned.deviceId
-        ))
-      }
+      return try await withEnforcementContext(authority: authority) { $0 }
     } catch {
       throw Self.mapStoreError(error, fallback: .stateUnavailable)
+    }
+  }
+
+  /// Decide admission synchronously under the same store transaction as policy
+  /// publication. Do not re-enter the store or execute work in the callback.
+  package func withEnforcementContext<Result: Sendable>(
+    authority: PolicyBootstrapAuthority,
+    _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+  ) async throws -> Result {
+    try await store.transaction { record in
+      let (pinned, lastKnownGood) = try Self.enforcementAuthority(record, authority: authority)
+      return .noChange(try decide(PolicyEnforcementContext(
+        evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
+        effectiveRevision: lastKnownGood.effectiveRevision,
+        authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,
+        catalogueFormulaIdentities: Self.catalogueFormulaIdentities(lastKnownGood.payload.formulae),
+        upgradeSafety: lastKnownGood.payload.upgradeSafety,
+        localHomebrewWrites: lastKnownGood.localHomebrewWrites,
+        instanceId: pinned.instanceId,
+        deviceId: pinned.deviceId
+      )))
     }
   }
 

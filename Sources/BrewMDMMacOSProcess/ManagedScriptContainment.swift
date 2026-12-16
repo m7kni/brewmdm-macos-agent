@@ -18,6 +18,35 @@ struct ManagedScriptStart: Sendable {
     let startedAt: UInt64
 }
 
+/// A snapshot-only provider cannot serialise admission with publication.
+private protocol ScriptAdmissionProviding: HomebrewPolicyEnforcementContextProviding {
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result
+}
+
+package struct ManagedScriptPolicyProvider<Store: PolicyTrustStore>: HomebrewPolicyEnforcementContextProviding {
+    private let manager: PolicyTrustManager<Store>
+    private let authority: PolicyBootstrapAuthority
+
+    package init(store: Store, authority: PolicyBootstrapAuthority) {
+        manager = PolicyTrustManager(store: store)
+        self.authority = authority
+    }
+
+    package func enforcementContext() async throws -> PolicyEnforcementContext {
+        try await manager.enforcementContext(authority: authority)
+    }
+}
+
+extension ManagedScriptPolicyProvider: ScriptAdmissionProviding {
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result {
+        try await manager.withEnforcementContext(authority: authority, decide)
+    }
+}
+
 /// What one coordinator step needs to pick and run a due script.
 package struct ManagedScriptRunPlan: Sendable {
     let authority: any ManagedScriptAuthorityReading
