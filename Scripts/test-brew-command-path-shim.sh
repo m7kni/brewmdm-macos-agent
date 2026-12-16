@@ -65,7 +65,7 @@ chmod 0755 "$native"
 # The Bash tombstone case above replaced the active launcher; restore it.
 sed -e "s#\"/Library/Application Support/BrewMDM/brewmdm-command-observer\"#\"$observer\"#" -e "s#/opt/homebrew/bin/brew#$native#" -e "s#/usr/local/bin/brewmdm#$cli#" "$launcher_template" >"$active"
 chmod 0755 "$active"
-for verb in update up upgrade install uninstall remove rm reinstall tap untap cleanup autoremove link ln unlink pin unpin migrate postinstall fetch update-reset services; do
+for verb in update up upgrade install instal uninstall uninstal remove rm reinstall tap untap cleanup autoremove link ln unlink pin unpin migrate postinstall post_install fetch update-reset services; do
     rm -f -- "$temporary_root/native-mutation-attempted" "$temporary_root/cli-arguments"
     set +e
     mutation_output=$(PATH="$temporary_root:$PATH" brew "$verb" 'fixture tool' 2>&1)
