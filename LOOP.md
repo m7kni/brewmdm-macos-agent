@@ -27,10 +27,10 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 
 ## Credentials
 
-- OpenBao roles `brewmdm-macos-agent` (path `brewmdm/macos-agent`) and `brewmdm-macos-agent-production`
-  (path `brewmdm/macos-agent-production`) hold the Apple signing identity, provisioning profile, notary
-  key and the endpoint-update release key. The production key is read only by a production build. A
-  loop never reads, mints or copies any of it; releases are dispatched by Rob. Reference credentials
+- OpenBao role `brewmdm-macos-agent` (path `brewmdm/macos-agent`) holds the Apple signing identity,
+  provisioning profile and notary key. Each variant's endpoint-update release key has its own role and
+  path (`brewmdm-macos-agent-update-test`, `brewmdm-macos-agent-production`), read only by a build of
+  that variant. A loop never reads, mints or copies any of it; releases are dispatched by Rob. Reference credentials
   by path only, and mask by key name, never by matching inside a value.
 
 ## Traps

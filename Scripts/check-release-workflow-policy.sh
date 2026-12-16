@@ -158,16 +158,16 @@ test "$(grep -n '      - name: Mint deploy-key preflight token' "$workflow" | he
     -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail
 test "$(grep -n '      - name: Verify private dependency deploy-key registrations' "$workflow" | head -1 | cut -d: -f1)" \
     -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail
-# Two uses: the shared Apple material, and the production-only release key from
-# its own path. Both pinned to the same reviewed action SHA.
-test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 2 || fail
-# Exactly eight pinned actions: three checkout, one preflight broker token,
-# one setup-just, one upload-artifact, and two bao-secret.
+# Three uses: the shared Apple material, and each variant's release key from its
+# own path. All pinned to the same reviewed action SHA.
+test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 3 || fail
+# Exactly nine pinned actions: three checkout, one preflight broker token,
+# one setup-just, one upload-artifact, and three bao-secret.
 # This is the supply-chain bound on a job that holds the Apple signing identity;
 # raising it is a deliberate decision, not a convenience.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          just-version: '1.59.0'" "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 8 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 9 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail
@@ -178,9 +178,9 @@ test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$
 test "$(grep -Fxc '          echo "$actionlint_directory" >> "$GITHUB_PATH"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
-# Both secret reads and the preflight token stay off the tailnet join path; this
-# runner is already on it.
-test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 3 || fail
+# All three secret reads and the preflight token stay off the tailnet join path;
+# this runner is already on it.
+test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 4 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail
@@ -392,6 +392,10 @@ test "$(grep -Fxc '          printf '\''%s'\'' "$endpoint_update_release_private
 test "$(grep -Fxc "        if: inputs.build_variant == 'production'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent-production' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent-production' "$workflow")" -eq 1 || fail
+# The test key likewise has its own path and role, and is read only for a test build.
+test "$(grep -Fxc "        if: inputs.build_variant == 'test'" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          role: brewmdm-macos-agent-update-test' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '          path: brewmdm/macos-agent-update-test' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          for rollout_ring in canary early broad; do' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            endpoint_update_manifest="$product_package.$rollout_ring.endpoint-update-manifest.json"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \' "$workflow")" -eq 1 || fail
