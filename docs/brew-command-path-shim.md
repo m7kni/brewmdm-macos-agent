@@ -40,6 +40,10 @@ account), and runs it through the containment executor as the service account:
   `migrate`, `postinstall`, `fetch`, `update-reset`, `services`) and options
   are refused.
 
+In Settings, **Homebrew** > **Allow local Homebrew changes** is on by
+default. Turning it off blocks local writes once the Mac applies the signed
+policy. It does not change scheduled or remote work.
+
 Read-only subcommands such as `list`, `info` and `outdated` still go straight
 to native Homebrew. A working `brew list` does not prove that your shell is
 using the launcher or that policy allows a change.
@@ -60,9 +64,10 @@ still resolves another command, check for an alias, shell function or PATH
 setting that takes precedence. `doctor` checks the installed files, not your
 shell's lookup order.
 
-Use the subcommand first, as in `brew upgrade`. Calling the native Homebrew
-executable directly or putting an option before the subcommand skips managed
-forwarding. A refused or failed **forwarded** request starts with "This
+Use the subcommand first, as in `brew upgrade`. The launcher sends a write
+with leading options to the CLI for refusal. It never drops an option and
+runs the change anyway. Calling the native executable directly bypasses the
+launcher. A refused or failed **forwarded** request starts with "This
 Homebrew prefix is managed by BrewMDM." and gives a next step instead of
 showing native Homebrew output. If it says the package policy does not allow
 the change, ask your administrator. Changing prefix permissions does not
@@ -128,7 +133,8 @@ POSIX `sh` program with only three top-level actions:
 
 1. start an isolated background pipeline that offers the original argument
    vector to the signed observer on standard input as NUL-delimited fields;
-2. when the first argument is one of the fixed mutating subcommands, execute
+2. when the first argument not starting with a hyphen is one of the fixed
+   mutating subcommands, execute
    `exec /usr/local/bin/brewmdm brew "$@"` (see "Managed prefix and local
    changes");
 3. otherwise execute `exec /opt/homebrew/bin/brew "$@"` as the final

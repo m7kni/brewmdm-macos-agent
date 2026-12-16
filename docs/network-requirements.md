@@ -32,11 +32,17 @@ request to it.
 ### Agent behind a proxy
 
 The agent leaves proxy selection to the [macOS system defaults used by Foundation](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/connectionproxydictionary).
-It does not set a proxy, proxy credentials or a proxy auto-configuration (PAC) URL. If your Mac's
-system settings use a proxy, allow the Mac to reach the proxy as well as allowing the destinations
-above through it. With PAC, also allow the Mac to fetch the configured PAC URL. For proxy-only
-networks, check from the non-login `launchd` daemon: a working browser does not show what proxy the
-daemon will use.
+Configure the proxy in macOS. For a fixed fleet proxy, deploy Apple's
+[Global HTTP Proxy payload](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.proxy.http.global.yaml)
+on the device channel. Set `ProxyType` to `Manual`, `ProxyServer` to the unauthenticated proxy's
+public IP address and `ProxyServerPort` to its port. Leave `ProxyUsername` and `ProxyPassword` unset.
+Allow the Mac to reach the proxy and allow the destinations above through it. For proxy-only access,
+block direct egress at the network boundary. Keep the configured HTTPS origin and normal TLS
+verification - the proxy does not replace the origin's identity.
+
+BrewMDM does not supply proxy credentials or set a proxy auto-configuration (PAC) URL. If you use
+PAC in macOS, also allow the Mac to fetch the configured PAC URL. Check from the non-login `launchd`
+daemon: a working browser does not show what proxy the daemon will use.
 
 [Enrolment](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
 and [agent API requests](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift)
@@ -64,15 +70,15 @@ PAC file. Treat the results as observations, not guarantees. To enforce proxy-on
 direct egress at the network boundary.
 
 To verify a profile-delivered proxy, use a dedicated lab Mac already enrolled against a test
-HTTPS origin. Configure [Apple's Global HTTP Proxy payload](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.proxy.http.global.yaml)
-in manual mode as the only source of proxy settings on that Mac. Keep direct access from the Mac
-to the test origin blocked throughout. Use test credentials and do not intercept TLS.
+HTTPS origin. Install the manual profile above as the Mac's only source of proxy settings. Keep
+its direct access to the test origin blocked throughout. Use a test device identity and do not
+intercept TLS.
 
 1. Allow the proxy to tunnel `CONNECT` requests only to the test origin. Record the output of
    `scutil --proxy`, which shows the system proxy settings the agent reads for Homebrew, including
    any bypass list the profile adds. Restart the `launchd` daemon and match the proxy's tunnel
-   record with a fresh successful device session request in the test control plane's log. A tunnel
-   alone does not show that HTTPS succeeded.
+   record with a fresh successful `POST /agent/v1/authentication/session` in the test control plane's
+   log. A tunnel alone does not show that HTTPS succeeded.
 2. Keep the profile and direct-access block in place. Make the proxy refuse the test origin and
    restart the daemon again so it cannot reuse a tunnel. In the same observation window, check
    that the proxy records refusals and no fresh device session succeeds at the origin.
@@ -251,7 +257,9 @@ a scoped IPv6 address. If any of those are configured, it adds no proxy default 
 
 The macOS reader can accept a Brew Configuration v3 proxy block. The control plane does not
 publish that block, so you cannot configure it in the console. Continue to use macOS system proxy
-settings for the agent. BrewMDM does not offer managed authenticated proxies.
+settings for the agent and for Homebrew's system default. BrewMDM does not offer managed proxy
+authentication. If your organisation uses proxy authentication, keep its configuration in macOS.
+Do not assume a login user's proxy credentials are available to a daemon or to Homebrew.
 
 The block accepts `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`. Proxy URLs must name a
 public IPv4 or bracketed IPv6 literal and an explicit port, with no credentials. `http_proxy` and
@@ -267,20 +275,23 @@ cannot be checked. The block does not apply to the agent's own requests or to cu
 
 ### System defaults and local Homebrew settings
 
-An explicit proxy setting for the child or a lower-case proxy assignment in a `brew.env` file
-Homebrew would load suppresses every system default, not just the one for the matching scheme.
-For example, setting only `no_proxy` in `/etc/homebrew/brew.env` does not add exceptions to the
-system proxy. It stops the agent from passing any default, even if `no_proxy` is empty. Set
-the required proxy variables and exceptions together. On a PAC-only network, configure a fixed
-forward proxy for Homebrew separately; passing a PAC URL as a proxy variable does not work. If
-the agent cannot identify or read the files Homebrew would load, it also omits every default.
-The public run can still start, so enforce proxy-only access at the network boundary.
+Do not bind an endpoint secret to a proxy variable. The agent refuses the Homebrew launch if a
+binding names `http_proxy`, `https_proxy`, `all_proxy`, `ftp_proxy` or `no_proxy`, regardless of case
+or value. Remove the binding and use the macOS settings instead.
+
+A lower-case proxy assignment in a `brew.env` file Homebrew would load suppresses every system
+default, not just the one for the matching scheme. For example, `no_proxy=` alone in
+`/etc/homebrew/brew.env` stops the agent from passing any system default. If you want Homebrew to
+use the macOS proxy, remove conflicting proxy assignments from the files it loads. If the agent
+cannot identify or read these files, it also omits every default. The public run can still start,
+so enforce proxy-only access at the network boundary. Homebrew cannot use a PAC URL as a proxy
+variable. Use a fixed, unauthenticated system proxy for its downloads.
 
 This is a child environment default, not an egress policy. The launch fixture checks the variables
 received by an install child. It does not show that Homebrew, Git or a vendor's downloader actually
 used a proxy. Customer mirror assignments do not get this default.
 
-For explicit settings used by `curl` or Git, configure Homebrew separately from the agent API.
+If you already manage Homebrew proxy settings outside BrewMDM, they do not configure the agent API.
 [Homebrew 7.0.17's launcher](https://github.com/Homebrew/brew/blob/7.0.17/bin/brew) keeps the names
 below when it filters its environment, but not every download tool uses them.
 
@@ -294,19 +305,11 @@ below when it filters its environment, but not every download tool uses them.
 Use the lower-case names. Homebrew does not load upper-case proxy names from `brew.env`, even
 when it would keep some of those names from the inherited child environment.
 
-**A proxy without a credential:** deploy the lines in `/etc/homebrew/brew.env` with the tool that
-manages files on the Mac. Homebrew reads this file for inventory, metadata, dependency prediction,
-read-only commands and package operations. A line starts with the name and has no quotes or `export`:
-
-```text
-https_proxy=http://proxy.example.com:3128
-no_proxy=localhost,.example.com
-```
-
-Set each proxy variable in one file only. Homebrew normally loads the prefix and user files after
-the system file, but can reload the system file last when `HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY`
-is set there. A signed-in user's file does not configure the service, and package runs have their
-own isolated home. Never put credentials in `brew.env`.
+When checking for conflicts, look at the system and prefix files as well as the service account's
+file for read-only runs. Package runs have their own isolated home. A signed-in user's file does
+not configure the service. Homebrew normally loads the prefix and user files after the system file,
+but can reload the system file last when `HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY` is set there. Never
+put credentials in `brew.env`.
 
 A customer mirror assignment ignores all four names for `curl`: the mirror hosts must be
 reachable directly, as described above.
