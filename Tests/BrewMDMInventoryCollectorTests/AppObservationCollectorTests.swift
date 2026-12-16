@@ -477,6 +477,96 @@ struct AppAutoPatchProgressCollectorTests {
         #expect(observe(release: "4.1.0.160", at: sampledAt) == .init(result: .unknown))
     }
 
+    @Test("scoped 4.1.0 ignores unproven progress and only reads the fixed installed report")
+    func stableComplianceRequiresAttributableObservation() throws {
+        let scratch = try makeObservationScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let appPath = try createAppAutoPatchBundle(in: scratch, shortVersion: "4.1.0", buildVersion: "160")
+        let supportDir = scratch.appendingPathComponent("AppAutoPatch", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        let discovered = scopeIssuedAt + 60
+        let collector = AppAutoPatchProgressCollector(
+            stateReader: DarwinAppAutoPatchStateReader(
+                applicationBundlePath: appPath,
+                supportDirectoryPath: supportDir.path,
+                helperRunningProbe: { true }
+            ),
+            complianceFreshnessSeconds: 300,
+            maxEvidenceAgeSeconds: 1_200
+        )
+        func observe(release: String = "4.1.0-160", issuedAt: UInt64? = nil, at time: UInt64) -> PatcherProgressEvidenceV1 {
+            collector.observeProgress(target: PatcherProgressScopeTarget(
+                bundleIdentifier: "example.invalid.SampleTool",
+                expectedPatcherRelease: release,
+                patcherLabel: "sample-tool",
+                targetVersion: "2.1.0",
+                issuedAt: issuedAt ?? scopeIssuedAt
+            ), sampledAt: time)
+        }
+        func write(status: String, pending: [String], broken: [String] = [], mtime: UInt64? = nil) throws {
+            try writeComplianceFixture(ComplianceFixture(
+                directory: supportDir,
+                appVersion: "4.1.0",
+                status: status,
+                pendingLabels: pending,
+                brokenLabels: broken,
+                lastDiscoveryAt: discovered,
+                modifiedAt: mtime ?? discovered
+            ))
+        }
+        try write(status: "Pending", pending: ["sample-tool", "another-tool"])
+        let detected = PatcherProgressEvidenceV1(result: .observed, observedAt: discovered, stage: .detected)
+        #expect(observe(at: discovered + 1) == detected)
+        #expect(observe(release: "4.1.0", at: discovered + 1) == .init(result: .unknown))
+        #expect(observe(issuedAt: discovered + 1, at: discovered + 2) == .init(result: .unknown))
+        #expect(observe(at: discovered - 1) == .init(result: .unknown))
+        #expect(observe(at: discovered + 301) == .init(result: .stale, observedAt: discovered))
+
+        try write(status: "Not checked", pending: ["sample-tool"])
+        #expect(observe(at: discovered + 1) == .init(result: .unknown))
+        try write(status: "Pending", pending: ["another-tool"], broken: ["sample-tool"])
+        #expect(observe(at: discovered + 1) == .init(result: .unknown))
+        try write(status: "Pending", pending: ["sample-tool"], mtime: discovered - 1)
+        #expect(observe(at: discovered + 1) == .init(result: .unknown))
+
+        try write(status: "Pending", pending: ["sample-tool"])
+        let complianceURL = supportDir.appendingPathComponent("compliance.json")
+        let redirected = scratch.appendingPathComponent("redirected")
+        try FileManager.default.moveItem(at: supportDir, to: redirected)
+        try FileManager.default.createSymbolicLink(at: supportDir, withDestinationURL: redirected)
+        #expect(observe(at: discovered + 1) == .init(result: .unknown))
+        try FileManager.default.removeItem(at: supportDir)
+        try FileManager.default.moveItem(at: redirected, to: supportDir)
+        let hardLink = scratch.appendingPathComponent("linked-compliance.json")
+        try FileManager.default.linkItem(at: complianceURL, to: hardLink)
+        #expect(observe(at: discovered + 1) == .init(result: .unknown))
+        try FileManager.default.removeItem(at: hardLink)
+        #expect(observe(at: discovered + 1) == detected)
+
+        // A valid release and source time do not rescue malformed or ambiguous fields.
+        let badFields = [
+            #""status":"Pending","pendingLabels":["sample-tool",7]"#,
+            #""status":"Pending","pendingLabels":["sample-tool"],"pending\u004cabels":["sample-tool"]"#,
+            #""status":"Pending","pendingLabels":["sample-tool""#,
+        ]
+        for fields in badFields {
+            let raw = """
+            {"appVersion":"4.1.0","lastDiscovery":"\(formatISO8601(discovered))",\(fields)}
+            """
+            try Data(raw.utf8).write(to: complianceURL)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: TimeInterval(discovered))],
+                ofItemAtPath: complianceURL.path
+            )
+            #expect(observe(at: discovered + 1) == .init(result: .unknown))
+        }
+
+        try write(status: "Pending", pending: ["sample-tool"])
+        let executable = URL(fileURLWithPath: appPath).appendingPathComponent("Contents/MacOS/App Auto-Patch")
+        try FileManager.default.removeItem(at: executable)
+        #expect(observe(at: discovered + 1) == .init(result: .unknown))
+    }
+
     @Test("enforces installed release and compliance version agreement")
     func enforcesReleaseMatching() {
         let target = PatcherProgressScopeTarget(
@@ -814,9 +904,13 @@ private struct ComplianceFixture {
 }
 
 private func makeObservationScratchDirectory() throws -> URL {
-    let url = FileManager.default.temporaryDirectory
+    // The collector rejects symlinks in every path component. Use the physical
+    // scratch root, not a temporary URL that may spell it through /tmp or /var.
+    let url = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
         .appendingPathComponent("brewmdm-app-observation-tests-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(
+        at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+    )
     return url
 }
 
@@ -836,6 +930,11 @@ private func createAppAutoPatchBundle(
         ],
         to: contentsURL.appendingPathComponent("Info.plist")
     )
+    let executableDirectory = contentsURL.appendingPathComponent("MacOS", isDirectory: true)
+    try FileManager.default.createDirectory(at: executableDirectory, withIntermediateDirectories: false)
+    let executable = executableDirectory.appendingPathComponent("App Auto-Patch")
+    try Data("fixture, never executed".utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
     return appURL.path
 }
 
